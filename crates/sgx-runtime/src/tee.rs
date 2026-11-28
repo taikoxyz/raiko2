@@ -1,17 +1,21 @@
 //! Gramine-backed SGX TEE access helpers.
 
 use std::{
-    fs::{self, OpenOptions},
+    ffi::CString,
+    fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::{OpenOptionsExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
 };
 
 use alloy_primitives::{Address, keccak256};
 use anyhow::{Context, Result};
 use secp256k1::SecretKey;
 
-use crate::config::PRIV_KEY_FILENAME;
+use crate::config::{PRIV_KEY_FILENAME, TEE_SECRET_DIR};
 
 const ATTESTATION_QUOTE_DEVICE_FILE: &str = "/dev/attestation/quote";
 const ATTESTATION_USER_REPORT_DATA_DEVICE_FILE: &str = "/dev/attestation/user_report_data";
@@ -24,24 +28,18 @@ pub trait TeeProvider {
 
 #[derive(Clone, Debug)]
 pub(crate) struct GramineProvider {
-    secret_dir: PathBuf,
     quote_device_path: PathBuf,
     user_report_data_device_path: PathBuf,
 }
 
 impl GramineProvider {
     #[must_use]
-    pub(crate) fn new(secret_dir: PathBuf) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            secret_dir,
             quote_device_path: PathBuf::from(ATTESTATION_QUOTE_DEVICE_FILE),
             user_report_data_device_path: PathBuf::from(ATTESTATION_USER_REPORT_DATA_DEVICE_FILE),
         }
     }
-    fn private_key_path(&self) -> PathBuf {
-        self.secret_dir.join(PRIV_KEY_FILENAME)
-    }
-
     fn write_user_report_data(&self, instance_address: Address) -> Result<()> {
         let mut payload = instance_address.to_vec();
         payload.resize(64, 0);
@@ -61,21 +59,11 @@ impl GramineProvider {
 
 impl TeeProvider for GramineProvider {
     fn save_private_key(&self, key: &SecretKey) -> Result<()> {
-        fs::create_dir_all(&self.secret_dir)
-            .with_context(|| format!("create secret dir {}", self.secret_dir.display()))?;
-        let path = self.private_key_path();
-        fs::write(&path, key.secret_bytes())
-            .with_context(|| format!("write private key {}", path.display()))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("set permissions on {}", path.display()))?;
-        Ok(())
+        save_private_key_at(Path::new(TEE_SECRET_DIR), key)
     }
 
     fn load_private_key(&self) -> Result<SecretKey> {
-        let path = self.private_key_path();
-        let bytes =
-            fs::read(&path).with_context(|| format!("read private key {}", path.display()))?;
-        SecretKey::from_slice(&bytes).context("decode private key")
+        load_private_key_at(Path::new(TEE_SECRET_DIR))
     }
 
     fn load_quote(&self, instance_address: Address) -> Result<Vec<u8>> {
@@ -86,6 +74,75 @@ impl TeeProvider for GramineProvider {
         file.read_to_end(&mut quote).context("read quote")?;
         Ok(quote)
     }
+}
+
+// The directory argument is internal filesystem plumbing for isolated tests. The Gramine
+// provider always supplies the immutable encrypted mount, never a CLI-selected directory.
+#[allow(unsafe_code)]
+fn open_private_key(directory: &Path, write: bool) -> Result<File> {
+    let directory_fd = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(directory)
+        .with_context(|| format!("open encrypted secrets directory {}", directory.display()))?;
+    let filename = CString::new(PRIV_KEY_FILENAME).context("encode private key filename")?;
+    // No O_TRUNC: verify the opened object before changing permissions or contents.
+    // O_NONBLOCK prevents a substituted FIFO from hanging lifecycle operations.
+    let flags = libc::O_NOFOLLOW
+        | libc::O_CLOEXEC
+        | libc::O_NONBLOCK
+        | if write {
+            libc::O_WRONLY | libc::O_CREAT
+        } else {
+            libc::O_RDONLY
+        };
+    // SAFETY: the directory FD and NUL-terminated filename remain valid for this call;
+    // openat returns an owned FD on success, with creation permissions restricted to 0600.
+    let fd = unsafe {
+        libc::openat(
+            directory_fd.as_raw_fd(),
+            filename.as_ptr(),
+            flags,
+            0o600 as libc::mode_t,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error())
+            .context("open private key without following symlinks");
+    }
+    // SAFETY: openat returned a fresh valid owned FD; File is its only owner and closes it.
+    let file = unsafe { File::from_raw_fd(fd) };
+    anyhow::ensure!(
+        file.metadata()
+            .context("inspect private key file")?
+            .is_file(),
+        "private key must be a regular file"
+    );
+    Ok(file)
+}
+
+fn save_private_key_at(directory: &Path, key: &SecretKey) -> Result<()> {
+    let mut file = open_private_key(directory, true)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .context("restrict private key permissions")?;
+    file.set_len(0).context("truncate private key file")?;
+    file.write_all(&key.secret_bytes())
+        .context("write private key")
+}
+
+fn load_private_key_at(directory: &Path) -> Result<SecretKey> {
+    let mut file = open_private_key(directory, false)?;
+    let mut bytes = [0; 32];
+    file.read_exact(&mut bytes)
+        .context("read 32-byte private key")?;
+    let mut trailing = [0];
+    anyhow::ensure!(
+        file.read(&mut trailing)
+            .context("check private key length")?
+            == 0,
+        "private key must contain exactly 32 bytes"
+    );
+    SecretKey::from_byte_array(&bytes).context("decode private key")
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -110,5 +167,121 @@ impl TeeProvider for NativeProvider {
 
     fn load_quote(&self, _instance_address: Address) -> Result<Vec<u8>> {
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::PathBuf,
+    };
+
+    use secp256k1::SecretKey;
+
+    use super::{load_private_key_at, save_private_key_at};
+
+    struct TemporaryDirectory(PathBuf);
+
+    impl TemporaryDirectory {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "raiko2-sgx-key-file-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("clock")
+                    .as_nanos()
+            ));
+            fs::create_dir(&path).expect("create isolated directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TemporaryDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn saving_a_key_rejects_a_symlink_without_overwriting_its_target() {
+        let root = TemporaryDirectory::new();
+        let key_dir = root.0.join("key-store");
+        fs::create_dir(&key_dir).expect("create key directory");
+        let outside = root.0.join("outside");
+        fs::write(&outside, b"public sentinel").expect("write public sentinel");
+        symlink(&outside, key_dir.join("priv.key")).expect("create test symlink");
+        let key = SecretKey::from_byte_array(&[7; 32]).expect("test key");
+
+        assert!(
+            save_private_key_at(&key_dir, &key).is_err(),
+            "symlink must be rejected"
+        );
+        assert!(
+            fs::read(outside).expect("read public sentinel") == b"public sentinel",
+            "the symlink target must remain unchanged"
+        );
+    }
+
+    #[test]
+    fn loading_a_key_rejects_a_symlink() {
+        let root = TemporaryDirectory::new();
+        let key_dir = root.0.join("key-store");
+        fs::create_dir(&key_dir).expect("create key directory");
+        let outside = root.0.join("outside");
+        fs::write(&outside, [7; 32]).expect("write deterministic test bytes");
+        symlink(&outside, key_dir.join("priv.key")).expect("create test symlink");
+        assert!(
+            load_private_key_at(&key_dir).is_err(),
+            "symlink must be rejected"
+        );
+    }
+
+    #[test]
+    fn key_roundtrip_restricts_permissions_and_truncates_previous_contents() {
+        let root = TemporaryDirectory::new();
+        let key_path = root.0.join("priv.key");
+        fs::write(&key_path, [0; 64]).expect("write old test contents");
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o666)).expect("permissions");
+        let key = SecretKey::from_byte_array(&[7; 32]).expect("test key");
+
+        save_private_key_at(&root.0, &key).expect("save key");
+        let loaded = load_private_key_at(&root.0).expect("load key");
+        assert!(
+            loaded == key,
+            "key must roundtrip without displaying its contents"
+        );
+        let metadata = fs::metadata(key_path).expect("metadata");
+        assert_eq!(metadata.len(), 32);
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn key_reads_reject_short_long_and_invalid_encodings() {
+        let root = TemporaryDirectory::new();
+        for bytes in [vec![7; 31], vec![7; 33], vec![0; 32]] {
+            fs::write(root.0.join("priv.key"), bytes).expect("write invalid test contents");
+            assert!(
+                load_private_key_at(&root.0).is_err(),
+                "invalid key must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn key_io_rejects_a_symlink_directory_and_nonregular_key_file() {
+        let root = TemporaryDirectory::new();
+        let actual = root.0.join("actual");
+        fs::create_dir(&actual).expect("create real directory");
+        let link = root.0.join("link");
+        symlink(&actual, &link).expect("create directory symlink");
+        let key = SecretKey::from_byte_array(&[7; 32]).expect("test key");
+        assert!(save_private_key_at(&link, &key).is_err());
+        assert!(load_private_key_at(&link).is_err());
+        fs::create_dir(actual.join("priv.key")).expect("directory in place of key file");
+        assert!(save_private_key_at(&actual, &key).is_err());
+        assert!(load_private_key_at(&actual).is_err());
     }
 }

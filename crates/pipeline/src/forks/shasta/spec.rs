@@ -9,7 +9,9 @@ use super::preflight_cache::{
 };
 use crate::{PipelineKey, PipelineSpec, Preflight, ProverBackend, Validation};
 use alethia_reth_consensus::validation::ANCHOR_V3_V4_GAS_LIMIT;
-use alethia_reth_primitives::addresses::TAIKO_GOLDEN_TOUCH_ADDRESS;
+use alethia_reth_primitives::{
+    addresses::TAIKO_GOLDEN_TOUCH_ADDRESS, transaction::is_allowed_tx_type,
+};
 use alloy_consensus::{
     Header,
     transaction::{SignerRecoverable, Transaction as _},
@@ -794,6 +796,7 @@ fn derived_tx_list_signers(tx_list: &Bytes) -> RaikoResult<Vec<Address>> {
     Ok(transactions
         .iter()
         .skip(1)
+        .filter(|tx| is_allowed_tx_type(*tx))
         .filter_map(|tx| tx.recover_signer().ok())
         .collect())
 }
@@ -2229,7 +2232,7 @@ mod tests {
         TAIKO_HOODI, TAIKO_MAINNET,
         hardfork::{TaikoHardfork as AlethiaTaikoHardfork, TaikoHardforks as _},
     };
-    use alloy_consensus::{Header, SignableTransaction, TxEip1559};
+    use alloy_consensus::{Header, SignableTransaction, TxEip1559, transaction::SignerRecoverable};
     use alloy_eips::eip4844::{BYTES_PER_BLOB, Blob};
     use alloy_hardforks::ForkCondition as AlethiaForkCondition;
     use alloy_primitives::{
@@ -3378,6 +3381,61 @@ mod tests {
             super::derived_tx_list_signers(&tx_list).expect("decode derived tx list signers");
 
         assert!(signers.is_empty());
+    }
+
+    #[test]
+    fn derived_tx_list_signers_skip_blob_candidates_and_preserve_allowed_order() {
+        let provider = sample_provider();
+        let first = sample_derived_tx();
+        let blob: reth_ethereum_primitives::TransactionSigned = alloy_consensus::TxEip4844 {
+            chain_id: 167_013,
+            gas_limit: 21_000,
+            max_fee_per_gas: 1,
+            max_fee_per_blob_gas: 1,
+            to: Address::from([0x55; 20]),
+            blob_versioned_hashes: vec![B256::from([1; 32])],
+            ..Default::default()
+        }
+        .into_signed(Signature::test_signature())
+        .into();
+        assert!(
+            blob.recover_signer().is_ok(),
+            "the blob candidate must be recoverable"
+        );
+        let last: reth_ethereum_primitives::TransactionSigned = TxEip1559 {
+            chain_id: 167_013,
+            nonce: 2,
+            gas_limit: 21_000,
+            max_fee_per_gas: 1,
+            to: TxKind::Call(Address::from([0x66; 20])),
+            ..Default::default()
+        }
+        .into_signed(Signature::test_signature())
+        .into();
+        let expected = vec![
+            first.recover_signer().unwrap(),
+            last.recover_signer().unwrap(),
+        ];
+        let transactions = [first, blob, last]
+            .into_iter()
+            .map(|tx| {
+                alloy_rlp::decode_exact(alloy_rlp::encode(tx))
+                    .expect("transaction decodes as manifest transaction")
+            })
+            .collect();
+        let tx_list = super::encode_replay_tx_list(
+            &provider.block,
+            &BlockManifest {
+                timestamp: provider.block.header.timestamp,
+                coinbase: provider.block.header.beneficiary,
+                anchor_block_number: 10,
+                gas_limit: provider.block.header.gas_limit,
+                transactions,
+            },
+        )
+        .expect("encode tx list");
+
+        assert_eq!(super::derived_tx_list_signers(&tx_list).unwrap(), expected);
     }
 
     #[tokio::test]

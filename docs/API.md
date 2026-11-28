@@ -1160,6 +1160,20 @@ it never appends to the file configuration.
 set both SGX lane timeouts. Use the independent `prover.sgx.timeout_ms` and
 `prover.sgxgeth.timeout_ms` file values when the lanes need different timeouts.
 
+### Dedicated SGX Runtime Key Storage
+
+This key storage policy belongs to the standalone `raiko2-sgx-prover`, rather than the host's
+`prover.sgx` configuration or the external SGXGETH provider:
+
+- In `tee` mode, the signing key location is fixed inside the Gramine encrypted mount at
+  `/var/lib/raiko2/sgx/secrets/priv.key`. `--secret-dir` defaults to that directory; any other
+  value fails before bootstrap, lifecycle checks, or HTTP startup. The provider itself uses the
+  fixed path and refuses symlink key files. Keep the encrypted mount from the shipped manifest;
+  the public config mount is for bootstrap/registration metadata, never private keys. Native
+  mode continues to accept custom directory arguments for local tests.
+
+### Host Configuration
+
 - A string setting may use the explicit TOML reference `{ env = "NAME" }`. Raiko2 resolves only
   that singleton table before schema validation; missing, non-Unicode, or empty variables fail
   startup without printing their values. Shell expansion and partial-string interpolation are not

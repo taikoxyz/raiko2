@@ -208,6 +208,11 @@ databases are handled externally. The application has no migration or cleanup pa
 - `docker/docker-compose.sgx.regression.yml` starts both SGX remote services and can optionally
   add a dockerized `raiko2` for regression work.
 
+The dedicated `raiko2-sgx-prover` runtime stores its Tee signing key only at
+`/var/lib/raiko2/sgx/secrets/priv.key`, inside the manifest's encrypted mount. Tee mode rejects a
+different `--secret-dir`; metadata in the config directory remains public. See
+[the API notes](docs/API.md#dedicated-sgx-runtime-key-storage) for details.
+
 ### SGX Compose on kernels without MPTCP
 
 The SGX Compose files disable MPTCP through `net.mptcp.enabled=0` in each provider's network

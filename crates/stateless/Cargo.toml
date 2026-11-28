@@ -37,6 +37,7 @@ serde = { workspace = true, features = ["derive"], optional = true }
 alethia-reth-chainspec.workspace = true
 alethia-reth-block.workspace = true
 alethia-reth-consensus.workspace = true
+alethia-reth-primitives.workspace = true
 
 [dev-dependencies]
 raiko2-primitives-shasta.workspace = true

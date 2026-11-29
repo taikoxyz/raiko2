@@ -1168,9 +1168,11 @@ This key storage policy belongs to the standalone `raiko2-sgx-prover`, rather th
 - In `tee` mode, the signing key location is fixed inside the Gramine encrypted mount at
   `/var/lib/raiko2/sgx/secrets/priv.key`. `--secret-dir` defaults to that directory; any other
   value fails before bootstrap, lifecycle checks, or HTTP startup. The provider itself uses the
-  fixed path and refuses symlink key files. Keep the encrypted mount from the shipped manifest;
-  the public config mount is for bootstrap/registration metadata, never private keys. Native
-  mode continues to accept custom directory arguments for local tests.
+  fixed path. Inside Gramine, key confidentiality comes from the signed manifest's encrypted mount;
+  native filesystem checks additionally reject symlink key paths. Keep the encrypted mount from the
+  shipped manifest; the public config mount is for bootstrap/registration metadata, never private
+  keys. Native mode accepts `--secret-dir` for CLI compatibility but ignores it and uses its fixed
+  test signer.
 
 ### Host Configuration
 

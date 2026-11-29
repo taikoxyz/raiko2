@@ -80,11 +80,20 @@ impl TeeProvider for GramineProvider {
 // provider always supplies the immutable encrypted mount, never a CLI-selected directory.
 #[allow(unsafe_code)]
 fn open_private_key(directory: &Path, write: bool) -> Result<File> {
+    let key_path = directory.join(PRIV_KEY_FILENAME);
     let directory_fd = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(directory)
-        .with_context(|| format!("open encrypted secrets directory {}", directory.display()))?;
+        .map_err(|error| {
+            let context = format!(
+                "open encrypted secrets directory {} for private key {}: {error} (ErrorKind::{:?})",
+                directory.display(),
+                key_path.display(),
+                error.kind()
+            );
+            anyhow::Error::new(error).context(context)
+        })?;
     let filename = CString::new(PRIV_KEY_FILENAME).context("encode private key filename")?;
     // No O_TRUNC: verify the opened object before changing permissions or contents.
     // O_NONBLOCK prevents a substituted FIFO from hanging lifecycle operations.
@@ -103,12 +112,18 @@ fn open_private_key(directory: &Path, write: bool) -> Result<File> {
             directory_fd.as_raw_fd(),
             filename.as_ptr(),
             flags,
-            0o600 as libc::mode_t,
+            // mode_t is narrower than int on Apple; C varargs require integer promotion.
+            0o600 as libc::c_uint,
         )
     };
     if fd < 0 {
-        return Err(std::io::Error::last_os_error())
-            .context("open private key without following symlinks");
+        let error = std::io::Error::last_os_error();
+        let context = format!(
+            "open private key {} without following symlinks: {error} (ErrorKind::{:?})",
+            key_path.display(),
+            error.kind()
+        );
+        return Err(anyhow::Error::new(error).context(context));
     }
     // SAFETY: openat returned a fresh valid owned FD; File is its only owner and closes it.
     let file = unsafe { File::from_raw_fd(fd) };
@@ -203,6 +218,59 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn missing_key_errors_identify_the_key_path_and_os_error() {
+        let root = TemporaryDirectory::new();
+        for directory in [&root.0, &root.0.join("missing-directory")] {
+            let error = load_private_key_at(directory).expect_err("missing key must fail");
+            let diagnostic = error.to_string();
+            assert!(diagnostic.contains(&directory.join("priv.key").display().to_string()));
+            assert!(diagnostic.contains("NotFound"));
+            assert!(diagnostic.contains(&format!("os error {}", libc::ENOENT)));
+            assert_eq!(
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .and_then(std::io::Error::raw_os_error),
+                Some(libc::ENOENT),
+                "the original OS error must remain in the error chain"
+            );
+        }
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn unreadable_key_errors_preserve_permission_denied_without_key_contents() {
+        let root = TemporaryDirectory::new();
+        let key_path = root.0.join("priv.key");
+        let contents = [7; 32];
+        fs::write(&key_path, contents).expect("write deterministic test bytes");
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0)).expect("deny read access");
+        let result = load_private_key_at(&root.0);
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).expect("restore access");
+        // A privileged test runner may bypass DAC permissions; ordinary callers must fail.
+        if result.is_ok() {
+            // SAFETY: geteuid has no arguments or memory preconditions.
+            assert_eq!(
+                unsafe { libc::geteuid() },
+                0,
+                "only root may bypass file permissions"
+            );
+            return;
+        }
+        let error = result.expect_err("unreadable key must fail");
+        let diagnostic = error.to_string();
+        assert!(diagnostic.contains(&key_path.display().to_string()));
+        assert!(diagnostic.contains("PermissionDenied"));
+        assert!(diagnostic.contains(&format!("os error {}", libc::EACCES)));
+        assert!(!diagnostic.contains(&hex::encode(contents)));
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::raw_os_error),
+            Some(libc::EACCES)
+        );
     }
 
     #[test]

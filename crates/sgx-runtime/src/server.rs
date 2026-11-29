@@ -60,6 +60,7 @@ where
         listen = %local_addr,
         fork = %service_config.fork,
         instance_id = service_config.instance_id,
+        etna_max_blocks = service_config.etna_max_blocks,
         "raiko2 sgx provider listening"
     );
     axum::serve(
@@ -137,6 +138,7 @@ where
             Ok(Json(request)) => crate::etna::prove_etna_request(
                 &state.provider,
                 state.service_config.instance_id,
+                state.service_config.etna_max_blocks,
                 &request,
             ),
             Err(err) => Err(RequestFailure::invalid_json(err.body_text())),
@@ -341,6 +343,7 @@ mod tests {
                 listen_addr: "127.0.0.1:0".to_string(),
                 fork: "shasta".to_string(),
                 instance_id: 99,
+                etna_max_blocks: crate::config::DEFAULT_ETNA_MAX_BLOCKS,
             },
         });
 
@@ -365,6 +368,7 @@ mod tests {
                 listen_addr: "127.0.0.1:0".to_string(),
                 fork: "shasta".to_string(),
                 instance_id: 99,
+                etna_max_blocks: crate::config::DEFAULT_ETNA_MAX_BLOCKS,
             },
         });
         let body = serde_json::json!({
@@ -396,6 +400,7 @@ mod tests {
                 listen_addr: "127.0.0.1:0".to_string(),
                 fork: "shasta".to_string(),
                 instance_id: 99,
+                etna_max_blocks: crate::config::DEFAULT_ETNA_MAX_BLOCKS,
             },
         });
         let mut body = vec![b' '; 3 * 1024 * 1024];
@@ -424,6 +429,7 @@ mod tests {
                 listen_addr: "127.0.0.1:0".to_string(),
                 fork: "shasta".to_string(),
                 instance_id: 99,
+                etna_max_blocks: crate::config::DEFAULT_ETNA_MAX_BLOCKS,
             },
         });
         let body = serde_json::to_vec(&Raiko2ShastaAggregateRequest {
@@ -556,6 +562,7 @@ mod etna_http_independent_tests {
                     listen_addr: "127.0.0.1:0".to_owned(),
                     fork: fork.to_owned(),
                     instance_id: 1,
+                    etna_max_blocks: crate::config::DEFAULT_ETNA_MAX_BLOCKS,
                 },
             });
             let response = app

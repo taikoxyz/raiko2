@@ -38,11 +38,19 @@ is rejected. The generic acceptance verifier supports trusted switch profiles.
 - `payload.expected_statement_hash`: immutable client job identity, compared
   with the digest returned after complete range verification.
 
-Etna request bodies are capped at 64 MiB. The initial profile caps a range at 64
-blocks, native block bytes at 2 MiB, standalone commit bytes at 512 KiB, private
-envelope bytes at 1,500,000, L1 headers at 1,024 and SSZ helper nodes at 65,536.
-The execution-item codec retains its separate 124,000-byte limit. These are
-initial service resource limits, not proposed changes to consensus validity.
+Etna request bodies are capped at 64 MiB. The operator sets the range block
+limit through `serve --etna-max-blocks N` or `RAIKO2_SGX_ETNA_MAX_BLOCKS=N`.
+The default is 64; select 100 explicitly for the 100-block PoC. CLI takes
+precedence over env; zero, malformed and overflowing counts are rejected.
+The resolved limit is logged at startup and passed to the acceptance verifier;
+requests cannot supply a larger limit. The Gramine manifest individually allows
+this environment variable; container launchers must also forward it when using env.
+
+Other budgets remain independent: native block bytes at 2 MiB, standalone commit
+bytes at 512 KiB, private envelope bytes at 1,500,000, L1 headers at 1,024 and SSZ
+helper nodes at 65,536. The execution-item codec retains its separate 124,000-byte
+limit. Raising the block limit does not guarantee a maximally sized range fits
+these budgets. These are service resource limits, not changes to consensus validity.
 
 The existing `raiko2-proof-v1` response envelope is reused. `result.proof` is the
 raw 89-byte SGX subproof, with the quote supplied separately. `result.input` is

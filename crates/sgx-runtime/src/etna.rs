@@ -16,6 +16,7 @@ use crate::{
 pub(crate) fn prove_etna_request<P: TeeProvider>(
     provider: &P,
     instance_id: u32,
+    max_blocks: usize,
     request: &Raiko2EtnaRequest,
 ) -> Result<Raiko2ProofResponse, RequestFailure> {
     if request.schema != RAIKO2_ETNA_REQUEST_SCHEMA {
@@ -24,6 +25,11 @@ pub(crate) fn prove_etna_request<P: TeeProvider>(
         ));
     }
     let payload = &request.payload;
+    if max_blocks == 0 || payload.input.range.blocks.len() > max_blocks {
+        return Err(RequestFailure::invalid_request(
+            "Etna range exceeds configured block budget",
+        ));
+    }
     let statement = &payload.input.range.statement;
     let chain_id = u64::try_from(statement.l2_chain_id)
         .map_err(|_| RequestFailure::invalid_request("Etna L2 chain ID exceeds uint64"))?;
@@ -47,6 +53,7 @@ pub(crate) fn prove_etna_request<P: TeeProvider>(
         statement.inbox,
         payload.staking,
         payload.unsettled_limit,
+        max_blocks,
     );
     let witnesses: Vec<_> = payload
         .executions
@@ -212,7 +219,13 @@ pub(crate) mod independent_tests {
                 _ => unreachable!(),
             }
             let provider = NoSignProvider::default();
-            let failure = prove_etna_request(&provider, 1, &request).unwrap_err();
+            let failure = prove_etna_request(
+                &provider,
+                1,
+                crate::config::DEFAULT_ETNA_MAX_BLOCKS,
+                &request,
+            )
+            .unwrap_err();
             assert_eq!(failure.code, "INVALID_REQUEST", "{mutation}");
             assert_eq!(provider.0.load(Ordering::SeqCst), 0);
         }
@@ -306,25 +319,51 @@ mod generated_fixture_independent_tests {
         (request, bytes)
     }
 
-    #[tokio::test]
-    #[ignore = "requires a generated genuine acceptance request; CI runs this explicitly"]
-    async fn independent_generated_etna_request_verifies_and_signs_through_native_http() {
-        let (request, bytes) = generated_request();
-        let statement = request.payload.expected_statement_hash;
-        let verifier = request.payload.verifier_address;
-        let chain = u64::try_from(request.payload.input.range.statement.l2_chain_id).unwrap();
-        let provider = SyntheticTee::default();
-        let response = prove_etna_request(&provider, INSTANCE_ID, &request).unwrap();
-        assert!(response.error.is_none());
-        assert_proof(
-            response.result.as_ref().unwrap(),
-            statement,
-            verifier,
-            chain,
-        );
-        assert_eq!(provider.keys.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.quotes.load(Ordering::SeqCst), 1);
+    async fn assert_block_budget_rejected(request: &Raiko2EtnaRequest, bytes: &[u8]) {
+        for limit in [0, 64, 99] {
+            let rejecting = SyntheticTee::default();
+            let failure = prove_etna_request(&rejecting, INSTANCE_ID, limit, request).unwrap_err();
+            assert_eq!(failure.code, "INVALID_REQUEST");
+            assert!(failure.message.contains("configured block budget"));
+            assert_eq!(rejecting.keys.load(Ordering::SeqCst), 0);
+            assert_eq!(rejecting.quotes.load(Ordering::SeqCst), 0);
 
+            let app = crate::server::router(crate::server::SgxProver {
+                provider: rejecting.clone(),
+                service_config: crate::config::ServiceConfig {
+                    listen_addr: "127.0.0.1:0".to_owned(),
+                    fork: "etna".to_owned(),
+                    instance_id: INSTANCE_ID,
+                    etna_max_blocks: limit,
+                },
+            });
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/prove/etna")
+                        .header("content-type", "application/json")
+                        .body(Body::from(bytes.to_vec()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let error = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let failure: Raiko2ProofResponse = serde_json::from_slice(&error).unwrap();
+            assert!(
+                failure
+                    .error
+                    .unwrap()
+                    .message
+                    .contains("configured block budget")
+            );
+            assert_eq!(rejecting.keys.load(Ordering::SeqCst), 0);
+            assert_eq!(rejecting.quotes.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    fn assert_invalid_requests_rejected(request: &Raiko2EtnaRequest, max_blocks: usize) {
         for mutation in [
             "job_identity",
             "missing_qc",
@@ -371,11 +410,45 @@ mod generated_fixture_independent_tests {
                 _ => unreachable!(),
             }
             let rejecting = SyntheticTee::default();
-            let failure = prove_etna_request(&rejecting, INSTANCE_ID, &changed).unwrap_err();
+            let failure =
+                prove_etna_request(&rejecting, INSTANCE_ID, max_blocks, &changed).unwrap_err();
             assert_eq!(failure.code, "INVALID_REQUEST", "{mutation}");
             assert_eq!(rejecting.keys.load(Ordering::SeqCst), 0, "{mutation}");
             assert_eq!(rejecting.quotes.load(Ordering::SeqCst), 0, "{mutation}");
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a generated genuine acceptance request; CI runs this explicitly"]
+    async fn independent_generated_etna_request_verifies_and_signs_through_native_http() {
+        let (request, bytes) = generated_request();
+        let max_blocks = 100;
+        assert!(
+            bytes.len() < 64 * 1024 * 1024,
+            "fixture exceeds Etna HTTP body cap"
+        );
+        assert_eq!(request.payload.input.range.blocks.len(), max_blocks);
+        eprintln!(
+            "synthetic Etna HTTP request: blocks={max_blocks}, serialized_bytes={}",
+            bytes.len()
+        );
+        assert_block_budget_rejected(&request, &bytes).await;
+        let statement = request.payload.expected_statement_hash;
+        let verifier = request.payload.verifier_address;
+        let chain = u64::try_from(request.payload.input.range.statement.l2_chain_id).unwrap();
+        let provider = SyntheticTee::default();
+        let response = prove_etna_request(&provider, INSTANCE_ID, max_blocks, &request).unwrap();
+        assert!(response.error.is_none());
+        assert_proof(
+            response.result.as_ref().unwrap(),
+            statement,
+            verifier,
+            chain,
+        );
+        assert_eq!(provider.keys.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.quotes.load(Ordering::SeqCst), 1);
+
+        assert_invalid_requests_rejected(&request, max_blocks);
 
         let http_provider = SyntheticTee::default();
         let app = crate::server::router(crate::server::SgxProver {
@@ -384,6 +457,7 @@ mod generated_fixture_independent_tests {
                 listen_addr: "127.0.0.1:0".to_owned(),
                 fork: "etna".to_owned(),
                 instance_id: INSTANCE_ID,
+                etna_max_blocks: max_blocks,
             },
         });
         let response = app

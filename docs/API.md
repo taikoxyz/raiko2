@@ -9,6 +9,12 @@ witnesses, signer, quote and `raiko2-proof-v1` response types. It is a direct
 prover-backend API; adding it does not add an Etna task variant to the main
 asynchronous `/v4` queue. Existing Unzen/Shasta routes retain their format.
 
+The standalone service accepts `serve --etna-max-blocks N` or
+`RAIKO2_SGX_ETNA_MAX_BLOCKS=N` (positive block count, default 64, CLI takes
+precedence). For the 100-block PoC, select 100 explicitly. This is an operator
+admission setting; it is not a JSON request field, main `/v4` option, or
+`[prover.sgx]` TOML field. Independent request-byte and witness budgets still apply.
+
 See [Etna client integration](etna-client-integration.md) for the exact request
 fields, resource limits, public-input hash, witness mapping and client checklist.
 The endpoint verifies supplied blocks/QCs and complete context before signing;

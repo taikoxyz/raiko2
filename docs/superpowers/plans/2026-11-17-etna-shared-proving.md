@@ -2068,8 +2068,8 @@ seven days at four seconds per block. This resolves the earlier generic cadence
 concern for a 100-block default-profile PoC; no U/checkpoint feature is pending.
 This was source/default verification, not a live Etna Inbox getter read. The
 actual U used in proof verification is still authenticated by the existing
-configuration commitment. The concrete current service cap remains 64 blocks
-until the planned 100-block admission/resource change is implemented.
+configuration commitment. The service cap defaults to 64 blocks and is now an
+operator setting; selecting 100 still requires resource and integration validation.
 
 ## Operator-configured Etna block limit (2026-11-29)
 
@@ -2095,10 +2095,14 @@ guest-common acceptance factory/export tests; the SGX Gramine template; existing
 README/API/integration docs and this progress plan. No new queue, backend mode,
 wire schema, dependency, SDK artifact or production deployment is part of this task.
 
-- [ ] RED: add a parser test against the existing CLI and observe its actual
-  unknown-argument failure in diagnostic draft CI before implementing the flag.
-- [ ] Implement CLI/env/default/validation and pass the resolved value all the
-  way to the acceptance policy. Keep serialized requests and statements unchanged.
+- [x] RED: parser test compiled and failed with `UnknownArgument` for
+  `--etna-max-blocks` at source `a310433d`, runtime job `141174011061` in
+  [diagnostic CI run 46207656946](https://github.com/taikoxyz/raiko2/actions/runs/46207656946).
+  SGX result: 41 passed, 1 intended failure, 1 ignored; preceding runtime and
+  engine-core suites passed. Production implementation began after this receipt.
+- [x] Implement CLI/env/default/validation and pass the resolved value all the
+  way to the acceptance policy. Serialized requests and statements are unchanged.
+  Startup reports the resolved value and Gramine allows only the named env var.
 - [ ] Verify operator precedence and invalid/programmatic config, boundary
   acceptance/rejection before signer access, and request attempts to set limits.
   Use the existing genuine execution fixture for a 100-block positive path and

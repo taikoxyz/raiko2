@@ -5,6 +5,7 @@ loader.entrypoint = "file:{{ gramine.libos }}"
 loader.env.HOME = "/root"
 loader.env.LD_LIBRARY_PATH = "/lib:{{ arch_libdir }}"
 loader.env.RUST_LOG = "info"
+loader.env.RAIKO2_SGX_ETNA_MAX_BLOCKS = { passthrough = true }
 loader.insecure__use_cmdline_argv = true
 loader.log_level = "{{ log_level }}"
 

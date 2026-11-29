@@ -126,7 +126,9 @@ enabled = true
 [prover.sgx]
 enabled = true
 # Point this at the dedicated SGX runtime (`raiko2-sgx-prover`). That runtime may run in
-# `tee` or `native` mode.
+# `tee` or `native` mode. For its Etna range limit, set that standalone service's
+# `serve --etna-max-blocks N` or `RAIKO2_SGX_ETNA_MAX_BLOCKS=N` (default 64).
+# This table configures the remote client; it does not set that server's limit.
 base_url = "http://127.0.0.1:8081"
 timeout_ms = 300000
 

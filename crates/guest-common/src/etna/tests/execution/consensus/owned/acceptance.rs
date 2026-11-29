@@ -19,6 +19,7 @@ fn policy(input: &ConsensusRangeInput<ExecutionWitness>) -> EtnaAcceptancePolicy
         input.range.statement.inbox,
         STAKING,
         parameters().max_uncheckpointed,
+        input.range.blocks.len(),
     )
 }
 fn verify_acceptance(
@@ -41,31 +42,74 @@ fn verify_acceptance(
 
 #[test]
 fn native_acceptance_verifies_genuine_ranges_and_exports_sgx_request() {
-    for (count, start) in [(1, 0), (2, 0), (3, 0), (4, 2)] {
+    for (count, start) in [(1, 0), (2, 0), (3, 0), (4, 2), (100, 0)] {
         let fixture = fixture_with_context(count, &[]);
         let (input, source, context) = owned(&fixture, start);
-        assert!(verify_owned(&fixture, start, &input, &source, &context, &parameters()).is_ok());
+        if count != 100 {
+            assert!(
+                verify_owned(&fixture, start, &input, &source, &context, &parameters()).is_ok()
+            );
+        }
+        if count == 100 {
+            // Synthetic chain with genuine execution/MPT/QCs; not live devnet evidence.
+            let mut accepted = policy(&input);
+            for limit in [0, 64, 99] {
+                accepted.max_blocks = limit;
+                let error =
+                    verify_acceptance(&fixture, start, &input, &source, &accepted).unwrap_err();
+                assert!(
+                    error.to_string().contains("block budget"),
+                    "{limit}: {error:#}"
+                );
+            }
+        }
         let digest = verify_acceptance(&fixture, start, &input, &source, &policy(&input)).unwrap();
         assert_eq!(
             digest,
             input.range.statement.as_statement().try_digest().unwrap()
         );
-        if count == 3 && start == 0 {
-            if let Some(path) = std::env::var_os("RAIKO2_ETNA_TEST_REQUEST_OUTPUT") {
-                let executions=fixture.execution.witnesses.iter().map(|witness|serde_json::json!({"witness":witness,"ancestor_headers":witness.headers})).collect::<Vec<_>>();
-                let request = serde_json::json!({
-                    "schema":"raiko2-etna-request-v1",
-                    "payload":{
-                        "input":input,"data_source":source,"executions":executions,
-                        "shared_state_nodes":[],"staking":STAKING,
-                        "unsettled_limit":parameters().max_uncheckpointed,
-                        "verifier_address":Address::with_last_byte(0x99),
-                        "expected_statement_hash":digest,
-                    }
-                });
-                std::fs::write(path, serde_json::to_vec(&request).unwrap()).unwrap();
-            }
+        if count == 100 && start == 0 {
+            export_request(
+                &fixture,
+                &input,
+                &source,
+                digest,
+                "RAIKO2_ETNA_TEST_REQUEST_OUTPUT",
+            );
         }
+    }
+}
+
+fn export_request(
+    fixture: &Fixture,
+    input: &ConsensusRangeInput<ExecutionWitness>,
+    source: &InputDataSource,
+    digest: B256,
+    output_env: &str,
+) {
+    if let Some(path) = std::env::var_os(output_env) {
+        let executions = fixture.execution.witnesses.iter().map(|witness| serde_json::json!({"witness": witness, "ancestor_headers": witness.headers})).collect::<Vec<_>>();
+        let request = serde_json::json!({
+            "schema": "raiko2-etna-request-v1",
+            "payload": {
+                "input": input, "data_source": source, "executions": executions,
+                "shared_state_nodes": [], "staking": STAKING,
+                "unsettled_limit": parameters().max_uncheckpointed,
+                "verifier_address": Address::with_last_byte(0x99),
+                "expected_statement_hash": digest,
+            }
+        });
+        let bytes = serde_json::to_vec(&request).unwrap();
+        assert!(
+            bytes.len() < 64 * 1024 * 1024,
+            "fixture exceeds Etna HTTP body cap"
+        );
+        eprintln!(
+            "synthetic Etna request: blocks={}, serialized_bytes={}",
+            input.range.blocks.len(),
+            bytes.len()
+        );
+        std::fs::write(path, bytes).unwrap();
     }
 }
 

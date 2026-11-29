@@ -30,14 +30,14 @@ const IMPLEMENTATION_SLOT: B256 =
 const DEVNET_CHAIN_ID: u64 = 167_001;
 const DEVNET_BLOCK_GAS_LIMIT: u64 = 45_000_000;
 
-/// Caller-selected immutable image/profile policy; never accepted from the serialized request.
+/// Trusted deployment profile and caller-configured resource budgets; never request data.
 #[derive(Clone, Debug)]
 pub struct EtnaAcceptancePolicy {
     /// Existing deployment parameters, including any trusted switch implementation constants.
     pub chain: ChainParams,
     /// Trusted L2 SignalService proxy address for switch-start implementation proofs.
     pub signal_service_proxy: Address,
-    /// Maximum covered blocks.
+    /// Maximum covered blocks supplied by operator configuration.
     pub max_blocks: usize,
     /// Maximum private envelope bytes, independently of the fixed 124,000-byte execution item cap.
     pub max_envelope_bytes: usize,
@@ -50,7 +50,9 @@ pub struct EtnaAcceptancePolicy {
 }
 
 impl EtnaAcceptancePolicy {
-    /// Builds the fixed internal-devnet PoC profile from statement-bound deployment words.
+    /// Builds the internal-devnet PoC profile with a caller-supplied block budget.
+    ///
+    /// Deployment words are statement-bound; `max_blocks` is operator policy, not request data.
     ///
     /// The runtime still checks the statement digest and SGX verifier domain before signing.
     /// This profile has no production switching constants; a range starting at a nonzero S
@@ -61,6 +63,7 @@ impl EtnaAcceptancePolicy {
         inbox: Address,
         staking: Address,
         unsettled_limit: u64,
+        max_blocks: usize,
     ) -> Self {
         Self {
             chain: ChainParams {
@@ -77,7 +80,7 @@ impl EtnaAcceptancePolicy {
                 DEVNET_CHAIN_ID,
             )
             .expect("the fixed devnet chain has a canonical SignalService proxy address"),
-            max_blocks: 64,
+            max_blocks,
             max_envelope_bytes: 1_500_000,
             max_block_bytes: 2_097_152,
             max_commit_bytes: 524_288,

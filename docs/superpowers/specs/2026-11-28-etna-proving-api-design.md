@@ -21,8 +21,9 @@ Raiko2 verifies supplied material and produces proof artifacts.
 Baseline: Raiko2 #305 at `54ec279a`; client #22280 at `87f95412`; protocol #22286
 at `9b8d5b4c`; active design #22425 at `4bb5cff1`. Recheck these pins before runtime
 implementation. Existing `/prove/etna` v1 verifies a complete Q-bound range;
-its trusted profile allows at most 64 blocks and its body cap is 64 MiB. There
-is no Etna child-proof aggregation path today.
+its service block cap defaults to 64, configurable by the operator using
+`serve --etna-max-blocks N` or `RAIKO2_SGX_ETNA_MAX_BLOCKS=N`. Its independent
+body cap is 64 MiB. There is no Etna child-proof aggregation path today.
 
 ## Approaches and proposed first milestone
 
@@ -194,11 +195,14 @@ wrong profiles and out-of-window anchors explicitly. Distinguish missing provide
 data from cryptographic rejection so the host can retry appropriately. Successful
 response means an actual artifact of the requested kind, not mock execution.
 
-The direct-PoC count target is 100, replacing the current 64-block profile only
-after boundary tests and a real 100-block resource check. The 64-MiB body cap and
-existing byte/node budgets are not silently removed. Measure the real range's
-request size/memory and set reviewed bounds if needed; a count target is not a
-guarantee that every maximally sized 100-block range fits the service.
+The direct-PoC count target is 100: select `--etna-max-blocks 100` explicitly,
+leaving the backward-compatible default at 64. CLI overrides env; only positive
+counts are accepted. This is an operator resource setting, not a request-selected
+protocol profile. Boundary tests and a real 100-block resource check are still
+required before live PoC acceptance. The 64-MiB body cap and existing byte/node
+budgets remain independent. Measure the real range's request size/memory and set
+reviewed bounds if needed; a count target does not guarantee every maximally sized
+100-block range fits the service.
 
 The ordinary unsettled-depth invariant remains
 `block_height - anchor.checkpoint <= unsettled_limit`. The PoC-pinned and latest
@@ -208,9 +212,9 @@ that default, U is not a blocker for the proposed 100-block cadence and does
 not require a new checkpoint mechanism or a separate implementation task.
 See the [pinned deployment default](https://github.com/taikoxyz/taiko-mono/blob/9b8d5b4c2ff4c4dcf23f3c217626070cd261d4a5/packages/protocol/script/layer1/etna/DeployEtnaDevnet.s.sol#L69).
 This verifies source defaults, not a deployed getter value. Existing config-hash
-binding still authenticates the U used by the prover. The separate 64-block
-service count limit and actual request/resource bounds still need the planned
-100-block change and validation.
+binding still authenticates the U used by the prover. The separate operator
+block cap and actual request/resource bounds need validation with a real
+100-block devnet range; they do not change U or its authentication.
 
 ## Delivery order and acceptance evidence
 
@@ -220,7 +224,7 @@ service count limit and actual request/resource bounds still need the planned
    mismatched Q/root/height, omitted/substituted anchors and out-of-window cases.
 2. **Direct 100-block proof:** construct a real complete request without client
    production integration; execute current EVM/QC/context checks in SGX; verify
-   100 allowed / 101 rejected under the proposed profile and all other bounds.
+   100 allowed / 101 rejected when configured to 100, with all other bounds active.
 3. **Actual SGX/L1 acceptance:** build/run the enclave, confirm registered instance
    and deployed single-SGX acceptance policy, encode the exact landing call and
    demonstrate receipt plus expected contract state progression. Operational

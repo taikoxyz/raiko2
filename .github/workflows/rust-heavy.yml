@@ -2,174 +2,61 @@ name: rust-heavy
 
 on:
   workflow_dispatch:
-    inputs:
-      lane:
-        description: Heavy Rust lane to run
-        required: true
-        default: all
-        type: choice
-        options:
-          - prover
-          - engine
-          - server
-          - all
-      ref:
-        description: Branch to test; defaults to the branch this workflow was dispatched from
-        required: false
-        type: string
 
 permissions:
   contents: read
 
-concurrency:
-  group: rust-heavy-${{ github.event.inputs.ref || github.ref }}-${{ github.event.inputs.lane || 'all' }}
-  cancel-in-progress: false
-
 jobs:
-  resolve-ref:
+  build:
+    name: Build ${{ matrix.backend }} guest artifacts
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      ref: ${{ steps.target.outputs.ref }}
-    env:
-      TARGET_REF_INPUT: ${{ inputs.ref }}
-      DISPATCH_REF: ${{ github.ref_name }}
-    steps:
-      - name: resolve target ref
-        id: target
-        shell: bash
-        run: |
-          set -eu
-          target_ref="$(printf '%s' "${TARGET_REF_INPUT}" | xargs)"
-          if [ -z "${target_ref}" ]; then
-            target_ref="${DISPATCH_REF}"
-          fi
-          echo "ref=${target_ref}" >> "${GITHUB_OUTPUT}"
-          echo "Resolved target ref: ${target_ref}"
-
-  test-prover:
-    needs: resolve-ref
-    if: inputs.lane == 'prover' || inputs.lane == 'all'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [risc0, sp1]
     env:
       CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_INCREMENTAL: "0"
+      RISC0_SKIP_BUILD_KERNELS: "1"
+      BACKEND: ${{ matrix.backend }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.resolve-ref.outputs.ref }}
+          ref: 121077ebc154d7c0c964f55bf9ddf1420fcdd0f7
           persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable @ 2026-03-27
+      - name: Free ephemeral runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
         with:
           toolchain: "1.95.0"
-
-      - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
-
-      - name: print resolved revision
+      - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36
+      - name: Install protobuf compiler
         run: |
-          git rev-parse HEAD
-          git branch --show-current
-
-      # The target ref may predate scripts/ci/fetch-risc0-recursion-zkr.sh, so run this workflow
-      # revision's copy against the target ref's Cargo.lock.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .ci-tools
-          sparse-checkout: scripts/ci
-          persist-credentials: false
-
-      # risc0-circuit-recursion's build script downloads from a retired S3 bucket; see the script.
-      - name: fetch RISC0 recursion programs
-        env:
-          CARGO_LOCK: ${{ github.workspace }}/Cargo.lock
-        run: .ci-tools/scripts/ci/fetch-risc0-recursion-zkr.sh "$RUNNER_TEMP/risc0/recursion_zkr.zip"
-
-      - name: check prover smoke
-        run: cargo check -p raiko2-prover -p guest-launcher --tests
-
-  test-engine:
-    needs: resolve-ref
-    if: inputs.lane == 'engine' || inputs.lane == 'all'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      CARGO_TERM_COLOR: always
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve-ref.outputs.ref }}
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable @ 2026-03-27
-        with:
-          toolchain: "1.95.0"
-
-      - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
-
-      - name: print resolved revision
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+      - name: Build and verify canonical guest artifacts
         run: |
-          git rev-parse HEAD
-          git branch --show-current
-
-      # The target ref may predate scripts/ci/fetch-risc0-recursion-zkr.sh, so run this workflow
-      # revision's copy against the target ref's Cargo.lock.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "121077ebc154d7c0c964f55bf9ddf1420fcdd0f7"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/guest-build-target"
+          cargo run --locked -p xtask-build-guest --bin xtask-build-guest -- "$BACKEND" --force
+          cargo run --locked -p xtask-build-guest --bin xtask-build-guest -- "$BACKEND" --check
+          git diff --exit-code -- . ':!crates/guests/elf'
+          docker image inspect "raiko2-$BACKEND-toolchain:local" --format '{{.Id}} {{json .Config.Labels}}'
+          df -h /
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: .ci-tools
-          sparse-checkout: scripts/ci
-          persist-credentials: false
-
-      # The default local-provers features build risc0-circuit-recursion; see the script.
-      - name: fetch RISC0 recursion programs
-        env:
-          CARGO_LOCK: ${{ github.workspace }}/Cargo.lock
-        run: .ci-tools/scripts/ci/fetch-risc0-recursion-zkr.sh "$RUNNER_TEMP/risc0/recursion_zkr.zip"
-
-      - name: check engine smoke
-        run: cargo check -p raiko2-engine --tests
-
-  test-server:
-    needs: resolve-ref
-    if: inputs.lane == 'server' || inputs.lane == 'all'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      CARGO_TERM_COLOR: always
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve-ref.outputs.ref }}
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable @ 2026-03-27
-        with:
-          toolchain: "1.95.0"
-
-      - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
-
-      - name: print resolved revision
-        run: |
-          git rev-parse HEAD
-          git branch --show-current
-
-      # The target ref may predate scripts/ci/fetch-risc0-recursion-zkr.sh, so run this workflow
-      # revision's copy against the target ref's Cargo.lock.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .ci-tools
-          sparse-checkout: scripts/ci
-          persist-credentials: false
-
-      # The default local-provers features build risc0-circuit-recursion; see the script.
-      - name: fetch RISC0 recursion programs
-        env:
-          CARGO_LOCK: ${{ github.workspace }}/Cargo.lock
-        run: .ci-tools/scripts/ci/fetch-risc0-recursion-zkr.sh "$RUNNER_TEMP/risc0/recursion_zkr.zip"
-
-      - name: check server smoke
-        run: cargo check -p raiko2 --tests
+          name: guest-${{ matrix.backend }}-121077ebc154d7c0c964f55bf9ddf1420fcdd0f7
+          path: |
+            crates/guests/elf/${{ matrix.backend }}_*.elf
+            crates/guests/elf/${{ matrix.backend }}_*.vk.bin
+            crates/guests/elf/${{ matrix.backend }}.provenance.json
+          if-no-files-found: error
+          retention-days: 7

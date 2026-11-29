@@ -2,6 +2,7 @@
 
 #![allow(missing_docs)]
 
+pub mod guard_experiment;
 mod mpt;
 mod proposal_inputs;
 mod reconstruct;

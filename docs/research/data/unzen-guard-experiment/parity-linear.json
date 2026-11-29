@@ -1,0 +1,17 @@
+{
+  "additional_observed_controls": 2,
+  "blocks": 45263,
+  "canonical_inputs": 322,
+  "frozen_report_inputs": 320,
+  "profile": "linear-key",
+  "schema_version": 1,
+  "scope": "Exact implementation parity on opened evidence; no new calibration or workload measurements.",
+  "sources": {
+    "frozen_report": "7bad43f40bcc768ebe0a7f9d2e4c13cadaa9901e8f99d4cc20bfef81b25e5079",
+    "profile": "555f0d5bd95847506fb481caa34e8533b7aae1e336a9838f7c95397d90654494",
+    "quotes": "0f7b496be7263a27c5f17487e7c1c46f4af5d6819adbb0769c367f3424d55486",
+    "rust_quotes": "50f0e1ca090eaba990d38c56e5cb22572f3748494340a09af5b1039ddce17d0e"
+  },
+  "stages_per_block": 5,
+  "status": "complete"
+}

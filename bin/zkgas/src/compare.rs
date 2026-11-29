@@ -14,6 +14,7 @@ use alethia_reth_evm::zk_gas::pricing::{
 use anyhow::{Context, Result, ensure};
 use num_bigint::BigUint;
 use num_traits::Zero;
+use raiko2_zkgas_trace::ProposalWorkloadQuote;
 use rustix::fs::OFlags;
 
 use crate::{
@@ -85,7 +86,7 @@ fn checked_sum(values: impl IntoIterator<Item = i128>) -> Result<i128> {
         .context("pricing scaled sum overflow")
 }
 
-fn ceil_scaled(value: i128) -> Result<u128> {
+pub(crate) fn ceil_scaled(value: i128) -> Result<u128> {
     ensure!(
         value >= 0 && FIXED_POINT_SCALE > 0,
         "invalid scaled prediction"
@@ -270,10 +271,9 @@ fn validate_blob_selector_domain(
     Ok(())
 }
 
-fn validate_complete_quote(complete: &CompleteQuoteV1) -> Result<()> {
+pub(crate) fn validate_quote_topology(complete: &CompleteQuoteV1) -> Result<()> {
     let quote = &complete.quote;
     let proposal = &complete.proposal;
-    let current_model = quote.model_id == RUNTIME_SPEC_SHA256;
     ensure!(
         quote.schema_version == 1,
         "embedded quote schema_version mismatch"
@@ -331,9 +331,111 @@ fn validate_complete_quote(complete: &CompleteQuoteV1) -> Result<()> {
                     == block.prove.input_transaction_count - block.prove.consumed_candidate_count,
             "embedded block transaction topology mismatch"
         );
-        let node = &block.node.pricing;
+    }
+    ensure!(!proposal.fork_segments.is_empty(), "fork envelope is empty");
+    let mut next = proposal.first_block;
+    for segment in &proposal.fork_segments {
+        ensure!(!segment.fork.is_empty(), "fork name is empty");
         ensure!(
-            [
+            segment.first_block == next && segment.first_block <= segment.last_block,
+            "fork envelope is not ordered and contiguous"
+        );
+        next = segment
+            .last_block
+            .checked_add(1)
+            .context("fork envelope end overflow")?;
+    }
+    ensure!(
+        next == proposal
+            .last_block
+            .checked_add(1)
+            .context("proposal range end overflow")?,
+        "fork envelope does not cover proposal range"
+    );
+
+    Ok(())
+}
+
+pub(crate) fn validate_node_proposal_sums(quote: &ProposalWorkloadQuote) -> Result<()> {
+    let unzen_sum = quote
+        .blocks
+        .iter()
+        .try_fold(0u128, |sum, block| {
+            sum.checked_add(u128::from(block.node.unzen_zkgas))
+        })
+        .context("unzen sum overflow")?;
+    ensure!(
+        quote.node.unzen_zkgas_sum == unzen_sum,
+        "unzen proposal sum mismatch"
+    );
+    let known_scaled = checked_sum(
+        quote
+            .blocks
+            .iter()
+            .map(|b| b.node.pricing.known_subtotal_scaled),
+    )?;
+    ensure!(
+        quote.node.block_local_known_scaled == known_scaled,
+        "node scaled sum mismatch"
+    );
+    ensure!(
+        quote.node.block_local_known_pgu == ceil_scaled(known_scaled)?,
+        "node proposal pgu mismatch"
+    );
+    let known_pgu = quote
+        .blocks
+        .iter()
+        .try_fold(0u128, |sum, block| {
+            sum.checked_add(block.node.pricing.known_subtotal_pgu)
+        })
+        .context("node pgu sum overflow")?;
+    ensure!(
+        quote.node.sum_of_block_known_pgu == known_pgu,
+        "node block pgu sum mismatch"
+    );
+
+    Ok(())
+}
+
+/// Validate retained node selectors and prices without requiring proposal completion evidence.
+/// Foreign-model quote diagnostics keep their existing component checks; current-model receipts
+/// additionally reconcile their typed selectors with the authoritative runtime evaluator.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn validate_node_pricing(
+    node: &raiko2_zkgas_trace::NodePricingBreakdownSnapshot,
+    current_model: bool,
+) -> Result<Option<PricingBreakdown>> {
+    ensure!(
+        [
+            node.fixed_scaled,
+            node.authorization_scaled,
+            node.access_list_scaled,
+            node.access_list_construction_scaled,
+            node.access_list_construction_other_scaled,
+            node.access_list_address_scaled,
+            node.code_preparation_scaled,
+            node.operations_scaled,
+            node.storage_journal_scaled,
+            node.account_journal_scaled,
+            node.account_cache_scaled,
+            node.storage_transition_scaled,
+            node.normal_dispatch_scaled,
+            node.feature_error_scaled,
+            node.evm_local_resources_scaled,
+            node.transaction_payload_scaled,
+            node.known_subtotal_scaled,
+        ]
+        .into_iter()
+        .all(|value| value >= 0),
+        "negative node pricing component"
+    );
+    ensure!(
+        node.feature_error_scaled >= 0 && node.feature_error_scaled <= node.operations_scaled,
+        "feature_error attribution exceeds operations"
+    );
+    ensure!(
+        node.known_subtotal_scaled
+            == checked_sum([
                 node.fixed_scaled,
                 node.authorization_scaled,
                 node.access_list_scaled,
@@ -346,44 +448,113 @@ fn validate_complete_quote(complete: &CompleteQuoteV1) -> Result<()> {
                 node.account_journal_scaled,
                 node.account_cache_scaled,
                 node.storage_transition_scaled,
-                node.normal_dispatch_scaled,
-                node.feature_error_scaled,
                 node.evm_local_resources_scaled,
                 node.transaction_payload_scaled,
-                node.known_subtotal_scaled,
-            ]
-            .into_iter()
-            .all(|value| value >= 0),
-            "negative node pricing component"
-        );
-        ensure!(
-            node.feature_error_scaled >= 0 && node.feature_error_scaled <= node.operations_scaled,
-            "feature_error attribution exceeds operations"
-        );
-        ensure!(
-            node.known_subtotal_scaled
-                == checked_sum([
-                    node.fixed_scaled,
-                    node.authorization_scaled,
-                    node.access_list_scaled,
-                    node.access_list_construction_scaled,
-                    node.access_list_construction_other_scaled,
-                    node.access_list_address_scaled,
-                    node.code_preparation_scaled,
-                    node.operations_scaled,
-                    node.storage_journal_scaled,
-                    node.account_journal_scaled,
-                    node.account_cache_scaled,
-                    node.storage_transition_scaled,
-                    node.evm_local_resources_scaled,
-                    node.transaction_payload_scaled,
-                ])?,
-            "node pricing subtotal mismatch"
-        );
-        ensure!(
-            node.known_subtotal_pgu == ceil_scaled(node.known_subtotal_scaled)?,
-            "node pricing pgu mismatch"
-        );
+            ])?,
+        "node pricing subtotal mismatch"
+    );
+    ensure!(
+        node.known_subtotal_pgu == ceil_scaled(node.known_subtotal_scaled)?,
+        "node pricing pgu mismatch"
+    );
+    if current_model {
+        let pricing = ZkGasModel
+            .price_block(&BlockPricingInput {
+                started_non_anchor_transactions: 0,
+                native_value_transfers: 0,
+                authorization_validations: node.authorization_validations,
+                access_list_items: node.access_list_items,
+                access_list_construction_pairs: node.access_list_construction_pairs,
+                access_list_construction_other_pairs: node.access_list_construction_other_pairs,
+                access_list_address_pairs: node.access_list_address_pairs,
+                code_preparation: node.code_preparation.into(),
+                storage_journal_work_units: node.storage_journal_work_units,
+                account_journal_work_units: node.account_journal_work_units,
+                account_cache_work_units: node.account_cache_work_units,
+                storage_transition_work_units: node.storage_transition_work_units,
+                operation_routes: &[],
+                resources: resource_selectors(node.evm_local_resources),
+                transaction_payload: node.transaction_payload.into(),
+                mpt: MptSelectors::default(),
+            })
+            .context("EVM-local selector domain is invalid")?;
+        for (actual, expected, message) in [
+            (
+                node.access_list_scaled,
+                pricing.access_list_scaled,
+                "committed access-list item price mismatch",
+            ),
+            (
+                node.access_list_construction_scaled,
+                pricing.access_list_construction_scaled,
+                "access-list construction price mismatch",
+            ),
+            (
+                node.access_list_construction_other_scaled,
+                pricing.access_list_construction_other_scaled,
+                "different-prefix construction price mismatch",
+            ),
+            (
+                node.access_list_address_scaled,
+                pricing.access_list_address_scaled,
+                "address-table construction price mismatch",
+            ),
+            (
+                node.storage_journal_scaled,
+                pricing.storage_journal_scaled,
+                "storage journal work price mismatch",
+            ),
+            (
+                node.account_journal_scaled,
+                pricing.account_journal_scaled,
+                "Account journal work price mismatch",
+            ),
+            (
+                node.account_cache_scaled,
+                pricing.account_cache_scaled,
+                "account cache work price mismatch",
+            ),
+            (
+                node.storage_transition_scaled,
+                pricing.storage_transition_scaled,
+                "storage transition work price mismatch",
+            ),
+            (
+                node.authorization_scaled,
+                pricing.authorization_scaled,
+                "committed authorization validation price mismatch",
+            ),
+            (
+                node.code_preparation_scaled,
+                pricing.code_preparation_scaled,
+                "code preparation price mismatch",
+            ),
+            (
+                node.evm_local_resources_scaled,
+                pricing.resources_scaled,
+                "EVM-local resource price mismatch",
+            ),
+            (
+                node.transaction_payload_scaled,
+                pricing.transaction_payload_scaled,
+                "committed payload price mismatch",
+            ),
+        ] {
+            ensure!(actual == expected, "{message}");
+        }
+        Ok(Some(pricing))
+    } else {
+        Ok(None)
+    }
+}
+
+fn validate_complete_quote(complete: &CompleteQuoteV1) -> Result<()> {
+    validate_quote_topology(complete)?;
+    let quote = &complete.quote;
+    let current_model = quote.model_id == RUNTIME_SPEC_SHA256;
+    for block in &quote.blocks {
+        let node = &block.node.pricing;
+        validate_node_pricing(node, false)?;
         let prove = &block.prove.pricing;
         ensure!(
             prove.access_list_construction_pairs >= node.access_list_construction_pairs
@@ -641,26 +812,8 @@ fn validate_complete_quote(complete: &CompleteQuoteV1) -> Result<()> {
                     && prove.code_preparation_scaled == prove_preparation,
                 "code preparation price mismatch"
             );
-            let local_pricing = ZkGasModel
-                .price_block(&BlockPricingInput {
-                    started_non_anchor_transactions: 0,
-                    native_value_transfers: 0,
-                    authorization_validations: node.authorization_validations,
-                    access_list_items: node.access_list_items,
-                    access_list_construction_pairs: node.access_list_construction_pairs,
-                    access_list_construction_other_pairs: node.access_list_construction_other_pairs,
-                    access_list_address_pairs: node.access_list_address_pairs,
-                    code_preparation: node.code_preparation.into(),
-                    storage_journal_work_units: node.storage_journal_work_units,
-                    account_journal_work_units: node.account_journal_work_units,
-                    account_cache_work_units: node.account_cache_work_units,
-                    storage_transition_work_units: node.storage_transition_work_units,
-                    operation_routes: &[],
-                    resources: resource_selectors(node.evm_local_resources),
-                    transaction_payload: Default::default(),
-                    mpt: MptSelectors::default(),
-                })
-                .context("EVM-local selector domain is invalid")?;
+            let local_pricing = validate_node_pricing(node, true)?
+                .context("missing current-model node reference")?;
             ensure!(
                 node.evm_local_resources_scaled == local_pricing.resources_scaled,
                 "EVM-local resource price mismatch"
@@ -722,27 +875,6 @@ fn validate_complete_quote(complete: &CompleteQuoteV1) -> Result<()> {
             "block pricing contains proposal-only components"
         );
     }
-    ensure!(!proposal.fork_segments.is_empty(), "fork envelope is empty");
-    let mut next = proposal.first_block;
-    for segment in &proposal.fork_segments {
-        ensure!(!segment.fork.is_empty(), "fork name is empty");
-        ensure!(
-            segment.first_block == next && segment.first_block <= segment.last_block,
-            "fork envelope is not ordered and contiguous"
-        );
-        next = segment
-            .last_block
-            .checked_add(1)
-            .context("fork envelope end overflow")?;
-    }
-    ensure!(
-        next == proposal
-            .last_block
-            .checked_add(1)
-            .context("proposal range end overflow")?,
-        "fork envelope does not cover proposal range"
-    );
-
     ensure!(
         complete.prediction_surface == "prove" && complete.prediction_unit == "sp1_pgu",
         "unsupported prediction surface or unit"
@@ -755,42 +887,7 @@ fn validate_complete_quote(complete: &CompleteQuoteV1) -> Result<()> {
         complete.execution_profile == quote.execution_profile,
         "quote execution profile mismatch"
     );
-    let unzen_sum = quote
-        .blocks
-        .iter()
-        .try_fold(0u128, |sum, block| {
-            sum.checked_add(u128::from(block.node.unzen_zkgas))
-        })
-        .context("unzen sum overflow")?;
-    ensure!(
-        quote.node.unzen_zkgas_sum == unzen_sum,
-        "unzen proposal sum mismatch"
-    );
-    let known_scaled = checked_sum(
-        quote
-            .blocks
-            .iter()
-            .map(|b| b.node.pricing.known_subtotal_scaled),
-    )?;
-    ensure!(
-        quote.node.block_local_known_scaled == known_scaled,
-        "node scaled sum mismatch"
-    );
-    ensure!(
-        quote.node.block_local_known_pgu == ceil_scaled(known_scaled)?,
-        "node proposal pgu mismatch"
-    );
-    let known_pgu = quote
-        .blocks
-        .iter()
-        .try_fold(0u128, |sum, block| {
-            sum.checked_add(block.node.pricing.known_subtotal_pgu)
-        })
-        .context("node pgu sum overflow")?;
-    ensure!(
-        quote.node.sum_of_block_known_pgu == known_pgu,
-        "node block pgu sum mismatch"
-    );
+    validate_node_proposal_sums(quote)?;
 
     validate_pricing_breakdown(&quote.prove.proposal_once)?;
     ensure!(

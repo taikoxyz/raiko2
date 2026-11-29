@@ -202,6 +202,8 @@ impl DerivedBlockExecutor for PlainDerivedBlockExecutor {
             zk_gas_shadow_report: execution.zk_gas_shadow_report,
             attempted_zk_gas_shadow_report: execution.attempted_zk_gas_shadow_report,
             attempted_transaction_count: execution.attempted_transaction_count,
+            unzen_guard_reserves: execution.unzen_guard_reserves,
+            attempted_unzen_guard_reserves: execution.attempted_unzen_guard_reserves,
         })
     }
 }

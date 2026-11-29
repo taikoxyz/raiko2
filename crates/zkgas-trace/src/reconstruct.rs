@@ -899,6 +899,8 @@ impl raiko2_stateless::DerivedBlockExecutor for QuoteDerivedBlockExecutor {
             zk_gas_shadow_report: Some(committed_report),
             attempted_zk_gas_shadow_report: Some(attempted_report),
             attempted_transaction_count: execution.attempted_transaction_count,
+            unzen_guard_reserves: execution.unzen_guard_reserves,
+            attempted_unzen_guard_reserves: execution.attempted_unzen_guard_reserves,
         })
     }
 }

@@ -137,6 +137,37 @@ executes a candidate that is later discarded, it emits one structured block-leve
 the input, consumed, attempted, committed, and discarded transaction counts. Set `RUST_LOG` to
 override the filter; quote JSON and pricing are unchanged by this observation.
 
+### Reprice retained Unzen quotes
+
+Run the experimental guard evaluator on completed `QuoteRowV1` records produced by the
+frozen full Shadow model. Select one of the two tariff profiles explicitly.
+
+```sh
+cargo run -p zkgas --bin zkgas-unzen-guard -- \
+  --quotes quotes.jsonl --profile linear-key --output unzen-linear-key.jsonl
+cargo run -p zkgas --bin zkgas-unzen-guard -- \
+  --quotes quotes.jsonl --profile pair-aware --output unzen-pair-aware.jsonl
+```
+
+Each output row retains the quote key, proposal ID, public output, and source model and execution
+profiles. `source_quote_sha256` covers the input record bytes before the LF or CRLF delimiter.
+`canonical_quote_sha256` covers the compact, recursively key-sorted input object for corpus parity.
+Rows identify the selectors as `node_committed` and the collection mode as `reused_full_shadow`.
+The reader requires complete Unzen block coverage, a matching source model and consistent
+committed ECMUL and access-list observations.
+
+Each block records original Unzen zkGas, the full-model node PGU estimate, the experimental
+component breakdown, and cumulative stages in `sp1_pgu_equivalent`. The proposal totals sum
+the individually ceiled block stages and use exact decimal strings. Original full-model node
+totals retain their PGU unit, including the sum of block ceilings and the aggregate ceiling.
+The conversion is based on a frozen training-shape ratio. This command consumes quote files
+only and does not measure SP1 PGU or evaluate admission.
+
+The command reads one regular JSONL file in order with limits of 256 MiB per file, 4 MiB per
+record, 10,000 records and 100,000 blocks. A failed record, duplicate key, missing observation,
+or invalid numeric input aborts the run. Output is published atomically on success, with
+byte-identical reruns reusing the existing destination.
+
 ### Compare: current research profile
 
 `--quotes` and `--observations` are repeatable. `--profiles` replaces the embedded profiles; it
@@ -546,3 +577,53 @@ The normal guest-artifact refresh and
 `cargo run -p xtask-build-guest --bin xtask-build-guest -- all --check` gate must
 complete before treating source and production artifacts as aligned. Do not
 rewrite provenance fingerprints to label retained binaries as rebuilt.
+
+### Native comparison of collector cost
+
+The isolated Unzen-guard experiment also provides `zkgas-unzen-guard-native`.
+It takes a current-format canonical `GuestInput` bincode file and runs the ordinary
+Shasta proposal validator and stateless block reconstruction. Select both the
+collector and admission profile explicitly:
+
+```sh
+cargo build -p zkgas --bin zkgas-unzen-guard-native
+cargo run -p zkgas --bin zkgas-unzen-guard-native -- \
+  --input-bincode fixture/guest-input.bin \
+  --collector reserves-only --execution-profile evm-gas-only \
+  --output results/reserves-only.json
+```
+
+Collectors are `disabled`, `full-shadow` and `reserves-only`. All three use the
+same plain executor without the separate resource inspector or MPT completion
+pricing. `evm-gas-only` retains EVM gas and transaction validation while lifting
+only the legacy Unzen admission cap; `legacy-unzen` retains that cap. Neither
+collector changes difficulty or applies a new limit. An Unzen meter is required,
+so earlier forks are rejected.
+
+The report binds the executable and canonical input hash, public output, ordered
+block receipts, raw Unzen scores, and both frozen tariff profiles. Committed and
+attempted receipts remain separate. Disabled omits unobserved receipts. The
+native duration excludes file decoding, canonical hashing and tariff evaluation;
+it includes normal proposal validation, state reconstruction and collector/report
+extraction. It is not SP1 PGU, GPU proof time, or pure EVM instruction time.
+For repeated runs, use a different immutable output path each time, rotate mode
+order, check output/receipt equality, then compare medians. External process RSS
+also includes input decoding and canonical serialization.
+
+To check a full file-only repricing against frozen Python evidence:
+
+```sh
+"$PYTHON_BIN" bin/zkgas/bench/unzen_guard_parity.py \
+  --quotes results/source-quotes.jsonl \
+  --rust-quotes results/repriced-linear.jsonl \
+  --profile fixture/profiles/linear.json \
+  --frozen-report fixture/report-linear.json \
+  --output results/parity-linear.json
+```
+
+The source and repriced JSONL files must contain identical ordered inputs and
+include every row in the frozen report. Additional opened control observations
+are identified separately. The checker compares all five pricing stages,
+component breakdowns, raw/full-model fields, topology and source identities. It
+calls the existing independent Python counterfactual; it does not refit tariffs
+or turn opened observations into a holdout.

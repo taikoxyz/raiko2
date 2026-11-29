@@ -6,6 +6,7 @@ pub mod identity;
 pub mod output;
 pub mod quote;
 pub mod report;
+pub mod unzen_guard;
 
 #[cfg(feature = "fixture")]
 pub mod fixture;

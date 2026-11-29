@@ -2103,14 +2103,30 @@ wire schema, dependency, SDK artifact or production deployment is part of this t
 - [x] Implement CLI/env/default/validation and pass the resolved value all the
   way to the acceptance policy. Serialized requests and statements are unchanged.
   Startup reports the resolved value and Gramine allows only the named env var.
-- [ ] Verify operator precedence and invalid/programmatic config, boundary
-  acceptance/rejection before signer access, and request attempts to set limits.
+- [x] Verify operator precedence and invalid/programmatic config, boundary
+  acceptance/rejection before signer access, and unchanged request-side field rejection.
   Use the existing genuine execution fixture for a 100-block positive path and
   configured rejection if feasible without weakening any protocol predicate.
-- [ ] Independently review the complete diff and independently verify behavior;
-  fix/recheck findings, then run focused fmt/Clippy/native/SGX software lanes.
-- [ ] Document the actual command/default/remaining resource bounds and record
+- [x] Independently review the complete diff and independently verify behavior.
+  A test-length Clippy concern was fixed through helper extraction and independently
+  rechecked without changing assertions. All five focused CI jobs passed.
+- [x] Document the actual command/default/remaining resource bounds and record
   exact-source results. Keep #305 draft; live devnet/SGX/L1 work waits for upgrade.
 
 Validation uses remote CI rather than a new local target or SDK build because of
 the disk reserve. RISC0 external artifact failures remain separately reported.
+
+GREEN evidence: source `89417610b6aaf69ae8a959393b541bf97a427a07`,
+[CI run 46209394396](https://github.com/taikoxyz/raiko2/actions/runs/46209394396),
+effective merge `95834319525b303eca39e28e652640d4dd6a3567` into
+`2c7e0938c1a7be493185a6650da98170ff5d31fb`. Fmt, Clippy, foundation,
+pipeline and runtime jobs passed. Independent verification matched 16 relevant
+source/control blobs to the effective checkout and read actual completed logs:
+all 10 config tests passed (including default/CLI/env/invalid/programmatic cases);
+ordinary SGX runtime had 46 passes and one explicitly deferred generated test;
+the genuine 100-block fixture export and the generated native HTTP/signature test
+then each ran explicitly and passed. Native and direct/HTTP paths reject that
+same valid request at budgets 0/64/99 before key/quote access and accept it at 100.
+The fixture is a synthetic chain with real execution/MPT/QC verification, not
+real devnet, hardware SGX, attestation, or L1 acceptance evidence. No local
+compilation, SDK/image builds, deployment or transactions were performed.

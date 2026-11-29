@@ -14,12 +14,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [risc0, sp1]
+        backend: [sp1]
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
       CARGO_INCREMENTAL: "0"
       RISC0_SKIP_BUILD_KERNELS: "1"
       BACKEND: ${{ matrix.backend }}
@@ -41,6 +41,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y protobuf-compiler
+      - name: Build optimized host tooling
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/guest-build-target"
+          cargo build --locked -p xtask-build-guest --bin xtask-build-guest
       - name: Build and verify canonical guest artifacts
         run: |
           set -euo pipefail

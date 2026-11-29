@@ -2070,3 +2070,43 @@ This was source/default verification, not a live Etna Inbox getter read. The
 actual U used in proof verification is still authenticated by the existing
 configuration commitment. The concrete current service cap remains 64 blocks
 until the planned 100-block admission/resource change is implemented.
+
+## Operator-configured Etna block limit (2026-11-29)
+
+User request: replace the fixed 64-block service cap with configuration. This is
+an operator admission/resource policy, not a new consensus parameter or proof
+public input. Existing shared worktree and dedicated SGX CLI/env conventions apply.
+
+**Interface:** `serve --etna-max-blocks N`, or
+`RAIKO2_SGX_ETNA_MAX_BLOCKS=N`; explicit CLI wins over env. Default remains 64;
+the 100-block PoC sets 100 explicitly. Reject zero, malformed and overflowing
+values. Validate programmatic config at startup as well as parsed CLI input.
+No per-request limit override, arbitrary chainspec or protocol-rule setting is added.
+
+**Flow:** SGX `ServeOpts` -> resolved `ServiceConfig` -> Etna handler -> explicit
+max-blocks argument -> `EtnaAcceptancePolicy::devnet`. The shared acceptance factory
+receives that resource value from its caller instead of choosing 64 internally.
+Expose the resolved value in the existing startup summary. Gramine forwards only
+the named resource env variable, preserving normal CLI precedence. Other byte,
+node and decompression limits and protocol validity checks remain independent.
+
+**Files:** SGX config/server/Etna handler/startup and constructor call sites;
+guest-common acceptance factory/export tests; the SGX Gramine template; existing
+README/API/integration docs and this progress plan. No new queue, backend mode,
+wire schema, dependency, SDK artifact or production deployment is part of this task.
+
+- [ ] RED: add a parser test against the existing CLI and observe its actual
+  unknown-argument failure in diagnostic draft CI before implementing the flag.
+- [ ] Implement CLI/env/default/validation and pass the resolved value all the
+  way to the acceptance policy. Keep serialized requests and statements unchanged.
+- [ ] Verify operator precedence and invalid/programmatic config, boundary
+  acceptance/rejection before signer access, and request attempts to set limits.
+  Use the existing genuine execution fixture for a 100-block positive path and
+  configured rejection if feasible without weakening any protocol predicate.
+- [ ] Independently review the complete diff and independently verify behavior;
+  fix/recheck findings, then run focused fmt/Clippy/native/SGX software lanes.
+- [ ] Document the actual command/default/remaining resource bounds and record
+  exact-source results. Keep #305 draft; live devnet/SGX/L1 work waits for upgrade.
+
+Validation uses remote CI rather than a new local target or SDK build because of
+the disk reserve. RISC0 external artifact failures remain separately reported.

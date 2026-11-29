@@ -173,6 +173,31 @@ mod tests {
     }
 
     #[test]
+    fn serve_opts_accept_operator_etna_max_blocks() {
+        use clap::Parser;
+
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            serve: ServeOpts,
+        }
+
+        let cli = Cli::try_parse_from([
+            "sgx-runtime",
+            "--fork",
+            "etna",
+            "--instance-id",
+            "7",
+            "--etna-max-blocks",
+            "100",
+        ])
+        .expect("operator can configure the Etna block limit");
+
+        assert_eq!(cli.serve.fork, "etna");
+        assert_eq!(cli.serve.instance_id, Some(7));
+    }
+
+    #[test]
     fn default_config_dir_uses_raiko2_sgx_namespace() {
         let dir = default_config_dir();
         let raw = dir.to_string_lossy();

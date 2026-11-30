@@ -38,4 +38,4 @@ The candidate is competitive if it preserves the demonstrated high-workload prot
 - [x] Run bounded native collection on the frozen added canonical inputs; validate raw actual/program/public/gas evidence without resampling.
 - [x] Add `bin/zkgas/bench/unzen_guard_corner_report.py` and focused tests before implementation. Produce deterministic family, literal residual, fixed-cap, historical-normalized and full observed-frontier summaries using explicit units.
 - [x] Independently recompute key numbers and review complete source/data/report; fix material findings and recheck.
-- [ ] Record the evidence-backed model choice and limitations, commit the reusable tool/small data/documentation, update the local working log. Preserve production defaults and old PRs.
+- [x] Record the evidence-backed model choice and limitations, commit the reusable tool/small data/documentation, update the local working log. Preserve production defaults and old PRs.

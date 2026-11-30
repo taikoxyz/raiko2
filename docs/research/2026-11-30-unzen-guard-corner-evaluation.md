@@ -200,6 +200,13 @@ completion time. No existing pricing PR is merged, enabled or replaced here.
 The new report consumes normalized, source-bound evidence, not a live vendor
 API. Native collectors and pricing remain the existing Rust implementations.
 Atlas holds fixture data and original report references; Raiko holds the tool.
+The [Atlas data PR](https://github.com/taikoxyz/raiko2-atlas/pull/40) adds only
+metadata and integrity-CI coverage. Its
+[immutable fixture release](https://github.com/taikoxyz/raiko2-atlas/releases/tag/fixture-unzen-guard-corner-evaluation-v1)
+contains normalized evidence, the report, 790 current native outputs and source
+references. The 760,311-byte archive was downloaded after publication and its
+compressed/decoded hashes and all 795 members verified. Original GuestInputs
+and SP1 reports stay in the referenced existing immutable fixture assets.
 The normalized input SHA256 is
 `ffec16912b4bb540c5f0ee9460c21da4cd43efafc95fe06a334a8004cef73fd6`
 (1,994,816 bytes); the deterministic report SHA256 is

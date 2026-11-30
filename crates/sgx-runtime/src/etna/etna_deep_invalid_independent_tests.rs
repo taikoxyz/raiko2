@@ -37,15 +37,13 @@ fn request_with_missing_reference_state() -> Raiko2EtnaRequest {
         fixture["reference_hash"].as_str().unwrap().parse().unwrap();
     statement.input.l1_reference_block_number =
         U256::from(fixture["reference_number"].as_u64().unwrap());
-    assert!(
-        request
-            .payload
-            .input
-            .consensus
-            .reference_state
-            .state
-            .is_empty()
-    );
+    request
+        .payload
+        .input
+        .consensus
+        .reference_state
+        .state
+        .clear();
     request
 }
 

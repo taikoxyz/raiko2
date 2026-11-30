@@ -201,16 +201,13 @@ where
         ),
     )
     .await;
-    let request = match parsed {
-        Ok(request) => request,
-        Err(_) => {
-            return RequestFailure {
-                status: axum::http::StatusCode::REQUEST_TIMEOUT,
-                code: "BODY_TIMEOUT",
-                message: "Etna request body deadline exceeded".to_owned(),
-            }
-            .into_response();
+    let Ok(request) = parsed else {
+        return RequestFailure {
+            status: axum::http::StatusCode::REQUEST_TIMEOUT,
+            code: "BODY_TIMEOUT",
+            message: "Etna request body deadline exceeded".to_owned(),
         }
+        .into_response();
     };
     let result = match request {
         Ok(Json(request)) => tokio::task::spawn_blocking(move || {

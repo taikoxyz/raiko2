@@ -1006,16 +1006,145 @@ mod tests {
             .expect("xtask crate has a repository parent");
         let dockerfile = std::fs::read_to_string(repo_root.join("Dockerfile.sgx"))
             .expect("read repository SGX Dockerfile");
-        let manifest =
-            std::fs::read_to_string(repo_root.join("docker/raiko2-sgx-prover.manifest.template"))
-                .expect("read repository SGX manifest template");
-
         assert!(dockerfile.contains("ARG SGX_EDMM_ENABLE=false"));
         assert!(
             dockerfile.contains(r#"-Dedmm_enable="${SGX_EDMM_ENABLE}""#),
             "Dockerfile must pass SGX_EDMM_ENABLE to gramine-manifest"
         );
-        assert!(manifest.contains("sgx.edmm_enable = {{ edmm_enable }}"));
+    }
+
+    fn rendered_local_sgx_manifest(edmm: bool) -> toml::Value {
+        let template = include_str!("../../docker/raiko2-sgx-prover.manifest.template");
+        let rendered = template
+            .replace("{{ gramine.libos }}", "/runtime/libsysdb.so")
+            .replace("{{ gramine.runtimedir() }}", "/runtime")
+            .replace("{{ arch_libdir }}", "/lib/x86_64-linux-gnu")
+            .replace("{{ log_level }}", "error")
+            .replace("{{ edmm_enable }}", if edmm { "true" } else { "false" });
+        assert!(
+            !rendered.contains("{{"),
+            "unhandled manifest template variable"
+        );
+        toml::from_str(&rendered).expect("rendered SGX manifest must be valid TOML")
+    }
+
+    fn validate_local_sgx_private_key_mount(manifest: &toml::Value) -> anyhow::Result<()> {
+        let secret_dir = Path::new("/var/lib/raiko2/sgx/secrets");
+        let overlaps_secrets = |path: &str| {
+            let path = Path::new(path.strip_prefix("file:").unwrap_or(path));
+            path.starts_with(secret_dir) || secret_dir.starts_with(path)
+        };
+        let mounts = manifest["fs"]["mounts"]
+            .as_array()
+            .expect("manifest mounts");
+        let mut secret_mounts = 0;
+        for mount in mounts {
+            let path = mount["path"].as_str().expect("mount path");
+            let uri = mount["uri"].as_str().expect("mount URI");
+            if Path::new(path) == secret_dir {
+                secret_mounts += 1;
+                anyhow::ensure!(
+                    mount.get("type").and_then(toml::Value::as_str) == Some("encrypted")
+                        && mount.get("key_name").and_then(toml::Value::as_str)
+                            == Some("_sgx_mrenclave")
+                        && uri == "file:/var/lib/raiko2/sgx/secrets",
+                    "immutable private key mount must use MRENCLAVE encryption"
+                );
+            } else {
+                anyhow::ensure!(
+                    !overlaps_secrets(path) && !overlaps_secrets(uri),
+                    "another mount overlaps the private key directory: {path} ({uri})"
+                );
+            }
+        }
+        anyhow::ensure!(secret_mounts == 1, "require exactly one private key mount");
+        for allowed in manifest["sgx"]["allowed_files"]
+            .as_array()
+            .expect("allowed files")
+        {
+            let allowed = allowed.as_str().expect("allowed file URI");
+            anyhow::ensure!(
+                !overlaps_secrets(allowed),
+                "allowed file overlaps the private key directory: {allowed}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn release_tee_providers_manifest_protects_the_immutable_private_key_mount() {
+        for edmm in [false, true] {
+            let manifest = rendered_local_sgx_manifest(edmm);
+            assert_eq!(manifest["sgx"]["edmm_enable"].as_bool(), Some(edmm));
+            validate_local_sgx_private_key_mount(&manifest)
+                .expect("repository manifest must isolate the encrypted private key mount");
+        }
+    }
+
+    #[test]
+    fn release_tee_providers_manifest_rejects_private_key_mount_regressions() {
+        let baseline = rendered_local_sgx_manifest(false);
+        let secret_mount_index = baseline["fs"]["mounts"]
+            .as_array()
+            .expect("mounts")
+            .iter()
+            .position(|mount| mount["path"].as_str() == Some("/var/lib/raiko2/sgx/secrets"))
+            .expect("immutable secrets mount");
+
+        for (field, replacement) in [("type", "chroot"), ("key_name", "_sgx_mrsigner")] {
+            let mut mutant = baseline.clone();
+            mutant["fs"]["mounts"][secret_mount_index][field] = replacement.into();
+            assert!(
+                validate_local_sgx_private_key_mount(&mutant).is_err(),
+                "changed {field}"
+            );
+        }
+        for allowed in [
+            "file:/var/lib/raiko2/sgx/",
+            "file:/var/lib/raiko2/sgx/secrets/priv.key",
+        ] {
+            let mut mutant = baseline.clone();
+            mutant["sgx"]["allowed_files"]
+                .as_array_mut()
+                .expect("allowed files")
+                .push(allowed.into());
+            assert!(
+                validate_local_sgx_private_key_mount(&mutant).is_err(),
+                "allowed {allowed}"
+            );
+        }
+        for mount_path in [
+            "/var/lib/raiko2/sgx",
+            "/var/lib/raiko2/sgx/secrets",
+            "/var/lib/raiko2/sgx/secrets/priv.key",
+        ] {
+            let mut mutant = baseline.clone();
+            let mount: toml::Value = toml::from_str(&format!(
+                "path = {mount_path:?}\nuri = \"file:/plaintext\"\n"
+            ))
+            .expect("plaintext mount fixture");
+            mutant["fs"]["mounts"]
+                .as_array_mut()
+                .expect("mounts")
+                .push(mount);
+            assert!(
+                validate_local_sgx_private_key_mount(&mutant).is_err(),
+                "plaintext {mount_path}"
+            );
+        }
+        let mut mutant = baseline.clone();
+        let alias: toml::Value = toml::from_str(
+            "path = \"/plaintext-alias\"\nuri = \"file:/var/lib/raiko2/sgx/secrets\"\n",
+        )
+        .expect("plaintext alias fixture");
+        mutant["fs"]["mounts"]
+            .as_array_mut()
+            .expect("mounts")
+            .push(alias);
+        assert!(
+            validate_local_sgx_private_key_mount(&mutant).is_err(),
+            "plaintext URI alias"
+        );
     }
 
     #[test]

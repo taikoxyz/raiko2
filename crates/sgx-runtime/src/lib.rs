@@ -39,7 +39,7 @@ pub async fn serve(global_opts: GlobalOpts, serve_opts: ServeOpts) -> Result<()>
     startup::log_startup_summary(&global_opts, &service_config);
     match global_opts.mode {
         RuntimeMode::Tee => {
-            let provider = tee::GramineProvider::new(global_opts.secret_dir);
+            let provider = tee::GramineProvider::new();
             server::serve(provider, service_config).await
         }
         RuntimeMode::Native => server::serve(tee::NativeProvider, service_config).await,

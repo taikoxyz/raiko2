@@ -346,35 +346,30 @@ cargo run -r -p raiko2-sgx-prover -- --help
 
 Bootstrap the SGX runtime:
 
+Run the following Tee lifecycle commands inside the SGX image using its packaged Gramine manifest
+and mounts. The signing key directory is fixed at `/var/lib/raiko2/sgx/secrets`; omit `--secret-dir`
+or pass that exact directory. The config directory contains public lifecycle metadata.
+
 ```bash
-cargo run -r -p raiko2-sgx-prover -- \
-  --mode tee \
-  --config-dir ~/.config/raiko2/sgx/config \
-  --secret-dir ~/.config/raiko2/sgx/secrets \
-  bootstrap
+RAIKO2_SGX_MODE=tee /opt/raiko2-sgx/bin/entrypoint.sh bootstrap
 ```
 
 Check the lifecycle state:
 
 ```bash
-cargo run -r -p raiko2-sgx-prover -- \
-  --mode tee \
-  --config-dir ~/.config/raiko2/sgx/config \
-  --secret-dir ~/.config/raiko2/sgx/secrets \
-  check
+RAIKO2_SGX_MODE=tee /opt/raiko2-sgx/bin/entrypoint.sh check
 ```
 
 Run the SGX sign server:
 
 ```bash
-cargo run -r -p raiko2-sgx-prover -- \
-  --mode tee \
-  --config-dir ~/.config/raiko2/sgx/config \
-  --secret-dir ~/.config/raiko2/sgx/secrets \
-  serve --listen-addr 0.0.0.0:8080 --instance-id 3131899904
+RAIKO2_SGX_MODE=tee RAIKO2_SGX_INSTANCE_ID=3131899904 \
+  /opt/raiko2-sgx/bin/entrypoint.sh
 ```
 
-If `--instance-id` is omitted, `serve` resolves it from `registered.json` using `--fork`.
+The entrypoint defaults to `/var/lib/raiko2/sgx/config` for lifecycle metadata and
+`0.0.0.0:8080` for HTTP. If `RAIKO2_SGX_INSTANCE_ID` is unset, `serve` resolves the instance ID from
+`registered.json` using `RAIKO2_SGX_FORK` (default `shasta`).
 
 For operator/link testing without SGX, start the same remote surface in native mode:
 
@@ -386,6 +381,24 @@ cargo run -r -p raiko2-sgx-prover -- \
 
 Native mode treats `bootstrap` as a no-op, `check` as a lightweight no-op, and falls back to the
 mock instance id `0xDEAD_C0DE` when `--instance-id` is omitted.
+
+### Releasing The SGX Key Storage And Blob Filter Fixes
+
+Rebuild and commit the RISC0/SP1 guest ELFs, SP1 verification keys and guest provenance before merging
+guest-source changes. The CI provenance check requires the checked-in artifacts to match the source.
+Signed SGX images and their MRENCLAVE values are produced after merge by the formal release workflow,
+followed by the usual instance bootstrap and registration before rollout.
+
+Current production SGX provers are operated by the project and restricted by a prover whitelist.
+Under that operating model, this fix does not require blanket revocation of all previously released
+MRENCLAVEs or deletion of all registered instances before merge. Operators replace their own provers
+through the normal release process. Reassess identity retirement if the operator trust model changes
+or an existing signing key is known to have been exposed.
+
+The `_sgx_mrenclave` encrypted files are tied to their enclave measurement. Bootstrap a new measurement
+with a fresh secrets directory rather than reusing the old sealed `priv.key`; retain an old directory
+separately only when needed for a trusted rollback. Check bootstrap and an actual proof request before
+switching traffic: HTTP liveness alone does not load or validate the signing key.
 
 Use `GET /health` for simple liveness checks. `POST /prove/shasta` is not a lightweight signing
 smoke endpoint: `raiko2-sgx-prover` requires a complete `GuestInput` request envelope and runs the

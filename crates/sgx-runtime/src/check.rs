@@ -12,12 +12,14 @@ use crate::{
 ///
 /// # Errors
 ///
-/// Returns an error when `tee` mode bootstrap metadata or the SGX private key cannot be loaded.
+/// Returns an error for an alternate Tee secrets path or when `tee` mode bootstrap metadata
+/// or the SGX private key cannot be loaded.
 /// `native` mode succeeds without SGX lifecycle files.
 pub fn check(opts: &GlobalOpts) -> Result<()> {
+    opts.validate()?;
     match opts.mode {
         RuntimeMode::Tee => {
-            let provider = GramineProvider::new(opts.secret_dir.clone());
+            let provider = GramineProvider::new();
             let _ = load_bootstrap_data(&opts.config_dir)?;
             check_with_provider(&provider)
         }
@@ -112,5 +114,19 @@ mod tests {
         };
 
         check(&opts).expect("native check");
+    }
+
+    #[test]
+    fn tee_check_rejects_an_alternate_secret_directory_before_reading_metadata() {
+        let root = temp_dir("tee-path-validation");
+        let opts = GlobalOpts {
+            mode: RuntimeMode::Tee,
+            config_dir: root.join("missing-config"),
+            secret_dir: root.join("plaintext"),
+        };
+
+        let error = check(&opts).expect_err("reject alternate Tee directory");
+        assert!(error.to_string().contains("--secret-dir"));
+        std::fs::remove_dir_all(root).expect("remove isolated directory");
     }
 }

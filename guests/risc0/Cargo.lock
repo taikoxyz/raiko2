@@ -4094,6 +4094,7 @@ dependencies = [
  "alethia-reth-block",
  "alethia-reth-chainspec 1.4.1 (git+https://github.com/taikoxyz/alethia-reth?rev=59e06d049beed8442218e7ab258138c060511c87)",
  "alethia-reth-consensus 1.4.1 (git+https://github.com/taikoxyz/alethia-reth?rev=59e06d049beed8442218e7ab258138c060511c87)",
+ "alethia-reth-primitives 1.4.1 (git+https://github.com/taikoxyz/alethia-reth?rev=59e06d049beed8442218e7ab258138c060511c87)",
  "alloy-consensus 2.4.2",
  "alloy-primitives",
  "alloy-rlp",

@@ -35,9 +35,11 @@ use raiko2_primitives_shasta::{
 };
 use raiko2_protocol::ManifestChainSpec;
 use raiko2_protocol_shasta::shasta::{
-    ParentBlockContext, ProofCarryData, ProposalMetadata, ShastaEventData, ShastaTransitionInput,
-    TransitionInputData, constants::UNZEN_DERIVATION_SOURCE_MAX_BLOCKS,
-    decode_proposal_id_from_extra_data, manifest::BlockManifest,
+    DerivationSource, ParentBlockContext, ProofCarryData, ProposalMetadata, ShastaEventData,
+    ShastaTransitionInput, TransitionInputData,
+    constants::{MAX_FORCED_INCLUSIONS_PER_PROPOSAL, UNZEN_DERIVATION_SOURCE_MAX_BLOCKS},
+    decode_proposal_id_from_extra_data,
+    manifest::BlockManifest,
     prepare_source_manifest_with_max_blocks,
 };
 use raiko2_provider::{Provider, RpcClientConfig, StorageProofTargets};
@@ -355,6 +357,7 @@ async fn resolve_preflight_block_range_and_proposal_event<P: Provider>(
     .await?;
     validate_derivation_source_block_limit(
         block_numbers.len(),
+        &proposal_event.proposal.sources,
         first_block_no,
         proposal_event.proposal.timestamp.to::<u64>(),
         chain_spec,
@@ -367,7 +370,7 @@ async fn fetch_preflight_witnesses<P: Provider>(
     chain_spec: &ChainSpec,
     proposal_id: u64,
     blocks: &[reth_ethereum_primitives::Block],
-    tx_lists: Option<&[Bytes]>,
+    tx_list_witness: PreflightTxListWitness<'_>,
 ) -> RaikoResult<Vec<StatelessInput>> {
     ensure_unzen_preflight_blocks(chain_spec, blocks)?;
     let block_numbers = blocks
@@ -383,7 +386,7 @@ async fn fetch_preflight_witnesses<P: Provider>(
         chunk_concurrency,
         "starting shasta preflight"
     );
-    if let Some(tx_lists) = tx_lists
+    if let Some(tx_lists) = tx_list_witness.tx_lists
         && tx_lists.len() != blocks.len()
     {
         return Err(RaikoError::Preflight(format!(
@@ -392,6 +395,8 @@ async fn fetch_preflight_witnesses<P: Provider>(
             blocks.len()
         )));
     }
+    let tx_lists = tx_list_witness.tx_lists;
+    let canonical_block_matches_manifest = tx_list_witness.canonical_block_matches_manifest;
     let chunked_inputs = (0..blocks.len())
         .step_by(chunk_size)
         .enumerate()
@@ -424,7 +429,10 @@ async fn fetch_preflight_witnesses<P: Provider>(
                             chunk_index,
                             chunk_count,
                             chunk_blocks,
-                            chunk_tx_lists,
+                            PreflightTxListWitness {
+                                tx_lists: chunk_tx_lists,
+                                canonical_block_matches_manifest,
+                            },
                             chain_spec,
                         )
                         .await
@@ -531,6 +539,9 @@ async fn build_canonical_preflight_from_parts<P: Provider>(
     let source_data =
         derive_preflight_source_data(chain_spec, &manifest, parent_block.as_ref(), &blocks)?;
     let tx_lists = derive_preflight_tx_lists(source_data.as_ref(), &blocks)?;
+    let canonical_block_matches_manifest = source_data
+        .as_ref()
+        .is_some_and(|data| executed_transactions_match_manifest(&blocks, &data.manifest_blocks));
     hydrate_shasta_l1_headers(
         provider,
         chain_spec.chain_id,
@@ -552,7 +563,10 @@ async fn build_canonical_preflight_from_parts<P: Provider>(
         chain_spec,
         ctx.request.proposal_id,
         &blocks,
-        tx_lists.as_deref(),
+        PreflightTxListWitness {
+            tx_lists: tx_lists.as_deref(),
+            canonical_block_matches_manifest,
+        },
     )
     .await?;
     hydrate_shasta_parent_checkpoint_witness(
@@ -769,20 +783,73 @@ const fn retryable_shasta_preflight_error(err: &RaikoError) -> bool {
     )
 }
 
+struct PreflightTxListWitness<'a> {
+    tx_lists: Option<&'a [Bytes]>,
+    canonical_block_matches_manifest: bool,
+}
+
 async fn fetch_preflight_chunk_witnesses<P: Provider>(
     provider: &P,
     block_numbers: &[u64],
-    tx_lists: Option<&[Bytes]>,
+    tx_list_witness: PreflightTxListWitness<'_>,
 ) -> RaikoResult<(Vec<ExecutionWitness>, u128)> {
     let started_at = Instant::now();
-    let witnesses = if let Some(tx_lists) = tx_lists {
-        provider
+    let witnesses = if let Some(tx_lists) = tx_list_witness.tx_lists {
+        match provider
             .batch_witnesses_with_tx_lists(block_numbers, tx_lists)
-            .await?
+            .await
+        {
+            Ok(witnesses) => witnesses,
+            Err(err)
+                if tx_list_witness.canonical_block_matches_manifest
+                    && tx_list_debug_size_limited(&err) =>
+            {
+                warn!(
+                    error = %err,
+                    "falling back to canonical Shasta witnesses because the executed block matches the manifest and debug_executionWitnessForTxList rejected the tx-list size"
+                );
+                provider.batch_witnesses(block_numbers).await?
+            }
+            Err(err) => return Err(err),
+        }
     } else {
         provider.batch_witnesses(block_numbers).await?
     };
     Ok((witnesses, started_at.elapsed().as_millis()))
+}
+
+fn tx_list_debug_size_limited(err: &RaikoError) -> bool {
+    let (RaikoError::RPC(message)
+    | RaikoError::Provider(message)
+    | RaikoError::RpcWithContext { message, .. }) = err
+    else {
+        return false;
+    };
+    let lower = message.to_ascii_lowercase();
+    lower.contains("exceeds raw limit")
+        || lower.contains("exceeds block da limit")
+        || lower.contains("exceeds block data limit")
+}
+
+fn executed_transactions_match_manifest(
+    blocks: &[reth_ethereum_primitives::Block],
+    manifest_blocks: &[BlockManifest],
+) -> bool {
+    blocks.len() == manifest_blocks.len()
+        && blocks
+            .iter()
+            .zip(manifest_blocks)
+            .all(|(block, manifest_block)| {
+                block
+                    .body
+                    .transactions()
+                    .skip(1)
+                    .map(encode_tx_for_rlp_list)
+                    .eq(manifest_block
+                        .transactions
+                        .iter()
+                        .map(encode_tx_for_rlp_list))
+            })
 }
 
 fn derived_tx_list_signers(tx_list: &Bytes) -> RaikoResult<Vec<Address>> {
@@ -982,9 +1049,13 @@ async fn fetch_preflight_chunk<P: Provider>(
     chunk_index: usize,
     chunk_count: usize,
     blocks: &[reth_ethereum_primitives::Block],
-    tx_lists: Option<&[Bytes]>,
+    tx_list_witness: PreflightTxListWitness<'_>,
     chain_spec: ChainSpec,
 ) -> RaikoResult<(usize, Vec<StatelessInput>)> {
+    let PreflightTxListWitness {
+        tx_lists,
+        canonical_block_matches_manifest,
+    } = tx_list_witness;
     let block_numbers = blocks
         .iter()
         .map(|block| block.header.number)
@@ -1009,8 +1080,15 @@ async fn fetch_preflight_chunk<P: Provider>(
             blocks.len()
         )));
     }
-    let (witnesses, witnesses_elapsed_ms) =
-        fetch_preflight_chunk_witnesses(provider, &block_numbers, tx_lists).await?;
+    let (witnesses, witnesses_elapsed_ms) = fetch_preflight_chunk_witnesses(
+        provider,
+        &block_numbers,
+        PreflightTxListWitness {
+            tx_lists,
+            canonical_block_matches_manifest,
+        },
+    )
+    .await?;
     let account_targets = blocks
         .iter()
         .enumerate()
@@ -1762,16 +1840,36 @@ fn ensure_unzen_preflight_blocks(
     Ok(())
 }
 
+fn unzen_proposal_block_ceiling() -> usize {
+    UNZEN_DERIVATION_SOURCE_MAX_BLOCKS
+        .saturating_add(usize::from(MAX_FORCED_INCLUSIONS_PER_PROPOSAL))
+}
+
+fn max_blocks_for_sources(sources: &[DerivationSource]) -> usize {
+    if sources.is_empty() {
+        return UNZEN_DERIVATION_SOURCE_MAX_BLOCKS;
+    }
+    let forced_sources = sources
+        .iter()
+        .filter(|source| source.isForcedInclusion)
+        .count();
+    let normal_sources = sources.len().saturating_sub(forced_sources);
+    // A forced inclusion derives one block. A normal source derives at most the per-source cap.
+    forced_sources.saturating_add(normal_sources.saturating_mul(UNZEN_DERIVATION_SOURCE_MAX_BLOCKS))
+}
+
 fn validate_derivation_source_block_limit(
     block_count: usize,
+    sources: &[DerivationSource],
     first_block_no: u64,
     proposal_timestamp: u64,
     chain_spec: &ChainSpec,
 ) -> RaikoResult<()> {
     ensure_unzen_preflight_timestamp(chain_spec, first_block_no, proposal_timestamp)?;
-    if block_count > UNZEN_DERIVATION_SOURCE_MAX_BLOCKS {
+    let max_blocks = max_blocks_for_sources(sources);
+    if block_count > max_blocks {
         return Err(RaikoError::InvalidRequestConfig(format!(
-            "request l2_block_range contains {block_count} blocks, max {UNZEN_DERIVATION_SOURCE_MAX_BLOCKS}"
+            "request l2_block_range contains {block_count} blocks, max {max_blocks}"
         )));
     }
     Ok(())
@@ -1793,8 +1891,8 @@ fn extract_block_range(ctx: &ProofContext) -> RaikoResult<(Vec<u64>, u64)> {
                     "request l2_block_range contains too many blocks".into(),
                 )
             })?;
-        let max_blocks = u64::try_from(UNZEN_DERIVATION_SOURCE_MAX_BLOCKS)
-            .expect("derivation source max blocks fits u64");
+        let max_blocks =
+            u64::try_from(unzen_proposal_block_ceiling()).expect("proposal block ceiling fits u64");
         if block_count > max_blocks {
             return Err(RaikoError::InvalidRequestConfig(format!(
                 "request l2_block_range contains {block_count} blocks, max {max_blocks}"
@@ -2151,6 +2249,7 @@ fn validate_materialized_canonical_data(
         .expect("validate_block_range rejects empty witnesses");
     validate_derivation_source_block_limit(
         input.witnesses.len(),
+        &input.taiko.proposal_event.proposal.sources,
         first_block.block.header.number,
         input.taiko.proposal_event.proposal.timestamp.to::<u64>(),
         chain_spec,
@@ -2303,6 +2402,7 @@ mod tests {
         witness_failures: Arc<AtomicUsize>,
         witness_calls: Arc<AtomicUsize>,
         tx_list_witness_supported: bool,
+        tx_list_witness_rejects_size: bool,
         tx_list_witness_calls: Arc<AtomicUsize>,
         tx_list_witness_inputs: Arc<Mutex<Vec<Bytes>>>,
         account_inputs: Arc<Mutex<Vec<Vec<Address>>>>,
@@ -2393,6 +2493,12 @@ mod tests {
             if !self.tx_list_witness_supported {
                 return Err(RaikoError::FeatureNotSupportedError(
                     "provider does not support tx-list execution witnesses".to_string(),
+                ));
+            }
+            if self.tx_list_witness_rejects_size {
+                return Err(RaikoError::RPC(
+                    "debug_executionWitnessForTxList failed for block 1: tx list size 16777217 exceeds raw limit 16777216"
+                        .to_string(),
                 ));
             }
             *self
@@ -2832,6 +2938,7 @@ mod tests {
             witness_failures: Arc::new(AtomicUsize::new(0)),
             witness_calls: Arc::new(AtomicUsize::new(0)),
             tx_list_witness_supported: true,
+            tx_list_witness_rejects_size: false,
             tx_list_witness_calls: Arc::new(AtomicUsize::new(0)),
             tx_list_witness_inputs: Arc::new(Mutex::new(Vec::new())),
             account_inputs: Arc::new(Mutex::new(Vec::new())),
@@ -3344,7 +3451,10 @@ mod tests {
             0,
             1,
             std::slice::from_ref(&provider.block),
-            Some(&tx_lists),
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: false,
+            },
             chain_spec,
         )
         .await
@@ -3450,7 +3560,10 @@ mod tests {
             0,
             1,
             std::slice::from_ref(&provider.block),
-            Some(&tx_lists),
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: false,
+            },
             chain_spec,
         )
         .await
@@ -3474,7 +3587,10 @@ mod tests {
             0,
             1,
             std::slice::from_ref(&provider.block),
-            Some(&tx_lists),
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: false,
+            },
             chain_spec,
         )
         .await
@@ -3501,7 +3617,10 @@ mod tests {
             0,
             1,
             std::slice::from_ref(&provider.block),
-            Some(&tx_lists),
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: false,
+            },
             chain_spec,
         )
         .await
@@ -3592,18 +3711,198 @@ mod tests {
     }
 
     #[test]
-    fn extract_block_range_rejects_more_than_unzen_max_blocks() {
+    fn extract_block_range_accepts_forced_inclusion_prefix() {
         let mut ctx = sample_context(42, 11, 9);
         ctx.request.l2_chain_id = 167_001;
-        let max_blocks =
-            u64::try_from(super::UNZEN_DERIVATION_SOURCE_MAX_BLOCKS).expect("fits u64");
+        let max_blocks = u64::try_from(super::unzen_proposal_block_ceiling()).expect("fits u64");
+        ctx.request.l2_block_range = Some(L2BlockRange {
+            start: 1,
+            end: max_blocks,
+        });
+
+        let (blocks, _) = super::extract_block_range(&ctx).expect("proposal ceiling");
+
+        assert_eq!(blocks.len(), super::unzen_proposal_block_ceiling());
+    }
+
+    #[test]
+    fn extract_block_range_rejects_more_than_proposal_ceiling() {
+        let mut ctx = sample_context(42, 11, 9);
+        ctx.request.l2_chain_id = 167_001;
+        let max_blocks = u64::try_from(super::unzen_proposal_block_ceiling()).expect("fits u64");
         ctx.request.l2_block_range = Some(L2BlockRange {
             start: 1,
             end: max_blocks + 1,
         });
         let err = super::extract_block_range(&ctx).expect_err("oversized range");
 
+        assert!(err.to_string().contains("contains 779 blocks, max 778"));
+    }
+
+    #[test]
+    fn derivation_source_limit_counts_each_forced_inclusion_as_one_block() {
+        let chain_spec = unzen_active_chain_spec("taiko_devnet", 167_001);
+        let mut sources = vec![DerivationSource {
+            isForcedInclusion: false,
+            ..Default::default()
+        }];
+        for _ in 0..super::MAX_FORCED_INCLUSIONS_PER_PROPOSAL {
+            sources.insert(
+                0,
+                DerivationSource {
+                    isForcedInclusion: true,
+                    ..Default::default()
+                },
+            );
+        }
+        let accepted = usize::from(super::MAX_FORCED_INCLUSIONS_PER_PROPOSAL)
+            + super::UNZEN_DERIVATION_SOURCE_MAX_BLOCKS;
+
+        super::validate_derivation_source_block_limit(accepted, &sources, 1, 0, &chain_spec)
+            .expect("ten forced inclusions plus one full normal source");
+
+        let err = super::validate_derivation_source_block_limit(
+            accepted + 1,
+            &sources,
+            1,
+            0,
+            &chain_spec,
+        )
+        .expect_err("one block past the source mix");
+        assert!(err.to_string().contains("contains 779 blocks, max 778"));
+
+        let normal_only = [DerivationSource {
+            isForcedInclusion: false,
+            ..Default::default()
+        }];
+        let err = super::validate_derivation_source_block_limit(
+            super::UNZEN_DERIVATION_SOURCE_MAX_BLOCKS + 1,
+            &normal_only,
+            1,
+            0,
+            &chain_spec,
+        )
+        .expect_err("a single normal source stays at the per-source cap");
         assert!(err.to_string().contains("contains 769 blocks, max 768"));
+    }
+
+    #[tokio::test]
+    async fn tx_list_size_limit_falls_back_when_manifest_matches_the_block() {
+        let mut provider = sample_provider();
+        provider.tx_list_witness_rejects_size = true;
+        let tx_lists = empty_replay_tx_lists(&provider);
+        let chain_spec = unzen_active_chain_spec("taiko_mainnet", super::TAIKO_MAINNET_CHAIN_ID);
+
+        let (_chunk_index, witnesses) = super::fetch_preflight_chunk(
+            &provider,
+            42,
+            0,
+            1,
+            std::slice::from_ref(&provider.block),
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: true,
+            },
+            chain_spec,
+        )
+        .await
+        .expect("matching manifest can use the canonical witness");
+
+        assert_eq!(witnesses.len(), 1);
+        assert_eq!(provider.tx_list_witness_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.witness_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn tx_list_size_limit_does_not_fall_back_when_manifest_has_skipped_transactions() {
+        let mut provider = sample_provider();
+        provider.tx_list_witness_rejects_size = true;
+        let tx_lists = empty_replay_tx_lists(&provider);
+        let chain_spec = unzen_active_chain_spec("taiko_mainnet", super::TAIKO_MAINNET_CHAIN_ID);
+
+        let err = super::fetch_preflight_chunk(
+            &provider,
+            42,
+            0,
+            1,
+            std::slice::from_ref(&provider.block),
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: false,
+            },
+            chain_spec,
+        )
+        .await
+        .expect_err("skipped manifest transactions must not reuse the canonical witness");
+
+        assert!(err.to_string().contains("exceeds raw limit"));
+        assert_eq!(provider.witness_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn executed_transactions_match_manifest_detects_skipped_transactions() {
+        let provider = sample_provider();
+        let empty = BlockManifest {
+            timestamp: provider.block.header.timestamp,
+            coinbase: provider.block.header.beneficiary,
+            anchor_block_number: 10,
+            gas_limit: provider.block.header.gas_limit,
+            transactions: vec![],
+        };
+        assert!(super::executed_transactions_match_manifest(
+            std::slice::from_ref(&provider.block),
+            std::slice::from_ref(&empty),
+        ));
+
+        let manifest_tx = alloy_rlp::decode_exact(alloy_rlp::encode(sample_derived_tx()))
+            .expect("transaction decodes manifest transaction");
+        let skipped = BlockManifest {
+            transactions: vec![manifest_tx],
+            ..empty
+        };
+        assert!(!super::executed_transactions_match_manifest(
+            std::slice::from_ref(&provider.block),
+            std::slice::from_ref(&skipped),
+        ));
+
+        let tx = sample_derived_tx();
+        let mut block = provider.block.clone();
+        block.body.transactions.push(tx.clone());
+        let manifest_tx = alloy_rlp::decode_exact(alloy_rlp::encode(&tx))
+            .expect("transaction decodes manifest transaction");
+        let matching = BlockManifest {
+            timestamp: provider.block.header.timestamp,
+            coinbase: provider.block.header.beneficiary,
+            anchor_block_number: 10,
+            gas_limit: provider.block.header.gas_limit,
+            transactions: vec![manifest_tx],
+        };
+        assert!(super::executed_transactions_match_manifest(
+            std::slice::from_ref(&block),
+            std::slice::from_ref(&matching),
+        ));
+    }
+
+    #[test]
+    fn tx_list_debug_size_limited_matches_reth_and_geth_messages() {
+        for message in [
+            "tx list size 16777217 exceeds raw limit 16777216",
+            "tx list compressed size 135773 exceeds block DA limit 131072",
+            "tx list compressed size 135773 exceeds block data limit 131072",
+        ] {
+            assert!(
+                super::tx_list_debug_size_limited(&RaikoError::RPC(message.to_string())),
+                "{message}"
+            );
+        }
+        assert!(!super::tx_list_debug_size_limited(&RaikoError::RPC(
+            "connection reset".to_string()
+        )));
+        assert!(!super::tx_list_debug_size_limited(
+            &RaikoError::FeatureNotSupportedError(
+                "provider does not support tx-list execution witnesses".to_string(),
+            )
+        ));
     }
 
     #[tokio::test]

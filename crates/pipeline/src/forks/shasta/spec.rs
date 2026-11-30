@@ -370,8 +370,7 @@ async fn fetch_preflight_witnesses<P: Provider>(
     chain_spec: &ChainSpec,
     proposal_id: u64,
     blocks: &[reth_ethereum_primitives::Block],
-    tx_lists: Option<&[Bytes]>,
-    canonical_block_matches_manifest: bool,
+    tx_list_witness: PreflightTxListWitness<'_>,
 ) -> RaikoResult<Vec<StatelessInput>> {
     ensure_unzen_preflight_blocks(chain_spec, blocks)?;
     let block_numbers = blocks
@@ -387,7 +386,7 @@ async fn fetch_preflight_witnesses<P: Provider>(
         chunk_concurrency,
         "starting shasta preflight"
     );
-    if let Some(tx_lists) = tx_lists
+    if let Some(tx_lists) = tx_list_witness.tx_lists
         && tx_lists.len() != blocks.len()
     {
         return Err(RaikoError::Preflight(format!(
@@ -396,6 +395,8 @@ async fn fetch_preflight_witnesses<P: Provider>(
             blocks.len()
         )));
     }
+    let tx_lists = tx_list_witness.tx_lists;
+    let canonical_block_matches_manifest = tx_list_witness.canonical_block_matches_manifest;
     let chunked_inputs = (0..blocks.len())
         .step_by(chunk_size)
         .enumerate()
@@ -428,8 +429,10 @@ async fn fetch_preflight_witnesses<P: Provider>(
                             chunk_index,
                             chunk_count,
                             chunk_blocks,
-                            chunk_tx_lists,
-                            canonical_block_matches_manifest,
+                            PreflightTxListWitness {
+                                tx_lists: chunk_tx_lists,
+                                canonical_block_matches_manifest,
+                            },
                             chain_spec,
                         )
                         .await
@@ -560,8 +563,10 @@ async fn build_canonical_preflight_from_parts<P: Provider>(
         chain_spec,
         ctx.request.proposal_id,
         &blocks,
-        tx_lists.as_deref(),
-        canonical_block_matches_manifest,
+        PreflightTxListWitness {
+            tx_lists: tx_lists.as_deref(),
+            canonical_block_matches_manifest,
+        },
     )
     .await?;
     hydrate_shasta_parent_checkpoint_witness(
@@ -778,20 +783,27 @@ const fn retryable_shasta_preflight_error(err: &RaikoError) -> bool {
     )
 }
 
+struct PreflightTxListWitness<'a> {
+    tx_lists: Option<&'a [Bytes]>,
+    canonical_block_matches_manifest: bool,
+}
+
 async fn fetch_preflight_chunk_witnesses<P: Provider>(
     provider: &P,
     block_numbers: &[u64],
-    tx_lists: Option<&[Bytes]>,
-    canonical_block_matches_manifest: bool,
+    tx_list_witness: PreflightTxListWitness<'_>,
 ) -> RaikoResult<(Vec<ExecutionWitness>, u128)> {
     let started_at = Instant::now();
-    let witnesses = if let Some(tx_lists) = tx_lists {
+    let witnesses = if let Some(tx_lists) = tx_list_witness.tx_lists {
         match provider
             .batch_witnesses_with_tx_lists(block_numbers, tx_lists)
             .await
         {
             Ok(witnesses) => witnesses,
-            Err(err) if canonical_block_matches_manifest && tx_list_debug_size_limited(&err) => {
+            Err(err)
+                if tx_list_witness.canonical_block_matches_manifest
+                    && tx_list_debug_size_limited(&err) =>
+            {
                 warn!(
                     error = %err,
                     "falling back to canonical Shasta witnesses because the executed block matches the manifest and debug_executionWitnessForTxList rejected the tx-list size"
@@ -807,14 +819,16 @@ async fn fetch_preflight_chunk_witnesses<P: Provider>(
 }
 
 fn tx_list_debug_size_limited(err: &RaikoError) -> bool {
-    let message = match err {
-        RaikoError::RPC(message)
-        | RaikoError::Provider(message)
-        | RaikoError::RpcWithContext { message, .. } => message,
-        _ => return false,
+    let (RaikoError::RPC(message)
+    | RaikoError::Provider(message)
+    | RaikoError::RpcWithContext { message, .. }) = err
+    else {
+        return false;
     };
     let lower = message.to_ascii_lowercase();
-    lower.contains("exceeds raw limit") || lower.contains("exceeds block da limit")
+    lower.contains("exceeds raw limit")
+        || lower.contains("exceeds block da limit")
+        || lower.contains("exceeds block data limit")
 }
 
 fn executed_transactions_match_manifest(
@@ -1035,10 +1049,13 @@ async fn fetch_preflight_chunk<P: Provider>(
     chunk_index: usize,
     chunk_count: usize,
     blocks: &[reth_ethereum_primitives::Block],
-    tx_lists: Option<&[Bytes]>,
-    canonical_block_matches_manifest: bool,
+    tx_list_witness: PreflightTxListWitness<'_>,
     chain_spec: ChainSpec,
 ) -> RaikoResult<(usize, Vec<StatelessInput>)> {
+    let PreflightTxListWitness {
+        tx_lists,
+        canonical_block_matches_manifest,
+    } = tx_list_witness;
     let block_numbers = blocks
         .iter()
         .map(|block| block.header.number)
@@ -1066,8 +1083,10 @@ async fn fetch_preflight_chunk<P: Provider>(
     let (witnesses, witnesses_elapsed_ms) = fetch_preflight_chunk_witnesses(
         provider,
         &block_numbers,
-        tx_lists,
-        canonical_block_matches_manifest,
+        PreflightTxListWitness {
+            tx_lists,
+            canonical_block_matches_manifest,
+        },
     )
     .await?;
     let account_targets = blocks
@@ -3432,8 +3451,10 @@ mod tests {
             0,
             1,
             std::slice::from_ref(&provider.block),
-            Some(&tx_lists),
-            false,
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: false,
+            },
             chain_spec,
         )
         .await
@@ -3539,8 +3560,10 @@ mod tests {
             0,
             1,
             std::slice::from_ref(&provider.block),
-            Some(&tx_lists),
-            false,
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: false,
+            },
             chain_spec,
         )
         .await
@@ -3564,8 +3587,10 @@ mod tests {
             0,
             1,
             std::slice::from_ref(&provider.block),
-            Some(&tx_lists),
-            false,
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: false,
+            },
             chain_spec,
         )
         .await
@@ -3592,8 +3617,10 @@ mod tests {
             0,
             1,
             std::slice::from_ref(&provider.block),
-            Some(&tx_lists),
-            false,
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: false,
+            },
             chain_spec,
         )
         .await
@@ -3772,8 +3799,10 @@ mod tests {
             0,
             1,
             std::slice::from_ref(&provider.block),
-            Some(&tx_lists),
-            true,
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: true,
+            },
             chain_spec,
         )
         .await
@@ -3797,8 +3826,10 @@ mod tests {
             0,
             1,
             std::slice::from_ref(&provider.block),
-            Some(&tx_lists),
-            false,
+            super::PreflightTxListWitness {
+                tx_lists: Some(&tx_lists),
+                canonical_block_matches_manifest: false,
+            },
             chain_spec,
         )
         .await
@@ -3832,6 +3863,45 @@ mod tests {
         assert!(!super::executed_transactions_match_manifest(
             std::slice::from_ref(&provider.block),
             std::slice::from_ref(&skipped),
+        ));
+
+        let tx = sample_derived_tx();
+        let mut block = provider.block.clone();
+        block.body.transactions.push(tx.clone());
+        let manifest_tx = alloy_rlp::decode_exact(alloy_rlp::encode(&tx))
+            .expect("transaction decodes manifest transaction");
+        let matching = BlockManifest {
+            timestamp: provider.block.header.timestamp,
+            coinbase: provider.block.header.beneficiary,
+            anchor_block_number: 10,
+            gas_limit: provider.block.header.gas_limit,
+            transactions: vec![manifest_tx],
+        };
+        assert!(super::executed_transactions_match_manifest(
+            std::slice::from_ref(&block),
+            std::slice::from_ref(&matching),
+        ));
+    }
+
+    #[test]
+    fn tx_list_debug_size_limited_matches_reth_and_geth_messages() {
+        for message in [
+            "tx list size 16777217 exceeds raw limit 16777216",
+            "tx list compressed size 135773 exceeds block DA limit 131072",
+            "tx list compressed size 135773 exceeds block data limit 131072",
+        ] {
+            assert!(
+                super::tx_list_debug_size_limited(&RaikoError::RPC(message.to_string())),
+                "{message}"
+            );
+        }
+        assert!(!super::tx_list_debug_size_limited(&RaikoError::RPC(
+            "connection reset".to_string()
+        )));
+        assert!(!super::tx_list_debug_size_limited(
+            &RaikoError::FeatureNotSupportedError(
+                "provider does not support tx-list execution witnesses".to_string(),
+            )
         ));
     }
 

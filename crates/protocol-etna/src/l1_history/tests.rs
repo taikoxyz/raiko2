@@ -1024,7 +1024,7 @@ fn branch_depth_must_match_even_when_an_overlong_path_matches_its_root() {
     // Construct a matching root for the wrong depth: rejection must come from
     // the exact-depth check rather than an unrelated root mismatch.
     assert!(matches!(
-        merkle::verify_branch(2, leaf, &[sibling, sibling], pair(expected, sibling)),
+        merkle::verify_branch(2, leaf, &[sibling, sibling], pair(sibling, expected)),
         Err(L1HistoryError::Merkle)
     ));
 }

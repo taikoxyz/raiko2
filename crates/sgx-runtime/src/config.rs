@@ -442,7 +442,10 @@ mod tests {
         let config_dir = temp_dir("registered");
         save_registered_instance_ids(
             &config_dir,
-            &std::collections::BTreeMap::from([("shasta".to_string(), 3_131_899_904)]),
+            &std::collections::BTreeMap::from([
+                ("shasta".to_string(), 3_131_899_904),
+                ("CustomFork".to_string(), 42),
+            ]),
         )
         .expect("save mapping");
         let global_opts = GlobalOpts {
@@ -450,10 +453,18 @@ mod tests {
             config_dir,
             secret_dir: default_secret_dir(),
         };
-        let serve_opts = ServeOpts::default();
-
-        let config = resolve_service_config(&global_opts, &serve_opts).expect("service config");
-        assert_eq!(config.instance_id, 3_131_899_904);
+        for (fork, expected) in [
+            ("shasta", 3_131_899_904),
+            ("SHASTA", 3_131_899_904),
+            ("CustomFork", 42),
+        ] {
+            let serve_opts = ServeOpts {
+                fork: fork.to_owned(),
+                ..ServeOpts::default()
+            };
+            let config = resolve_service_config(&global_opts, &serve_opts).expect("service config");
+            assert_eq!(config.instance_id, expected);
+        }
     }
 
     #[test]

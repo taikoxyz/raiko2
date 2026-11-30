@@ -4934,3 +4934,48 @@ raising the source budget does not require retaining the full quote population i
 ~/.venv/bin/python -m unittest discover -s bin/zkgas/bench/tests \
   -p test_targeted_unzen.py -v
 ```
+
+### Opened Unzen guard corner report
+
+`unzen_guard_corner_report.py` summarizes an already joined, normalized evidence
+file. It does not fetch inputs, execute guests, infer missing prices or fit a
+tariff. The Rust evaluator and native collector described in the parent README
+remain the pricing authorities. The
+[corner evaluation](../../../docs/research/2026-11-30-unzen-guard-corner-evaluation.md)
+records the frozen experiment, model choice and limitations.
+
+```sh
+"$PYTHON_BIN" bin/zkgas/bench/unzen_guard_corner_report.py \
+  --input "$EVIDENCE_DIR/normalized.json" --output "$OUTPUT_DIR/report.json"
+```
+
+Schema version 1 declares `program` (frozen ELF SHA256, SDK version and execution
+profile), `candidate_reth_revision`, hash/byte-bound `sources[]`, and canonical
+`samples[]`. Each sample declares `input_sha256`, `sample_id`, unique `families`
+and `fixture_ids`, `kind`, `block_count`, `gas_qualification`, `block_gas_used`,
+`actual_pgu`, `failure` and four per-block arrays: `unzen_per_block`,
+`node_per_block`, `linear_per_block`, `pair_aware_per_block`. Unknown gas, actual
+or quotes use explicit JSON null, never zero. Arrays match the block count.
+Allowed kinds are `controlled`, `natural_actual_only`, `history_quote_only` and
+`calibration_control`; gas qualification is `receipt_qualified` or `unknown`.
+
+The tool accepts at most 64MiB of normalized JSON and writes a fresh immutable
+output, including the exact normalized-file identity. It validates types,
+unsigned ranges, canonical uniqueness, array topology and the frozen program.
+It trusts the producer's source joins and declared receipt qualification; this
+summary tool does not independently open the raw source reports. Atlas retains
+the audit references for the published normalized data.
+
+Only measured receipt-qualified controlled single-block samples within 30M
+charged gas enter capacity metrics. Multi-block actuals remain whole, historical
+quotes check packing, and missing quotes remain unavailable per model. Literal
+PGU residuals exclude raw Unzen, whose score has a different unit. Reference
+thresholds, a strict 2B residual-priority threshold and the 3.6B actual reference
+are explicit experiment constants. The report also retains historical minimum
+thresholds and opened-data frontier interval ends; observed-safe prefixes are
+retrospective diagnostics, not selected caps or global bounds.
+
+```sh
+PYTHONPATH=bin/zkgas/bench:bin/zkgas/bench/tests "$PYTHON_BIN" -m unittest \
+  test_unzen_guard_corner_report test_cap_frontier_report test_gas_budget_report
+```

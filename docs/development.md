@@ -190,6 +190,20 @@ headers to recover the contiguous `l2_block_numbers` range for that proposal.
 
 Guest programs live under `guests/` as standalone crates. Use `just` by default:
 
+The RISC0 host and guests use registry SDK 3.1.0, with circuits 4.1.0 and guest
+builder `r0.1.97.0`. The SDK bundles its recursion programs; no external
+`RECURSION_SRC_PATH` override is needed. Rebuild both RISC0 guests together when
+upgrading: the proposal's Keccak path also embeds the recursion control root.
+Groth16 encoding uses selector `0xe71e6620`, so verifier registration must match
+the new release before using its proofs. The CUDA image installs the matching
+`risc0-groth16` rzup component 0.2.0 and locks `sppark` 0.1.12 with `blst` 0.3.16.
+
+Persisted completed proofs are reusable by request identity, which does not include
+the SDK version or guest image ID. For a service cutover, stop the old process and
+use a fresh runtime namespace or the documented one-shot
+[`runtime.startup_cleanup = ["proof"]` procedure](API.md#terminal-proof-cleanup).
+Remove the cleanup setting after a successful cutover, as the procedure requires.
+
 ```bash
 just build-guest all
 just build-guest risc0

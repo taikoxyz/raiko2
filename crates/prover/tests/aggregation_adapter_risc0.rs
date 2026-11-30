@@ -16,6 +16,58 @@ use serde_json::json;
 mod fixtures;
 
 #[test]
+fn genuine_expanded_receipt_reaches_shasta_carry_validation() {
+    let receipt_json = include_str!("fixtures/risc0-3.1.0-groth16.json");
+    let receipt: risc0_zkvm::Receipt = serde_json::from_str(receipt_json).expect("genuine receipt");
+    let image_bytes = alloy_primitives::hex::decode(
+        "691fbe91155b80f5edc7d0f3fb91b8065b84f2a3cb392312d7ace283ab23b34d",
+    )
+    .expect("image hex");
+    let image_id = risc0_zkvm::Digest::try_from(image_bytes.as_slice()).expect("image digest");
+    receipt
+        .verify_with_context(
+            &risc0_zkvm::VerifierContext::default().with_dev_mode(false),
+            image_id,
+        )
+        .expect("strictly verify genuine proof before testing the adapter");
+
+    let proof = ProofEnvelope {
+        backend: "risc0".to_string(),
+        public_inputs: PublicInputs {
+            input_hash: None,
+            instance_hash: None,
+        },
+        payload: ProofPayload {
+            payload_kind: "risc0_seal".to_string(),
+            bytes: risc0_ethereum_contracts::encode_seal(&receipt).expect("encode genuine seal"),
+        },
+        verifier_artifacts: vec![VerifierArtifact {
+            kind: "receipt_json".to_string(),
+            value: json!(receipt_json),
+        }],
+        // The SDK smoke has no Shasta journal or carry. It must not become a Shasta proof.
+        carry_data: None,
+        metadata: None,
+    };
+    let mut agg = AggregationInput {
+        proofs: vec![proof],
+        expected_image_id: Some(alloy_primitives::hex::encode_prefixed(image_id.as_bytes())),
+        metadata: None,
+    };
+    let err = build_risc0_aggregation_input(&agg).expect_err("missing Shasta carry must fail");
+    assert!(
+        err.to_string().contains("missing shasta carry data"),
+        "{err}"
+    );
+
+    agg.expected_image_id = Some(alloy_primitives::hex::encode_prefixed(
+        risc0_zkvm::Digest::ZERO.as_bytes(),
+    ));
+    let err = build_risc0_aggregation_input(&agg).expect_err("wrong image must fail first");
+    assert!(err.to_string().contains("receipt image id"), "{err}");
+}
+
+#[test]
 fn builds_risc0_aggregation_input() {
     let carry = sample_carry();
     let proof = ProofEnvelope {

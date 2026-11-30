@@ -2,7 +2,7 @@
   "schema_version": 1,
   "backend": "sp1",
   "bench": false,
-  "source_fingerprint": "570d6765523229a3139d9fe3a621f5d7397e3cc21fb35ac0b348294137fcdd42",
+  "source_fingerprint": "5a5d4953b868234662c02d558c7127141866e97a1e8a1ac5af312444d9a18800",
   "artifacts": {
     "crates/guests/elf/sp1_opcode_lab.elf": "acff9d7ea204370576408862ec127093401c80287a1ad77bc7ac38a19b0cf740",
     "crates/guests/elf/sp1_opcode_lab.vk.bin": "f4ffd49501b280c8a376d76c8071332606c9589676301f72bdff2561d97951e9",

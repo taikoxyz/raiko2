@@ -25,7 +25,7 @@ const DEFAULT_RISC0_RUSTFLAGS: &str = "-C passes=lower-atomic -C link-arg=-Ttext
 const DEFAULT_SP1_RUSTFLAGS: &str = "-C passes=lower-atomic -C link-arg=-Ttext=0x00200800 -C panic=abort --cfg getrandom_backend=\"custom\"";
 const DEFAULT_RISC0_TOOLCHAIN_IMAGE: &str = "raiko2-risc0-toolchain:local";
 const DEFAULT_SP1_TOOLCHAIN_IMAGE: &str = "raiko2-sp1-toolchain:local";
-const DEFAULT_RISC0_GUEST_BUILDER_TAG: &str = "r0.1.91.1";
+const DEFAULT_RISC0_GUEST_BUILDER_TAG: &str = "r0.1.97.0";
 const RISC0_GUEST_BUILDER_TAG_LABEL: &str = "org.raiko2.risc0.guest-builder-tag";
 const DEFAULT_RISC0_CC: &str = "/root/.risc0/toolchains/v2024.1.5-cpp-x86_64-unknown-linux-gnu/riscv32im-linux-x86_64/bin/riscv32-unknown-elf-gcc";
 const DEFAULT_RISC0_CXX: &str = "/root/.risc0/toolchains/v2024.1.5-cpp-x86_64-unknown-linux-gnu/riscv32im-linux-x86_64/bin/riscv32-unknown-elf-g++";
@@ -1267,6 +1267,15 @@ mod tests {
     use anyhow::ensure;
     use clap::Parser;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn risc0_toolchain_recipe_matches_managed_builder_tag() {
+        let recipe = fs::read_to_string(repo_root().join("docker/risc0-toolchain/Dockerfile"))
+            .expect("read managed RISC0 toolchain recipe");
+        assert!(recipe.contains(&format!(
+            "ARG RISC0_GUEST_BUILDER_TAG={DEFAULT_RISC0_GUEST_BUILDER_TAG}"
+        )));
+    }
 
     #[derive(Parser)]
     struct TestCli {

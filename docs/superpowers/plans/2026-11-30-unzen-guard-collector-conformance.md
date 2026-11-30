@@ -42,3 +42,13 @@ holdout acquisition; it is not a new accuracy holdout.
 5. Record results and limitations in research documentation, #312 and working.log.
    Package portable conformance data if space permits; retain raw evidence either
    way and do not label unarchived data as published.
+
+## Outcome
+
+Completed the finite native batch: 1,112 inputs and 46,306 block positions passed
+all three-mode comparisons, with 2,546 fresh native invocations and 790 reused
+Full Shadow reports. Independent source and raw-receipt verification passed.
+The file-only reporter is retained in Raiko, and Atlas PR #40 carries a separate
+immutable collector-conformance fixture. See the
+[result and limitations](../../research/2026-11-30-unzen-guard-collector-conformance.md).
+No tariff, guest, SP1 actual, activation policy or production setting changed.

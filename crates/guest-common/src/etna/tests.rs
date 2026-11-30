@@ -125,13 +125,25 @@ fn rejects_short_nonfinal_blob() {
 }
 
 #[test]
-fn rejects_empty_final_chunk() {
+fn accepts_empty_final_blob_chunk_but_not_empty_nonfinal_chunks() {
     let empty = vec![0; BYTES_PER_BLOB];
-    assert!(decode_blob_payload(core::slice::from_ref(&empty)).is_err());
-
-    let mut blobs = pack(&vec![0xa7; 130_044]);
-    blobs.push(empty);
-    assert!(decode_blob_payload(&blobs).is_err());
+    assert_eq!(
+        decode_blob_payload(core::slice::from_ref(&empty)).unwrap(),
+        Vec::<u8>::new()
+    );
+    assert!(
+        decode_execution_payload(&decode_blob_payload(core::slice::from_ref(&empty)).unwrap())
+            .is_err()
+    );
+    let payload = vec![0xa7; 130_044];
+    let mut blobs = pack(&payload);
+    blobs.push(empty.clone());
+    assert_eq!(decode_blob_payload(&blobs).unwrap(), payload);
+    let (source, mut hashes) = prove_blobs(blobs);
+    verify_blob_authentication(&source, &hashes).unwrap();
+    hashes[1] = B256::ZERO;
+    assert!(verify_blob_authentication(&source, &hashes).is_err());
+    assert!(decode_blob_payload(&[empty.clone(), empty]).is_err());
 }
 
 fn v6_payload(decoded: &[u8], compression: Compression) -> Vec<u8> {
@@ -255,6 +267,94 @@ fn list(items: &[&[u8]]) -> Vec<u8> {
     encoded
 }
 
+fn inbox_fixture(inbox: Address, words: &[(U256, U256)]) -> (B256, Vec<u8>) {
+    use alloy_consensus::TrieAccount;
+    use alloy_primitives::keccak256;
+    use alloy_trie::Nibbles;
+    use raiko2_protocol_etna::anchor::ANCHOR_INBOX_SLOTS;
+    let targets =
+        ANCHOR_INBOX_SLOTS.map(|slot| Nibbles::unpack(keccak256(B256::from(U256::from(slot)))));
+    let leaves = words
+        .iter()
+        .filter(|(_, value)| !value.is_zero())
+        .map(|(slot, value)| (keccak256(B256::from(*slot)), alloy_rlp::encode(value)))
+        .collect::<Vec<_>>();
+    let (storage_root, storage_proofs) = retained_trie(&leaves, targets.to_vec());
+    let account = TrieAccount {
+        nonce: 1,
+        balance: U256::ZERO,
+        storage_root,
+        code_hash: keccak256([]),
+    };
+    let account_key = Nibbles::unpack(keccak256(inbox));
+    let (root, account_proofs) = retained_trie(
+        &[(keccak256(inbox), alloy_rlp::encode(&account))],
+        vec![account_key],
+    );
+    let entries = ANCHOR_INBOX_SLOTS
+        .into_iter()
+        .map(|slot| {
+            let slot = U256::from(slot);
+            let value = words
+                .iter()
+                .find_map(|(key, value)| (*key == slot).then_some(*value))
+                .unwrap_or_default();
+            let path = Nibbles::unpack(keccak256(B256::from(slot)));
+            list(&[
+                &alloy_rlp::encode(B256::from(slot)),
+                &alloy_rlp::encode(value),
+                &encode_retained_path(&storage_proofs, &path),
+            ])
+        })
+        .collect::<Vec<_>>();
+    let raw = list(&[
+        &alloy_rlp::encode(inbox),
+        &alloy_rlp::encode(account.nonce),
+        &alloy_rlp::encode(account.balance),
+        &alloy_rlp::encode(account.storage_root),
+        &alloy_rlp::encode(account.code_hash),
+        &encode_retained_path(&account_proofs, &account_key),
+        &list(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>()),
+    ]);
+    (root, raw)
+}
+
+fn fixture_inbox(number: u64) -> (B256, Vec<u8>) {
+    // Preserve distinct authentic roots across L1 heights without changing the seven opened words.
+    inbox_fixture(
+        Address::repeat_byte(0x11),
+        &[(U256::from(999), U256::from(number))],
+    )
+}
+
+fn retained_trie(
+    leaves: &[(B256, Vec<u8>)],
+    targets: Vec<alloy_trie::Nibbles>,
+) -> (B256, alloy_trie::proof::ProofNodes) {
+    use alloy_trie::{proof::ProofRetainer, HashBuilder, Nibbles};
+    let mut builder = HashBuilder::default().with_proof_retainer(ProofRetainer::new(targets));
+    for (key, value) in leaves
+        .iter()
+        .cloned()
+        .collect::<std::collections::BTreeMap<_, _>>()
+    {
+        builder.add_leaf(Nibbles::unpack(key), &value);
+    }
+    (builder.root(), builder.take_proof_nodes())
+}
+
+fn encode_retained_path(
+    proofs: &alloy_trie::proof::ProofNodes,
+    key: &alloy_trie::Nibbles,
+) -> Vec<u8> {
+    let nodes = proofs
+        .matching_nodes_sorted(key)
+        .into_iter()
+        .map(|(_, node)| alloy_rlp::encode(&node[..]))
+        .collect::<Vec<_>>();
+    list(&nodes.iter().map(Vec::as_slice).collect::<Vec<_>>())
+}
+
 // Synthetic Fulu state/body openings. Each omitted sibling is a fixed zero commitment.
 const PARENT_SLOT: u64 = 13_200_000;
 const STATE_HELPERS: [SszProofNode; 7] = {
@@ -356,11 +456,7 @@ fn fixture_l1_headers(count: usize) -> Vec<Vec<u8>> {
     assert!((1..=2).contains(&count));
     for offset in 0..count {
         let number = 18 + u64::try_from(offset).unwrap();
-        let raw = raw_l1_header(
-            number,
-            l1_parent,
-            B256::left_padding_from(&number.to_be_bytes()),
-        );
+        let raw = raw_l1_header(number, l1_parent, fixture_inbox(number).0);
         l1_parent = alloy_primitives::keccak256(&raw);
         l1_headers.push(raw);
     }
@@ -430,13 +526,20 @@ impl RangeFixture {
                 withdrawals_root: Some(B256::repeat_byte(0x45)),
                 blob_gas_used: Some(0),
                 excess_blob_gas: Some(0),
-                parent_beacon_block_root: Some(B256::left_padding_from(&height.to_be_bytes())),
+                parent_beacon_block_root: Some(
+                    etna_core::l1_header::L1HeaderView::from_raw(raw_l1)
+                        .unwrap()
+                        .state_root(),
+                ),
                 ..Default::default()
             };
             let item = list(&[&alloy_rlp::encode(&execution), &encoded_transactions]);
             let mut envelope = vec![0x06];
             // The range fixture exercises structural anchor carriage on each advance.
-            let anchor_witness = list(&[&alloy_rlp::encode(raw_l1.as_slice()), &[0xc0]]);
+            let anchor_witness = list(&[
+                &alloy_rlp::encode(raw_l1.as_slice()),
+                &fixture_inbox(height).1,
+            ]);
             let optional_anchor = list(&[&anchor_witness]);
             envelope.extend(list(&[&item, &optional_anchor, &[0xc0]]));
 
@@ -1475,7 +1578,12 @@ fn l1_authentication_preserves_unknown_future_raw_header_fields() {
     for (index, block) in range.blocks.iter_mut().enumerate() {
         block.anchor_witness = Some(list(&[
             &alloy_rlp::encode(range.l1_headers[index].as_slice()),
-            &[0xc0],
+            &fixture_inbox(
+                etna_core::l1_header::L1HeaderView::from_raw(&range.l1_headers[index])
+                    .unwrap()
+                    .number(),
+            )
+            .1,
         ]));
     }
     range.reseal();
@@ -1548,4 +1656,5 @@ fn l1_authentication_accepts_covered_and_incoming_inheritance() {
     }
 }
 
+mod anchor;
 mod execution;

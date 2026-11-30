@@ -1,11 +1,16 @@
 //! Axum server for the dedicated SGX prover.
 
+use std::{sync::Arc, time::Duration};
+
 use anyhow::{Context, Result};
 use axum::{
-    Json, Router,
-    extract::{DefaultBodyLimit, FromRef, State, rejection::JsonRejection},
+    Extension, Json, Router,
+    extract::{DefaultBodyLimit, FromRef, FromRequest, State, rejection::JsonRejection},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{info, warn};
 
 use crate::{
@@ -34,14 +39,41 @@ pub(crate) fn router<P>(state: SgxProver<P>) -> Router
 where
     P: TeeProvider + Clone + Send + Sync + 'static,
 {
-    Router::new()
+    router_with_etna_gate(state, Arc::new(Semaphore::new(1)))
+}
+
+fn router_with_etna_gate<P>(state: SgxProver<P>, gate: Arc<Semaphore>) -> Router
+where
+    P: TeeProvider + Clone + Send + Sync + 'static,
+{
+    router_with_etna_admission(state, gate, Duration::from_secs(30))
+}
+
+fn router_with_etna_admission<P>(
+    state: SgxProver<P>,
+    gate: Arc<Semaphore>,
+    body_timeout: Duration,
+) -> Router
+where
+    P: TeeProvider + Clone + Send + Sync + 'static,
+{
+    let mut routes = Router::new()
         .route("/health", get(health))
-        .route(
-            "/prove/etna",
-            post(prove_etna::<P>).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
-        )
         .route("/prove/shasta", post(prove_shasta::<P>))
-        .route("/prove/shasta-aggregate", post(prove_shasta_aggregate::<P>))
+        .route("/prove/shasta-aggregate", post(prove_shasta_aggregate::<P>));
+    if state.service_config.fork.eq_ignore_ascii_case("etna") {
+        routes = routes.route(
+            "/prove/etna",
+            post(prove_etna::<P>)
+                .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+                // Admission precedes body buffering and JSON extraction.
+                .layer(middleware::from_fn_with_state(
+                    (gate, body_timeout),
+                    admit_etna,
+                )),
+        );
+    }
+    routes
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
 }
@@ -123,9 +155,38 @@ fn aggregate_proposal_id_summary(
     }
 }
 
+#[derive(Clone, Copy)]
+struct EtnaBodyTimeout(Duration);
+
+async fn admit_etna(
+    State((gate, body_timeout)): State<(Arc<Semaphore>, Duration)>,
+    mut request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let Ok(permit) = gate.try_acquire_owned() else {
+        return RequestFailure {
+            status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            code: "PROVER_BUSY",
+            message: "Etna prover already has an admitted request".to_owned(),
+        }
+        .into_response()
+        .into_response();
+    };
+    let permit = Arc::new(permit);
+    request.extensions_mut().insert(permit.clone());
+    request
+        .extensions_mut()
+        .insert(EtnaBodyTimeout(body_timeout));
+    let response = next.run(request).await;
+    drop(permit);
+    response
+}
+
 async fn prove_etna<P>(
     State(state): State<SgxProver<P>>,
-    request: Result<Json<raiko2_prover::remote_prover::protocol::Raiko2EtnaRequest>, JsonRejection>,
+    Extension(permit): Extension<Arc<OwnedSemaphorePermit>>,
+    Extension(body_timeout): Extension<EtnaBodyTimeout>,
+    request: axum::extract::Request,
 ) -> (
     axum::http::StatusCode,
     Json<raiko2_prover::remote_prover::protocol::Raiko2ProofResponse>,
@@ -133,26 +194,55 @@ async fn prove_etna<P>(
 where
     P: TeeProvider + Clone + Send + Sync + 'static,
 {
-    let result = if state.service_config.fork.eq_ignore_ascii_case("etna") {
-        match request {
-            Ok(Json(request)) => crate::etna::prove_etna_request(
+    let parsed = tokio::time::timeout(
+        body_timeout.0,
+        Json::<raiko2_prover::remote_prover::protocol::Raiko2EtnaRequest>::from_request(
+            request, &state,
+        ),
+    )
+    .await;
+    let request = match parsed {
+        Ok(request) => request,
+        Err(_) => {
+            return RequestFailure {
+                status: axum::http::StatusCode::REQUEST_TIMEOUT,
+                code: "BODY_TIMEOUT",
+                message: "Etna request body deadline exceeded".to_owned(),
+            }
+            .into_response();
+        }
+    };
+    let result = match request {
+        Ok(Json(request)) => tokio::task::spawn_blocking(move || {
+            // Keep admission held even if the HTTP future is cancelled during verification.
+            let _permit = permit;
+            crate::etna::prove_etna_request(
                 &state.provider,
                 state.service_config.instance_id,
                 state.service_config.etna_max_blocks,
                 &request,
-            ),
-            Err(err) => Err(RequestFailure::invalid_json(err.body_text())),
-        }
-    } else {
-        Err(RequestFailure::invalid_request(
-            "Etna endpoint requires --fork etna",
-        ))
+            )
+        })
+        .await
+        .unwrap_or_else(|err| {
+            Err(RequestFailure::prover_error(format!(
+                "Etna worker failed: {err}"
+            )))
+        }),
+        Err(err) => Err(RequestFailure {
+            status: if err.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
+                axum::http::StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                axum::http::StatusCode::BAD_REQUEST
+            },
+            code: "INVALID_JSON",
+            message: err.body_text(),
+        }),
     };
     match result {
         Ok(response) => (axum::http::StatusCode::OK, Json(response)),
         Err(failure) => {
-            warn!(instance_id = state.service_config.instance_id, code = failure.code,
-                  message = %failure.message, "sgx Etna prove request failed");
+            warn!(code = failure.code, message = %failure.message, "sgx Etna prove request failed");
             failure.into_response()
         }
     }
@@ -576,6 +666,11 @@ mod etna_http_independent_tests {
                 )
                 .await
                 .unwrap();
+            if fork == "shasta" {
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+                continue;
+            }
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{fork}");
             let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
             let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -592,3 +687,6 @@ mod etna_http_independent_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod etna_admission_independent_tests;

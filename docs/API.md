@@ -11,15 +11,20 @@ asynchronous `/v4` queue. Existing Unzen/Shasta routes retain their format.
 
 The standalone service accepts `serve --etna-max-blocks N` or
 `RAIKO2_SGX_ETNA_MAX_BLOCKS=N` (positive block count, default 64, CLI takes
-precedence). For the 100-block PoC, select 100 explicitly. This is an operator
+precedence). The environment setting is resolved only for Etna; other forks ignore
+it. For the 100-block PoC, select 100 explicitly. This is an operator
 admission setting; it is not a JSON request field, main `/v4` option, or
 `[prover.sgx]` TOML field. Independent request-byte and witness budgets still apply.
 
 See [Etna client integration](etna-client-integration.md) for the exact request
 fields, resource limits, public-input hash, witness mapping and client checklist.
 The endpoint verifies supplied blocks/QCs and complete context before signing;
-it does not collect QCs, choose Q or submit L1 transactions. FI is omitted from
-this first PoC. Software/native checks do not establish enclave or L1 acceptance.
+it does not collect QCs, choose Q or submit L1 transactions. The route exists only
+under `--fork etna`. Admission is single-flight before request-body extraction;
+concurrent requests receive 503 `PROVER_BUSY`, stalled body reads time out after
+30 seconds with 408 `BODY_TIMEOUT`, and oversized bodies receive 413. The body
+read deadline does not limit proof-verification duration.
+FI processing is omitted from this first PoC; pending FI queues must be rejected. Software/native checks do not establish enclave or L1 acceptance.
 
 ## Overview
 

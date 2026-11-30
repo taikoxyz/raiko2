@@ -16,6 +16,7 @@ use etna_core::{
 use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
+    anchor::verify_phase_one_queue,
     consensus::{authenticate_origin, origin_slots},
     input::ConsensusRangeInput,
     l1_history::L1HistoryLimits,
@@ -30,7 +31,10 @@ const IMPLEMENTATION_SLOT: B256 =
 const DEVNET_CHAIN_ID: u64 = 167_001;
 const DEVNET_BLOCK_GAS_LIMIT: u64 = 45_000_000;
 
-/// Trusted deployment profile and caller-configured resource budgets; never request data.
+/// Execution/profile constants and operator budgets, plus statement-bound deployment words.
+///
+/// Domain preimages must match the statement accepted by L1; deserialization does not authenticate
+/// them. Resource budgets and execution implementation are selected outside the proving request.
 #[derive(Clone, Debug)]
 pub struct EtnaAcceptancePolicy {
     /// Existing deployment parameters, including any trusted switch implementation constants.
@@ -198,6 +202,10 @@ pub fn verify_range_input_acceptance(
         origin_height,
         &input.consensus.origin_fallback_keys,
     )?;
+    ensure!(
+        reference.number() >= origin.l1_number,
+        "Etna reference precedes L1 origin"
+    );
     ensure!(
         origin_height >= genesis_height && origin.l1_number >= l1_0,
         "Etna generation origin precedes deployment start"
@@ -379,11 +387,13 @@ fn authenticated_anchor_contexts(
             &[
                 (inbox, U256::from(268)),
                 (inbox, U256::from(270)),
+                (inbox, U256::from(281)),
                 (inbox, U256::from(293)),
             ],
             &resource.witness,
             shared,
         )?;
+        verify_phase_one_queue(words[2], input.range.statement.forced_inclusion_head_before)?;
         result.insert(
             header.number(),
             AnchorContext {
@@ -391,7 +401,7 @@ fn authenticated_anchor_contexts(
                 timestamp: header.timestamp(),
                 generation: words[0],
                 checkpoint: protocol_u48(words[1], "checkpoint height")?,
-                rules: Rules::decode(words[2])?,
+                rules: Rules::decode(words[3])?,
             },
         );
     }

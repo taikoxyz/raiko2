@@ -70,8 +70,8 @@ pub struct ServeOpts {
     #[arg(long)]
     pub instance_id: Option<u32>,
     /// Maximum covered blocks accepted by the Etna endpoint.
-    #[arg(long, env = "RAIKO2_SGX_ETNA_MAX_BLOCKS", default_value_t = DEFAULT_ETNA_MAX_BLOCKS, value_parser = parse_etna_max_blocks)]
-    pub etna_max_blocks: usize,
+    #[arg(long, value_parser = parse_etna_max_blocks)]
+    pub etna_max_blocks: Option<usize>,
 }
 
 impl Default for ServeOpts {
@@ -80,7 +80,7 @@ impl Default for ServeOpts {
             listen_addr: DEFAULT_LISTEN_ADDR.to_string(),
             fork: DEFAULT_FORK.to_string(),
             instance_id: None,
-            etna_max_blocks: DEFAULT_ETNA_MAX_BLOCKS,
+            etna_max_blocks: None,
         }
     }
 }
@@ -139,10 +139,21 @@ pub fn resolve_service_config(
     global_opts: &GlobalOpts,
     serve_opts: &ServeOpts,
 ) -> Result<ServiceConfig> {
-    ensure!(
-        serve_opts.etna_max_blocks > 0,
-        "Etna max blocks must be positive"
-    );
+    // Etna-only environment settings must not prevent other fork services from starting.
+    let etna_max_blocks = if serve_opts.fork.eq_ignore_ascii_case("etna") {
+        let limit = match serve_opts.etna_max_blocks {
+            Some(limit) => limit,
+            None => match std::env::var("RAIKO2_SGX_ETNA_MAX_BLOCKS") {
+                Ok(value) => parse_etna_max_blocks(&value).map_err(anyhow::Error::msg)?,
+                Err(std::env::VarError::NotPresent) => DEFAULT_ETNA_MAX_BLOCKS,
+                Err(err) => return Err(err).context("read RAIKO2_SGX_ETNA_MAX_BLOCKS"),
+            },
+        };
+        ensure!(limit > 0, "Etna max blocks must be positive");
+        limit
+    } else {
+        DEFAULT_ETNA_MAX_BLOCKS
+    };
     let instance_id = if let Some(instance_id) = serve_opts.instance_id {
         instance_id
     } else if global_opts.mode == RuntimeMode::Native {
@@ -155,12 +166,16 @@ pub fn resolve_service_config(
                     global_opts.config_dir.display()
                 )
             })?;
-        let resolved = registered.get(&serve_opts.fork).copied().ok_or_else(|| {
-            anyhow!(
-                "registered instance id for fork {:?} not found",
-                serve_opts.fork
-            )
-        })?;
+        let resolved = registered
+            .get(&serve_opts.fork)
+            .or_else(|| registered.get(&serve_opts.fork.to_ascii_lowercase()))
+            .copied()
+            .ok_or_else(|| {
+                anyhow!(
+                    "registered instance id for fork {:?} not found",
+                    serve_opts.fork
+                )
+            })?;
         u32::try_from(resolved).map_err(|_| {
             anyhow!(
                 "registered instance id for fork {:?} overflows u32",
@@ -173,7 +188,7 @@ pub fn resolve_service_config(
         listen_addr: serve_opts.listen_addr.clone(),
         fork: serve_opts.fork.clone(),
         instance_id,
-        etna_max_blocks: serve_opts.etna_max_blocks,
+        etna_max_blocks,
     })
 }
 
@@ -226,7 +241,7 @@ mod tests {
 
         assert_eq!(cli.serve.fork, "etna");
         assert_eq!(cli.serve.instance_id, Some(7));
-        assert_eq!(cli.serve.etna_max_blocks, 100);
+        assert_eq!(cli.serve.etna_max_blocks, Some(100));
     }
 
     #[test]
@@ -254,19 +269,31 @@ mod tests {
 
     #[test]
     fn etna_block_limit_environment_precedence_uses_isolated_processes() {
-        for (environment, cli, expected) in [
-            (None, None, "64"),
-            (Some("100"), None, "100"),
-            (Some("100"), Some("101"), "101"),
-            (Some("0"), None, "invalid"),
-            (Some("0"), Some("101"), "101"),
-            (Some("invalid"), None, "invalid"),
-            (Some(""), None, "invalid"),
+        for (fork, environment, cli, expected) in [
+            ("etna", None, None, "64"),
+            ("etna", Some("100"), None, "100"),
+            ("etna", Some("100"), Some("101"), "101"),
+            ("etna", Some("100"), Some("64"), "64"),
+            ("etna", Some("0"), None, "invalid"),
+            ("etna", Some("0"), Some("101"), "101"),
+            ("etna", Some("invalid"), None, "invalid"),
+            ("etna", Some(""), None, "invalid"),
             (
+                "etna",
                 Some("9999999999999999999999999999999999999999"),
                 None,
                 "invalid",
             ),
+            ("shasta", Some("0"), None, "64"),
+            ("shasta", Some("invalid"), None, "64"),
+            ("shasta", Some(""), None, "64"),
+            (
+                "shasta",
+                Some("9999999999999999999999999999999999999999"),
+                None,
+                "64",
+            ),
+            ("ETNA", Some("100"), None, "100"),
         ] {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
             child
@@ -277,7 +304,8 @@ mod tests {
                 ])
                 .env_remove("RAIKO2_SGX_ETNA_MAX_BLOCKS")
                 .env_remove("RAIKO2_TEST_ETNA_BLOCK_LIMIT_CLI")
-                .env("RAIKO2_TEST_ETNA_BLOCK_LIMIT_EXPECTED", expected);
+                .env("RAIKO2_TEST_ETNA_BLOCK_LIMIT_EXPECTED", expected)
+                .env("RAIKO2_TEST_ETNA_BLOCK_LIMIT_FORK", fork);
             if let Some(value) = environment {
                 child.env("RAIKO2_SGX_ETNA_MAX_BLOCKS", value);
             }
@@ -311,16 +339,22 @@ mod tests {
         let Ok(expected) = std::env::var("RAIKO2_TEST_ETNA_BLOCK_LIMIT_EXPECTED") else {
             return;
         };
-        let mut args = vec!["sgx-runtime".to_owned()];
+        let fork = std::env::var("RAIKO2_TEST_ETNA_BLOCK_LIMIT_FORK").unwrap();
+        let mut args = vec!["sgx-runtime".to_owned(), "--fork".to_owned(), fork];
         if let Ok(value) = std::env::var("RAIKO2_TEST_ETNA_BLOCK_LIMIT_CLI") {
             args.extend(["--etna-max-blocks".to_owned(), value]);
         }
-        let parsed = Cli::try_parse_from(args);
+        let parsed = Cli::try_parse_from(args).unwrap();
+        let global = GlobalOpts {
+            mode: RuntimeMode::Native,
+            ..GlobalOpts::default()
+        };
+        let resolved = resolve_service_config(&global, &parsed.serve);
         if expected == "invalid" {
-            assert!(parsed.is_err());
+            assert!(resolved.is_err());
         } else {
             assert_eq!(
-                parsed.unwrap().serve.etna_max_blocks,
+                resolved.unwrap().etna_max_blocks,
                 expected.parse::<usize>().unwrap()
             );
         }
@@ -334,8 +368,9 @@ mod tests {
             ..GlobalOpts::default()
         };
         let mut serve = ServeOpts {
+            fork: "etna".to_owned(),
             instance_id: Some(7),
-            etna_max_blocks: 100,
+            etna_max_blocks: Some(100),
             ..ServeOpts::default()
         };
         assert_eq!(
@@ -344,16 +379,35 @@ mod tests {
                 .etna_max_blocks,
             100
         );
-        assert_eq!(ServeOpts::default().etna_max_blocks, 64);
+        assert_eq!(ServeOpts::default().etna_max_blocks, None);
         assert_eq!(super::ServiceConfig::default().etna_max_blocks, 64);
         serve.instance_id = None;
-        serve.etna_max_blocks = 0;
+        serve.etna_max_blocks = Some(0);
         let error = resolve_service_config(&global, &serve).unwrap_err();
         assert!(
             error
                 .to_string()
                 .contains("Etna max blocks must be positive"),
             "{error:#}"
+        );
+    }
+
+    #[test]
+    fn shasta_ignores_programmatic_etna_limit_before_registration() {
+        let global = GlobalOpts {
+            mode: RuntimeMode::Native,
+            ..GlobalOpts::default()
+        };
+        let serve = ServeOpts {
+            fork: "shasta".to_owned(),
+            etna_max_blocks: Some(0),
+            ..ServeOpts::default()
+        };
+        assert_eq!(
+            resolve_service_config(&global, &serve)
+                .unwrap()
+                .etna_max_blocks,
+            64
         );
     }
 

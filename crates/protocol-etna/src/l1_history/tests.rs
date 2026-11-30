@@ -1010,3 +1010,51 @@ fn internal_l1_schedule_is_compiled_for_the_captured_deployment() {
     assert_eq!(fulu.payload_base, 32);
     assert_eq!(fulu.version, [0x20, 0, 0, 0x95]);
 }
+
+#[test]
+fn branch_depth_must_match_even_when_an_overlong_path_matches_its_root() {
+    let leaf = B256::repeat_byte(0x11);
+    let sibling = B256::repeat_byte(0x22);
+    let expected = pair(leaf, sibling);
+    assert!(merkle::verify_branch(2, leaf, &[sibling], expected).is_ok());
+    assert!(matches!(
+        merkle::verify_branch(2, leaf, &[], leaf),
+        Err(L1HistoryError::Merkle)
+    ));
+    // Construct a matching root for the wrong depth: rejection must come from
+    // the exact-depth check rather than an unrelated root mismatch.
+    assert!(matches!(
+        merkle::verify_branch(2, leaf, &[sibling, sibling], pair(expected, sibling)),
+        Err(L1HistoryError::Merkle)
+    ));
+}
+
+#[test]
+fn electra_reference_uses_expanded_beacon_state_indices() {
+    let reference = 364_032 * 32 + 100;
+    synthetic_history(
+        reference - 1,
+        reference,
+        Position::Recent,
+        reference,
+        5,
+        128,
+    )
+    .unwrap();
+}
+
+#[test]
+fn header_budget_counts_q_as_well_as_every_anchor() {
+    with_mainnet(|q, hash, proof| {
+        let mut limits = proof.limits;
+        limits.max_headers = proof.anchors.len() + 1;
+        assert!(
+            verify_l1_history(U256::from(1), q, hash, &L1HistoryProof { limits, ..proof }).is_ok()
+        );
+        limits.max_headers -= 1;
+        assert!(matches!(
+            verify_l1_history(U256::from(1), q, hash, &L1HistoryProof { limits, ..proof }),
+            Err(L1HistoryError::Budget)
+        ));
+    });
+}

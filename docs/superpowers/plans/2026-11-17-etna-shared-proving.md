@@ -2130,3 +2130,41 @@ same valid request at budgets 0/64/99 before key/quote access and accept it at 1
 The fixture is a synthetic chain with real execution/MPT/QC verification, not
 real devnet, hardware SGX, attestation, or L1 acceptance evidence. No local
 compilation, SDK/image builds, deployment or transactions were performed.
+
+
+## Review follow-up against latest design (2026-11-30)
+
+Review: #305 at `3f52a3ee`, against design #22425 `48baa3d5`. Scope remains
+SGX-first devnet, full FI deferred, unified SSZ with lander-selected Q. No local
+compilation or image/SDK builds at the disk reserve; use existing remote CI.
+
+- [x] Authenticate canonical per-anchor FI queue head/tail, reject pending entries,
+  and strictly verify the envelope's seven-field Inbox witness with existing MPT.
+  Carried and inherited anchors are covered; no full FI processing was added.
+- [x] Isolate Etna env resolution/routes from Shasta and bound heavy verification
+  with single-flight admission before JSON buffering and a blocking worker.
+  The owned permit survives HTTP cancellation until the blocking closure finishes.
+  Independent review caught an unbounded slow-upload hold; a 30-second body-read
+  deadline now releases admission with 408 without timing out proof verification.
+- [ ] Add deep invalid-input/no-sign coverage and missing SSZ boundary regressions;
+  independently review and verify the final source in CI.
+- [x] Correct the production impact claim: shared dependencies/toolchain/manifests
+  change; existing ELF files are not regenerated and fresh artifacts/registration
+  are release gates. Do not interpret SGX-first as unchanged production artifacts.
+- [ ] Upstream gate: five-word origin/maxAnchorAge migration. Latest protocol
+  #22286 `1cdf40d0` and core #22426 `ddce3fb8` still have four-word layouts;
+  no compatible five-word head exists to re-pin to at this check.
+- [ ] Design gate: reconcile SSZ links with PROOF-6.2-34/34a and update client
+  witness transport. Preserve the explicitly selected SSZ/Q design meanwhile.
+- [ ] Release gates: mainline dependency pins, both guest artifact/provenance
+  refreshes, SGX identity/registration and actual devnet/L1 acceptance. Current
+  head's xtask failure is stale RISC0 source provenance, not HTTP 403; its
+  short-circuit means that SP1 has not been validated by that check.
+
+Additional review follow-ups retained for merge readiness: a full deciding-anchor
+H versus H+1 end-to-end fixture with different committee inputs; broader dependency
+pin-guard coverage (OP-reth tags, xtask and root lock); permanent Go-signed vote
+and system-call/zk-gas negative vectors; and real 100-block request-size/memory
+measurement. These are not reported as fixed by the present FI/runtime changes.
+The fixture CI steps now assert that exactly one test actually ran, preserving
+Cargo failures through `pipefail`; the three targeted SSZ boundary gaps have tests.

@@ -225,7 +225,12 @@ impl Fixture {
             ..Default::default()
         };
         range.l1_headers = vec![raw_l1_header(18, B256::ZERO, root)];
-        let anchor_box = list(&[&alloy_rlp::encode(range.l1_headers[0].as_slice()), &[0xc0]]);
+        let (proof_root, inbox_proof) = inbox_fixture(inbox, &words);
+        assert_eq!(proof_root, root);
+        let anchor_box = list(&[
+            &alloy_rlp::encode(range.l1_headers[0].as_slice()),
+            &inbox_proof,
+        ]);
         range.blocks[0].anchor_witness = Some(anchor_box);
         range.blocks[0].execution.parent_beacon_block_root = Some(root);
         while range.blocks.len() < count {

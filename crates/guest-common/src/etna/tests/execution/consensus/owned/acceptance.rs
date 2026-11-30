@@ -214,3 +214,57 @@ fn native_acceptance_binds_statement_reference_policy_and_actual_state_nodes() {
     assert!(etna_devnet_config(167_000, 100).is_err());
     assert!(etna_devnet_config(167_013, 100).is_err());
 }
+
+#[test]
+fn native_acceptance_rejects_pending_and_noncanonical_authenticated_fi_queues() {
+    for word in [U256::from(5) << 48, U256::from(1), U256::ONE << 96] {
+        for (count, start) in [(1, 0), (2, 1)] {
+            let fixture = fixture_with_context(count, &[(U256::from(281), word)]);
+            let (input, source, _) = owned(&fixture, start);
+            let error =
+                verify_acceptance(&fixture, start, &input, &source, &policy(&input)).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("forced inclusion"),
+                "{word}, start={start}: {error:#}"
+            );
+        }
+    }
+}
+
+#[test]
+fn native_acceptance_preserves_historical_nonzero_constant_fi_cursor() {
+    for cursor in [7, etna_core::params::UINT48_MAX] {
+        let packed = U256::from(3) | (U256::from(cursor) << 48);
+        let fixture = fixture_with_context(1, &[(U256::from(281), packed)]);
+        let (mut input, source, _) = owned(&fixture, 0);
+        input.range.statement.forced_inclusion_head_before = U256::from(cursor);
+        input.range.statement.input.forced_inclusion_head = U256::from(cursor);
+        input.range.post_block_cursors.fill(cursor);
+        let digest = verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap();
+        assert_eq!(
+            digest,
+            input.range.statement.as_statement().try_digest().unwrap()
+        );
+    }
+}
+
+#[test]
+fn native_acceptance_rejects_empty_or_wrong_account_carried_inbox_witnesses() {
+    for bad_account in [false, true] {
+        let mut fixture = fixture_with_context(1, &[]);
+        let range = &mut fixture.execution.authenticated.range;
+        let raw_header = range.l1_headers[0].clone();
+        let inbox = if bad_account {
+            inbox_fixture(Address::repeat_byte(0x44), &[]).1
+        } else {
+            vec![0xc0]
+        };
+        range.blocks[0].anchor_witness =
+            Some(list(&[&alloy_rlp::encode(raw_header.as_slice()), &inbox]));
+        fixture.execution.rebind();
+        fixture.seal_consensus(false);
+        let (input, source, _) = owned(&fixture, 0);
+        let error = verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap_err();
+        assert!(format!("{error:#}").contains("Inbox witness"), "{error:#}");
+    }
+}

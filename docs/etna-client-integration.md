@@ -10,6 +10,15 @@ Baseline: Raiko2 draft PR #305; client PR #22280 at `87f95412`; design PR #22425
 at `4bb5cff1`; protocol PR #22286 at `9b8d5b4c`. These are development sources,
 not a frozen release or a deployed verifier claim.
 
+Review target refreshed on 2026-11-30: design #22425 at `48baa3d5` now requires
+five origin words. Current protocol #22286 at `1cdf40d0` and etna-core #22426 at
+`ddce3fb8` still implement four. Refreshed client #22280 at `d2bf4e4b` also still
+requests and decodes four words, including mutable slot 282. The current adapter remains pinned to the latter
+layout; migration requires coordinated contract/core/client changes before using
+a five-word devnet. SSZ ancestry is the selected Raiko2 design, but its link kind
+still needs reconciliation with the spec's parent/EIP-2935 links. This draft does
+not claim conformance to those changed or unresolved parts of the latest spec.
+
 ## HTTP boundary
 
 Run the existing SGX service with `--fork etna` and its registered Etna instance
@@ -41,9 +50,16 @@ is rejected. The generic acceptance verifier supports trusted switch profiles.
 Etna request bodies are capped at 64 MiB. The operator sets the range block
 limit through `serve --etna-max-blocks N` or `RAIKO2_SGX_ETNA_MAX_BLOCKS=N`.
 The default is 64; select 100 explicitly for the 100-block PoC. CLI takes
-precedence over env; zero, malformed and overflowing counts are rejected.
+precedence over env; zero, malformed and overflowing counts are rejected for Etna.
+The Etna environment variable is ignored when serving another fork.
 The resolved limit is logged at startup and passed to the acceptance verifier;
-requests cannot supply a larger limit. The Gramine manifest individually allows
+requests cannot supply a larger limit. `/prove/etna` is mounted only in Etna mode.
+One request at a time is admitted before body parsing; another receives 503
+`PROVER_BUSY` without buffering its body. Verification runs on a blocking worker
+and retains admission if its HTTP caller disconnects. The body-read deadline is
+30 seconds (408 `BODY_TIMEOUT`), separate from verification duration. Oversized
+bodies return 413.
+The Gramine manifest individually allows
 this environment variable; container launchers must also forward it when using env.
 
 Other budgets remain independent: native block bytes at 2 MiB, standalone commit
@@ -63,6 +79,10 @@ to its selected on-chain verifier; a raw subproof is not a complete compose proo
 Requests must pass complete DA/SSZ/EVM/QC and context verification, including
 origin, per-anchor generation/checkpoint/U/rules, exact timestamp, anchor age,
 fixed gas/mix hash and applicable switch-start checks, before key/quote access.
+The phase-one profile rejects pending FI entries: every authenticated anchor must
+have a canonical head/tail word with `head <= tail <= constant cursor`. Carried
+anchor `inboxWitness` bytes must prove the exact required seven slots under the
+anchor root. Full FI processing remains deferred; an FI-bearing range is rejected.
 The statement's domain, retained parent record and canonical Q identity are also
 bound by L1's recomputed public input. Raiko2 does not add a second RPC approval
 of those public words, collect QCs, choose Q or submit transactions.
@@ -217,3 +237,14 @@ Native tests, independent source review and software signing tests do not prove
 an enclave measurement, attestation registration or successful L1 landing. Those
 require an actual testnet fixture and separately authorized operational execution.
 The full FI relation and production networks remain outside this initial profile.
+
+
+## Production release boundary
+
+This branch changes shared guest dependencies, the toolchain and the SGX manifest;
+it does not preserve existing guest image IDs or MRENCLAVE. Both ZK backends need
+fresh artifacts/provenance before a production release, and a rebuilt SGX enclave
+needs identity/registration review. The inherited Alethia #269 RISC0 Unzen zk-gas
+alignment is also a production behavior change. Existing committed ELF bytes have
+not been regenerated in this SGX-first PoC. No mainnet/Hoodi deployment or image
+registration is authorized here; keep this PR draft until its release gates pass.

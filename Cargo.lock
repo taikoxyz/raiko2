@@ -8665,6 +8665,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives",
  "alloy-rlp",
+ "alloy-trie 0.9.8",
  "alloy-sol-types",
  "etna-core",
  "k256",

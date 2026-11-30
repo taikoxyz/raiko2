@@ -296,18 +296,24 @@ jobs:
       - name: export genuine Etna request fixture
         env:
           RAIKO2_ETNA_TEST_REQUEST_OUTPUT: ${{ runner.temp }}/etna-request.json
-        run: >
-          cargo test --locked -p raiko2-guest-common
-          etna::tests::execution::consensus::owned::acceptance::native_acceptance_verifies_genuine_ranges_and_exports_sgx_request
-          -- --exact
+        run: |
+          set -o pipefail
+          cargo test --locked -p raiko2-guest-common \
+            etna::tests::execution::consensus::owned::acceptance::native_acceptance_verifies_genuine_ranges_and_exports_sgx_request \
+            -- --exact --nocapture 2>&1 | tee "${RUNNER_TEMP}/etna-export.log"
+          # An exact filter that matches zero tests must fail this evidence gate.
+          grep -E '^test result: ok\. 1 passed; 0 failed;' "${RUNNER_TEMP}/etna-export.log"
 
       - name: verify generated Etna request through SGX HTTP
         env:
           RAIKO2_ETNA_TEST_REQUEST_OUTPUT: ${{ runner.temp }}/etna-request.json
-        run: >
-          cargo test --locked -p raiko2-sgx-runtime
-          etna::generated_fixture_independent_tests::independent_generated_etna_request_verifies_and_signs_through_native_http
-          -- --ignored --exact
+        run: |
+          set -o pipefail
+          cargo test --locked -p raiko2-sgx-runtime \
+            etna::generated_fixture_independent_tests::independent_generated_etna_request_verifies_and_signs_through_native_http \
+            -- --ignored --exact --nocapture 2>&1 | tee "${RUNNER_TEMP}/etna-http.log"
+          # An exact filter that matches zero tests must fail this evidence gate.
+          grep -E '^test result: ok\. 1 passed; 0 failed;' "${RUNNER_TEMP}/etna-http.log"
 
   # Keep prover and guest-launcher unit tests in the PR gate.
   rust-test-prover:

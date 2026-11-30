@@ -220,7 +220,8 @@ databases are handled externally. The application has no migration or cleanup pa
 For the standalone Etna SGX endpoint, the operator sets the range admission limit
 with `raiko2-sgx-prover serve --fork etna --etna-max-blocks 100`, or sets
 `RAIKO2_SGX_ETNA_MAX_BLOCKS=100` in that service's environment. The default is 64;
-CLI overrides env. Only positive block counts are accepted. This setting does not
+CLI overrides env. Only positive block counts are accepted for Etna; other forks
+ignore the Etna environment setting. This setting does not
 change protocol validity checks, request formats, or the independent byte/node
 budgets. See [Etna integration](docs/etna-client-integration.md).
 

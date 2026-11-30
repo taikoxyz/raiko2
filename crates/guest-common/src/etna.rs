@@ -22,6 +22,7 @@ use raiko2_primitives::blob::util::{
 };
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
+    anchor::{verify_anchor_inbox_witness, verify_phase_one_queue},
     l1_history::verify_l1_history,
     payload::verify_decompressed_execution_payload,
     projection::ExecutionProjection,
@@ -60,7 +61,6 @@ fn decode_blob_payload(blobs: &[Vec<u8>]) -> Result<Vec<u8>> {
         );
         let chunk = BlobCoder::decode_blob(blob)
             .with_context(|| format!("invalid Etna blob encoding at index {index}"))?;
-        ensure!(!chunk.is_empty(), "Etna blob {index} has an empty chunk");
         ensure!(
             index + 1 == blobs.len() || chunk.len() == PAYLOAD_BYTES_PER_BLOB,
             "nonfinal Etna blob {index} is not full"
@@ -212,16 +212,17 @@ pub fn verify_authenticated_blob_execution_payload(
 /// Borrowed native openings authenticated against the landing statement's explicit L1 reference.
 pub use raiko2_protocol_etna::l1_history::L1HistoryProof as L1AnchorProof;
 
-// Open only the original two-field anchor box. Inbox account/storage proofs
-// remain opaque here and must be verified by the later state-proof component.
-fn anchor_witness_header(witness: &[u8]) -> Result<&[u8]> {
+// Preserve both original RLP spans; the Inbox opening is verified under the same raw header.
+fn anchor_witness_parts(witness: &[u8]) -> Result<(&[u8], &[u8])> {
     let mut outer = witness;
     let mut fields = alloy_rlp::Header::decode_bytes(&mut outer, true)?;
     ensure!(outer.is_empty(), "trailing bytes after anchor witness");
     let raw = alloy_rlp::Header::decode_bytes(&mut fields, false)?;
-    let _inbox_witness = alloy_rlp::Header::decode_bytes(&mut fields, true)?;
+    let inbox = fields;
+    alloy_rlp::Header::decode_bytes(&mut fields, true)?;
+    let inbox = &inbox[..inbox.len() - fields.len()];
     ensure!(fields.is_empty(), "extra anchor witness fields");
-    Ok(raw)
+    Ok((raw, inbox))
 }
 
 fn verify_l1_anchor_roots(
@@ -252,13 +253,19 @@ fn verify_l1_anchor_roots(
                 execution.number
             );
             if let Some(witness) = projection.anchor_witness() {
-                let carried =
-                    anchor_witness_header(witness).context("invalid Etna anchor witness")?;
+                let (carried, inbox_witness) =
+                    anchor_witness_parts(witness).context("invalid Etna anchor witness")?;
                 ensure!(
                     carried == header.raw(),
                     "Etna anchor witness header differs from authenticated L1 opening at height {}",
                     execution.number
                 );
+                let words = verify_anchor_inbox_witness(
+                    inbox_witness,
+                    statement.inbox,
+                    header.state_root(),
+                )?;
+                verify_phase_one_queue(words[5], statement.forced_inclusion_head_before)?;
             }
             anchor_index += 1;
         }
@@ -283,9 +290,9 @@ fn verify_l1_anchor_roots(
 /// anchor Inbox state proofs, timing, rules, committee authority and
 /// certificates, and checks strict execution of the matched
 /// blocks before applying backend proof framing. It must restrict the proof
-/// to an authenticated phase-one deployment with FI disabled and no pending
-/// queue entries. This function rejects FI witnesses and cursor consumption;
-/// it does not authenticate that deployment profile or the queue state.
+/// to ranges with no pending FI entries at any covered anchor. This function rejects FI
+/// witnesses and cursor consumption and verifies carried Inbox witnesses, including queue
+/// state. The complete acceptance verifier also authenticates queue state for inherited anchors.
 ///
 /// The native L1 proof binds every covered anchor to the same statement reference
 /// using exact reference-header identity or Ethereum beacon history membership.

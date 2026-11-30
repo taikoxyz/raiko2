@@ -236,6 +236,7 @@ pub(crate) mod independent_tests {
 // same environment variable, then explicitly executes this ignored diagnostic test.
 #[cfg(test)]
 mod generated_fixture_independent_tests {
+    include!("etna/offload_independent.rs");
     use super::*;
     use alloy_primitives::{Address, B256};
     use axum::{
@@ -418,7 +419,7 @@ mod generated_fixture_independent_tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     #[ignore = "requires a generated genuine acceptance request; CI runs this explicitly"]
     async fn independent_generated_etna_request_verifies_and_signs_through_native_http() {
         let (request, bytes) = generated_request();
@@ -449,6 +450,7 @@ mod generated_fixture_independent_tests {
         assert_eq!(provider.quotes.load(Ordering::SeqCst), 1);
 
         assert_invalid_requests_rejected(&request, max_blocks);
+        offload_independent::assert_http_offload_and_cancellation(&bytes).await;
 
         let http_provider = SyntheticTee::default();
         let app = crate::server::router(crate::server::SgxProver {
@@ -485,3 +487,6 @@ mod generated_fixture_independent_tests {
         assert_eq!(http_provider.quotes.load(Ordering::SeqCst), 1);
     }
 }
+
+#[cfg(test)]
+mod etna_deep_invalid_independent_tests;

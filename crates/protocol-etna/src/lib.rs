@@ -18,6 +18,7 @@
 
 extern crate alloc;
 
+pub mod anchor;
 pub mod consensus;
 pub mod coverage;
 pub mod input;

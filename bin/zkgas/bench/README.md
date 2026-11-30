@@ -4979,3 +4979,55 @@ retrospective diagnostics, not selected caps or global bounds.
 PYTHONPATH=bin/zkgas/bench:bin/zkgas/bench/tests "$PYTHON_BIN" -m unittest \
   test_unzen_guard_corner_report test_cap_frontier_report test_gas_budget_report
 ```
+
+### Native collector conformance
+
+`unzen_guard_collector_parity.py` compares hash-bound outputs of the existing
+`zkgas-unzen-guard-native` CLI under `disabled`, `full-shadow` and `reserves-only`.
+It does not execute inputs, evaluate prices or measure proving throughput. See
+the parent README for native execution commands; use the same canonical
+GuestInput, executable and explicit execution profile for every mode.
+
+```sh
+"$PYTHON_BIN" bin/zkgas/bench/unzen_guard_collector_parity.py \
+  --manifest "$EVIDENCE_DIR/collector-manifest.json" \
+  --output "$OUTPUT_DIR/collector-parity.json"
+```
+
+The schema-1 manifest has exactly `schema_version`,
+`execution_profile: "evm-gas-only"`, `native_executable_sha256` and `samples`.
+Each sample has `input_sha256`, `canonical_byte_length`, `mode_reports` and
+`failure`. `mode_reports` maps all three mode names to file references or null.
+`failure` is null for an ordinary attempt, otherwise a retained annotation;
+annotated or missing evidence cannot pass.
+
+A plain reference contains `path`, `sha256` and `byte_length`; paths resolve
+relative to the manifest. `compression: "none"` is optional. A gzip reference
+additionally requires `compression: "gzip"`, `decoded_sha256` and
+`decoded_byte_length`. The tool checks both identities, decodes in memory one
+bounded report at a time, and never extracts files. Manifest reads are limited
+to 4MiB and 10,000 samples, each encoded/decoded report to 8MiB, and cumulative
+encoded plus decoded source bytes to 256MiB. Duplicate JSON keys, invalid
+numeric types, nonfinite values and unknown manifest/reference fields fail
+validation.
+
+The comparison checks public commitments, ordered block identities and raw
+Unzen for all three modes. Enabled modes must agree on committed reserves,
+attempted reserves and both frozen profile breakdowns and sums. Disabled
+requires absent observations and no profile quotes, rather than measured
+zeros. Full-model node pricing is present only in Full Shadow. Runtime timings
+are validated as typed metadata but excluded from semantic equality.
+
+The immutable output records source identities without source paths and keeps
+per-input `passed`, `mismatch` or `unavailable` status. A malformed/missing
+report does not disappear or abort later samples. Exit 0 means every sample
+passed; exit 2 means an incomplete report was published. Invalid manifests or
+I/O failures also exit 2 but do not establish that a report was published.
+Always inspect the output status and use a fresh output path. This is an
+implementation regression, not an unopened accuracy holdout or a proof of a
+global workload bound.
+
+```sh
+PYTHONPATH=bin/zkgas/bench:bin/zkgas/bench/tests "$PYTHON_BIN" -m unittest \
+  test_unzen_guard_collector_parity test_unzen_guard_corner_report
+```

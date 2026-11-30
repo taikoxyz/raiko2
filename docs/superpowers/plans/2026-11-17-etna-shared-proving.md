@@ -2179,24 +2179,43 @@ Cargo failures through `pipefail`; the three targeted SSZ boundary gaps have tes
 The external reviewer confirmed the original fixes and resolved eight threads.
 This follow-up keeps production committee/anchor/proof semantics unchanged:
 
-- [ ] Execute the three new authenticated H/H+1 deciding-anchor regressions:
+- [x] Execute the three new authenticated H/H+1 deciding-anchor regressions:
   anchors 18/19 with minimum stake 1/101, real EVM snapshots total 100, independent
   F/F/C/F schedule, genuine native QCs, and exact NextHash-at-2 rejection for a
   re-signed H+1-derived schedule. The original single-anchor helper is unchanged.
-- [ ] Execute the actual H+1 one-line mutant in ephemeral CI: an exact baseline
+- [x] Execute the actual H+1 one-line mutant in ephemeral CI: an exact baseline
   test must pass, the mutated test must run and fail at the committee mismatch,
   then original source must be restored and clean. Compilation/zero-test failures
   cannot satisfy the gate.
-- [ ] Execute the expanded test-only pin guard and mutation cases: mandatory root
+- [x] Execute the expanded test-only pin guard and mutation cases: mandatory root
   and both guest locks; reviewed OP-reth tag/precise SHA; xtask manifest and actual
   root-lock Alethia edge; preserved old transitive copies. The CI unit step uses
   locked resolution and checks lockfiles before/after, preventing silent repair.
 - [x] Keep JoinError details in server logs and return a generic PROVER_ERROR;
   remove the reported needless fixture borrow. No status/schema change.
 
-Independent source review passed for both the deciding-anchor fixture and guard /
-CI mutation flow. Formatting and diff checks passed; this follow-up's actual Rust
-and mutation results remain pending the next exact-source CI run. The optional
+Independent source review and behavioral verification passed for the deciding-anchor
+fixture, pin guard and CI mutation flow. Formatting and diff checks passed. The optional
 body-deadline configuration/minimum-rate choice, additional Go-signed/system-call
 vectors and real-devnet worst-case resource measurement remain non-blocking
-follow-ups; no timeout or new proving architecture is introduced here.
+follow-ups; no additional timeout setting or new proving architecture is introduced here.
+
+
+Final coverage evidence: source `4abf2acd7869e2720c482bedc0dfa6ac3f8db92f`,
+[CI 46354271380](https://github.com/taikoxyz/raiko2/actions/runs/46354271380),
+effective merge `3088dc2d2de29e59dc61ddd311eca37c252e4d7e` into
+`006f6010c2c62b3d16fc010c098da65bc6316c90`. All five focused native jobs passed;
+foundation had 632 passing invocations including all three deciding-anchor cases.
+The genuine 100-block request remained 21,968,396 bytes and passed software HTTP
+signing/offload/cancellation checks. The H+1 mutant compiled and executed the exact
+positive test, failed with NextHash at height 2, and the source-restoration diff
+check passed. The locked xtask unit suite passed 54 tests, including all six new
+guard cases and the real-workspace control; lockfile pre/post diff checks passed.
+Its subsequent release-artifact check failed with stale RISC0 source fingerprint,
+so the overall CI is not reported green and artifact refresh remains a gate.
+
+The first expanded guard run caught noncanonical dependency-array ordering. Only
+five ordering swaps in the three locks were committed; independent full TOML
+comparison established unchanged packages, versions, sources, checksums and edges.
+The guard was retained. No local Cargo compilation, guest/image build, deployment,
+registration, transaction or merge was performed.

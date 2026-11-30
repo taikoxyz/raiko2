@@ -403,3 +403,4 @@ fn independent_owned_wrong_trusted_domain_and_reference_remain_rejected() {
 }
 
 mod acceptance;
+mod anchor_change;

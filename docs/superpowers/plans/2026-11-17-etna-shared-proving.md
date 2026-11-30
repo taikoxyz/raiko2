@@ -2146,8 +2146,12 @@ compilation or image/SDK builds at the disk reserve; use existing remote CI.
   The owned permit survives HTTP cancellation until the blocking closure finishes.
   Independent review caught an unbounded slow-upload hold; a 30-second body-read
   deadline now releases admission with 408 without timing out proof verification.
-- [ ] Add deep invalid-input/no-sign coverage and missing SSZ boundary regressions;
-  independently review and verify the final source in CI.
+- [x] Add deep invalid-input/no-sign coverage and missing SSZ boundary regressions;
+  independently review and verify source `a30e674a` in
+  [CI 46350475194](https://github.com/taikoxyz/raiko2/actions/runs/46350475194).
+  All five focused jobs and 60 required named functions passed, including the
+  genuine 100-block export/HTTP/offload/cancellation path (21,968,396 request bytes).
+  xtask separately confirmed stale RISC0 source provenance; no release is claimed.
 - [x] Correct the production impact claim: shared dependencies/toolchain/manifests
   change; existing ELF files are not regenerated and fresh artifacts/registration
   are release gates. Do not interpret SGX-first as unchanged production artifacts.
@@ -2168,3 +2172,31 @@ and system-call/zk-gas negative vectors; and real 100-block request-size/memory
 measurement. These are not reported as fixed by the present FI/runtime changes.
 The fixture CI steps now assert that exactly one test actually ran, preserving
 Cargo failures through `pipefail`; the three targeted SSZ boundary gaps have tests.
+
+
+### Remaining independent coverage gates (2026-11-30)
+
+The external reviewer confirmed the original fixes and resolved eight threads.
+This follow-up keeps production committee/anchor/proof semantics unchanged:
+
+- [ ] Execute the three new authenticated H/H+1 deciding-anchor regressions:
+  anchors 18/19 with minimum stake 1/101, real EVM snapshots total 100, independent
+  F/F/C/F schedule, genuine native QCs, and exact NextHash-at-2 rejection for a
+  re-signed H+1-derived schedule. The original single-anchor helper is unchanged.
+- [ ] Execute the actual H+1 one-line mutant in ephemeral CI: an exact baseline
+  test must pass, the mutated test must run and fail at the committee mismatch,
+  then original source must be restored and clean. Compilation/zero-test failures
+  cannot satisfy the gate.
+- [ ] Execute the expanded test-only pin guard and mutation cases: mandatory root
+  and both guest locks; reviewed OP-reth tag/precise SHA; xtask manifest and actual
+  root-lock Alethia edge; preserved old transitive copies. The CI unit step uses
+  locked resolution and checks lockfiles before/after, preventing silent repair.
+- [x] Keep JoinError details in server logs and return a generic PROVER_ERROR;
+  remove the reported needless fixture borrow. No status/schema change.
+
+Independent source review passed for both the deciding-anchor fixture and guard /
+CI mutation flow. Formatting and diff checks passed; this follow-up's actual Rust
+and mutation results remain pending the next exact-source CI run. The optional
+body-deadline configuration/minimum-rate choice, additional Go-signed/system-call
+vectors and real-devnet worst-case resource measurement remain non-blocking
+follow-ups; no timeout or new proving architecture is introduced here.

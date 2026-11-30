@@ -222,9 +222,10 @@ where
         })
         .await
         .unwrap_or_else(|err| {
-            Err(RequestFailure::prover_error(format!(
-                "Etna worker failed: {err}"
-            )))
+            warn!(error = %err, "Etna verification worker failed");
+            Err(RequestFailure::prover_error(
+                "Etna verification worker failed",
+            ))
         }),
         Err(err) => Err(RequestFailure {
             status: if err.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE {

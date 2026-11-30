@@ -1,0 +1,11 @@
+--- a/crates/guest-common/src/etna/consensus.rs
++++ b/crates/guest-common/src/etna/consensus.rs
+@@ -288,7 +288,7 @@
+         let next = if read_snapshot {
+             let snapshot = StakingWords::from_snapshot_values(&values[..SNAPSHOT_SLOT_COUNT])
+                 .context("Etna incomplete staking snapshot")?;
+-            let anchor = ExtraData::decode(state_header.extra_data.as_ref())?.anchor;
++            let anchor = ExtraData::decode(block.execution_header.extra_data.as_ref())?.anchor;
+             let proven = governance
+                 .get(&anchor)
+                 .context("missing Etna deciding-anchor governance")?;

@@ -315,6 +315,29 @@ jobs:
           # An exact filter that matches zero tests must fail this evidence gate.
           grep -E '^test result: ok\. 1 passed; 0 failed;' "${RUNNER_TEMP}/etna-http.log"
 
+      - name: verify deciding-anchor regression kills H-plus-one mutant
+        run: |
+          set -o pipefail
+          etna_consensus_source="crates/guest-common/src/etna/consensus.rs"
+          etna_original="${RUNNER_TEMP}/etna-consensus-before-mutation.rs"
+          etna_anchor_test="etna::tests::execution::consensus::owned::anchor_change::owned_consensus_uses_h_anchor_when_h_plus_one_changes_authenticated_governance"
+          cp "${etna_consensus_source}" "${etna_original}"
+          trap 'cp "${etna_original}" "${etna_consensus_source}"' EXIT
+          cargo test --locked -p raiko2-guest-common "${etna_anchor_test}" -- --exact --nocapture 2>&1 | tee "${RUNNER_TEMP}/etna-anchor-original.log"
+          grep -E '^test result: ok\. 1 passed; 0 failed;' "${RUNNER_TEMP}/etna-anchor-original.log"
+          git apply crates/guest-common/tests/fixtures/etna-deciding-anchor-h-plus-one.patch
+          set +e
+          cargo test --locked -p raiko2-guest-common "${etna_anchor_test}" -- --exact --nocapture 2>&1 | tee "${RUNNER_TEMP}/etna-anchor-mutant.log"
+          etna_mutant_status=${PIPESTATUS[0]}
+          set -e
+          test "${etna_mutant_status}" -ne 0
+          # Compilation errors and zero matching tests are not a killed behavioral mutant.
+          grep -E '^test result: FAILED\. 0 passed; 1 failed;' "${RUNNER_TEMP}/etna-anchor-mutant.log"
+          grep -F 'next validator hash mismatch at height 2' "${RUNNER_TEMP}/etna-anchor-mutant.log"
+          cp "${etna_original}" "${etna_consensus_source}"
+          trap - EXIT
+          git diff --exit-code -- "${etna_consensus_source}"
+
   # Keep prover and guest-launcher unit tests in the PR gate.
   rust-test-prover:
     needs: changes
@@ -406,7 +429,11 @@ jobs:
         run: cargo clean -p sp1-core-executor-runner
 
       - name: test xtask build guest
-        run: cargo test -p xtask-build-guest --features digests
+        run: |
+          # Earlier Cargo/cache setup must not repair a committed pin drift before the guard.
+          git diff --exit-code -- Cargo.lock guests/risc0/Cargo.lock guests/sp1/Cargo.lock
+          cargo test --locked -p xtask-build-guest --features digests
+          git diff --exit-code -- Cargo.lock guests/risc0/Cargo.lock guests/sp1/Cargo.lock
 
       - name: verify guest artifact provenance
         run: cargo run -p xtask-build-guest --bin xtask-build-guest -- all --check

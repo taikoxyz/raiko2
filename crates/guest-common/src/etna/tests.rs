@@ -288,7 +288,7 @@ fn inbox_fixture(inbox: Address, words: &[(U256, U256)]) -> (B256, Vec<u8>) {
     };
     let account_key = Nibbles::unpack(keccak256(inbox));
     let (root, account_proofs) = retained_trie(
-        &[(keccak256(inbox), alloy_rlp::encode(&account))],
+        &[(keccak256(inbox), alloy_rlp::encode(account))],
         vec![account_key],
     );
     let entries = ANCHOR_INBOX_SLOTS

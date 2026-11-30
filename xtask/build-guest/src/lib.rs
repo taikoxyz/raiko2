@@ -1329,21 +1329,139 @@ mod tests {
 
     const ALETHIA_RETH_REPO: &str = "https://github.com/taikoxyz/alethia-reth";
     const TAIKO_MONO_REPO: &str = "https://github.com/taikoxyz/taiko-mono";
+    const OP_RETH_REPO: &str = "https://github.com/ethereum-optimism/reth";
+    const OP_RETH_TAG: &str = "op-v2.7.0-1";
+    const OP_RETH_SHA: &str = "ed91041f36b973eda3521ff90b3a25165087c133";
     type GitRevs<'a> = BTreeMap<(&'static str, &'a str), &'a str>;
 
     #[test]
     fn workspace_and_guest_share_git_revs() {
-        let root = repo_root();
-        let workspace = read_dependency_manifest(&root.join("Cargo.toml")).unwrap();
-        let guest = read_dependency_manifest(&root.join("crates/guest-common/Cargo.toml")).unwrap();
-        let guest_revs = checked_guest_manifest_revs(&workspace, &guest).unwrap();
-        for backend in ["risc0", "sp1"] {
-            let lock_path = root.join(format!("guests/{backend}/Cargo.lock"));
-            let contents = fs::read_to_string(&lock_path).unwrap();
-            check_guest_lock_revs(&contents, &guest_revs)
-                .with_context(|| format!("check git pins in {}", lock_path.display()))
-                .unwrap();
+        check_repository_git_pins(&repo_root()).unwrap();
+    }
+
+    fn check_repository_git_pins(root: &Path) -> Result<()> {
+        let workspace = read_dependency_manifest(&root.join("Cargo.toml"))?;
+        let guest = read_dependency_manifest(&root.join("crates/guest-common/Cargo.toml"))?;
+        let xtask = read_dependency_manifest(&root.join("xtask/Cargo.toml"))?;
+        let workspace_deps = workspace["workspace"]["dependencies"]
+            .as_table()
+            .context("missing workspace dependency table")?;
+        let guest_revs = checked_guest_manifest_revs(&workspace, &guest)?;
+        let workspace_revs = parse_git_revs(std::iter::once(workspace_deps), Some(workspace_deps))?;
+        let xtask_revs = checked_xtask_manifest_revs(&workspace_revs, &xtask, workspace_deps)?;
+        check_op_reth_manifest(
+            std::iter::once(workspace_deps).chain(dependency_tables(&workspace, true)),
+            workspace_deps,
+        )?;
+        for manifest in [&guest, &xtask] {
+            check_op_reth_manifest(dependency_tables(manifest, true), workspace_deps)?;
         }
+        for relative in [
+            "Cargo.lock",
+            "guests/risc0/Cargo.lock",
+            "guests/sp1/Cargo.lock",
+        ] {
+            let lock_path = root.join(relative);
+            let contents = fs::read_to_string(&lock_path)
+                .with_context(|| format!("read required lock {}", lock_path.display()))?;
+            check_guest_lock_revs(&contents, &guest_revs)
+                .with_context(|| format!("check git pins in {}", lock_path.display()))?;
+            check_op_reth_lock(&contents)
+                .with_context(|| format!("check OP-reth pins in {}", lock_path.display()))?;
+            if relative == "Cargo.lock" {
+                check_owner_lock_revs(&contents, "xtask", &xtask_revs)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn checked_xtask_manifest_revs<'a>(
+        workspace_revs: &GitRevs<'a>,
+        xtask: &'a toml::Table,
+        workspace_deps: &'a toml::Table,
+    ) -> Result<GitRevs<'a>> {
+        let pins = parse_git_revs(dependency_tables(xtask, true), Some(workspace_deps))?;
+        let expected = alethia_rev(workspace_revs).context("workspace must pin alethia-reth")?;
+        ensure!(
+            alethia_rev(&pins) == Some(expected),
+            "xtask alethia-reth pin must match workspace {expected}"
+        );
+        for (&(repo, package), &rev) in &pins {
+            if repo == TAIKO_MONO_REPO {
+                ensure!(
+                    workspace_revs.get(&(repo, package)) == Some(&rev),
+                    "xtask {package} pin must match workspace"
+                );
+            }
+        }
+        Ok(pins)
+    }
+
+    fn check_op_reth_manifest<'a>(
+        tables: impl IntoIterator<Item = &'a toml::Table>,
+        workspace: &'a toml::Table,
+    ) -> Result<()> {
+        for (alias, value) in tables.into_iter().flatten() {
+            let Some(mut dep) = value.as_table() else {
+                continue;
+            };
+            if dep.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                let inherited = workspace
+                    .get(alias)
+                    .with_context(|| format!("missing inherited dependency {alias}"))?;
+                let Some(inherited) = inherited.as_table() else {
+                    continue;
+                };
+                dep = inherited;
+            }
+            if dep
+                .get("git")
+                .and_then(toml::Value::as_str)
+                .map(|repo| repo.trim_end_matches(".git"))
+                != Some(OP_RETH_REPO)
+            {
+                continue;
+            }
+            ensure!(
+                dep.get("tag").and_then(toml::Value::as_str) == Some(OP_RETH_TAG)
+                    && !dep.contains_key("rev")
+                    && !dep.contains_key("branch"),
+                "OP-reth dependency {alias} must select reviewed tag {OP_RETH_TAG}"
+            );
+        }
+        Ok(())
+    }
+
+    fn check_op_reth_lock(contents: &str) -> Result<()> {
+        let lock: GuestLock = toml::from_str(contents)?;
+        let mut count = 0;
+        for package in &lock.package {
+            let Some(source) = package.source.as_deref() else {
+                continue;
+            };
+            let Some(id) = lock_source_id(source).strip_prefix("git+") else {
+                continue;
+            };
+            let (repo, selector) = id.split_once('?').unwrap_or((id, ""));
+            if repo.trim_end_matches(".git") != OP_RETH_REPO {
+                continue;
+            }
+            count += 1;
+            ensure!(
+                selector == format!("tag={OP_RETH_TAG}"),
+                "OP-reth {} must lock tag {OP_RETH_TAG}",
+                package.name
+            );
+            ensure!(
+                source
+                    .split_once('#')
+                    .is_some_and(|(_, sha)| sha.eq_ignore_ascii_case(OP_RETH_SHA)),
+                "OP-reth {} must lock precise commit {OP_RETH_SHA}",
+                package.name
+            );
+        }
+        ensure!(count > 0, "lock is missing required OP-reth packages");
+        Ok(())
     }
 
     fn read_dependency_manifest(path: &Path) -> Result<toml::Table> {
@@ -1502,17 +1620,21 @@ mod tests {
     }
 
     fn check_guest_lock_revs(contents: &str, expected: &GitRevs<'_>) -> Result<()> {
+        check_owner_lock_revs(contents, "raiko2-guest-common", expected)
+    }
+
+    fn check_owner_lock_revs(contents: &str, owner: &str, expected: &GitRevs<'_>) -> Result<()> {
         let lock: GuestLock = toml::from_str(contents)?;
         let mut guest_entries = lock
             .package
             .iter()
-            .filter(|package| package.name == "raiko2-guest-common" && package.source.is_none());
+            .filter(|package| package.name == owner && package.source.is_none());
         let guest = guest_entries
             .next()
-            .context("missing local raiko2-guest-common package")?;
+            .with_context(|| format!("missing local {owner} package"))?;
         ensure!(
             guest_entries.next().is_none(),
-            "ambiguous local raiko2-guest-common package"
+            "ambiguous local {owner} package"
         );
 
         for (&(expected_repo, name), &expected_rev) in expected {
@@ -1520,7 +1642,7 @@ mod tests {
             let source = package.source.as_deref().unwrap_or_default();
             ensure!(
                 git_source_rev(source) == Some((expected_repo, expected_rev)),
-                "raiko2-guest-common dependency {name} must resolve to {expected_repo} rev {expected_rev}; found {source:?}"
+                "{owner} dependency {name} must resolve to {expected_repo} rev {expected_rev}; found {source:?}"
             );
             // Cargo records the requested revision in the query and checks out the commit in the fragment.
             // A full SHA pin specifies both; a symbolic revision only specifies the query.
@@ -1529,7 +1651,7 @@ mod tests {
                 let resolved = source.split_once('#').map(|(_, commit)| commit);
                 ensure!(
                     resolved.is_some_and(|commit| commit.eq_ignore_ascii_case(expected_rev)),
-                    "raiko2-guest-common dependency {name} must lock commit {expected_rev}; found {resolved:?}"
+                    "{owner} dependency {name} must lock commit {expected_rev}; found {resolved:?}"
                 );
             }
         }
@@ -1596,6 +1718,238 @@ mod tests {
             .split('&')
             .find_map(|field| field.strip_prefix("rev="))?;
         Some((repo.trim_end_matches(".git"), rev))
+    }
+
+    struct PinFixture(PathBuf);
+
+    impl Drop for PinFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn pin_fixture() -> PinFixture {
+        const REV: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let fixture = PinFixture(
+            std::env::temp_dir().join(format!("etna-pin-guard-{}-{stamp}", std::process::id())),
+        );
+        for path in ["crates/guest-common", "xtask", "guests/risc0", "guests/sp1"] {
+            fs::create_dir_all(fixture.0.join(path)).unwrap();
+        }
+        let workspace = format!(
+            "{}\nreth-ethereum-primitives = {{ git = \"{OP_RETH_REPO}\", tag = \"{OP_RETH_TAG}\" }}\n",
+            TEST_WORKSPACE_PINS.replace("alethia-rev", REV)
+        );
+        fs::write(fixture.0.join("Cargo.toml"), workspace).unwrap();
+        fs::write(
+            fixture.0.join("crates/guest-common/Cargo.toml"),
+            format!("{TEST_GUEST_PINS}\nreth-ethereum-primitives.workspace = true\n"),
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("xtask/Cargo.toml"),
+            format!(
+                r#"
+[dependencies]
+alethia-reth-evm = {{ git = "{ALETHIA_RETH_REPO}", rev = "{REV}" }}
+reth-ethereum-primitives.workspace = true
+"#
+            ),
+        )
+        .unwrap();
+        let lock = format!(
+            r#"
+[[package]]
+name = "raiko2-guest-common"
+version = "0.1.0"
+dependencies = ["alethia-reth-block", "protocol", "reth-ethereum-primitives"]
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = ["alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev={REV})", "reth-ethereum-primitives"]
+[[package]]
+name = "alethia-reth-block"
+version = "1.0.0"
+source = "git+{ALETHIA_RETH_REPO}?rev={REV}#{REV}"
+[[package]]
+name = "alethia-reth-evm"
+version = "1.0.0"
+source = "git+{ALETHIA_RETH_REPO}?rev={REV}#{REV}"
+[[package]]
+name = "alethia-reth-evm"
+version = "1.0.0"
+source = "git+{ALETHIA_RETH_REPO}?rev=older#0000"
+[[package]]
+name = "protocol"
+version = "1.0.0"
+source = "git+{TAIKO_MONO_REPO}?rev=protocol-rev#0000"
+dependencies = ["alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev=older)"]
+[[package]]
+name = "reth-ethereum-primitives"
+version = "1.0.0"
+source = "git+{OP_RETH_REPO}?tag={OP_RETH_TAG}#{OP_RETH_SHA}"
+"#
+        );
+        for path in [
+            "Cargo.lock",
+            "guests/risc0/Cargo.lock",
+            "guests/sp1/Cargo.lock",
+        ] {
+            fs::write(fixture.0.join(path), &lock).unwrap();
+        }
+        fixture
+    }
+
+    #[test]
+    fn pin_guard_checks_root_and_both_guest_op_tag_fragments() {
+        let fixture = pin_fixture();
+        check_repository_git_pins(&fixture.0).unwrap();
+        for path in [
+            "Cargo.lock",
+            "guests/risc0/Cargo.lock",
+            "guests/sp1/Cargo.lock",
+        ] {
+            let path = fixture.0.join(path);
+            let original = fs::read_to_string(&path).unwrap();
+            fs::write(
+                &path,
+                original.replace(OP_RETH_SHA, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            )
+            .unwrap();
+            assert!(
+                check_repository_git_pins(&fixture.0).is_err(),
+                "{} was not checked",
+                path.display()
+            );
+            fs::write(path, original).unwrap();
+        }
+        fs::remove_file(fixture.0.join("Cargo.lock")).unwrap();
+        assert!(
+            check_repository_git_pins(&fixture.0)
+                .unwrap_err()
+                .to_string()
+                .contains("Cargo.lock")
+        );
+    }
+
+    #[test]
+    fn pin_guard_rejects_wrong_op_selectors_missing_and_mixed_packages() {
+        let fixture = pin_fixture();
+        let original = fs::read_to_string(fixture.0.join("Cargo.lock")).unwrap();
+        for contents in [
+            original.replace(OP_RETH_TAG, "other-tag"),
+            original.replace(&format!("#{OP_RETH_SHA}"), ""),
+            original.replace(&format!("?tag={OP_RETH_TAG}"), ""),
+            original.replace(OP_RETH_REPO, "https://example.invalid/other-reth"),
+            format!(
+                "{original}\n[[package]]\nname = \"reth-no-selector\"\nversion = \"1.0.0\"\nsource = \"git+{OP_RETH_REPO}#{OP_RETH_SHA}\"\n"
+            ),
+            format!(
+                "{original}\n[[package]]\nname = \"reth-other\"\nversion = \"1.0.0\"\nsource = \"git+{OP_RETH_REPO}?tag={OP_RETH_TAG}#bad\"\n"
+            ),
+        ] {
+            assert!(check_op_reth_lock(&contents).is_err());
+        }
+        assert!(check_op_reth_lock("package = []").is_err());
+    }
+
+    #[test]
+    fn pin_guard_checks_op_manifest_inheritance_and_conflicting_selectors() {
+        let fixture = pin_fixture();
+        let path = fixture.0.join("Cargo.toml");
+        let original = fs::read_to_string(&path).unwrap();
+        for replacement in [
+            "tag = \"other-tag\"",
+            "rev = \"some-rev\"",
+            "tag = \"op-v2.7.0-1\", branch = \"main\"",
+        ] {
+            fs::write(
+                &path,
+                original.replace("tag = \"op-v2.7.0-1\"", replacement),
+            )
+            .unwrap();
+            assert!(check_repository_git_pins(&fixture.0).is_err());
+        }
+        fs::write(&path, original).unwrap();
+        let target = fixture.0.join("xtask/Cargo.toml");
+        let original = fs::read_to_string(&target).unwrap();
+        fs::write(target, format!("{original}\n[target.'cfg(unix)'.build-dependencies]\nreth-alias = {{ package = \"reth-ethereum-primitives\", git = \"{OP_RETH_REPO}\", tag = \"wrong\" }}\n")).unwrap();
+        assert!(check_repository_git_pins(&fixture.0).is_err());
+    }
+
+    #[test]
+    fn pin_guard_accepts_inherited_registry_string_dependencies() {
+        let fixture = pin_fixture();
+        for (path, declaration) in [
+            ("Cargo.toml", "registry-dependency = \"1\""),
+            (
+                "crates/guest-common/Cargo.toml",
+                "registry-dependency.workspace = true",
+            ),
+        ] {
+            let path = fixture.0.join(path);
+            let original = fs::read_to_string(&path).unwrap();
+            fs::write(path, format!("{original}\n{declaration}\n")).unwrap();
+        }
+        check_repository_git_pins(&fixture.0).unwrap();
+    }
+
+    #[test]
+    fn pin_guard_checks_xtask_manifest_and_root_direct_edge() {
+        let fixture = pin_fixture();
+        let path = fixture.0.join("xtask/Cargo.toml");
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            original.replace(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            ),
+        )
+        .unwrap();
+        assert!(check_repository_git_pins(&fixture.0).is_err());
+        fs::write(path, original).unwrap();
+        let path = fixture.0.join("Cargo.lock");
+        let original = fs::read_to_string(&path).unwrap();
+        let wrong_edge = original.replace(
+            "?rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)",
+            "?rev=older)",
+        );
+        fs::write(&path, wrong_edge).unwrap();
+        assert!(check_repository_git_pins(&fixture.0).is_err());
+        fs::write(
+            &path,
+            original.replace("name = \"xtask\"", "name = \"unused-owner\""),
+        )
+        .unwrap();
+        assert!(check_repository_git_pins(&fixture.0).is_err());
+    }
+
+    #[test]
+    fn pin_guard_checks_xtask_precise_fragment_despite_valid_transitive_copy() {
+        let fixture = pin_fixture();
+        let contents = fs::read_to_string(fixture.0.join("Cargo.lock")).unwrap();
+        let pins = BTreeMap::from([(
+            (ALETHIA_RETH_REPO, "alethia-reth-evm"),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )]);
+        check_owner_lock_revs(&contents, "xtask", &pins).unwrap();
+        let mut table: toml::Table = toml::from_str(&contents).unwrap();
+        for package in table.get_mut("package").unwrap().as_array_mut().unwrap() {
+            if package["name"].as_str() == Some("alethia-reth-evm")
+                && package["source"]
+                    .as_str()
+                    .unwrap()
+                    .contains("?rev=aaaaaaaa")
+            {
+                package.as_table_mut().unwrap().insert("source".into(), toml::Value::String(format!("git+{ALETHIA_RETH_REPO}?rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")));
+            }
+        }
+        assert!(check_owner_lock_revs(&toml::to_string(&table).unwrap(), "xtask", &pins).is_err());
     }
 
     const TEST_WORKSPACE_PINS: &str = r#"

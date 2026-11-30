@@ -157,11 +157,15 @@ fn anchor_absence_path_rejects_unused_descendants_after_mismatching_extension() 
     let inbox = Address::repeat_byte(0x11);
     let target = Nibbles::unpack(keccak256(B256::from(U256::from(268))));
     let first = (1000u64..)
-        .find(|slot| Nibbles::unpack(keccak256(B256::from(U256::from(*slot))))[0] != target[0])
+        .find(|slot| {
+            Nibbles::unpack(keccak256(B256::from(U256::from(*slot)))).get(0) != target.get(0)
+        })
         .unwrap();
     let first_path = Nibbles::unpack(keccak256(B256::from(U256::from(first))));
     let second = (first + 1..)
-        .find(|slot| Nibbles::unpack(keccak256(B256::from(U256::from(*slot))))[0] == first_path[0])
+        .find(|slot| {
+            Nibbles::unpack(keccak256(B256::from(U256::from(*slot)))).get(0) == first_path.get(0)
+        })
         .unwrap();
     let words = [
         (U256::from(first), U256::ONE),

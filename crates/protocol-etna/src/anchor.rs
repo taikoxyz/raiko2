@@ -25,7 +25,7 @@ pub enum AnchorWitnessError {
     /// The packed head/tail or unchanged cursor is not canonical or ordered.
     #[error("noncanonical forced inclusion queue or cursor")]
     Queue,
-    /// A pending queue entry requires FI semantics omitted by this PoC.
+    /// A pending queue entry requires FI semantics omitted by this `PoC`.
     #[error("pending forced inclusion queue entries are unsupported")]
     PendingQueue,
 }
@@ -55,7 +55,7 @@ pub fn verify_anchor_inbox_witness(
     verify_path(
         state_root,
         keccak256(inbox),
-        Some(alloy_rlp::encode(&account)),
+        Some(alloy_rlp::encode(account)),
         &account_proof,
     )?;
     let mut slots = Header::decode_bytes(&mut fields, true)?;
@@ -123,10 +123,11 @@ fn verify_path(
         };
     }
     let path = Nibbles::unpack(key);
-    verify_proof(root, path, value.clone(), nodes).map_err(|_| AnchorWitnessError::Proof)?;
+    let absent = value.is_none();
+    verify_proof(root, path, value, nodes).map_err(|_| AnchorWitnessError::Proof)?;
     // A mismatching extension proves absence immediately. Do not accept its unused descendants
     // merely because they continue to hash correctly: ENC-A-26a requires the exact path.
-    if value.is_none()
+    if absent
         && !nodes.is_empty()
         && verify_proof(root, path, None, &nodes[..nodes.len() - 1]).is_ok()
     {

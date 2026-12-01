@@ -2219,3 +2219,25 @@ five ordering swaps in the three locks were committed; independent full TOML
 comparison established unchanged packages, versions, sources, checksums and edges.
 The guard was retained. No local Cargo compilation, guest/image build, deployment,
 registration, transaction or merge was performed.
+
+
+## Devnet reset compatibility slice (2026-12-01)
+
+Authorized scope: align the current internal devnet origin layout and L1 history
+profile, then rerun the native range regression before connecting client/SGX.
+No historical landing-blob concatenation, new aggregation relation, FI, trie
+replacement, image/ELF build or chain mutation is part of this slice.
+
+- [ ] D01: pin a five-word-compatible upstream etna-core; authenticate the fixed
+  generation timing word, stop reading mutable Q slot 282 for anchor age, and
+  cover generation timing mutations with real range/MPT/QC regression cases.
+- [ ] D02: refresh the reviewed internal L1 genesis profile to 1796089284 and
+  regenerate genuine compact multi-anchor SSZ fixtures from the new devnet.
+- [ ] D03: run focused foundation/native SGX software checks, including complete
+  singleton/multi-block/100-block range and HTTP round trip; independent review
+  and behavioral verification before publishing the slice.
+
+Interface dependency: D01 changes the shared OriginRecord and its exact storage
+read set; D02 changes the chain-32382 SSZ timestamp-to-slot interpretation. D03
+checks their composition. Live node/witness assembly and actual enclave/L1 proof
+acceptance remain subsequent integration gates.

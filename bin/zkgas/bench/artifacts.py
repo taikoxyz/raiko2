@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import tempfile
 
 CHUNK = 1024 * 1024
 MIB = CHUNK
@@ -33,11 +34,28 @@ def identity(path, compressed=False, limit=None):
 
 
 def exclusive_json(path, value):
-    with Path(path).open('x') as target:
-        json.dump(value, target, indent=2, sort_keys=True, allow_nan=False)
-        target.write('\n')
-        target.flush()
-        os.fsync(target.fileno())
+    """Publish a complete synced JSON file atomically, without replacing any path."""
+    path = Path(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix='.' + path.name + '.',
+                                         delete=False) as target:
+            temporary = Path(target.name)
+            json.dump(value, target, indent=2, sort_keys=True, allow_nan=False)
+            target.write('\n')
+            target.flush()
+            os.fsync(target.fileno())
+        os.link(temporary, path)
+        temporary.unlink()
+        temporary = None
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def read_json(path, limit=MAX_INPUT):

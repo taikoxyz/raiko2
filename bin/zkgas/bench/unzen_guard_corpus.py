@@ -90,7 +90,7 @@ def run_case(args, root, row, reference):
         if reference['canonical_byte_length'] != row['canonical_byte_length']:
             errors.append('reference canonical length mismatch')
         elif ref := reference['mode_reports']['full-shadow']:
-            refs['full-shadow'] = dict(ref, path=str(args.reference_manifest.parent / ref['path']))
+            refs['full-shadow'] = dict(ref, path=os.path.relpath(args.reference_manifest.parent / ref['path'], root))
         if reference['failure']:
             errors.append('annotated reference failure')
     exclusive_json(case / 'input-source.json', row['input'])
@@ -120,13 +120,10 @@ def run_case(args, root, row, reference):
 
 
 def publish_manifest(path, manifest):
-    # Encode once using the same representation as the file-only consumer will read.
+    # Check serialized size before publishing through the shared atomic writer.
     raw = (json.dumps(manifest, sort_keys=True, indent=2, allow_nan=False) + '\n').encode()
     require(len(raw) <= parity.MAX_MANIFEST, 'parity manifest byte limit; shard the input catalog')
-    with path.open('xb') as output:
-        output.write(raw)
-        output.flush()
-        os.fsync(output.fileno())
+    exclusive_json(path, manifest)
 
 
 def execute(args):
@@ -135,6 +132,8 @@ def execute(args):
     args.candidate = args.candidate.absolute()
     require(parity.digest(args.candidate_sha256) and parity.digest(args.reference_sha256),
             'expected lowercase SHA256 pins')
+    require(args.candidate_sha256 != args.reference_sha256,
+            'candidate and reference executable hashes must be distinct')
     require(identity(args.candidate)[0] == args.candidate_sha256, 'candidate executable identity')
     catalog_bytes = bounded(args.catalog, parity.MAX_MANIFEST)
     rows = load_catalog(parity.parse_json(catalog_bytes), args.execution_profile)

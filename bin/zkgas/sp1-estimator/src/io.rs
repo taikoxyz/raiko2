@@ -1,7 +1,7 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -50,23 +50,83 @@ pub(crate) fn executable_sha256() -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-pub(crate) fn reserve(path: &Path) -> Result<File> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .context("reserve new output")
+pub(crate) struct AtomicOutput {
+    file: tempfile::NamedTempFile,
+    destination: PathBuf,
 }
 
-pub(crate) fn write_json(mut output: File, value: &impl Serialize) -> Result<()> {
-    serde_json::to_writer(&mut output, value)?;
-    output.write_all(b"\n")?;
-    output.sync_all().context("sync report")
+impl AtomicOutput {
+    pub(crate) fn destination(&self) -> &Path {
+        &self.destination
+    }
+}
+
+pub(crate) fn reserve(path: &Path) -> Result<AtomicOutput> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent = fs::canonicalize(parent).context("resolve output parent")?;
+    let destination = parent.join(path.file_name().context("output needs a filename")?);
+    match fs::symlink_metadata(&destination) {
+        Ok(_) => anyhow::bail!("output already exists"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("inspect output"),
+    }
+    Ok(AtomicOutput {
+        file: tempfile::NamedTempFile::new_in(parent).context("prepare new output")?,
+        destination,
+    })
+}
+
+pub(crate) fn write_json(mut output: AtomicOutput, value: &impl Serialize) -> Result<()> {
+    serde_json::to_writer(output.file.as_file_mut(), value)?;
+    output.file.write_all(b"\n")?;
+    output.file.as_file().sync_all().context("sync report")?;
+    output
+        .file
+        .persist_noclobber(&output.destination)
+        .map_err(|error| error.error)
+        .context("publish new output")?;
+    File::open(
+        output
+            .destination
+            .parent()
+            .context("missing output parent")?,
+    )?
+    .sync_all()
+    .context("sync output directory")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn abandoned_output_does_not_publish_empty_or_partial_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.json");
+        let output = reserve(&path).unwrap();
+        assert!(!path.exists());
+        drop(output);
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn complete_json_publish_is_atomic_and_does_not_clobber_a_racing_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.json");
+        let output = reserve(&path).unwrap();
+        fs::write(&path, b"winner").unwrap();
+        assert!(write_json(output, &serde_json::json!({"value": 1})).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"winner");
+        fs::remove_file(&path).unwrap();
+        let output = reserve(&path).unwrap();
+        write_json(output, &serde_json::json!({"value": 1})).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"{\"value\":1}\n");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn bounded_regular_input_and_exclusive_output() {

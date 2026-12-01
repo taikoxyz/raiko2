@@ -265,6 +265,14 @@ time.sleep(30)
         self.assertEqual(unknown.read_bytes(), b'preserve')
 
     @isolated_worker_test
+    def test_closed_stdout_does_not_busy_poll_resource_accounting(self):
+        script = 'import os,time; os.close(1); os.close(2); time.sleep(.3)'
+        with patch.object(process_guard, 'tree', return_value=({}, set(), 0)) as monitor:
+            process_guard.run([sys.executable, '-c', script], self.root, 'quiet',
+                              dict(self.limits, timeout_seconds=2))
+        self.assertLess(monitor.call_count, 20)
+
+    @isolated_worker_test
     def test_fast_exit_retains_final_stdout_and_stderr_after_resource_sample(self):
         original = process_guard.tree
         for code in (0, 4):

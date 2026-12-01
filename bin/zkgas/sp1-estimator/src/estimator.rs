@@ -33,7 +33,7 @@ pub(crate) fn execute_sp1_gas_estimator_with_opts(
     program: Arc<Program>,
     stdin: SP1Stdin,
     opts: SP1CoreOpts,
-    resource_output: Option<std::fs::File>,
+    resource_output: Option<crate::io::AtomicOutput>,
 ) -> Result<(sp1_sdk::SP1PublicValues, ExecutionReport)> {
     let before = resource_output
         .as_ref()

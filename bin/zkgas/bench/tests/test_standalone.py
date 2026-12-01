@@ -87,6 +87,18 @@ class CorpusTests(unittest.TestCase):
                 raw = driver.bounded(output, length)
                 self.assertEqual(driver.parity.parse_json(raw), manifest)
 
+    def test_driver_rejects_self_reference_before_reading_or_creating_artifacts(self):
+        from argparse import Namespace
+        import unzen_guard_corpus as driver
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            args = Namespace(catalog=root / 'missing-catalog', reference_manifest=root / 'missing-reference',
+                             candidate=root / 'missing-candidate', candidate_sha256='a' * 64,
+                             reference_sha256='a' * 64, output=root / 'attempt')
+            with self.assertRaisesRegex(ValueError, 'distinct'):
+                driver.execute(args)
+            self.assertFalse(args.output.exists())
+
     def test_actual_stages_bind_candidate_continue_after_bad_gzip_and_exclude_other_runners(self):
         import gzip
         from argparse import Namespace
@@ -145,6 +157,15 @@ class CorpusTests(unittest.TestCase):
 
 
 class AdditionalFileInterfaces(unittest.TestCase):
+    def test_failed_json_encoding_never_publishes_partial_output(self):
+        from artifacts import exclusive_json
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'report.json'
+            with self.assertRaises(ValueError):
+                exclusive_json(path, {'invalid': float('nan')})
+            self.assertFalse(path.exists())
+            self.assertEqual(list(path.parent.iterdir()), [])
+
     def test_program_request_selection_binds_exact_bytes_and_contains_paths(self):
         from select_program_request import select
         with tempfile.TemporaryDirectory() as temp:
@@ -185,7 +206,9 @@ class AdditionalFileInterfaces(unittest.TestCase):
                       exit_code=0, executor_opts=options, guest_input_bincode_length=100, prover_gas=10,
                       execution_report={'exit_code': 0, 'gas': 191}, public_values=native['observations']['public_output'])
         args = (program, pins['program_manifest_sha256'], pins)
-        # The supplied totals sum correctly but disagree with the reserve receipts.
+        # Corrupt a correctly priced report while retaining consistent totals.
+        native['profiles'][0]['blocks'][0]['total_pgu_equivalent'] += 1
+        native['profiles'][0]['sum_of_block_pgu_equivalent'] = '1193'
         with self.assertRaisesRegex(ValueError, 'formula mismatch'):
             compare(native, sample, *args)
         import unzen_guard_formula as formula

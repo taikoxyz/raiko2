@@ -1,0 +1,23 @@
+[package]
+name = "raiko2-unzen-guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+alethia-reth-block.workspace = true
+alethia-reth-evm = { workspace = true, features = ["serde"] }
+alloy-primitives.workspace = true
+anyhow.workspace = true
+raiko2-guest-common.workspace = true
+raiko2-primitives-shasta.workspace = true
+raiko2-stateless.workspace = true
+reth-ethereum-primitives.workspace = true
+reth-evm.workspace = true
+reth-primitives-traits.workspace = true
+reth-revm.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -520,33 +520,68 @@ mod tests {
     }
 
     #[test]
-    fn dockerfiles_pin_the_ci_recursion_zkr() {
+    fn released_risc0_uses_bundled_recursion_programs() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("xtask lives in the workspace root");
-        let script = fs::read_to_string(root.join("scripts/ci/fetch-risc0-recursion-zkr.sh"))
-            .expect("fetch script is readable");
-        let sha256 = script
-            .lines()
-            .find_map(|line| line.strip_prefix("readonly ZKR_SHA256=\""))
-            .and_then(|rest| rest.strip_suffix('"'))
-            .expect("fetch script pins ZKR_SHA256");
-
-        // Both images feed risc0-circuit-recursion the same recursion_zkr.zip as CI does.
-        for name in ["Dockerfile", "Dockerfile.cuda"] {
-            let dockerfile = fs::read_to_string(root.join(name))
+        for name in [
+            "Dockerfile",
+            "Dockerfile.cuda",
+            ".github/workflows/ci.yml",
+            ".github/workflows/release-image.yml",
+        ] {
+            let content = fs::read_to_string(root.join(name))
                 .unwrap_or_else(|err| panic!("{name} is readable: {err}"));
-            for expected in [
-                format!("ADD --checksum=sha256:{sha256} "),
-                format!("https://artifacts.risczero.net/zkr/{sha256}.zip"),
-                "ENV RECURSION_SRC_PATH=/opt/risc0/recursion_zkr.zip".to_string(),
+            for obsolete in [
+                "RECURSION_SRC_PATH",
+                "recursion_zkr.zip",
+                "fetch-risc0-recursion-zkr",
             ] {
                 assert!(
-                    dockerfile.contains(&expected),
-                    "{name} must contain `{expected}` to match the fetch script"
+                    !content.contains(obsolete),
+                    "{name} must use the SDK's bundled recursion programs"
                 );
             }
         }
+        let cuda = fs::read_to_string(root.join("Dockerfile.cuda")).expect("read CUDA recipe");
+        assert!(cuda.contains("ARG RISC0_GROTH16_VERSION=0.2.0"));
+    }
+
+    #[test]
+    fn heavy_workflow_only_fetches_recursion_for_historical_refs() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root");
+        let workflow = fs::read_to_string(root.join(".github/workflows/rust-heavy.yml"))
+            .expect("read manual heavy workflow");
+        for required in [
+            "ref: 80ed73d69db1d6f05a4d93824002367b70ba0a65",
+            "sparse-checkout: scripts/ci",
+            "run: .ci-tools/scripts/ci/fetch-risc0-recursion-zkr.sh",
+        ] {
+            assert_eq!(
+                workflow.matches(required).count(),
+                3,
+                "all three lanes need the pinned historical fallback"
+            );
+        }
+        assert_eq!(
+            workflow
+                .matches("if: steps.recursion.outputs.version == '4.0.4'")
+                .count(),
+            6
+        );
+        assert!(!workflow.contains("RECURSION_SRC_PATH"));
+    }
+
+    #[test]
+    fn prover_ci_runs_released_receipt_regressions() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root");
+        let workflow =
+            fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read CI workflow");
+        assert!(workflow.contains("cargo test -p raiko2-prover --lib --test risc0_released_receipt --test aggregation_adapter_risc0"));
     }
 
     #[test]

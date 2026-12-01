@@ -4,6 +4,8 @@ import argparse
 import gzip
 import hashlib
 import io
+import json
+import os
 from pathlib import Path
 import tempfile
 import zlib
@@ -117,6 +119,16 @@ def run_case(args, root, row, reference):
     return sample
 
 
+def publish_manifest(path, manifest):
+    # Encode once using the same representation as the file-only consumer will read.
+    raw = (json.dumps(manifest, sort_keys=True, indent=2, allow_nan=False) + '\n').encode()
+    require(len(raw) <= parity.MAX_MANIFEST, 'parity manifest byte limit; shard the input catalog')
+    with path.open('xb') as output:
+        output.write(raw)
+        output.flush()
+        os.fsync(output.fileno())
+
+
 def execute(args):
     args.catalog = args.catalog.absolute()
     args.reference_manifest = args.reference_manifest.absolute()
@@ -144,7 +156,7 @@ def execute(args):
     for row in rows:
         sample = run_case(args, root, row, refs.get(row['input_sha256']))
         manifest['samples'].append(sample)
-    exclusive_json(root / 'manifest.json', manifest)
+    publish_manifest(root / 'manifest.json', manifest)
     require(identity(args.candidate)[0] == args.candidate_sha256, 'candidate changed during replay')
     comparison = parity.build_report(manifest, root)
     manifest_id = identity(root / 'manifest.json')

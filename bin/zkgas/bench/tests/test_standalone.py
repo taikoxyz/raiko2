@@ -67,6 +67,26 @@ class FormulaTests(unittest.TestCase):
 
 
 class CorpusTests(unittest.TestCase):
+    def test_published_manifest_is_accepted_by_file_only_reader_or_requires_sharding(self):
+        import unzen_guard_corpus as driver
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture = examples.CollectorParityTests()
+            self.addCleanup(fixture.doCleanups)
+            fixture.setUp()
+            manifest = fixture.evidence()
+            output = root / 'manifest.json'
+            length = len((json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode())
+            with patch.object(driver.parity, 'MAX_MANIFEST', length - 1):
+                with self.assertRaisesRegex(ValueError, 'shard'):
+                    driver.publish_manifest(output, manifest)
+                self.assertFalse(output.exists())
+            with patch.object(driver.parity, 'MAX_MANIFEST', length):
+                driver.publish_manifest(output, manifest)
+                raw = driver.bounded(output, length)
+                self.assertEqual(driver.parity.parse_json(raw), manifest)
+
     def test_actual_stages_bind_candidate_continue_after_bad_gzip_and_exclude_other_runners(self):
         import gzip
         from argparse import Namespace
@@ -165,6 +185,11 @@ class AdditionalFileInterfaces(unittest.TestCase):
                       exit_code=0, executor_opts=options, guest_input_bincode_length=100, prover_gas=10,
                       execution_report={'exit_code': 0, 'gas': 191}, public_values=native['observations']['public_output'])
         args = (program, pins['program_manifest_sha256'], pins)
+        # The supplied totals sum correctly but disagree with the reserve receipts.
+        with self.assertRaisesRegex(ValueError, 'formula mismatch'):
+            compare(native, sample, *args)
+        import unzen_guard_formula as formula
+        native['profiles'] = [formula.proposal(native['observations']['blocks'], p) for p in formula.PROFILES]
         self.assertEqual(compare(native, sample, *args)['proposal_actual_pgu'], 10)
         for mismatch in (dict(executable_sha256='f'*64), dict(elf_sha256='f'*64), dict(exit_code=False),
                          dict(prover_gas=191), dict(public_values='0x'+'a'*64), dict(guest_input_bincode_length=101),

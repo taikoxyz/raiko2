@@ -137,8 +137,9 @@ one executable hash for all reports. An explicit `reference_executable_sha256` a
 only to Full Shadow. The driver retains commands, outcomes and compressed reports per
 input. Inspect `parity.json` for receipt and public-output differences and `formula.json`
 for independent per-block and proposal arithmetic. Exit code 2 indicates an incomplete
-comparison. Retry under a fresh output directory. Each sequential Linux supervisor bounds
-wall time, process-tree memory, disk and output. Run disjoint shards as separate processes.
+comparison. Retry under a fresh output directory. Each invocation starts a private Linux subreaper and bounds wall time, process-tree
+memory, disk and output. It requires readable procfs PSS data, pidfds and permission
+to signal through them (Linux 5.3+). Run disjoint shards with fresh output directories.
 
 ### Independently sample one SP1 program
 

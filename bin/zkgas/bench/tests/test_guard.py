@@ -1,6 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import json
+import multiprocessing
+from functools import wraps
 import os
 from pathlib import Path
 import signal
@@ -15,6 +18,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import artifacts
 import process_guard
 import shared_memory
+
+
+def isolated_worker_test(method):
+    """Inject deterministic test hooks into a dedicated worker, as run() would spawn."""
+    @wraps(method)
+    def test(case):
+        def exercise():
+            with patch.object(process_guard, 'run', process_guard._supervise):
+                method(case)
+        child = multiprocessing.get_context('fork').Process(target=exercise)
+        child.start()
+        child.join(10)
+        if child.is_alive():
+            child.terminate()
+            child.join(3)
+            case.fail('injected worker test timed out')
+        case.assertEqual(child.exitcode, 0)
+    return test
+
+
 class ArtifactTests(unittest.TestCase):
     def test_roundtrip_corruption_limit_and_no_clobber(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -97,6 +120,35 @@ class GuardTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.limits = dict(process_guard.DEFAULT_LIMITS, timeout_seconds=.3)
 
+    @isolated_worker_test
+    def test_missing_pidfd_permission_prevents_stage_start(self):
+        marker = self.root / 'started'
+        with patch.object(signal, 'pidfd_send_signal', side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                process_guard.run(['touch', str(marker)], self.root, 'unsupported', self.limits)
+        self.assertFalse(marker.exists())
+
+    def test_existing_unrelated_child_survives_success_and_timeout(self):
+        sibling = subprocess.Popen(['sleep', '30'], start_new_session=True)
+        try:
+            process_guard.run(['true'], self.root, 'success', self.limits)
+            self.assertIsNone(sibling.poll())
+            with self.assertRaisesRegex(process_guard.StageFailure, 'wall_time_limit'):
+                process_guard.run(['sleep', '2'], self.root, 'timeout', self.limits)
+            self.assertIsNone(sibling.poll())
+        finally:
+            sibling.terminate()
+            sibling.wait(timeout=3)
+
+    def test_concurrent_runs_do_not_claim_each_others_children(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            long = pool.submit(process_guard.run, ['sleep', '.6'], self.root, 'long',
+                               dict(self.limits, timeout_seconds=3))
+            short = pool.submit(process_guard.run, ['sleep', '5'], self.root, 'short', self.limits)
+            with self.assertRaisesRegex(process_guard.StageFailure, 'wall_time_limit'):
+                short.result(timeout=4)
+            self.assertEqual(long.result(timeout=4)['exit_code'], 0)
+
     def test_timeout_terminates_descendants(self):
         pidfile = self.root / 'child.pid'
         script = ('import subprocess,time,pathlib; '
@@ -117,6 +169,7 @@ class GuardTests(unittest.TestCase):
             process_guard.run([sys.executable, '-c', script], self.root, 'orphan', self.limits)
         self.assertFalse(Path(f'/proc/{int(pidfile.read_text())}').exists())
 
+    @isolated_worker_test
     def test_detached_child_born_after_last_resource_snapshot_is_killed(self):
         release, pidfile, ready = (self.root / name for name in ('release', 'late.pid', 'ready'))
         script = ('import subprocess,pathlib,time; '
@@ -127,12 +180,12 @@ class GuardTests(unittest.TestCase):
                   f'pathlib.Path({str(pidfile)!r}).write_text(str(p.pid)); time.sleep(30)')
         original = process_guard.tree
 
-        def late_snapshot(root, known):
+        def late_snapshot(known):
             deadline = time.monotonic() + 3
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(.005)
             self.assertTrue(ready.exists())
-            captured, live, pss = original(root, known)
+            captured, live, pss = original(known)
             release.touch()
             while not pidfile.exists() and time.monotonic() < deadline:
                 time.sleep(.005)
@@ -168,6 +221,7 @@ class GuardTests(unittest.TestCase):
             process_guard.run([sys.executable, '-c', script], self.root, 'sp1', self.limits)
         self.assertEqual((self.root / 'sp1.log').stat().st_size, artifacts.MIB)
 
+    @isolated_worker_test
     def test_forced_stop_removes_only_full_receipted_owned_resources(self):
         resource_path = self.root / 'sp1-resources.json'
         unknown = self.root / 'unrelated-shared-object'
@@ -194,13 +248,14 @@ time.sleep(30)
         self.assertEqual([obj['status'] for obj in outcome['shared_memory_cleanup']['objects']], ['unlinked'] * 4)
         self.assertEqual(unknown.read_bytes(), b'preserve')
 
+    @isolated_worker_test
     def test_fast_exit_retains_final_stdout_and_stderr_after_resource_sample(self):
         original = process_guard.tree
         for code in (0, 4):
             calls = []
 
-            def delayed_snapshot(root, known):
-                result = original(root, known)
+            def delayed_snapshot(known):
+                result = original(known)
                 if not calls:
                     calls.append(True)
                     time.sleep(.2)
@@ -218,6 +273,7 @@ time.sleep(30)
             self.assertIn(b'FINAL_STDOUT', (self.root / f'{stage}.log').read_bytes())
             self.assertIn(b'FINAL_ERROR_EXPLANATION', (self.root / f'{stage}.log').read_bytes())
 
+    @isolated_worker_test
     def test_child_born_during_last_sample_cannot_escape_success_path(self):
         release, pidfile = self.root / 'release-success', self.root / 'success-child.pid'
         script = ('import subprocess,pathlib,time; '
@@ -228,8 +284,8 @@ time.sleep(30)
         original = process_guard.tree
         calls = []
 
-        def delayed_snapshot(root, known):
-            result = original(root, known)
+        def delayed_snapshot(known):
+            result = original(known)
             if not calls:
                 calls.append(True)
                 release.touch()
@@ -241,11 +297,40 @@ time.sleep(30)
                 process_guard.run([sys.executable, '-c', script], self.root, 'last-sample', self.limits)
         self.assertFalse(Path(f'/proc/{int(pidfile.read_text())}').exists())
 
-    def test_pss_failure_and_sigterm_cleanup(self):
+    @isolated_worker_test
+    def test_pss_failure(self):
         with patch.object(process_guard, 'tree', return_value=({}, set(), 7000 * artifacts.MIB)):
             with self.assertRaisesRegex(process_guard.StageFailure, 'process_tree_pss_limit'):
                 process_guard.run([sys.executable, '-c', 'import time; time.sleep(10)'],
                                   self.root, 'memory', self.limits)
+
+    def test_caller_death_cleans_a_detached_grandchild(self):
+        pidfile = self.root / 'detached.pid'
+        outcome = self.root / 'parent-death-outcome.json'
+        stage = ('import pathlib,subprocess,time; p=subprocess.Popen(["sleep","30"],start_new_session=True); '
+                 f'pathlib.Path({str(pidfile)!r}).write_text(str(p.pid)); time.sleep(30)')
+        supervisor = ('import sys; from pathlib import Path; '
+                      f'sys.path.insert(0, {str(Path(process_guard.__file__).parent)!r}); import process_guard; '
+                      f'process_guard.run([sys.executable, "-c", {stage!r}], Path({str(self.root)!r}), '
+                      '"parent-death", process_guard.DEFAULT_LIMITS)')
+        caller = subprocess.Popen([sys.executable, '-c', supervisor], stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 5
+            while not pidfile.exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertTrue(pidfile.exists())
+            caller.kill()
+            caller.wait(timeout=3)
+            while not outcome.exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertIn('InterruptedError', artifacts.read_json(outcome)['failure'])
+            self.assertFalse(Path(f'/proc/{int(pidfile.read_text())}').exists())
+        finally:
+            if caller.poll() is None:
+                caller.kill()
+                caller.wait()
+
+    def test_sigterm_cleanup(self):
         pidfile = self.root / 'cancel.pid'
         script = self.root / 'supervisor.py'
         script.write_text('import sys\n' +

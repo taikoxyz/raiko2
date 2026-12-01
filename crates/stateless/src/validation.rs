@@ -819,6 +819,15 @@ mod tests {
         header
     }
 
+    fn unzen_header(number: u64, timestamp: u64, parent_hash: alloy_primitives::B256) -> Header {
+        Header {
+            blob_gas_used: Some(0),
+            excess_blob_gas: Some(0),
+            requests_hash: Some(alloy_eips::eip7685::EMPTY_REQUESTS_HASH),
+            ..shanghai_header(number, timestamp, parent_hash)
+        }
+    }
+
     fn witness_from_state_nodes(
         state_nodes: Vec<Bytes>,
         state_root: alloy_primitives::B256,
@@ -1247,7 +1256,7 @@ mod tests {
         let parent_header = shanghai_header(0, 100, alloy_primitives::B256::ZERO);
         let parent_hash = parent_header.hash_slow();
 
-        let header = shanghai_header(1, 100, parent_hash);
+        let header = unzen_header(1, 100, parent_hash);
         let body = empty_shanghai_body();
         let block = Block { header, body };
 
@@ -1261,7 +1270,12 @@ mod tests {
         // Shasta requires timestamps to strictly increase.
         assert!(matches!(
             result,
-            Err(StatelessValidationError::ConsensusValidationFailed(_))
+            Err(StatelessValidationError::ConsensusValidationFailed(
+                ConsensusError::TimestampIsInPast {
+                    parent_timestamp: 100,
+                    timestamp: 100,
+                }
+            ))
         ));
     }
 
@@ -1273,7 +1287,7 @@ mod tests {
         let parent_header = shanghai_header(0, 100, alloy_primitives::B256::ZERO);
         let parent_hash = parent_header.hash_slow();
 
-        let mut header = shanghai_header(1, 200, parent_hash);
+        let mut header = unzen_header(1, 200, parent_hash);
         header.transactions_root = alloy_primitives::B256::ZERO;
         header.base_fee_per_gas = Some(25_000_000);
 

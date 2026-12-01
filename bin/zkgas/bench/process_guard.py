@@ -33,7 +33,7 @@ class StageFailure(RuntimeError):
 
 
 def process_stat(pid):
-    fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    fields = Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')', 1)[1].split()
     return int(fields[1]), int(fields[19]), fields[0]
 
 
@@ -62,7 +62,7 @@ def ownership(known):
             break
         owned = expanded
     known.update({pid: table[pid][1] for pid in owned if pid in table})
-    live = {pid for pid in owned if pid in table and table[pid][2] != 'Z'}
+    live = {pid for pid in owned if pid in table and table[pid][2] != b'Z'}
     return known, live, table
 
 

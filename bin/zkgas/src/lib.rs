@@ -1,4 +1,7 @@
 //! Bounded file handling and identities for native measurement tools.
+#[cfg(feature = "fixture")]
+pub mod fixture;
+
 use anyhow::{Context, Result, ensure};
 use bincode::Options;
 use raiko2_primitives_shasta::GuestInput;

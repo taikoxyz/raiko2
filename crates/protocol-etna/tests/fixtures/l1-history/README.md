@@ -23,86 +23,90 @@ Both execution hashes use nine siblings to reach their respective body roots. Th
 
 The verifier uses the mainnet preset, consensus container definitions through Fulu and the chain-specific activation schedules. A configured Sepolia Gloas boundary ends the supported consensus schemas there. [Consensus schemas](https://github.com/ethereum/consensus-specs/tree/8e7f4dc7128ac850299599a548dcd06a1ca0a8cd) · [Mainnet schedule](https://github.com/eth-clients/mainnet/blob/980aee8893a2291d473c38f63797d5bc370fa381/metadata/config.yaml) · [Sepolia schedule](https://github.com/eth-clients/sepolia/blob/ddd2eb069df914017a3a40672dfb56e7e895e129/metadata/config.yaml) · [Hoodi schedule](https://github.com/eth-clients/hoodi/blob/2a7efb3c530cce7c71702cc98d0f965df2411c11/metadata/config.yaml)
 
+## Current internal L1 recent-window witnesses
 
-## Captured internal L1 recent-window witness
+`devnet-recent.json` and `devnet-live.json` freeze read-only observations of the
+reset internal **L1 chain 32382** on **2026-12-01**. They replace the earlier
+November deployment snapshots for this chain ID. The production verifier has one
+compiled profile for the current deployment; it does not accept old reset
+profiles through a request parameter or a compatibility branch.
 
-`devnet-recent.json` contains the existing owned `AnchoredL1Blocks` representation for
-internal **L1 chain 32382**, frozen from read-only observations on **2026-11-28**.
-Its SHA-256 is `f074bc005a0613fa4b7a698160da1eac762f62ef052ecd475a068f4387daee85`.
-This is L1 history evidence; it does not establish an L2 execution, a live enclave
-signature, an on-chain landing, or current finality.
+The unchanged owned `AnchoredL1Blocks` representation carries two distinct
+execution anchors under each Q. The temporary portable producer was reused with
+the reviewed new genesis constant. It reconstructs canonical execution RLP/Keccak,
+full referenced-state SSZ root, target block/body SSZ roots, both payload branches
+and a single shared state multiproof before emitting these compact fixtures.
+Native verifier regression execution is a separate gate from producer checks;
+neither establishes complete L2 execution, real SGX signing or L1 acceptance.
 
-| Opening | Execution height | Execution hash | Beacon slot | Age from Q's parent beacon |
+| Fixture | Q | Q hash | Reference beacon slot | SHA-256 |
 | --- | --- | --- | --- | --- |
-| Older anchor | 53,231 | `0x590143c5d129d9f81b2ebd4f23b64f496d35f63ac781d04e0846cc09d7784a6f` | 82,735 | 7,200 slots / 24 hours |
-| Recent anchor | 55,363 | `0x399830a439e033acdfe9f80bdd599cc613fc2ef1b6397cba3dc19bd9ea47d01c` | 88,735 | 1,200 slots / 4 hours |
-| Q | 55,788 | `0x4d952b19a2fb11c494570a8b10de9c126b60cad4d0e1424b945c77a42750a10b` | 89,936 | Parent beacon slot 89,935 |
+| `devnet-recent.json` | 1,607 | `0xbd9dafc873647beb1b2360dc1159166387881822c8487d4c34c5e8f7395b65f8` | 1,631 | `db5ef53eb86d27509392d7bbccec22cbd2957e8544fd8a1356b4b5903bd2e95b` |
+| `devnet-live.json` | 1,608 | `0xa12a7554d3704b0dff5951e7728e452c74d87f21fe472c6b86602c68958e43a3` | 1,632 | `4fb51a74cec225ad14304f6b6e3a696b93ed3c4dd8d8c5914bd950551861915b` |
 
-Q's raw canonical execution-header RLP commits parent beacon root
-`0x52bb9361b8e07410807867be48e806348da82add04fe546d663336164062fc38`.
-The corresponding beacon header commits state root
-`0xba2cb2c025672b7d7b857e3a1ea653a004061bebde354c24fa21de4b840dfc07`.
-Full reference-state and full target-block SSZ roots were recomputed from the
-captured JSON; every raw execution header reproduces its captured Keccak-256 hash.
+| Fixture / opening | Execution height | Execution hash | Beacon slot | Age from Q's parent beacon |
+| --- | --- | --- | --- | --- |
+| `devnet-recent.json` / anchor | 184 | `0xda42f2dde445f1fe3cf28ff574511e1bee9f801d88c89843799c169444a44a62` | 186 | 17,340 seconds |
+| `devnet-recent.json` / anchor | 1,136 | `0x8455f85ee2046e18410267d490b9c0d0a4d9e90162505c0e8a4e021a49f39930` | 1,152 | 5,748 seconds |
+| `devnet-live.json` / anchor | 200 | `0x24b9007d5905f9ee25817927c436d56878b149d3abb8fff1f55a632ba3981752` | 202 | 17,160 seconds |
+| `devnet-live.json` / anchor | 1,200 | `0x02deaea44779c8e4d1dbae88724341c14868e0b27739a0f243198f8ae5afdfb2` | 1,217 | 4,980 seconds |
 
-Both targets use nine payload-to-body siblings. One shared state multiproof has
-32 necessary helpers in ascending generalized-index order. Its opened leaves are
-slot `66`, fork current version `269`, and recent block roots `566063` and `572063`.
-No historical summaries, legacy periods, additional genesis membership openings,
-raw-chain fallback, or host-selected network constants are added. Q is still an
-externally supplied exact number/hash. An altered Q identity or detached opening
-must fail; a correctly rebuilt subset authenticates only that subset. The guest
-composer separately enforces exact opening coverage against the projected EL range.
+Each fixture downloads one full immutable reference state and retains **30**
+necessary shared helper nodes, ordered by ascending generalized index, plus nine
+payload-to-body siblings per target. State leaves are slot `66`, current fork
+version `269`, and the two recent block roots at `69 * 8192 + target_slot % 8192`.
+There are no historical-summary or legacy-period openings, host-selected network
+constants, extra genesis proof leaves, raw-parent-chain fallback, or omitted
+anchor openings. Direct-Q and subset coverage are separate verifier/composer
+obligations, preserved by the existing tests.
 
-### Compiled internal deployment profile
+The oldest frozen target is about 4.82 hours behind its reference. The reset
+network is too young to demonstrate one-day or two-week history availability;
+these fixtures must not retain the previous deployment's 24-hour evidence claim.
 
-The internal profile is pinned to captured genesis time **1794749112**, 12 seconds
-per slot, 32 slots per epoch and an 8,192-slot recent-root vector with compatible
-Fulu dimensions. The captured `PRESET_BASE` is `interop`.
-Bellatrix, Capella, Deneb, Electra and Fulu activate at epoch 0 with versions
-`0x20000091`, `0x20000092`, `0x20000093`, `0x20000094`, `0x20000095` respectively;
-Gloas is disabled at epoch `18446744073709551615`. The captured genesis validators
-root is `0x83431ec7fcf92cfc44947fc0418e831c25e1d0806590231c439830db7ad54fda`
-(provenance, not an additional proof leaf).
+### Compiled current deployment profile
 
-These are reviewed image constants for this captured deployment, not authoritative
-values taken from a proving request or an arbitrary configuration override. Older
-default genesis settings do not describe this snapshot. A reset that reuses chain
-32382, or a schedule/preset change, requires review of the actual deployment and an
-explicit profile/fixture update. Matching old proof bytes to their frozen Q is not
-a claim about a later deployment. Unknown profiles remain rejected; the existing
-public-network checks and direct-Q proof behavior are preserved.
+The captured genesis time is **1796089284** (formerly 1794749112), with
+12 seconds per slot, 32 slots per epoch and an 8,192-slot recent-root vector.
+`PRESET_BASE=interop` retains compatible Fulu dimensions. Bellatrix, Capella,
+Deneb, Electra and Fulu activate at epoch zero with versions `0x20000091`,
+`0x20000092`, `0x20000093`, `0x20000094`, `0x20000095`; Gloas is disabled at
+epoch `18446744073709551615`. The genesis validators root remains
+`0x83431ec7fcf92cfc44947fc0418e831c25e1d0806590231c439830db7ad54fda`
+(provenance, not an added proof leaf).
 
-| Captured primary source | SHA-256 |
-| --- | --- |
-| `genesis.json` | `94ee8d5929aa7fb7e4cc37a2ca668817642c9a9ad36876d36102fed3037877e3` |
-| `spec.json` | `88d23b0d2faeda4a20c85823c99fe06db0c62f020229ab801c2e023892aaf2a4` |
-| `execution-rpc.json` | `2e67cca7b257352f2dfd86a543074533a4b623fd40e3d3bb27308b6558b7bfda` |
-| `parent_header.json` | `8026f13803273431a050b763633aa9230b90db9f8d9a51325aee271d676043ed` |
-| `reference-state.json` | `db059568acdf7dc46d053e54fa935a93c322f3c30d3febdde894703c20814b2d` |
-| `4h_block.json` | `8449d3967b30783000b31c8a970646894191a191faff28004659c83d9fadac0a` |
-| `4h_header.json` | `2e5259a03757f13f3f7fd64e043eb7c5abf276130db5a6edfbdd18a9b9f095d5` |
-| `24h_block.json` | `a4b5f78217c4804cf3760ff68960432cc980ad42760295c4dd99970d04fcc2dc` |
-| `24h_header.json` | `a062169cd9f15473e8c6ae0ece9a3e7331fd0042e56be89f9b4b2767d1fbee3d` |
+These are reviewed image constants. Chain ID alone does not distinguish resets;
+a future reset or schedule/preset change requires another explicit profile and
+fixture review. Unknown profiles remain rejected. Mainnet/public-network checks
+and direct-Q behavior remain separate test controls. Consensus SSZ definitions
+are pinned to the revision linked above.
 
-The source names identify the frozen standard Beacon API genesis/spec/header/block/
-debug-state responses and the execution JSON-RPC response batch. The compact fixture
-contains proof material only, not the full state dump or an endpoint-specific client.
-The SSZ helper schemas use the same consensus-spec revision pinned above. Recreating
-this fixture was an offline conversion, not a reusable live proof-generation service.
-Native test execution and the SGX composition remain distinct validation gates.
+### Read-only source provenance
 
+The numbered names below identify exact standard Beacon API and execution
+JSON-RPC response bodies captured by the temporary producer. Only compact proof
+material is checked in; full state dumps and endpoint-specific tooling remain
+outside the repository.
 
-### Fresh portable-producer output
-
-`devnet-live.json` is a second frozen input from the temporary portable producer,
-using explicit Q **55,995** and anchors **53,995 / 55,595** on 2026-11-28.
-Its SHA-256 is `3f903b00e5826b749bbed212f78de71ac323615d8a653702f42b2554b913e0a4`.
-The producer input itself has SHA-256
-`3c762381cf29ebc5c0bdaa3cd3eb122849a28ea025f8bbd688f79e8d2de15111`.
-One reference state and 32 shared helpers authenticate the two anchors. The
-native test deserializes this actual producer output through the existing owned
-carrier and verifies its exact Q and both header/state-root identities. No live
-network call or new transport codec is part of the native test. A passing native
-CI run is required before treating producer-format/native-history replay as
-verified; complete SGX range verification and L1 acceptance remain separate gates.
+| Capture | Source response | SHA-256 |
+| --- | --- | --- |
+| Q 1,607 | `000-chain.json` | `8b15e3fcccefd8308f716443cadc9e687d2040bf874c44f96578e7ab6bb8fb0d` |
+| Q 1,607 | `001-genesis.json` | `2396c7a291107e029f827d4686b4da9342b85a2179347d2c89c12ae60b758096` |
+| Q 1,607 | `002-spec.json` | `5ae4c3594c26832b71b2de635aeaa645c0703dd664b5205d6318874d3122b434` |
+| Q 1,607 | `003-q.json` | `0961744a2c3d6dc40e72fc5cc827ac7d5bb588521dde8b71a818376f916b8ce4` |
+| Q 1,607 | `004-reference-header.json` | `3450aadf7a61c34713e0c1b9d284f65eaa907dec5579597b6dcd80d3cc9da3d5` |
+| Q 1,607 | `005-reference-state.json` | `3f1b05f65ee2fb9a04af3540fa0941ad8f010b8af9d01d319aae96add52f8d50` |
+| Q 1,607 | `006-anchor-184.json` | `b734fd6115c3767eacb2ff558fb4351cb9dbc69ef20814c6f0b3644b19dd520d` |
+| Q 1,607 | `007-beacon-184.json` | `a3960e8df415e7bdaad74de8f3c70ded66be4467f6fae86156020a2d68bcffc2` |
+| Q 1,607 | `008-anchor-1136.json` | `1f772262ac8fc190e2f99f1cec8de8b97fc1fef30f110624f56bb6baccf6b844` |
+| Q 1,607 | `009-beacon-1136.json` | `1c3cb6b757c1770e7fad6bed45d9af8e0bbfa916b22a59a6eb75e91464ec10df` |
+| Q 1,608 | `000-chain.json` | `8b15e3fcccefd8308f716443cadc9e687d2040bf874c44f96578e7ab6bb8fb0d` |
+| Q 1,608 | `001-genesis.json` | `2396c7a291107e029f827d4686b4da9342b85a2179347d2c89c12ae60b758096` |
+| Q 1,608 | `002-spec.json` | `5ae4c3594c26832b71b2de635aeaa645c0703dd664b5205d6318874d3122b434` |
+| Q 1,608 | `003-q.json` | `c8c3cac5bd4db07022f1ee1db3945f1d6048494ceacdbc73aa2aac9ed81f7726` |
+| Q 1,608 | `004-reference-header.json` | `a177a1f8da75cb3c36f127953bd9e18fec65c0ba2b9d20c55036e2fb1ea470ce` |
+| Q 1,608 | `005-reference-state.json` | `dc22fa04a09938857643aa466dbc2d29ece4ece5221b8b17318450ad58161183` |
+| Q 1,608 | `006-anchor-200.json` | `c2229ba88a3421692331f12cea61cb871e600dbcfe32465340788b203930dbf3` |
+| Q 1,608 | `007-beacon-200.json` | `51f173237ff263368ece10aaaf135dc63acf8ece5bc2624ec2d5d09b263e6892` |
+| Q 1,608 | `008-anchor-1200.json` | `1ae59224da899e2d34034dc3329f6623ba07f2f5886ac2f1c2eff2d5b548a6a9` |
+| Q 1,608 | `009-beacon-1200.json` | `615ca20d205b19183346fa5a0baf1c079a1e58b1582c37058197c9e4f40ecb2b` |

@@ -165,7 +165,12 @@ fn native_acceptance_rejects_proven_context_words_after_valid_native_composition
 #[test]
 fn native_acceptance_uses_immutable_origin_timing_instead_of_q_slot_282() {
     let timing_slot = U256::from_be_bytes(origin_slots(2)[0].0) + U256::from(4);
-    for mutable in [U256::ZERO, U256::MAX, U256::from(1151) << 48] {
+    for mutable in [
+        U256::ZERO,
+        U256::MAX,
+        U256::from(1151) << 48,
+        U256::from(3600) | (U256::from(7200) << 48),
+    ] {
         let fixture = fixture_with_context(
             2,
             &[
@@ -186,7 +191,12 @@ fn native_acceptance_uses_immutable_origin_timing_instead_of_q_slot_282() {
 #[test]
 fn native_acceptance_rejects_invalid_origin_timing_even_if_slot_282_is_valid() {
     let timing_slot = U256::from_be_bytes(origin_slots(2)[0].0) + U256::from(4);
-    for invalid in [U256::ZERO, U256::from(1151) << 48, U256::from(1) << 96] {
+    for invalid in [
+        U256::ZERO,
+        U256::from(1152) << 48, // A zero FI delay is invalid independently of anchor age.
+        U256::from(1) | (U256::from(1151) << 48),
+        U256::from(1) << 96,
+    ] {
         let fixture = fixture_with_context(2, &[(timing_slot, invalid)]);
         let (input, source, _) = owned(&fixture, 0);
         assert!(verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).is_err());

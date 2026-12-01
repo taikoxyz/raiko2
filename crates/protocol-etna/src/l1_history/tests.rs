@@ -668,9 +668,10 @@ fn actual_devnet_recent_anchors_share_one_owned_native_reference() {
     let decoded: crate::input::AnchoredL1Blocks = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(serde_json::to_vec(&decoded).unwrap(), bytes);
     assert_eq!(decoded.anchors.len(), 2);
-    assert_eq!(decoded.beacon.as_ref().unwrap().state_helpers.len(), 32);
+    assert_eq!(decoded.beacon.as_ref().unwrap().state_helpers.len(), 30);
     assert!(decoded.beacon.as_ref().unwrap().periods.is_empty());
-    assert_eq!(decoded.beacon.as_ref().unwrap().reference.slot, 89_935);
+    assert_eq!(number, 1_607);
+    assert_eq!(decoded.beacon.as_ref().unwrap().reference.slot, 1_631);
     let got = verify_devnet(&decoded, number, hash).unwrap();
     let expected = fixture["expected_anchors"]
         .as_array()
@@ -687,10 +688,10 @@ fn actual_devnet_recent_anchors_share_one_owned_native_reference() {
     assert_eq!(got, expected);
     assert_eq!(
         got.iter().map(|header| header.0).collect::<Vec<_>>(),
-        [53_231, 55_363]
+        [184, 1_136]
     );
-    assert_eq!(fixture["expected_anchors"][0]["age_seconds"], 86_400);
-    assert_eq!(fixture["expected_anchors"][1]["age_seconds"], 14_400);
+    assert_eq!(fixture["expected_anchors"][0]["age_seconds"], 17_340);
+    assert_eq!(fixture["expected_anchors"][1]["age_seconds"], 5_748);
     assert!(
         decoded
             .beacon
@@ -707,7 +708,7 @@ fn actual_devnet_live_producer_output_replays_as_owned_native_history() {
     let (number, hash, input, fixture) = devnet_fixture_from_json(include_str!(
         "../../tests/fixtures/l1-history/devnet-live.json"
     ));
-    assert_eq!(number, 55_995);
+    assert_eq!(number, 1_608);
     let got = verify_devnet(&input, number, hash).unwrap();
     let expected = fixture["expected_anchors"]
         .as_array()
@@ -724,7 +725,7 @@ fn actual_devnet_live_producer_output_replays_as_owned_native_history() {
     assert_eq!(got, expected);
     assert_eq!(
         got.iter().map(|header| header.0).collect::<Vec<_>>(),
-        [53_995, 55_595]
+        [200, 1_200]
     );
 }
 
@@ -814,7 +815,7 @@ fn actual_devnet_q_identity_roots_slots_and_unknown_profiles_fail_closed() {
                 changed.anchors[0].raw_header = replace_header_field(
                     &changed.anchors[0].raw_header,
                     8,
-                    &alloy_rlp::encode(53_232u64),
+                    &alloy_rlp::encode(185u64),
                 );
             }
             "substituted_anchor" => changed.anchors[0] = changed.anchors[1].clone(),
@@ -888,7 +889,7 @@ fn actual_devnet_all_shared_and_payload_helpers_are_required_and_authenticated()
         input.with_proof(
             L1HistoryLimits {
                 max_headers: 3,
-                max_proof_nodes: 49
+                max_proof_nodes: 47
             },
             |_| panic!("budget callback reached")
         ),
@@ -980,7 +981,7 @@ fn actual_devnet_anchor_coverage_is_a_composer_obligation() {
         let subset = devnet_subset(input.clone(), index);
         let got = verify_devnet(&subset, number, hash).unwrap();
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].0, [53_231, 55_363][index]);
+        assert_eq!(got[0].0, [184, 1_136][index]);
     }
     let mut empty = input.clone();
     empty.anchors.clear();
@@ -990,7 +991,7 @@ fn actual_devnet_anchor_coverage_is_a_composer_obligation() {
 #[test]
 fn internal_l1_schedule_is_compiled_for_the_captured_deployment() {
     let network = Network::from_id(U256::from(INTERNAL_L1_CHAIN_ID)).unwrap();
-    assert_eq!(network.genesis, 1_794_749_112);
+    assert_eq!(network.genesis, 1_796_089_284);
     assert_eq!(network.epochs, [0; 5]);
     assert_eq!(
         network.versions,
@@ -1002,7 +1003,11 @@ fn internal_l1_schedule_is_compiled_for_the_captured_deployment() {
             0x2000_0095
         ]
     );
-    assert_eq!(network.slot(1_795_828_344).unwrap(), 89_936);
+    assert_eq!(network.slot(1_796_108_868).unwrap(), 1_632);
+    assert!(
+        network.slot(1_795_828_344).is_err(),
+        "pre-reset deployment timestamp"
+    );
     assert!(network.slot(network.genesis - 1).is_err());
     assert!(network.slot(network.genesis + 1).is_err());
     let fulu = network.schema(0).unwrap();

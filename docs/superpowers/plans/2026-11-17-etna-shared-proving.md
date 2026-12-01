@@ -2270,3 +2270,35 @@ successfully at this source. Client provider wiring, a complete real-devnet
 range request and actual enclave/L1 acceptance remain later gates. The real L1
 history fixtures and synthetic executed full ranges are distinct evidence.
 No release artifact, local target or image was rebuilt by this slice.
+
+
+### 2026-12-01: complete real-devnet native range replay
+
+- [x] Capture a real `(7650, 7652]` batch through production client `4864d39f`
+  and verify the complete unchanged acceptance relation. Preserve exact original
+  protobufs, DA sidecar, statement, parent bootstrap and proof resources.
+- [x] Extend to 100 real consecutive blocks `(7650, 7750]`, Q 3852 / anchor 3534.
+  All execution witnesses and parent-pinned 258-slot staking proofs are available
+  through existing debug/EIP-1186 APIs. Genuine SSZ openings bind the inherited
+  anchor to Q; no new node RPC or guest consensus logic was needed.
+- [x] Native replay returns the exact client landing digest
+  `0x9f3654c09e1b649de27075be6cb155cb885d1b57430ad7b58db06d5d7250a7b6`.
+  Request size is 42,183,548 bytes under the unchanged 64 MiB cap. Omit only the
+  unused duplicate witness-header array; retain all 256 explicit ancestors per
+  block. The two-block request gives the same digest before/after this transport
+  deduplication.
+- [x] Add an unsigned offline example that reuses the actual SGX acceptance
+  relation, pins operator L1/Inbox and checks the exact expected digest. Its two
+  reader tests and workspace formatting pass. Independent source review found
+  no material issues. Both real two-block and 100-block requests pass independent
+  replay plus seven meaningful negative vectors with no skips or mere
+  deserialization failures, including missing system-call bytecode.
+
+These are actual devnet blocks, unlike the prior synthetic 100-block fixture.
+They contain no user transactions; every block nevertheless changes state and
+passes strict execution. This is not a throughput benchmark, SGX signature,
+registration or L1 landing. The configured verifier is still a mock. Preserve
+#305 as draft and keep client-provider wiring, SGX registration/signing, normative
+SSZ reconciliation, deferred FI and production release/artifact gates explicit.
+See `docs/etna-client-integration.md` for the replay command, exact request hash
+and remaining coverage limits. No guest, image or deployment was changed.

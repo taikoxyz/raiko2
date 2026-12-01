@@ -25,8 +25,64 @@ profile and real two-anchor fixtures are refreshed to genesis time 1796089284.
 The previous Nov28 snapshots remain historical evidence in Git, rather than a
 second production compatibility profile. SSZ ancestry remains the selected
 Raiko2 design; its link kind still needs reconciliation with the normative spec's
-parent/EIP-2935 wording. No complete real-devnet range request, client provider,
-real enclave signature or L1 SGX acceptance is claimed by this source alignment.
+parent/EIP-2935 wording. Complete real-devnet native replay is recorded below;
+a production client provider, real enclave signature and L1 SGX acceptance remain
+separate integration gates.
+
+## Captured devnet native replay (2026-12-01)
+
+The unchanged acceptance relation passed a real continuous range `(7650, 7750]`
+on L2 167001 / L1 32382, after first passing a two-block range `(7650, 7652]`.
+The capture used the production client `BatchBuilder` at `4864d39f`, with the
+Raiko2 acceptance implementation at `0ea5885a`. No Engine calls, signer, enclave,
+transaction submission, guest rebuild or image build were used.
+
+The 100-block request preserves all original native block protobufs, required
+certificate bytes, ordered DA blob and client statement hash. It supplies real
+`debug_executionWitness` resources, parent-hash-pinned EIP-1186 proofs for 258
+staking slots per block and complete 256-header ancestor windows. The single
+anchor used by all covered blocks is 3534; genuine beacon SSZ openings bind it to
+Q 3852, hash
+`0x77f1a0bd1b0f3044654d6402ac0bfda805b3f814bc199dd4af34d69ccaa6755a`.
+One reference state supplied 21 shared SSZ helpers. Parent consensus and Inbox
+origin/context witnesses are included; empty-FI checks remain enabled.
+
+The verified landing digest exactly matches the client job:
+`0x9f3654c09e1b649de27075be6cb155cb885d1b57430ad7b58db06d5d7250a7b6`.
+The request JSON is 42,183,548 bytes (below 64 MiB), SHA-256
+`a0cac98f9d89a11b3e9073dfb8ffe4616c84e44ec300d9991e97c6477b627418`.
+Independent verification replayed the exact 100-block request and rejected all
+seven mutations: missing final QC, missing original block, corrupt blob, missing
+SSZ helper, altered execution root, wrong expected digest and missing execution
+bytecode. The last case reaches strict replay and fails the blockhash system call
+with a missing-bytecode error. None failed merely during deserialization.
+The scratch capture/assembly tools and raw RPC evidence remain external test
+artifacts; a maintained client `ProofProvider` adapter is still required.
+
+Replay an acquired canonical request without keys or network access:
+
+```bash
+cargo run --locked --offline --profile dev -p raiko2-sgx-runtime \
+  --example verify_etna_request -- \
+  --request "${ETNA_REQUEST}" --max-blocks 100 --l1-chain-id 32382 \
+  --inbox 0x3b5C873F4B22C96D835D0D15fD6d1b132A068C05
+```
+
+Set `ETNA_REQUEST` to the captured JSON; linked worktrees should use the shared
+Cargo target described in `AGENTS.md`. The example pins the operator's L1 chain
+and Inbox, bounds the input before deserialization, invokes the same full
+`verify_range_input_acceptance` function as the SGX runtime and compares the
+result with `expected_statement_hash`. `native_verified` does not claim an SGX
+signature, instance registration or on-chain acceptance. The captured request's
+verifier address is the devnet's configured mock and is not an SGX subverifier.
+
+All 100 blocks have zero user transactions and zero `gasUsed`, with a distinct
+state root after every block. This exercises Etna system calls and state replay,
+not user-transaction throughput. The capture covers one inherited anchor, not
+an anchor change or historical-summary recovery. Full ancestor headers are
+provided through `executions[].ancestor_headers`; the redundant
+`ExecutionWitness.headers` field is empty for this explicit-resource API. Its
+removal preserves the two-block result and avoids duplicating every window.
 
 ## HTTP boundary
 
@@ -274,7 +330,7 @@ checkpoint and any required parent/anchor bootstrap remain authenticated inputs.
   helpers plus 18 payload siblings; these are genuine current-devnet L1 samples.
 - Complete native singleton/multi-block/100-block EVM/MPT/QC tests use synthetic
   ranges with real execution and signatures. They are separate from the genuine
-  L1-history fixture replay and from a future fully assembled real-devnet range.
+  L1-history fixture replay and the captured real-devnet native range above.
 - The devnet Inbox still uses MockProofVerifier and the deployed lander still
   selects DummyProofProvider. Actual SGX verifier/instance setup and client
   backend wiring remain subsequent gates.
@@ -289,4 +345,5 @@ protocol-etna library tests, five independent origin integration tests and the
 100-block software HTTP round trip (21,969,545 request bytes). Independent source
 review and behavioral verification passed. The overall workflow is not green:
 RISC0 artifact HTTP 403 prevented the xtask Rust pin-guard tests from running.
-This does not establish real SGX, a complete real-devnet range or L1 acceptance.
+That synthetic checkpoint does not establish real SGX or L1 acceptance. The
+captured native range above supplies separate real-devnet execution evidence.

@@ -1,11 +1,13 @@
 use std::{fs, os::unix::fs::symlink};
 use tempfile::tempdir;
-use zkgas::{read_bounded_file, write_new_file};
+use zkgas::{read_bounded_file, validate_new_file_destination, write_new_file};
 
 #[test]
 fn reads_and_publication_enforce_bounds_and_regular_files() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("report");
+    validate_new_file_destination(&path).unwrap();
+    assert!(!path.exists());
     assert!(write_new_file(&path, b"large", 4).is_err());
     assert!(!path.exists());
     write_new_file(&path, b"pass", 4).unwrap();
@@ -142,4 +144,41 @@ fn cli_report_binds_proposal_and_executable_bytes() {
     );
     assert_eq!(report["profiles"][0]["profile"], "linear-key");
     assert_eq!(report["profiles"][1]["profile"], "pair-aware");
+}
+
+#[test]
+fn cli_rejects_invalid_output_destinations_before_loading_or_replaying_input() {
+    use std::process::Command;
+
+    let dir = tempdir().unwrap();
+    let existing = dir.path().join("existing.json");
+    fs::write(&existing, b"original").unwrap();
+    let dangling = dir.path().join("dangling.json");
+    symlink(dir.path().join("absent-target"), &dangling).unwrap();
+    for path in [
+        existing.clone(),
+        dangling,
+        dir.path().join("missing-parent/report.json"),
+        existing.join("report.json"),
+        dir.path().to_path_buf(),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_zkgas-unzen-guard-native"))
+            .arg("--input-bincode")
+            .arg(dir.path().join("missing-input.bin"))
+            .args([
+                "--collector",
+                "reserves-only",
+                "--execution-profile",
+                "legacy-unzen",
+                "--output",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("output destination"), "{error}");
+        assert!(!error.contains("missing-input.bin"), "{error}");
+    }
+    assert_eq!(fs::read(existing).unwrap(), b"original");
 }

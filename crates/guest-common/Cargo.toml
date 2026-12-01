@@ -11,13 +11,13 @@ raiko2-protocol = { path = "../protocol" }
 raiko2-protocol-shasta = { path = "../protocol-shasta" }
 raiko2-stateless = { path = "../stateless" }
 taiko-client-protocol.workspace = true
-alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "df56dbb432fe668d92d702e3acd8f227b5ef829d", default-features = false }
-alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "df56dbb432fe668d92d702e3acd8f227b5ef829d", default-features = false, features = [
+alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "af7f97ab117e2cd0af91908d615cc03cb3e99893", default-features = false }
+alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "af7f97ab117e2cd0af91908d615cc03cb3e99893", default-features = false, features = [
     "prover",
     "serde",
 ] }
 alethia-reth-consensus.workspace = true
-alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "df56dbb432fe668d92d702e3acd8f227b5ef829d", default-features = false }
+alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "af7f97ab117e2cd0af91908d615cc03cb3e99893", default-features = false }
 alloy-primitives = { version = "=1.6.1", default-features = false }
 alloy-consensus = { version = "=2.5.0", default-features = false, features = ["serde"] }
 alloy-sol-types = { version = "=1.6.1", default-features = false }

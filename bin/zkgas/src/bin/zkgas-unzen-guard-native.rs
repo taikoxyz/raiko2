@@ -5,7 +5,7 @@ use raiko2_unzen_guard::{ExecutionProfile, GuardCollectionMode, collect_proposal
 use std::path::PathBuf;
 use zkgas::{
     MAX_GUEST_INPUT_BYTES, decode_canonical_guest_input, executable_identity, read_bounded_file,
-    sha256_hex, write_new_file,
+    sha256_hex, validate_new_file_destination, write_new_file,
 };
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -31,6 +31,7 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    validate_new_file_destination(&args.output)?;
     let bytes = read_bounded_file(&args.input_bincode, MAX_GUEST_INPUT_BYTES)?;
     let input = decode_canonical_guest_input(&bytes)?;
     let input_sha256 = sha256_hex(&bytes);

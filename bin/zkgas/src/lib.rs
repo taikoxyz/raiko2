@@ -33,13 +33,34 @@ pub fn read_bounded_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Reject invalid destinations before expensive work; publication still checks for races.
+pub fn validate_new_file_destination(path: &Path) -> Result<()> {
+    (|| -> Result<()> {
+        ensure!(path.file_name().is_some(), "output must have a filename");
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        ensure!(
+            parent.metadata()?.is_dir(),
+            "output parent must be a directory"
+        );
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+            Ok(_) => anyhow::bail!("output must be a new file"),
+        }
+    })()
+    .with_context(|| format!("validate output destination {}", path.display()))
+}
+
 /// Publish a complete file at a fresh name in its destination directory.
 pub fn write_new_file(path: &Path, bytes: &[u8], max_bytes: u64) -> Result<()> {
     ensure!(
         bytes.len() as u64 <= max_bytes,
         "output byte limit exceeded"
     );
-    ensure!(path.file_name().is_some(), "output must have a filename");
+    validate_new_file_destination(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

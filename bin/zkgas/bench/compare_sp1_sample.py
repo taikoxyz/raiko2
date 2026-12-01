@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from artifacts import exclusive_json, regular, require
+from unzen_guard_formula import check_report
 from unzen_guard_collector_parity import MAX_REPORT, digest, parse_json, validate_report, unsigned
 
 
@@ -56,6 +57,7 @@ def compare(native, sample, program, program_hash, pins):
     validate_report(native, dict(input_sha256=pins['guest_input_sha256'], canonical_byte_length=length),
                     dict(native_executable_sha256=pins['native_executable_sha256'], execution_profile=profile),
                     'reserves-only')
+    check_report(native)
     values = sample.get('public_values')
     if isinstance(values, list):
         require(all(type(v) is int and 0 <= v <= 255 for v in values), 'invalid public values')

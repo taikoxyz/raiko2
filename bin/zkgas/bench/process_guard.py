@@ -1,6 +1,8 @@
 """Linux sequential process supervisor, including orphaned/escaped descendants."""
 from contextlib import contextmanager
 import ctypes
+import errno
+import json
 import os
 from pathlib import Path
 import resource
@@ -8,6 +10,8 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
+import threading
 import time
 
 from artifacts import MIB, exclusive_json, require
@@ -17,10 +21,20 @@ from shared_memory import cleanup as cleanup_shared_memory
 DEFAULT_LIMITS = dict(pss_mib=6144, min_free_mib=256, output_mib=192, log_mib=16, timeout_seconds=600)
 
 
+class _CallerInterrupted(Exception):
+    # selectors retries InterruptedError from its underlying poll syscall.
+    pass
+
+
 class StageFailure(RuntimeError):
     def __init__(self, stage, failure, exit_code=None):
         self.stage, self.failure, self.exit_code = stage, failure, exit_code
         super().__init__(f'{stage}: {failure} (exit={exit_code})')
+
+
+def process_stat(pid):
+    fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    return int(fields[1]), int(fields[19]), fields[0]
 
 
 def process_table():
@@ -29,33 +43,31 @@ def process_table():
         if not entry.name.isdigit():
             continue
         try:
-            fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
-            # PID start time prevents cleanup from killing a reused PID.
-            table[int(entry.name)] = (int(fields[1]), int(fields[2]), int(fields[19]), fields[0])
+            table[int(entry.name)] = process_stat(entry.name)
         except (FileNotFoundError, ProcessLookupError):
             continue
     return table
 
 
-def ownership(root, known):
+def ownership(known):
     table = process_table()
-    owned = {pid for pid, start in known.items() if pid in table and table[pid][2] == start}
-    # The runner is a subreaper: detached grandchildren reparent here after leader exit.
-    owned |= {pid for pid, row in table.items() if row[1] == root or row[0] == os.getpid()}
-    if root in table and (root not in known or table[root][2] == known[root]):
-        owned.add(root)
+    # This interpreter is dedicated to one invocation. Its only direct children are
+    # the stage leader and descendants orphaned into this subreaper. Group/leader
+    # numbers may be reused after exit and confer no ownership.
+    owned = {pid for pid, row in table.items() if row[0] == os.getpid()}
+    owned.update(pid for pid, start in known.items() if pid in table and table[pid][1] == start)
     while True:
         expanded = owned | {pid for pid, row in table.items() if row[0] in owned}
         if expanded == owned:
             break
         owned = expanded
-    known.update({pid: table[pid][2] for pid in owned if pid in table})
-    live = {pid for pid in owned if pid in table and table[pid][3] != 'Z'}
+    known.update({pid: table[pid][1] for pid in owned if pid in table})
+    live = {pid for pid in owned if pid in table and table[pid][2] != 'Z'}
     return known, live, table
 
 
-def tree(root, known):
-    known, live, _ = ownership(root, known)
+def tree(known):
+    known, live, _ = ownership(known)
     pss = 0
     for pid in live | {os.getpid()}:
         try:
@@ -74,30 +86,33 @@ def terminate(process, known):
     # Cleanup must remain available even when reading PSS itself failed.
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
-        known, _, table = ownership(process.pid, known)
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        known, _, table = ownership(known)
         for pid, started in known.items():
-            if pid not in table or table[pid][2] != started:
+            if pid not in table or table[pid][1] != started:
                 continue
+            # An fd addresses this process instance even when its numeric PID is
+            # reused between checking /proc and sending the signal.
             try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
+                fd = os.pidfd_open(pid)
+                try:
+                    if process_stat(pid)[1] == started:
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                finally:
+                    os.close(fd)
+            except (FileNotFoundError, ProcessLookupError):
                 pass
         process.poll()
         # Reap adopted descendants; their parents may exit during any iteration.
         for pid in known:
-            if pid == process.pid:
+            if pid == process.pid and process.returncode is None:
                 continue
             try:
                 os.waitpid(pid, os.WNOHANG)
             except ChildProcessError:
                 pass
-        known, live, remaining = ownership(process.pid, known)
+        known, live, remaining = ownership(known)
         retained = {pid for pid, started in known.items()
-                    if pid in remaining and remaining[pid][2] == started}
+                    if pid in remaining and remaining[pid][1] == started}
         if process.poll() is not None and not live and not retained:
             return
         time.sleep(.02)
@@ -105,23 +120,37 @@ def terminate(process, known):
 
 
 @contextmanager
-def interruption_handlers():
+def interruption_handlers(defer=False):
     previous = {}
+    pending = None
 
     def interrupted(number, frame):
-        raise InterruptedError(f'received signal {number}')
+        nonlocal pending
+        if defer:
+            pending = number
+            return
+        raise _CallerInterrupted(f'received signal {number}')
 
     try:
         for number in (signal.SIGTERM, signal.SIGHUP):
             previous[number] = signal.signal(number, interrupted)
-        yield
+        def check():
+            if pending is not None:
+                raise InterruptedError(f'received signal {pending}')
+        yield check
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
 
 
-def run(command, folder, stage, limits, growing=(), resource_receipt=None):
+def _supervise(command, folder, stage, limits, growing=(), resource_receipt=None):
     require(Path('/proc/self/smaps_rollup').is_file(), 'Linux /proc PSS is required')
+    # Verify PID-bound signaling before creating any processes we would need to stop.
+    fd = os.pidfd_open(os.getpid())
+    try:
+        signal.pidfd_send_signal(fd, 0)
+    finally:
+        os.close(fd)
     require(ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0,
             'cannot enable child subreaper')
     started, peak, failure = time.monotonic(), 0, None
@@ -141,7 +170,7 @@ def run(command, folder, stage, limits, growing=(), resource_receipt=None):
         ceiling = max(limits['output_mib'], limits['log_mib']) * MIB
         resource.setrlimit(resource.RLIMIT_FSIZE, (ceiling, ceiling))
 
-    with (folder / f'{stage}.log').open('xb') as log, interruption_handlers():
+    with (folder / f'{stage}.log').open('xb') as log, interruption_handlers(defer=True) as check_interrupt:
         try:
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        start_new_session=True, preexec_fn=child_limits)
@@ -169,8 +198,9 @@ def run(command, folder, stage, limits, growing=(), resource_receipt=None):
                 return overflow
 
             while True:
+                check_interrupt()
                 log_overflow = drain_log()
-                known, live, pss = tree(process.pid, known)
+                known, live, pss = tree(known)
                 peak = max(peak, pss)
                 if pss > limits['pss_mib'] * MIB:
                     failure = 'process_tree_pss_limit'
@@ -190,8 +220,8 @@ def run(command, folder, stage, limits, growing=(), resource_receipt=None):
                 if code is not None:
                     # A leader may fork/detach after the resource snapshot and then exit.
                     # poll() reaps it, so adopted children are discoverable now.
-                    known, live, _ = ownership(process.pid, known)
-                    if live - {process.pid}:
+                    known, live, _ = ownership(known)
+                    if live:
                         failure = 'descendants_survived_leader'
                         terminate(process, known)
                         drain_log(final=True)
@@ -205,14 +235,14 @@ def run(command, folder, stage, limits, growing=(), resource_receipt=None):
             failure = f'{type(error).__name__}: {error}'
             if process is not None:
                 try:
-                    known, _, _ = tree(process.pid, known)
+                    known, _, _ = tree(known)
                 finally:
                     terminate(process, known)
             raise
         finally:
             if resource_receipt is not None and process is not None and process.poll() is not None:
                 try:
-                    known, live, _ = ownership(process.pid, known)
+                    known, live, _ = ownership(known)
                     require(not live, 'cannot clean resources while owned processes survive')
                     cleanup = cleanup_shared_memory(resource_receipt, process.pid)
                     record['shared_memory_cleanup'] = cleanup
@@ -230,3 +260,66 @@ def run(command, folder, stage, limits, growing=(), resource_receipt=None):
     if failure:
         raise StageFailure(stage, failure, process.returncode)
     return record
+
+def _worker():
+    # A caller that dies outside Python's exception handling still cancels the
+    # private supervisor (including callers from non-main threads).
+    parent = int(sys.argv[1])
+    # The caller can legitimately ignore these signals. Before admission the
+    # parent-death signal must terminate this worker; the active stage installs
+    # its cleanup handler, and child exit status must remain waitable.
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    require(ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM, 0, 0, 0) == 0,
+            'cannot configure supervisor parent-death signal')
+    require(os.getppid() == parent, 'caller exited before supervision')
+    args = json.load(sys.stdin)
+    args['folder'] = Path(args['folder'])
+    args['growing'] = [Path(path) for path in args['growing']]
+    if args['resource_receipt'] is not None:
+        args['resource_receipt'] = Path(args['resource_receipt'])
+    try:
+        reply = {'record': _supervise(**args)}
+    except StageFailure as error:
+        reply = {'failure': error.failure, 'exit_code': error.exit_code}
+    except OSError as error:
+        reply = {'errno': error.errno or errno.EIO, 'error': str(error)}
+    except ValueError as error:
+        reply = {'error': str(error)}
+    json.dump(reply, sys.stdout)
+
+
+def run(command, folder, stage, limits, growing=(), resource_receipt=None):
+    """Run each stage inside its own Linux subreaper, isolated from other caller children."""
+    request = json.dumps(dict(command=command, folder=folder, stage=stage, limits=limits,
+                              growing=list(growing), resource_receipt=resource_receipt), default=os.fspath)
+    with subprocess.Popen([sys.executable, __file__, str(os.getpid())], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True, start_new_session=True) as worker:
+        try:
+            # A worker thread cannot install signal handlers. Parent-death signaling
+            # still applies, and Python exceptions cancel this invocation below.
+            if threading.current_thread() is threading.main_thread():
+                with interruption_handlers():
+                    reply, _ = worker.communicate(request)
+            else:
+                reply, _ = worker.communicate(request)
+        except BaseException as error:
+            worker.terminate()
+            worker.wait()
+            if isinstance(error, _CallerInterrupted):
+                raise InterruptedError(str(error)) from error
+            raise
+    if worker.returncode:
+        raise StageFailure(stage, 'supervisor_exit', worker.returncode)
+    result = json.loads(reply)
+    if 'failure' in result:
+        raise StageFailure(stage, result['failure'], result['exit_code'])
+    if 'errno' in result:
+        raise OSError(result['errno'], result['error'])
+    if 'error' in result:
+        raise ValueError(result['error'])
+    return result['record']
+
+
+if __name__ == '__main__':
+    _worker()

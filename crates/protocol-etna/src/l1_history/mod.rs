@@ -155,11 +155,11 @@ impl Network {
                 ],
                 unsupported_epoch: Some(353_024),
             }),
-            // Internal L1 deployment captured on 2026-11-28; see the fixture README for
+            // Internal L1 deployment captured on 2026-12-01; see the fixture README for
             // genesis/spec provenance. These reviewed constants are image policy, not host
             // input. A deployment reset or schedule change requires a profile review/update.
             Some(32_382) => Ok(Self {
-                genesis: 1_794_749_112,
+                genesis: 1_796_089_284,
                 epochs: [0; 5],
                 versions: [
                     0x2000_0091,

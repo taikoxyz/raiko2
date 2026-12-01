@@ -2155,9 +2155,10 @@ compilation or image/SDK builds at the disk reserve; use existing remote CI.
 - [x] Correct the production impact claim: shared dependencies/toolchain/manifests
   change; existing ELF files are not regenerated and fresh artifacts/registration
   are release gates. Do not interpret SGX-first as unchanged production artifacts.
-- [ ] Upstream gate: five-word origin/maxAnchorAge migration. Latest protocol
-  #22286 `1cdf40d0` and core #22426 `ddce3fb8` still have four-word layouts;
-  no compatible five-word head exists to re-pin to at this check.
+- [x] Upstream availability gate: #22426 at `4864d39f` now combines current
+  client base `5fb74db9` with the existing shared header API and five-word origin.
+  Raiko2 pins that combined revision in the workspace and all three locks. The
+  earlier Nov30 four-word-only observation is superseded; see D01–D03 below.
 - [ ] Design gate: reconcile SSZ links with PROOF-6.2-34/34a and update client
   witness transport. Preserve the explicitly selected SSZ/Q design meanwhile.
 - [ ] Release gates: mainline dependency pins, both guest artifact/provenance
@@ -2228,10 +2229,10 @@ profile, then rerun the native range regression before connecting client/SGX.
 No historical landing-blob concatenation, new aggregation relation, FI, trie
 replacement, image/ELF build or chain mutation is part of this slice.
 
-- [ ] D01: pin a five-word-compatible upstream etna-core; authenticate the fixed
+- [x] D01: pin a five-word-compatible upstream etna-core; authenticate the fixed
   generation timing word, stop reading mutable Q slot 282 for anchor age, and
   cover generation timing mutations with real range/MPT/QC regression cases.
-- [ ] D02: refresh the reviewed internal L1 genesis profile to 1796089284 and
+- [x] D02: refresh the reviewed internal L1 genesis profile to 1796089284 and
   regenerate genuine compact multi-anchor SSZ fixtures from the new devnet.
 - [ ] D03: run focused foundation/native SGX software checks, including complete
   singleton/multi-block/100-block range and HTTP round trip; independent review
@@ -2241,3 +2242,18 @@ Interface dependency: D01 changes the shared OriginRecord and its exact storage
 read set; D02 changes the chain-32382 SSZ timestamp-to-slot interpretation. D03
 checks their composition. Live node/witness assembly and actual enclave/L1 proof
 acceptance remain subsequent integration gates.
+
+Compatibility verification checkpoint: `c629548a`,
+[CI 46659667651](https://github.com/taikoxyz/raiko2/actions/runs/46659667651),
+compiled the combined ref-crate API and passed all 184 guest-common tests,
+including immutable timing, the 1152/1153/7200/7201-second age boundary and
+complete singleton/multi-block/100-block EVM/MPT/QC ranges. The new real-devnet
+history positives failed with Schema under the old compiled genesis; the
+profile check independently showed old versus new genesis. This is semantic
+RED, not a compilation failure or a zero-test match.
+
+D02's source update now selects genesis 1796089284. Both compact real-devnet
+witnesses were independently reconstructed, with 102 negative mutations rejected.
+D03 remains pending final canonical CI, including five independent origin
+integration cases and the SGX software HTTP round trip. The client provider and
+actual enclave/L1 acceptance remain later gates; no release artifact is rebuilt.

@@ -10,14 +10,23 @@ Baseline: Raiko2 draft PR #305; client PR #22280 at `87f95412`; design PR #22425
 at `4bb5cff1`; protocol PR #22286 at `9b8d5b4c`. These are development sources,
 not a frozen release or a deployed verifier claim.
 
-Review target refreshed on 2026-11-30: design #22425 at `48baa3d5` now requires
-five origin words. Current protocol #22286 at `1cdf40d0` and etna-core #22426 at
-`ddce3fb8` still implement four. Refreshed client #22280 at `d2bf4e4b` also still
-requests and decodes four words, including mutable slot 282. The current adapter remains pinned to the latter
-layout; migration requires coordinated contract/core/client changes before using
-a five-word devnet. SSZ ancestry is the selected Raiko2 design, but its link kind
-still needs reconciliation with the spec's parent/EIP-2935 links. This draft does
-not claim conformance to those changed or unresolved parts of the latest spec.
+Deployment alignment refreshed on 2026-12-01: the current devnet reports protocol
+`8b0fe734d`, client `5fb74db9` and Alethia-Reth `aa89a01`. The client/core and
+contracts now use five origin storage words. This slice pins etna-core to the
+synchronized reference-crate revision `4864d39f`, combining that client base with
+the existing shared raw-header API, and authenticates the origin's packed
+generation timing;
+mutable Q slot 282 no longer supplies a written generation's anchor-age limit.
+The origin word fixes both a positive FI delay and maxAnchorAge at least 1152s;
+validating this configuration does not enable deferred FI processing.
+
+The internal L1 was reset without changing chain ID 32382. The reviewed history
+profile and real two-anchor fixtures are refreshed to genesis time 1796089284.
+The previous Nov28 snapshots remain historical evidence in Git, rather than a
+second production compatibility profile. SSZ ancestry remains the selected
+Raiko2 design; its link kind still needs reconciliation with the normative spec's
+parent/EIP-2935 wording. No complete real-devnet range request, client provider,
+real enclave signature or L1 SGX acceptance is claimed by this source alignment.
 
 ## HTTP boundary
 
@@ -248,3 +257,27 @@ needs identity/registration review. The inherited Alethia #269 RISC0 Unzen zk-ga
 alignment is also a production behavior change. Existing committed ELF bytes have
 not been regenerated in this SGX-first PoC. No mainnet/Hoodi deployment or image
 registration is authorized here; keep this PR draft until its release gates pass.
+
+
+## Current-devnet compatibility regression (2026-12-01)
+
+The first PoC consumes each range's own original ordered blobs. Fetching a
+historical landing's sidecars was an availability check, not a requirement to
+concatenate blobs from multiple earlier landings. The retained starting
+checkpoint and any required parent/anchor bootstrap remain authenticated inputs.
+
+- Origin regressions cover canonical five-word storage, immutable generation
+  timing despite changed mutable slot 282, zero FI delay, reserved bits, the
+  uint48 limits and actual executed ranges at the anchor-age boundary.
+- Fresh compact history fixtures use Q1607 with anchors184/1136 and Q1608 with
+  anchors200/1200. Each independently reconstructed proof has 30 shared state
+  helpers plus 18 payload siblings; these are genuine current-devnet L1 samples.
+- Complete native singleton/multi-block/100-block EVM/MPT/QC tests use synthetic
+  ranges with real execution and signatures. They are separate from the genuine
+  L1-history fixture replay and from a future fully assembled real-devnet range.
+- The devnet Inbox still uses MockProofVerifier and the deployed lander still
+  selects DummyProofProvider. Actual SGX verifier/instance setup and client
+  backend wiring remain subsequent gates.
+
+Validation for this compatibility slice is recorded in the implementation plan
+and the exact-head CI run. No local image or guest rebuild is part of this slice.

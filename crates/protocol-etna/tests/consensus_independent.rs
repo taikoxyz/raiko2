@@ -88,6 +88,7 @@ fn independent_origin_checks_all_three_widths_and_actual_fourth_word() {
         U256::from(UINT48_MAX),
         U256::from(UINT48_MAX),
         U256::from_be_bytes(keys.hash().0),
+        U256::from(0x1c20_0000_0000_0e10u128), // delay=3600, maxAge=7200
     ];
     assert!(authenticate_origin(&words, 7, &keys).is_ok());
     for index in 0..3 {
@@ -100,7 +101,57 @@ fn independent_origin_checks_all_three_widths_and_actual_fourth_word() {
             );
         }
     }
+    // Keep valid timing so the missing fallback word is the only invalid field.
     let mut legacy_three_word = words;
     legacy_three_word[3] = U256::ZERO;
     assert!(authenticate_origin(&legacy_three_word, 7, &keys).is_err());
+    // Reading a legacy four-word record supplies zero for its absent fifth word.
+    let mut legacy_four_word = words;
+    legacy_four_word[4] = U256::ZERO;
+    assert!(authenticate_origin(&legacy_four_word, 7, &keys).is_err());
+}
+
+#[test]
+fn independent_origin_timing_has_exact_packing_and_no_reserved_bits() {
+    let keys = fallback();
+    let mut words = [
+        U256::from(7),
+        U256::from(11),
+        U256::from(13),
+        U256::from_be_bytes(keys.hash().0),
+        U256::ZERO,
+    ];
+    // Literal storage words and independent expected fields, including both uint48 maxima.
+    for (packed, delay, age) in [
+        (0x0480_0000_0000_0001u128, 1u64, 1152u64),
+        (0x1c20_0000_0000_0e10u128, 3600, 7200),
+        (
+            0xffff_ffff_ffff_ffff_ffff_ffffu128,
+            281_474_976_710_655,
+            281_474_976_710_655,
+        ),
+    ] {
+        words[4] = U256::from(packed);
+        let actual = authenticate_origin(&words, 7, &keys).unwrap();
+        assert_eq!(actual.timing.forced_inclusion_delay, delay);
+        assert_eq!(actual.timing.max_anchor_age, age);
+    }
+    for packed in [
+        0u128,                     // absent fifth word
+        0x0480_0000_0000_0000u128, // valid age, zero delay
+        0x047f_0000_0000_0001u128, // positive delay, age below1152
+    ] {
+        words[4] = U256::from(packed);
+        assert!(
+            authenticate_origin(&words, 7, &keys).is_err(),
+            "timing {packed:#x}"
+        );
+    }
+    for bit in [96, 127, 255] {
+        words[4] = U256::from(0x1c20_0000_0000_0e10u128) | (U256::ONE << bit);
+        assert!(
+            authenticate_origin(&words, 7, &keys).is_err(),
+            "reserved bit {bit}"
+        );
+    }
 }

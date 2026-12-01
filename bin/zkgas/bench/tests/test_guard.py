@@ -128,6 +128,22 @@ class GuardTests(unittest.TestCase):
                 process_guard.run(['touch', str(marker)], self.root, 'unsupported', self.limits)
         self.assertFalse(marker.exists())
 
+    def test_unrelated_non_utf8_proc_comm_keeps_timeout_cleanup_available(self):
+        script = ("import ctypes,time; ctypes.CDLL(None).prctl(15, ('é'*8).encode(), 0,0,0); "
+                  "print('ready',flush=True); time.sleep(20)")
+        with subprocess.Popen([sys.executable, '-c', script], stdout=subprocess.PIPE) as sibling:
+            try:
+                self.assertEqual(sibling.stdout.readline(), b'ready\n')
+                self.assertIn(b'\xc3)', Path(f'/proc/{sibling.pid}/stat').read_bytes())
+                pidfile = self.root / 'stage-pid'
+                stage = f'import os,time,pathlib; pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid())); time.sleep(2)'
+                with self.assertRaisesRegex(process_guard.StageFailure, 'wall_time_limit'):
+                    process_guard.run([sys.executable, '-c', stage], self.root, 'non-utf8', self.limits)
+                self.assertFalse(Path(f'/proc/{int(pidfile.read_text())}').exists())
+                self.assertIsNone(sibling.poll())
+            finally:
+                sibling.terminate()
+
     def test_existing_unrelated_child_survives_success_and_timeout(self):
         sibling = subprocess.Popen(['sleep', '30'], start_new_session=True)
         try:

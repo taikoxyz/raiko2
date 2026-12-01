@@ -4,11 +4,13 @@ import argparse
 from bisect import bisect_right
 from collections import defaultdict
 import hashlib
-import json
 from pathlib import Path
 import re
+import zlib
 
 from artifacts import MAX_INPUT, exclusive_json, regular, require
+import unzen_guard_collector_parity as parity
+import unzen_guard_formula as formula
 
 PROGRAM = {
     'elf_sha256': 'b76baf2e0f3fa3fe6f8a20fe53dbf82f58601ed14b370dfc0f8d31db2069e034',
@@ -234,9 +236,57 @@ def model_report(model, unit, reference, eligible, history):
     )
 
 
-def build_report(data: dict, expected_program=PROGRAM) -> dict:
+def load_guard_reports(path):
+    regular(path)
+    with path.open('rb') as source:
+        raw = source.read(parity.MAX_MANIFEST + 1)
+    require(len(raw) <= parity.MAX_MANIFEST, 'collector manifest byte limit')
+    manifest = parity.parse_json(raw)
+    parity.validate_manifest(manifest)
+    reports = {}
+    for row in manifest['samples']:
+        ref = row['mode_reports']['reserves-only']
+        if ref is None:
+            continue
+        report = parity.read_source(path.parent, ref)
+        parity.validate_report(report, row, manifest, 'reserves-only')
+        formula.check_report(report)
+        reports[row['input_sha256']] = report
+    return reports, dict(sha256=hashlib.sha256(raw).hexdigest(), byte_length=len(raw))
+
+
+def validate_guard_quotes(samples, reports):
+    quoted = [row for row in samples if any(row.get(m + '_per_block') is not None
+                                           for m in ('linear', 'pair_aware'))]
+    if reports is None:
+        return dict(status='unavailable', checked_samples=0, quoted_samples=len(quoted),
+                    reason='No collector receipts supplied; guard quotes are unverified.')
+    for row in quoted:
+        receipt = reports.get(row['input_sha256'])
+        require(receipt is not None, 'missing collector receipt for supplied guard quote')
+        require(receipt['guest_input_sha256'] == row['input_sha256'], 'collector input identity')
+        blocks = receipt['observations']['blocks']
+        require(len(blocks) == row['block_count'], 'collector block count')
+        require(row['unzen_per_block'] == [block['raw_unzen'] for block in blocks], 'raw Unzen mismatch')
+        formula.check_report(receipt)
+        profiles = {profile['profile']: profile for profile in receipt['profiles']}
+        for model, profile in (('linear', 'linear-key'), ('pair_aware', 'pair-aware')):
+            supplied = row.get(model + '_per_block')
+            expected = [block['total_pgu_equivalent'] for block in profiles[profile]['blocks']]
+            require(supplied is None or supplied == expected, f'{model} quote mismatch')
+    return dict(status='complete', checked_samples=len(quoted), quoted_samples=len(quoted),
+                policy=formula.POLICY)
+
+
+def build_report(data: dict, expected_program=PROGRAM, guard_reports=None) -> dict:
     """Report capacity only for measured, receipt-qualified controlled single blocks."""
+    expected_program = PROGRAM if expected_program is None else expected_program
     validate(data, expected_program)
+    if guard_reports is not None:
+        for receipt in guard_reports.values():
+            require(receipt['observations']['execution_profile'] == expected_program['execution_profile'],
+                    'collector execution profile mismatch')
+    verification = validate_guard_quotes(data['samples'], guard_reports)
     groups = {name: [] for name in POPULATIONS}
     families = defaultdict(list)
     samples = data['samples']
@@ -251,7 +301,7 @@ def build_report(data: dict, expected_program=PROGRAM) -> dict:
         schema_version=1, program=dict(data['program']), candidate_reth_revision=data['candidate_reth_revision'],
         sources=[dict(source) for source in data['sources']],
         gas_limit_evm=GAS_LIMIT, actual_bar_pgu=ACTUAL_BAR, priority_gap_pgu=PRIORITY_GAP,
-        sample_count=len(samples),
+        sample_count=len(samples), formula_verification=verification,
         populations={name: population_report(rows) for name, rows in groups.items()},
         failures=[{field: row[field] for field in ('input_sha256', 'sample_id', 'failure')}
                   for row in sorted(samples, key=lambda row: row['input_sha256']) if row['failure'] is not None],
@@ -263,13 +313,16 @@ def build_report(data: dict, expected_program=PROGRAM) -> dict:
         frontier_scope='Measured workload breakpoints and interval endpoints from opened data.',
         scope=('Retrospective observations from opened data. Observed safe thresholds describe this '
                'measured sample only. Actual PGU remains at proposal scope. Historical admission '
-               'uses quote-only per-block scores. Each model uses its own score unit.'),
+               'uses quote-only per-block scores. Each model uses its own score unit. '
+               'Guard quote arithmetic is verified only when formula_verification is complete.'),
     )
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--expected-program', type=Path, help='JSON containing elf_sha256, sdk_version and execution_profile')
+    parser.add_argument('--collector-manifest', type=Path,
+                        help='Hash-bound native reserves-only receipts for quote recomputation')
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
@@ -284,14 +337,19 @@ def main(argv=None):
             with args.expected_program.open('rb') as source:
                 binding = source.read(65537)
             require(len(binding) <= 65536, 'program manifest exceeds byte limit')
-            expected = json.loads(binding)
-        report = build_report(json.loads(raw), expected)
+            expected = parity.parse_json(binding)
+        guard_reports, collector_identity = None, None
+        if args.collector_manifest is not None:
+            guard_reports, collector_identity = load_guard_reports(args.collector_manifest)
+        report = build_report(parity.parse_json(raw), expected, guard_reports)
+        if collector_identity is not None:
+            report['collector_manifest_identity'] = collector_identity
         if args.expected_program:
             report['expected_program_manifest'] = dict(sha256=hashlib.sha256(binding).hexdigest(),
                                                        byte_length=len(binding))
         report['normalized_input'] = dict(sha256=hashlib.sha256(raw).hexdigest(), byte_length=len(raw))
         exclusive_json(args.output, report)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, EOFError, RecursionError, zlib.error) as error:
         parser.error(str(error))
     return 0
 

@@ -176,7 +176,10 @@ def _supervise(command, folder, stage, limits, growing=(), resource_receipt=None
                                        start_new_session=True, preexec_fn=child_limits)
             os.set_blocking(process.stdout.fileno(), False)
 
+            stdout_eof = False
+
             def drain_log(final=False):
+                nonlocal stdout_eof
                 overflow = False
                 # Bound work per sample so a continuously writing process cannot starve
                 # memory/time/disk monitoring. The pipe also applies backpressure.
@@ -188,6 +191,7 @@ def _supervise(command, folder, stage, limits, growing=(), resource_receipt=None
                     except BlockingIOError:
                         break
                     if not block:
+                        stdout_eof = True
                         break
                     remaining = limits['log_mib'] * MIB - log.tell()
                     log.write(block[:remaining])
@@ -230,7 +234,8 @@ def _supervise(command, folder, stage, limits, growing=(), resource_receipt=None
                     elif code != 0:
                         failure = 'file_size_limit' if code == -signal.SIGXFSZ else 'nonzero_exit'
                     break
-                select.select([process.stdout], [], [], .1)
+                # EOF stays readable forever; retain the bounded sampling interval.
+                select.select([] if stdout_eof else [process.stdout], [], [], .1)
         except BaseException as error:
             failure = f'{type(error).__name__}: {error}'
             if process is not None:

@@ -527,10 +527,10 @@ fn authorization_patterns_execute_canonical_type4_with_two_block_nonce_progressi
 }
 
 #[test]
+#[ignore = "requires external frozen binary in FROZEN_NATIVE_FIXTURE_BIN"]
 fn omitted_authorizations_match_frozen_native_default_bytes_and_report() {
-    let Ok(frozen) = std::env::var("FROZEN_NATIVE_FIXTURE_BIN") else {
-        return;
-    };
+    let frozen = std::env::var("FROZEN_NATIVE_FIXTURE_BIN")
+        .expect("set FROZEN_NATIVE_FIXTURE_BIN for this ignored compatibility test");
     let value = request("0x60006000f3", json!({"opcode:0xf3":1}));
     let (output, current_dir) = export_with_profile(&value, "evm-gas-only");
     success(&output);
@@ -699,10 +699,10 @@ fn compact_authorizations_have_short_canonical_rlp_and_stale_three_block_state()
 }
 
 #[test]
+#[ignore = "requires external frozen binary in FROZEN_AUTHORIZATION_NATIVE_FIXTURE_BIN"]
 fn original_authorization_patterns_match_frozen_native_inputs_and_reports() {
-    let Ok(frozen) = std::env::var("FROZEN_AUTHORIZATION_NATIVE_FIXTURE_BIN") else {
-        return;
-    };
+    let frozen = std::env::var("FROZEN_AUTHORIZATION_NATIVE_FIXTURE_BIN")
+        .expect("set FROZEN_AUTHORIZATION_NATIVE_FIXTURE_BIN for this ignored compatibility test");
     for pattern in ["sequential", "repeated", "distinct"] {
         let mut value = request("0x60006000f3", json!({"opcode:0xf3":2}));
         value["program"]["block_count"] = 2.into();
@@ -944,10 +944,10 @@ fn access_list_count_one_shapes_share_bytes_and_do_not_preload_state() {
 }
 
 #[test]
+#[ignore = "requires external frozen binary in FROZEN_ACCESS_LIST_NATIVE_FIXTURE_BIN"]
 fn omitted_access_list_preserves_frozen_input_bytes_and_stable_native_fields() {
-    let Ok(frozen) = std::env::var("FROZEN_ACCESS_LIST_NATIVE_FIXTURE_BIN") else {
-        return;
-    };
+    let frozen = std::env::var("FROZEN_ACCESS_LIST_NATIVE_FIXTURE_BIN")
+        .expect("set FROZEN_ACCESS_LIST_NATIVE_FIXTURE_BIN for this ignored compatibility test");
     for authorizations in [false, true] {
         let mut value = request("0x60006000f3", json!({"opcode:0xf3":2}));
         value["program"]["block_count"] = 2.into();

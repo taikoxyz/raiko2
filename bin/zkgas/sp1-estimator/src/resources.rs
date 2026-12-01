@@ -1,5 +1,5 @@
 //! Receipt only newly created SDK resources backed by this process's open descriptors.
-use std::{collections::BTreeSet, fs::File, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Result, ensure};
 
@@ -24,7 +24,7 @@ fn sdk_id(name: &str) -> Option<&str> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn publish(output: File, before: &BTreeSet<String>) -> Result<()> {
+pub(crate) fn publish(output: crate::io::AtomicOutput, before: &BTreeSet<String>) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
 
     let mut ids = BTreeSet::new();
@@ -88,7 +88,7 @@ pub(crate) fn publish(output: File, before: &BTreeSet<String>) -> Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn publish(_output: File, _before: &BTreeSet<String>) -> Result<()> {
+pub(crate) fn publish(_output: crate::io::AtomicOutput, _before: &BTreeSet<String>) -> Result<()> {
     anyhow::bail!("shared-memory receipts require Linux /proc and /dev/shm")
 }
 

@@ -16,6 +16,7 @@ TOOL = BENCH / 'unzen_guard_collector_parity.py'
 MODES = ('disabled', 'full-shadow', 'reserves-only')
 INPUT = '1' * 64
 EXE = '2' * 64
+REFERENCE_EXE = 'a' * 64
 RESERVES = (
     'successful_ecmul_work_units', 'effective_access_list_items', 'raw_access_list_storage_keys',
     'access_list_same_low32_pairs', 'access_list_other_key_pairs', 'access_list_address_pairs',
@@ -38,16 +39,19 @@ def native(mode):
     attempted = dict(reserves, account_cache_work_units=7)
     block = dict(block_index=0, block_number=123, raw_unzen=10,
                  full_model_node_pgu=20 if mode == 'full-shadow' else None,
+                 attempted_transaction_count=None if mode == 'disabled' else 2,
                  reserves=reserves if mode != 'disabled' else None,
                  attempted_reserves=attempted if mode != 'disabled' else None)
-    breakdown = dict(raw_unzen=10, converted_unzen_pgu_equivalent=11,
+    breakdown = dict(raw_unzen=10, converted_unzen_pgu_equivalent=40,
                      ecmul_pgu_equivalent=0, access_list_linear_pgu_equivalent=0,
                      access_list_pairs_pgu_equivalent=0, access_list_pgu_equivalent=0,
-                     containers_pgu_equivalent=3, total_pgu_equivalent=14)
-    profiles = [dict(profile=name, blocks=[dict(breakdown)], sum_of_block_pgu_equivalent='14')
+                     containers_pgu_equivalent=1152, total_pgu_equivalent=1192)
+    profiles = [dict(profile=name, blocks=[dict(breakdown)], sum_of_block_pgu_equivalent='1192')
                 for name in ('linear-key', 'pair-aware')] if mode != 'disabled' else []
     return dict(schema_version=1, scope='node_committed', unit='sp1_pgu_equivalent',
-                kind='native_collector_experiment', executable={'sha256': EXE},
+                kind='native_collector_experiment',
+                implementation=None if mode == 'full-shadow' else 'standalone-unzen-guard',
+                executable={'sha256': REFERENCE_EXE if mode == 'full-shadow' else EXE},
                 guest_input_sha256=INPUT, canonical_guest_input_bytes=100,
                 observations=dict(collector=mode, execution_profile='evm-gas-only',
                                   public_output='0x' + '3' * 64, native_elapsed_ns=1,
@@ -73,7 +77,7 @@ class CollectorParityTests(unittest.TestCase):
                 refs[mode].update(compression='gzip', decoded_sha256=hashlib.sha256(raw).hexdigest(),
                                   decoded_byte_length=len(raw))
         return dict(schema_version=1, execution_profile='evm-gas-only', native_executable_sha256=EXE,
-                    samples=[dict(input_sha256=INPUT, canonical_byte_length=100,
+                    reference_executable_sha256=REFERENCE_EXE, samples=[dict(input_sha256=INPUT, canonical_byte_length=100,
                                   mode_reports=refs, failure=None)])
 
     def build(self, data=None):
@@ -83,8 +87,52 @@ class CollectorParityTests(unittest.TestCase):
         result = self.build()
         self.assertEqual((result['passed_samples'], result['passed_blocks']), (1, 1))
         self.assertEqual((result['mismatch_samples'], result['unavailable_samples']), (0, 0))
+        self.assertEqual(result['attempted_transaction_count_coverage'],
+                         dict(status='complete', complete_samples=1, unavailable_samples=0))
         self.assertEqual(result['samples'][0]['status'], 'passed')
         self.assertNotIn(str(self.root), json.dumps(result))
+
+    def test_matching_but_wrong_quotes_are_rejected_for_each_reserve_mode(self):
+        initial = deepcopy(self.reports)
+        for modes in (('full-shadow',), ('reserves-only',), ('full-shadow', 'reserves-only')):
+            with self.subTest(modes=modes):
+                self.reports = deepcopy(initial)
+                for mode in modes:
+                    for profile in self.reports[mode]['profiles']:
+                        profile['blocks'][0]['total_pgu_equivalent'] += 1
+                        profile['sum_of_block_pgu_equivalent'] = '1193'
+                result = self.build()
+                self.assertEqual(result['mismatch_samples'], 1)
+                self.assertTrue(any('formula mismatch' in x for x in result['samples'][0]['mismatches']))
+
+    def test_self_reference_and_wrong_implementation_roles_are_rejected(self):
+        data = self.evidence()
+        data['reference_executable_sha256'] = EXE
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            self.build(data)
+        for mode in MODES:
+            original = self.reports[mode]['implementation']
+            self.reports[mode]['implementation'] = 'standalone-unzen-guard' if mode == 'full-shadow' else 'full-model-reference'
+            self.assertEqual(self.build()['mismatch_samples'], 1)
+            self.reports[mode]['implementation'] = original
+
+    def test_legacy_reference_missing_attempt_count_is_explicitly_unavailable(self):
+        del self.reports['full-shadow']['observations']['blocks'][0]['attempted_transaction_count']
+        result = self.build()
+        self.assertEqual(result['passed_samples'], 1)
+        self.assertEqual(result['samples'][0]['attempted_transaction_count_comparison'], 'unavailable')
+        self.assertEqual(result['attempted_transaction_count_coverage'],
+                         dict(status='incomplete', complete_samples=0, unavailable_samples=1))
+        self.assertEqual(result['samples'][0]['attempted_transaction_count_unavailable_reason'],
+                         'historical_reference_omits_count')
+
+    def test_missing_candidate_attempt_count_is_a_mismatch(self):
+        del self.reports['reserves-only']['observations']['blocks'][0]['attempted_transaction_count']
+        self.assertEqual(self.build()['mismatch_samples'], 1)
+
+    def test_attempted_transaction_count_is_compared(self):
+        self.reports['reserves-only']['observations']['blocks'][0]['attempted_transaction_count'] += 1
+        self.assertEqual(self.build()['mismatch_samples'], 1)
 
     def test_timing_and_profile_order_are_not_semantic_differences(self):
         self.reports['reserves-only']['observations']['native_elapsed_ns'] = 99999
@@ -146,7 +194,7 @@ class CollectorParityTests(unittest.TestCase):
             blocks.append(dict(deepcopy(blocks[0]), block_index=1, block_number=124))
             for profile in data['profiles']:
                 profile['blocks'].append(deepcopy(profile['blocks'][0]))
-                profile['sum_of_block_pgu_equivalent'] = '28'
+                profile['sum_of_block_pgu_equivalent'] = '2384'
         self.assertEqual(self.build()['passed_blocks'], 2)
         self.reports['reserves-only']['observations']['blocks'][1]['attempted_reserves']['account_cache_work_units'] = 9
         result = self.build()

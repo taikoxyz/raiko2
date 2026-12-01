@@ -1,4 +1,5 @@
 """Numerical and file contract checks for the offline Unzen guard report."""
+from copy import deepcopy
 import hashlib
 import importlib.util
 import json
@@ -69,6 +70,78 @@ def history(name, **overrides):
 
 
 class UnzenGuardCornerReportTests(unittest.TestCase):
+    def test_supplied_collector_receipts_reprice_and_bind_normalized_quotes(self):
+        import unzen_guard_formula as formula
+        from test_unzen_guard_collector_parity import native
+        row = sample('verified')
+        receipt = native('reserves-only')
+        receipt['guest_input_sha256'] = row['input_sha256']
+        row['unzen_per_block'] = [10]
+        for model, profile in (('linear', 'linear-key'), ('pair_aware', 'pair-aware')):
+            row[model + '_per_block'] = [formula.proposal(receipt['observations']['blocks'], profile)
+                                      ['blocks'][0]['total_pgu_equivalent']]
+        reports = {row['input_sha256']: receipt}
+        result = build_report(evidence(row), None, reports)
+        self.assertEqual(result['formula_verification']['status'], 'complete')
+        self.assertEqual(result['formula_verification']['checked_samples'], 1)
+        for field in ('linear_per_block', 'pair_aware_per_block', 'unzen_per_block'):
+            changed = deepcopy(row)
+            changed[field][0] += 1
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'quote|raw Unzen'):
+                build_report(evidence(changed), None, reports)
+        with self.assertRaisesRegex(ValueError, 'missing collector'):
+            build_report(evidence(row), None, {})
+        changed = deepcopy(receipt)
+        changed['profiles'][0]['blocks'][0]['total_pgu_equivalent'] += 1
+        with self.assertRaisesRegex(ValueError, 'formula mismatch'):
+            build_report(evidence(row), None, {row['input_sha256']: changed})
+
+    def test_legacy_normalized_quotes_are_explicitly_unverified_without_receipts(self):
+        report = build_report(evidence(sample('legacy')))
+        self.assertEqual(report['formula_verification']['status'], 'unavailable')
+        self.assertEqual(report['formula_verification']['checked_samples'], 0)
+
+    def test_cli_reprices_hash_bound_manifest_sources(self):
+        from test_unzen_guard_collector_parity import CollectorParityTests, INPUT
+        fixture = CollectorParityTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        manifest = fixture.root / 'manifest.json'
+        manifest_raw = json.dumps(fixture.evidence()).encode()
+        manifest.write_bytes(manifest_raw)
+        source = fixture.root / 'normalized.json'
+        row = sample('joined', input_sha256=INPUT, unzen_per_block=[10],
+                     linear_per_block=[1192], pair_aware_per_block=[1192])
+        source.write_text(json.dumps(evidence(row)))
+        output = fixture.root / 'corners.json'
+        command = [sys.executable, str(TOOL), '--input', str(source), '--collector-manifest',
+                   str(manifest), '--output', str(output)]
+        result = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        report = json.loads(output.read_bytes())
+        self.assertEqual(report['formula_verification']['status'], 'complete')
+        self.assertEqual(report['collector_manifest_identity'],
+                         dict(sha256=hashlib.sha256(manifest_raw).hexdigest(), byte_length=len(manifest_raw)))
+        row['linear_per_block'][0] += 1
+        source.write_text(json.dumps(evidence(row)))
+        command[-1] = str(fixture.root / 'rejected.json')
+        result = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'linear quote mismatch', result.stderr)
+        self.assertFalse((fixture.root / 'rejected.json').exists())
+
+    def test_cli_rejects_duplicate_keys(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'input.json'
+            source.write_text('{"schema_version":1,"schema_version":1}')
+            result = subprocess.run([sys.executable, str(TOOL), '--input', str(source),
+                                     '--output', str(root / 'report.json')],
+                                    capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b'duplicate JSON key', result.stderr)
+            self.assertFalse((root / 'report.json').exists())
+
     def test_gaps_use_eligible_canonical_inputs_and_strict_pgu_priority(self):
         edge = sample('edge', families=['workload', 'second'], node_per_block=None,
                       failure='node quote was unavailable')

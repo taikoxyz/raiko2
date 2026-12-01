@@ -2,7 +2,8 @@
 """Compare hash-bound Disabled, Full Shadow and reserve-only native reports.
 
 This file-only tool checks collector conformance on opened evidence. It neither
-executes inputs nor evaluates tariffs, workload accuracy or proving throughput.
+executes inputs nor certifies workload accuracy or proving throughput. Frozen
+integer tariffs are independently recomputed for both reserve-bearing reports.
 """
 import argparse
 import gzip
@@ -14,6 +15,7 @@ import re
 import zlib
 
 from artifacts import exclusive_json, regular, require
+from unzen_guard_formula import check_report
 
 MODES = ('disabled', 'full-shadow', 'reserves-only')
 PROFILES = ('linear-key', 'pair-aware')
@@ -69,6 +71,9 @@ def validate_manifest(data):
     require(type(data['schema_version']) is int and data['schema_version'] == 1, 'manifest schema')
     require(data['execution_profile'] in ('legacy-unzen', 'evm-gas-only'), 'manifest execution profile')
     require(digest(data['native_executable_sha256']), 'manifest executable hash')
+    if 'reference_executable_sha256' in data:
+        require(data['reference_executable_sha256'] != data['native_executable_sha256'],
+                'candidate and reference executable hashes must be distinct')
     samples = data['samples']
     require(isinstance(samples, list) and 1 <= len(samples) <= MAX_SAMPLES, 'sample count limit')
     seen, total = set(), 0
@@ -142,6 +147,11 @@ def validate_report(data, row, manifest, mode):
     if mode == 'full-shadow':
         expected = manifest.get('reference_executable_sha256', expected)
     require(data['executable']['sha256'] == expected, 'executable.sha256')
+    if mode == 'full-shadow':
+        # The pinned historical executable predates the implementation label.
+        require(data.get('implementation') is None, 'legacy full-shadow implementation role')
+    else:
+        require(data.get('implementation') == 'standalone-unzen-guard', 'implementation role')
     require(data['guest_input_sha256'] == row['input_sha256'], 'guest_input_sha256')
     unsigned(data['canonical_guest_input_bytes'], 64, 'canonical_guest_input_bytes')
     require(data['canonical_guest_input_bytes'] == row['canonical_byte_length'], 'canonical_guest_input_bytes')
@@ -168,6 +178,11 @@ def validate_report(data, row, manifest, mode):
             unsigned(block.get('full_model_node_pgu'), 128, f'{name}.full_model_node_pgu')
         else:
             require(block.get('full_model_node_pgu') is None, f'{name}.full_model_node_pgu')
+        attempted = block.get('attempted_transaction_count')
+        if mode == 'disabled':
+            require(attempted is None, f'{name}.attempted_transaction_count')
+        elif mode != 'full-shadow' or 'attempted_transaction_count' in block:
+            unsigned(attempted, 64, f'{name}.attempted_transaction_count')
         for field in ('reserves', 'attempted_reserves'):
             if mode == 'disabled':
                 require(block[field] is None, f'{name}.{field}')
@@ -212,6 +227,8 @@ def compare_reports(reports):
             fields = ('block_index', 'block_number', 'raw_unzen')
             if mode == 'reserves-only':
                 fields += ('reserves', 'attempted_reserves')
+                if 'attempted_transaction_count' in expected:
+                    fields += ('attempted_transaction_count',)
             for field in fields:
                 if expected[field] != actual[field]:
                     mismatches.append(f'{mode}.blocks[{index}].{field}')
@@ -226,6 +243,7 @@ def compare_reports(reports):
 def build_report(manifest, base):
     """Compare declared reports without trusting absent observations as zero."""
     validate_manifest(manifest)
+    require('reference_executable_sha256' in manifest, 'distinct reference executable hash required')
     rows = []
     for sample in manifest['samples']:
         reports, identities, unavailable, mismatches = {}, {}, [], []
@@ -241,6 +259,8 @@ def build_report(manifest, base):
                 continue
             try:
                 validate_report(data, sample, manifest, mode)
+                if mode != 'disabled':
+                    check_report(data)
             except (ValueError, RecursionError) as error:
                 mismatches.append(f'{mode}.{error}')
                 continue
@@ -251,13 +271,25 @@ def build_report(manifest, base):
         if len(reports) == len(MODES):
             differences, compared = compare_reports(reports)
             mismatches.extend(differences)
+        count_comparison = 'complete' if len(reports) == len(MODES) and all(
+            'attempted_transaction_count' in block
+            for block in reports['full-shadow']['observations']['blocks']) else 'unavailable'
         status = 'unavailable' if unavailable else 'mismatch' if mismatches else 'passed'
         rows.append(dict(input_sha256=sample['input_sha256'], canonical_byte_length=sample['canonical_byte_length'],
-                         status=status, compared_blocks=compared, mismatches=sorted(set(mismatches)),
+                         status=status, compared_blocks=compared,
+                         attempted_transaction_count_comparison=count_comparison,
+                         attempted_transaction_count_unavailable_reason=(None if count_comparison == 'complete'
+                             else 'historical_reference_omits_count' if len(reports) == len(MODES)
+                             else 'missing_or_invalid_reports'),
+                         mismatches=sorted(set(mismatches)),
                          unavailable=unavailable, mode_reports=identities))
     counts = {status: sum(row['status'] == status for row in rows)
               for status in ('passed', 'mismatch', 'unavailable')}
+    count_complete = sum(row['attempted_transaction_count_comparison'] == 'complete' for row in rows)
     return dict(schema_version=1, execution_profile=manifest['execution_profile'],
+                attempted_transaction_count_coverage=dict(
+                    status='complete' if count_complete == len(rows) else 'incomplete',
+                    complete_samples=count_complete, unavailable_samples=len(rows) - count_complete),
                 native_executable_sha256=manifest['native_executable_sha256'],
                 **{k: manifest[k] for k in ('reference_executable_sha256',) if k in manifest},
                 status='complete' if counts['passed'] == len(rows) else 'incomplete',

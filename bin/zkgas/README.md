@@ -20,7 +20,8 @@ labelled experiments. Both profiles retain EVM gas limits and proposal validatio
 `disabled` records the public output and ordered raw Unzen scores. `reserves-only`
 also records committed and attempted reserves, and quotes the committed work under
 `linear-key` and `pair-aware`. Each proposal total is the sum of per-block ceilings,
-in PGU-equivalent units. Failed observations or quotes have null values and
+in declared PGU-equivalent estimate units, not actual PGU. Raw Unzen is a unitless
+score. Failed observations or quotes have null values and
 diagnostics. Native elapsed nanoseconds cover proposal reconstruction and validation.
 Measured SP1 gas and proof time require a separate measurement.
 
@@ -106,6 +107,11 @@ case-1 --output request.json` to extract the selected bytes before constructing 
 The fixture integration tests provide concrete access-list, initial storage, authorization,
 contract creation, revert and multiblock ProgramRequests.
 
+The three frozen-binary compatibility tests are explicitly ignored by default. To run one,
+set its named `FROZEN_NATIVE_FIXTURE_BIN`, `FROZEN_AUTHORIZATION_NATIVE_FIXTURE_BIN`, or
+`FROZEN_ACCESS_LIST_NATIVE_FIXTURE_BIN` variable and select that test with `-- --ignored`.
+An explicitly selected test fails when its required external binary is unavailable.
+
 ### Replay a finite corpus and compare receipts
 
 A schema-v1 input catalog declares `execution_profile` and a finite list of `rows`.
@@ -124,12 +130,23 @@ python3 bin/zkgas/bench/unzen_guard_collector_parity.py \
 ```
 
 The candidate runs both collectors on the same verified canonical bytes. A reference
-Full Shadow receipt comes from the supplied reference manifest. Legacy manifests use
-one executable hash for all reports. An explicit `reference_executable_sha256` applies
-only to Full Shadow. The driver retains commands, outcomes and compressed reports per
+Full Shadow receipt comes from the supplied reference manifest. Candidate and reference
+executable SHA-256 pins must differ. Comparison manifests require an explicit
+`reference_executable_sha256` for Full Shadow. The candidate must identify its implementation
+as `standalone-unzen-guard`; the frozen historical reference predates that label and must
+retain its unlabeled Full Shadow role and full-model node observations. Historical
+reference-only manifests may retain their original single reference hash.
+The driver retains commands, outcomes and compressed reports per
 input. Inspect `parity.json` for receipt and public-output differences and `formula.json`
-for independent per-block and proposal arithmetic. Exit code 2 indicates an incomplete
-comparison. Retry under a fresh output directory. Each invocation starts a private Linux subreaper and bounds wall time, process-tree
+for independent per-block and proposal arithmetic. The file-only parity command itself
+recomputes both guard profiles for both Full Shadow and Reserves Only; matching stale
+quotes cannot pass by agreeing with each other. Attempted transaction counts are compared
+when present in the reference; historical references omitted them, so those rows explicitly
+report `attempted_transaction_count_comparison: unavailable` rather than claim count parity.
+The top-level `attempted_transaction_count_coverage` summarizes this optional coverage
+separately from mandatory reserve and quote parity. Exit code 2 indicates an incomplete
+comparison or a CLI/input/IO error; inspect the diagnostic and published report.
+Retry under a fresh output directory. Each invocation starts a private Linux subreaper and bounds wall time, process-tree
 memory, disk and output. It requires readable procfs PSS data, pidfds and permission
 to signal through them (Linux 5.3+). Run disjoint shards with fresh output directories.
 
@@ -139,14 +156,38 @@ The separate sampler workspace pins SDK 6.3.0. It accepts one opaque input buffe
 an explicit ELF. A program manifest binds `schema_version: 1`, `execution_profile`,
 `elf_sha256` and `sp1_sdk_version`. The report records the program manifest, Cargo manifest,
 lockfile, executable, options and input hashes, public values, exit code and normalized
-proposal PGU. The resource receipt identifies the runner's four Linux shared-memory
-objects for receipt-based cleanup by the process supervisor.
+proposal PGU. Its manifest is an operator declaration, not evidence of how an ELF was
+built. Use an ELF whose retained build provenance identifies the matching SDK 6.3.0 guest
+producer. Neither an ELF hash nor successful execution proves that producer identity. This
+sampler does not validate compatibility with the current production SDK 6.8.1 or transfer a
+historical program's result to current production.
+
+The resource receipt identifies the runner's four Linux shared-memory objects for
+receipt-based cleanup by the process supervisor. The supervised command below consumes
+that receipt even after sampler failure. The supervisor enforces sampled resource bounds;
+it cannot clean up a stage if its own worker is killed with SIGKILL. Use an external
+job/cgroup boundary for that stronger lifetime guarantee. Reports and resource receipts are
+published atomically without replacing existing files; an unsuccessful sample publishes no
+partial sample report.
 
 ```sh
-cargo +1.95.0 run --release --locked --manifest-path bin/zkgas/sp1-estimator/Cargo.toml -- \
-  --elf program.elf --input-bincode input.bin --program-manifest program.json \
-  --output sample.json --resource-receipt resources.json
-python3 bin/zkgas/bench/compare_sp1_sample.py --native reserves.json --sample sample.json \
+cargo +1.95.0 build --release --locked --manifest-path bin/zkgas/sp1-estimator/Cargo.toml
+PYTHONPATH=bin/zkgas/bench python3 - <<'PY'
+from pathlib import Path
+import process_guard
+
+attempt = Path('sample-attempt-1')
+attempt.mkdir()
+output = attempt / 'sample.json'
+receipt = attempt / 'resources.json'
+process_guard.run([
+    'bin/zkgas/sp1-estimator/target/release/zkgas-sp1-estimator',
+    '--elf', 'program.elf', '--input-bincode', 'input.bin',
+    '--program-manifest', 'program.json', '--output', str(output),
+    '--resource-receipt', str(receipt),
+], attempt, 'sp1', process_guard.DEFAULT_LIMITS, growing=[output], resource_receipt=receipt)
+PY
+python3 bin/zkgas/bench/compare_sp1_sample.py --native reserves.json --sample sample-attempt-1/sample.json \
   --program-manifest program.json --pins expected-hashes.json --output joined.json
 ```
 
@@ -155,11 +196,17 @@ the sampler's `executable_sha256`, `elf_sha256`, `program_manifest_sha256`,
 `manifest_sha256`, `cargo_lock_sha256` and `executor_opts_sha256`. Sources must agree on
 program, input, profile, SDK options and public output. The SDK 6.3 canonical
 options digest is `1fabe34edc34ec2a536390c7afb7cd023c7fb9fd29867dc9b272f5c0539fbb8f`.
-Whole-proposal actual PGU is
-compared to the sum of committed block quotes. Sampling is independent of native replay.
+The sampler computes actual PGU as `floor(sum(chunk_raw_gas) * 10 / 191)`, once per
+proposal. Guard estimates round the raw-Unzen conversion up per block before summing;
+these policies differ. Whole-proposal actual PGU is compared to the sum of committed block
+quotes. Sampling is independent of native replay.
 
 For normalized population evidence run
-`python3 bin/zkgas/bench/unzen_guard_corner_report.py --input normalized.json --output populations.json`.
+`python3 bin/zkgas/bench/unzen_guard_corner_report.py --input normalized.json
+--collector-manifest attempt-1/manifest.json --output populations.json`.
+The receipt manifest binds canonical inputs and supplies committed reserves to recompute
+and validate every supplied guard quote. Without it, legacy normalized evidence remains
+readable but `formula_verification.status` is `unavailable`: its guard quotes are unverified.
 The historical default binds ELF b76, SDK 6.3.0 and `evm-gas-only`. An explicit
 `--expected-program expected.json` selects validated `elf_sha256`, `sdk_version` and
 `execution_profile`. The report keeps controlled single-block capacity, whole-proposal

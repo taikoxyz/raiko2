@@ -94,12 +94,15 @@ small-input and zero-repetition controls in both comparisons. A full proposal qu
 does not mean the mining estimate covers it. Comparing a node sum with proposal actual is an
 aggregate observability diagnostic; it does not assign actual PGU to any individual block.
 
-Preserve the producer's aggregation and rounding. The current quote API exposes
-`block_local_known_pgu = ceil(sum(block_known_scaled) / scale)` alongside
-`sum_of_block_known_pgu = sum(ceil(block_known_scaled / scale))`. Retain the individual block
-estimates and both totals for multi-block proposals; name the denominator actually used. The
-current controlled single-block cases have equal totals. Rounding does not allocate actual
-proposal PGU to blocks.
+Preserve the producer's aggregation and rounding. The standalone Unzen guard reports
+`profiles[].blocks[].total_pgu_equivalent` and
+`profiles[].sum_of_block_pgu_equivalent`: the latter sums the block estimates after each
+block's raw-Unzen conversion is rounded up. The retained complete-model comparison uses
+`block_local_known_pgu` and `sum_of_block_known_pgu`; these are separate APIs and model
+identities. The SDK 6.3 sampler's actual proposal PGU is
+`floor(sum(chunk_raw_gas) * 10 / 191)`, rounded down once per proposal. Retain each producer's
+policy and individual block estimates; name the denominator actually used. Rounding does
+not allocate actual proposal PGU to blocks.
 
 The current priority is finding gaps in the block-mining-aware model. Matched increments help
 distinguish fixed costs from repeatable scaling deficits, but do not replace either full ratio or
@@ -130,6 +133,23 @@ diagnostic, but the calibrated value:
 - must be labeled as a calibrated diagnostic;
 - must bind the calibration artifact and training partition; and
 - is not direct safety evidence and does not give the raw score PGU semantics.
+
+For the frozen Unzen guard, **PGU-equivalent** means a declared estimate in the numeric
+scale of the named SP1 PGU measurement policy, not measured actual PGU. The declared model
+includes `ceil(raw_unzen * 33858680912 / 8514368607)` and the frozen semantic reserve
+tariffs, rounded per block and summed per proposal. This declaration permits labeled
+estimate-versus-actual shortfall diagnostics for that model and program; it does not establish
+calibration validity, conservative coverage, capacity safety, or transfer to another ELF/SDK.
+The conversion is part of the identified candidate model rather than a relabeling of raw
+Unzen. Raw Unzen remains a unitless score and retains the different-unit restrictions above.
+A fitted scalar used only for workload-shape analysis remains a calibrated diagnostic under
+those rules.
+
+Committed reserves price accepted execution. Attempted reserves and attempted transaction
+counts retain discarded work for collector diagnostics. Report the attempted-minus-committed
+residual separately; a committed quote does not cover discarded attempts merely because
+those counters were observed. Do not silently add that residual to a frozen quote or claim
+that it measures actual PGU.
 
 ## Required Scorecard
 
@@ -214,7 +234,7 @@ pricing, and fail-closed behavior establish the structural boundary.
 
 For the current SP1 research worklist, apply the same severity dimension to every pricing family:
 opcodes, precompiles, memory, witness/MPT, payload and transaction/block/proposal-level terms.
-Use a30,000,000 charged-EVM-gas block budget and the positive absolute underpricing in matched
+Use a 30,000,000 charged-EVM-gas block budget and the positive absolute underpricing in matched
 SP1 PGU units:
 
 ```text
@@ -225,11 +245,11 @@ worst_observed_node_shortfall_30m = max(node_shortfall(x) over tested valid bloc
 
 Keep the campaign's honest minimal-input/witness eligibility rule. If no eligible block was tested,
 this maximum is not applicable rather than zero. A block already exceeding the shortfall threshold
-below30M remains relevant; exact saturation is not an eligibility requirement.
+below 30M remains relevant; exact saturation is not an eligibility requirement.
 
 For block-aware work, the node shortfall controls the priority; report the full-proposal shortfall
-separately. More than2,000,000,000PGU of shortfall within this budget is high priority;
-at or below2,000,000,000 is low priority in the tested domain and may remain a documented TODO.
+separately. More than 2,000,000,000 PGU of shortfall within this budget is high priority;
+at or below 2,000,000,000 is low priority in the tested domain and may remain a documented TODO.
 The threshold concerns the missing workload, not total actual PGU or a ratio. High ratios remain
 useful search diagnostics, including controls, without automatically requiring a complex fix.
 Record the exact model, program, input/assembly, gas usage and any node admission limit/filter.
@@ -239,9 +259,9 @@ Use receipt charged gas, including intrinsic, floor, refund and system/Anchor ef
 effects and any gross-execution-gas diagnostic explicit. Controlled single-block proposals provide
 matched whole-proposal actuals for this block-budget diagnostic. Multi-block context studies retain
 their actual whole-proposal results and block counts separately; do not divide proposal PGU into
-invented block truth. Count proposal-once startup once. State whether a reported30M result is a
+invented block truth. Count proposal-once startup once. State whether a reported 30M result is a
 saturation measurement, an extrapolation or a structural bound. A short-sample extrapolation can
-support provisional prioritization, but cannot certify the30M maximum or become a measured result.
+support provisional prioritization, but cannot certify the 30M maximum or become a measured result.
 
 Evaluate freely composed transactions and mixed workload families under the same total gas budget.
 Independent low-priority findings do not establish a low-priority combined block. Keep baseline

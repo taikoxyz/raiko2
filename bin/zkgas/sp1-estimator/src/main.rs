@@ -3,7 +3,11 @@ mod estimator;
 mod io;
 mod resources;
 
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
@@ -95,6 +99,21 @@ fn options_report(opts: &sp1_core_executor::SP1CoreOpts) -> Result<serde_json::V
     Ok(value)
 }
 
+fn reserve_outputs(
+    output: &Path,
+    resource_receipt: Option<&Path>,
+) -> Result<(io::AtomicOutput, Option<io::AtomicOutput>)> {
+    let output = io::reserve(output)?;
+    let resource_output = resource_receipt.map(io::reserve).transpose()?;
+    ensure!(
+        resource_output
+            .as_ref()
+            .is_none_or(|receipt| receipt.destination() != output.destination()),
+        "sample output and resource receipt destinations must differ"
+    );
+    Ok((output, resource_output))
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     let input = io::read_regular(&args.input_bincode, INPUT_LIMIT)?;
@@ -114,12 +133,8 @@ fn main() -> Result<()> {
     let program = Program::from(&elf)
         .map(Arc::new)
         .map_err(|error| anyhow::anyhow!("parse explicit SP1 ELF: {error:?}"))?;
-    let output = io::reserve(&args.output)?;
-    let resource_output = args
-        .resource_receipt
-        .as_deref()
-        .map(io::reserve)
-        .transpose()?;
+    let (output, resource_output) =
+        reserve_outputs(&args.output, args.resource_receipt.as_deref())?;
     let opts = estimator::canonical_sp1_core_opts();
     let opts_report = options_report(&opts)?;
     let started = Instant::now();
@@ -173,6 +188,35 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_and_resource_receipt_aliases_fail_before_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let output = dir.path().join("report.json");
+        for receipt in [
+            output.clone(),
+            dir.path().join(".").join("report.json"),
+            nested.join("..").join("report.json"),
+        ] {
+            assert!(reserve_outputs(&output, Some(&receipt)).is_err());
+            assert!(!output.exists());
+        }
+        #[cfg(unix)]
+        {
+            let alias = dir.path().join("alias");
+            std::os::unix::fs::symlink(&nested, &alias).unwrap();
+            let output = nested.join("report.json");
+            let receipt = alias.join("report.json");
+            assert!(reserve_outputs(&output, Some(&receipt)).is_err());
+            assert!(!output.exists());
+        }
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            if cfg!(unix) { 2 } else { 1 }
+        );
+    }
 
     fn manifest_bytes() -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({

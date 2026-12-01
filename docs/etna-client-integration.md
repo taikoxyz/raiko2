@@ -281,3 +281,12 @@ checkpoint and any required parent/anchor bootstrap remain authenticated inputs.
 
 Validation for this compatibility slice is recorded in the implementation plan
 and the exact-head CI run. No local image or guest rebuild is part of this slice.
+
+The compatibility slice is verified at source `0ea5885a` in
+[CI 46660606297](https://github.com/taikoxyz/raiko2/actions/runs/46660606297): all
+five focused native jobs passed. This includes 184 guest-common tests, 24
+protocol-etna library tests, five independent origin integration tests and the
+100-block software HTTP round trip (21,969,545 request bytes). Independent source
+review and behavioral verification passed. The overall workflow is not green:
+RISC0 artifact HTTP 403 prevented the xtask Rust pin-guard tests from running.
+This does not establish real SGX, a complete real-devnet range or L1 acceptance.

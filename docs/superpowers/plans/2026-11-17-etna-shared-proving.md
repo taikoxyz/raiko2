@@ -2234,7 +2234,7 @@ replacement, image/ELF build or chain mutation is part of this slice.
   cover generation timing mutations with real range/MPT/QC regression cases.
 - [x] D02: refresh the reviewed internal L1 genesis profile to 1796089284 and
   regenerate genuine compact multi-anchor SSZ fixtures from the new devnet.
-- [ ] D03: run focused foundation/native SGX software checks, including complete
+- [x] D03: run focused foundation/native SGX software checks, including complete
   singleton/multi-block/100-block range and HTTP round trip; independent review
   and behavioral verification before publishing the slice.
 
@@ -2254,6 +2254,19 @@ RED, not a compilation failure or a zero-test match.
 
 D02's source update now selects genesis 1796089284. Both compact real-devnet
 witnesses were independently reconstructed, with 102 negative mutations rejected.
-D03 remains pending final canonical CI, including five independent origin
-integration cases and the SGX software HTTP round trip. The client provider and
-actual enclave/L1 acceptance remain later gates; no release artifact is rebuilt.
+D03 is verified at source `0ea5885af5dd08019f0fc3ee9e7cc00d3daa8ebb` in
+[CI 46660606297](https://github.com/taikoxyz/raiko2/actions/runs/46660606297):
+fmt, Clippy, foundation, pipeline and runtime passed. Guest-common passed 184/184,
+protocol-etna library 24/24 and the independent origin integration target 5/5.
+The complete 100-block request (21,969,545 bytes) passed export and the SGX
+software HTTP/signature path. The actual H-to-H+1 source mutant compiled and
+failed at NextHash(height=2), after which CI restored the original source.
+Independent source review and behavioral verification passed.
+
+This is not all-CI-green: xtask stopped before its Rust pin-guard tests because
+the RISC0 recursion artifact download returned HTTP 403. All three lockfile
+pins/edges were independently compared, but those Rust guards were not rerun
+successfully at this source. Client provider wiring, a complete real-devnet
+range request and actual enclave/L1 acceptance remain later gates. The real L1
+history fixtures and synthetic executed full ranges are distinct evidence.
+No release artifact, local target or image was rebuilt by this slice.

@@ -174,10 +174,7 @@ pub fn verify_range_input_acceptance(
     );
     // Only Q is read before the native composer: its identity is already the statement's exact
     // public reference. No p-anchor alternative is used to bootstrap ordinary context authority.
-    let mut slots = vec![
-        (policy.chain.inbox, U256::from(272)),
-        (policy.chain.inbox, U256::from(282)),
-    ];
+    let mut slots = vec![(policy.chain.inbox, U256::from(272))];
     slots.extend(
         origin_slots(generation).map(|slot| (policy.chain.inbox, U256::from_be_bytes(slot.0))),
     );
@@ -194,14 +191,14 @@ pub fn verify_range_input_acceptance(
     let mask = U256::from(UINT48_MAX);
     let genesis_height = protocol_u48(words[0] & mask, "genesis height")?;
     let l1_0 = protocol_u48((words[0] >> 48usize) & mask, "genesis L1 origin")?;
-    let max_anchor_age = decode_max_anchor_age(words[1])?;
-    let origin_words: [U256; 4] = words[2..].try_into().context("Etna origin word count")?;
+    let origin_words: [U256; 5] = words[1..].try_into().context("Etna origin word count")?;
     let origin_height = protocol_u48(origin_words[0], "generation origin height")?;
     let origin = authenticate_origin(
         &origin_words,
         origin_height,
         &input.consensus.origin_fallback_keys,
     )?;
+    let max_anchor_age = origin.timing.max_anchor_age;
     ensure!(
         reference.number() >= origin.l1_number,
         "Etna reference precedes L1 origin"
@@ -315,19 +312,6 @@ fn protocol_u48(word: U256, field: &str) -> Result<u64> {
     let value = u64::try_from(word).with_context(|| format!("Etna {field} exceeds uint48"))?;
     ensure!(value <= UINT48_MAX, "Etna {field} exceeds uint48");
     Ok(value)
-}
-
-fn decode_max_anchor_age(word: U256) -> Result<u64> {
-    ensure!(
-        (word >> 96usize).is_zero(),
-        "noncanonical Etna forced-inclusion/max-anchor-age word"
-    );
-    let age = protocol_u48(word >> 48usize, "maximum anchor age")?;
-    ensure!(
-        age >= 1152,
-        "Etna maximum anchor age is below protocol floor"
-    );
-    Ok(age)
 }
 
 #[derive(Clone, Copy, Debug)]

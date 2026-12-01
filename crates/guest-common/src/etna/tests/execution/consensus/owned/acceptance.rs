@@ -10,7 +10,7 @@ fn fixture_with_context(count: usize, overrides: &[(U256, U256)]) -> Fixture {
         false,
         overrides,
         U256::from(0x0701),
-        true,
+        Some(4),
     )
 }
 fn policy(input: &ConsensusRangeInput<ExecutionWitness>) -> EtnaAcceptancePolicy {
@@ -124,11 +124,6 @@ fn native_acceptance_rejects_proven_context_words_after_valid_native_composition
     let origin = origin_slots(2);
     for (slot, value, expected) in [
         (U256::from(270), U256::from(2), "checkpoint"),
-        (
-            U256::from(282),
-            U256::from(1) | (U256::from(1151) << 48),
-            "protocol floor",
-        ),
         (U256::from(293), U256::from(1) << 48, "ruleset"),
         (
             U256::from(293),
@@ -184,6 +179,32 @@ fn native_acceptance_uses_immutable_origin_timing_instead_of_q_slot_282() {
             result.is_ok(),
             "mutable slot 282 must be irrelevant: {result:#?}"
         );
+    }
+}
+
+/// Valid mutable settings must not impose a stricter limit than the fixed generation policy.
+#[test]
+fn native_acceptance_enforces_the_immutable_generation_age_at_its_boundary() {
+    let timing_slot = U256::from_be_bytes(origin_slots(2)[0].0) + U256::from(4);
+    for age in [1152u64, 1153, 7200, 7201] {
+        let fixture = Fixture::with_fixture_parameters(
+            2,
+            Candidate::Valid,
+            U256::from(1),
+            false,
+            &[(timing_slot, U256::from(3600) | (U256::from(7200) << 48))],
+            U256::from(0x0701),
+            Some(age),
+        );
+        let (input, source, context) = owned(&fixture, 0);
+        verify_owned(&fixture, 0, &input, &source, &context, &parameters()).unwrap();
+        let result = verify_acceptance(&fixture, 0, &input, &source, &policy(&input));
+        if age <= 7200 {
+            assert!(result.is_ok(), "generation age {age}: {result:#?}");
+        } else {
+            let error = result.unwrap_err();
+            assert!(format!("{error:#}").contains("maximum age"), "{error:#}");
+        }
     }
 }
 

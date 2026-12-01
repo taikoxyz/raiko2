@@ -144,7 +144,7 @@ impl Fixture {
             missing,
             &inbox_override.into_iter().collect::<Vec<_>>(),
             seat_word,
-            false,
+            None,
         )
     }
 
@@ -155,8 +155,9 @@ impl Fixture {
         missing: bool,
         inbox_overrides: &[(U256, U256)],
         seat_word: U256,
-        complete_context: bool,
+        context_interval: Option<u64>,
     ) -> Self {
+        let complete_context = context_interval.is_some();
         let fallback = keys();
         let params = parameters();
         let mut range = RangeFixture::new(1);
@@ -186,6 +187,7 @@ impl Fixture {
                         100
                     }),
                     U256::from_be_bytes(fallback.hash().0),
+                    U256::from(1) | (U256::from(1152) << 48),
                 ])
                 .map(|(slot, value)| (U256::from_be_bytes(slot.0), value)),
         );
@@ -246,9 +248,10 @@ impl Fixture {
             });
         }
         range.context.max_blocks = count;
-        if complete_context {
+        if let Some(interval) = context_interval {
             for (index, block) in range.blocks.iter_mut().enumerate() {
-                block.execution.timestamp = anchor_timestamp + u64::try_from(index).unwrap() * 4;
+                block.execution.timestamp =
+                    anchor_timestamp + u64::try_from(index).unwrap() * interval;
                 block.execution.gas_limit = 45_000_000;
                 block.comet.header.time = tendermint::Time::from_unix_timestamp(
                     i64::try_from(block.execution.timestamp).unwrap(),

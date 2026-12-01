@@ -7,6 +7,10 @@ fn origin() -> OriginRecord {
         l1_number: 18,
         l1_timestamp: 100,
         fallback_keys_hash: B256::ZERO,
+        timing: etna_core::types::GenerationTiming {
+            forced_inclusion_delay: 1,
+            max_anchor_age: 1152,
+        },
     }
 }
 fn block() -> Header {
@@ -34,18 +38,7 @@ fn anchor() -> AnchorContext {
 }
 
 #[test]
-fn packed_context_words_reject_high_bits_and_enforce_bounds() {
-    assert_eq!(
-        decode_max_anchor_age(U256::from(1152) << 48).unwrap(),
-        1152,
-        "FI delay is outside the retained PoC relation"
-    );
-    assert_eq!(
-        decode_max_anchor_age(U256::from(1) | (U256::from(1152) << 48)).unwrap(),
-        1152
-    );
-    assert!(decode_max_anchor_age(U256::from(1) | (U256::from(1151) << 48)).is_err());
-    assert!(decode_max_anchor_age(U256::from(1) << 96).is_err());
+fn packed_rules_words_reject_high_bits_and_decode_each_field() {
     assert!(Rules::decode(U256::from(1) << 192).is_err());
     let rules = Rules::decode(
         U256::from(3) | (U256::from(4) << 48) | (U256::from(5) << 96) | (U256::from(6) << 144),

@@ -20,9 +20,12 @@ fn origin_authentication_binds_all_words_and_fallback_list() {
         U256::from(11),
         U256::from(13),
         U256::from_be_bytes(keys.hash().0),
+        U256::from(3600) | (U256::from(7200) << 48),
     ];
     let origin = authenticate_origin(&words, 7, &keys).unwrap();
     assert_eq!(origin.start_height, 7);
+    assert_eq!(origin.timing.forced_inclusion_delay, 3600);
+    assert_eq!(origin.timing.max_anchor_age, 7200);
     let mut altered = words;
     altered[0] += U256::from(1);
     assert!(authenticate_origin(&altered, 7, &keys).is_err());
@@ -71,7 +74,36 @@ fn origin_slots_use_generation_mapping_and_checked_wrapping_offsets() {
     encoded[32..].copy_from_slice(&U256::from(290).to_be_bytes::<32>());
     assert_eq!(slots[0], keccak256(encoded));
     assert_eq!(
-        U256::from_be_bytes(slots[3].0),
-        U256::from_be_bytes(slots[0].0).wrapping_add(U256::from(3))
+        U256::from_be_bytes(slots[4].0),
+        U256::from_be_bytes(slots[0].0).wrapping_add(U256::from(4))
     );
+}
+
+/// The fifth word is canonical packed uint48 timing, not optional metadata.
+#[test]
+fn origin_timing_enforces_canonical_widths_and_shared_generation_bounds() {
+    let keys = fallback();
+    let mut words = [
+        U256::from(7),
+        U256::from(11),
+        U256::from(13),
+        U256::from_be_bytes(keys.hash().0),
+        U256::ZERO,
+    ];
+    for (delay, age) in [(1u64, 1152u64), (UINT48_MAX, UINT48_MAX)] {
+        words[4] = U256::from(delay) | (U256::from(age) << 48);
+        let actual = authenticate_origin(&words, 7, &keys).unwrap();
+        assert_eq!(actual.timing.forced_inclusion_delay, delay);
+        assert_eq!(actual.timing.max_anchor_age, age);
+    }
+    for invalid in [
+        U256::ZERO,
+        U256::from(1152) << 48,
+        U256::from(1) | (U256::from(1151) << 48),
+        U256::from(1) | (U256::from(1152) << 48) | (U256::from(1) << 96),
+        U256::MAX,
+    ] {
+        words[4] = invalid;
+        assert!(authenticate_origin(&words, 7, &keys).is_err());
+    }
 }

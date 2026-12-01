@@ -6,14 +6,18 @@
 
 use alloy_primitives::{B256, U256, keccak256};
 use etna_core::{
-    comet::validators::Validators, committee::decide, fallback::FallbackKeys, params::UINT48_MAX,
-    staking::StakingWords, types::OriginRecord,
+    comet::validators::Validators,
+    committee::decide,
+    fallback::FallbackKeys,
+    params::UINT48_MAX,
+    staking::StakingWords,
+    types::{GenerationTiming, OriginRecord},
 };
 
 /// Incorrect origin words, fallback preimage, or signer metadata.
 #[derive(Debug, thiserror::Error)]
 pub enum ConsensusError {
-    /// An origin word exceeds its protocol width or disagrees with the authenticated generation.
+    /// An origin word is noncanonical, carries invalid timing, or disagrees with the generation.
     #[error("invalid generation origin record")]
     Origin,
     /// The supplied fallback key list does not open the applicable storage commitment.
@@ -24,9 +28,9 @@ pub enum ConsensusError {
     Validators,
 }
 
-/// The four consecutive Inbox origin words at mapping slot 290 for this generation.
+/// The five consecutive Inbox origin words at mapping slot 290 for this generation.
 #[must_use]
-pub fn origin_slots(generation: u64) -> [B256; 4] {
+pub fn origin_slots(generation: u64) -> [B256; 5] {
     let mut preimage = [0u8; 64];
     preimage[..32].copy_from_slice(&U256::from(generation).to_be_bytes::<32>());
     preimage[32..].copy_from_slice(&U256::from(290).to_be_bytes::<32>());
@@ -37,9 +41,10 @@ pub fn origin_slots(generation: u64) -> [B256; 4] {
 /// Checks a proven origin record and its fallback preimage against the range's generation origin.
 ///
 /// # Errors
-/// Rejects non-uint48 origin fields, an unexpected origin height, and a fallback hash mismatch.
+/// Rejects noncanonical words, invalid generation timing, an unexpected origin height,
+/// and a fallback hash mismatch.
 pub fn authenticate_origin(
-    words: &[U256; 4],
+    words: &[U256; 5],
     expected_height: u64,
     fallback: &FallbackKeys,
 ) -> Result<OriginRecord, ConsensusError> {
@@ -58,11 +63,26 @@ pub fn authenticate_origin(
     if fallback.hash() != fallback_keys_hash {
         return Err(ConsensusError::FallbackHash);
     }
+    // The record fixes these values for the generation. Mutable Inbox slot 282 is not
+    // authority for an already-written origin, even when Q is after a configuration change.
+    let word = words[4];
+    if !(word >> 96usize).is_zero() {
+        return Err(ConsensusError::Origin);
+    }
+    let mask = U256::from(UINT48_MAX);
+    let timing = GenerationTiming {
+        forced_inclusion_delay: (word & mask).to::<u64>(),
+        max_anchor_age: ((word >> 48usize) & mask).to::<u64>(),
+    };
+    if !timing.is_valid() {
+        return Err(ConsensusError::Origin);
+    }
     Ok(OriginRecord {
         start_height,
         l1_number,
         l1_timestamp,
         fallback_keys_hash,
+        timing,
     })
 }
 

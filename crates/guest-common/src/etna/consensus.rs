@@ -203,7 +203,7 @@ pub fn verify_blob_range_statement_consensus(
         B256::from(values[1]) == expected_config,
         "Etna proven Inbox config hash mismatch"
     );
-    let origin_words: [U256; 4] = values[2..].try_into().context("Etna origin word count")?;
+    let origin_words: [U256; 5] = values[2..].try_into().context("Etna origin word count")?;
     let _origin = authenticate_origin(
         &origin_words,
         context.origin_height,

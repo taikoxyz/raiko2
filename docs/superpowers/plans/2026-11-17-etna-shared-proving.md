@@ -2479,3 +2479,43 @@ The deployment helper/transactions, real attestation verification and actual
 Inbox configuration/landing remain operational integration work. No production
 policy or source behavior changed in this preparation checkpoint. Pause after
 V01-V03 for the requested three-task review.
+
+
+### 2026-12-02: cold acquisition and DevnetAnyVerifier batch
+
+- [x] **C01 — Cold resource experiment.** Start from the original compact job,
+  fetching all sample execution/ancestry/Comet/staking/anchor/Q/fallback/SSZ
+  resources afresh. Required parent validator preimages come from archived
+  `/validators`; old `/val_state` pruning is not a proven blocker. No necessary
+  new node API was established. Full compact-to-native/SGX did not complete:
+  production host composition is absent; BatchBuilder couples current landing
+  selection/U policy and a costly parent-anchor backscan. No old full packet was
+  reused to claim an automatic pass.
+- [x] **C02 — Devnet verifier implementation.** Open
+  [taiko-mono #22463](https://github.com/taikoxyz/taiko-mono/pull/22463) against
+  protocol development branch `codex/protocol-etna-contracts`. It adds
+  DevnetAnyVerifier and a dedicated SGX-first helper with explicit deployment
+  checks. Independent source review passes, 202 regression tests and 40 separate
+  behavioral checks pass, including the actual SGX proof. Review requested from
+  David. Upstream CI/review and deployment remain separate.
+- [x] **C03 — Record integration gaps and order.** Update the integration contract
+  and verifier checklist. Image build/bootstrap can precede the verifier; chain
+  policy/instance registration and correctly domain-bound proofs need the actual
+  deployed SGX verifier. No real DCAP registration, Inbox mutation or landing was
+  performed. Existing local SGX service is unchanged.
+
+Next host tasks, preserving the existing architecture and guest checks:
+
+- [ ] Fetch original Comet/parent archived sets and L1 origin/anchor/fallback
+  context for exact caller p/h/Q without current-checkpoint selection. Use direct
+  L1 authentication for the parent's named anchor rather than a backward scan.
+- [ ] Compose those inputs with existing blob binding, derived staking targets,
+  execution collection and SSZ witness construction into Raiko2EtnaRequest. Run
+  a completely cold compact-to-native-to-SGX regression before claiming automatic
+  preflight complete.
+- [ ] Mount compact caller admission through the existing runtime/task lifecycle
+  and verify error/retry/job identity behavior. Do not shift host fetching to the
+  caller or redesign the guest, trie, EVM, queue or mining logic.
+
+Pause after C01-C03 for the requested three-task review. The previous completed-
+packet native/hardware results do not prove these pending host tasks complete.

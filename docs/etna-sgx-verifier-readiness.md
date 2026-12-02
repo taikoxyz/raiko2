@@ -22,7 +22,7 @@ separate work if a geth-based Etna proof is later required.
 ## Required PoC composition
 
 Use a dedicated Etna SGX subverifier and a dedicated internal-devnet
-`AnyVerifier(sgxReth, address(0), address(0))`. Encode one
+`DevnetAnyVerifier` with only the SGX_RETH slot set to that subverifier. Encode one
 `ComposeVerifier.SubProof` with `verifierId = SGX_RETH` (numeric ID 4) and the
 returned raw SGX proof. The outer proof is `abi.encode(subProofs)`; a bare 89-byte
 subproof is not the Inbox's composed-proof argument.
@@ -31,8 +31,9 @@ Keep the production deployment path unchanged. The current
 `DeployEtnaVerifiers.s.sol` deploys `ZkRequiredVerifier`, which requires two
 subproofs including a ZK proof. It cannot accept the initial SGX-only PoC.
 `DeployEtnaSwitch.s.sol` also checks that exact ZK-required runtime policy. A
-separate devnet deployment helper must deliberately select the PoC composition;
-do not weaken either production script or pass AnyVerifier through the switch
+[separate devnet helper in PR #22463](https://github.com/taikoxyz/taiko-mono/pull/22463)
+now selects the PoC composition. It does not weaken either production script or
+pass DevnetAnyVerifier through the switch
 script's identity gate. The plain `DeployEtnaDevnet.s.sol` accepts an explicit
 `ETNA_PROOF_VERIFIER` with code.
 
@@ -88,8 +89,10 @@ not a substitute for attestation in the actual SGX acceptance checkpoint.
 
 ## Landing preparation and remaining gates
 
-- [ ] Prepare the separate devnet-only SGX/AnyVerifier deployment helper and
-  verify chain IDs, owner, registrar, positive validity delay and dependency code.
+- [x] Implement and independently test the separate devnet-only SGX/DevnetAnyVerifier
+  deployment helper in [PR #22463](https://github.com/taikoxyz/taiko-mono/pull/22463).
+  It checks chain IDs, owner, registrar, validity delay and dependency code. The PR
+  awaits upstream review/CI; no deployment has occurred.
 - [ ] Verify real DCAP collateral/TCB acceptance, configure enclave policies,
   register the instance and read back its real ID and validity.
 - [ ] Give the selected composed verifier to the devnet Inbox configuration.
@@ -137,3 +140,21 @@ old mock-domain address and explicitly mocked DCAP output. These tests establish
 contract/signature-format and policy compatibility. They do not validate Intel
 collateral, deploy anything, register a real L1 instance, simulate the complete
 Inbox landing, or prove that an actual deployed verifier has this configuration.
+
+
+## DevnetAnyVerifier implementation checkpoint
+
+[taiko-mono PR #22463](https://github.com/taikoxyz/taiko-mono/pull/22463) adds the
+requested devnet-only composition and a dedicated SGX-first deployment helper.
+It accepts any nonempty ordered set of configured proof types only after every
+child verifies; the initial helper enables only SGX_RETH. Focused/existing
+regression tests pass 202/202; independent offline checks pass 40/40, including
+the actual hardware proof and all 63 nonempty canonical subsets. An isolated
+entrypoint simulation with synthetic inputs also passes. Independent review is
+complete; real DCAP acceptance, instance registration and Inbox landing are not.
+
+The order is: build/bootstrap first if desired; deploy the actual SGX verifier
+and DCAP dependencies; configure image policies and register the instance; use
+its real ID and subverifier address for proof generation; configure the Inbox
+with the outer composition and test landing. Deploying the outer composition
+alone does not register the enclave or make a mock-domain proof transferable.

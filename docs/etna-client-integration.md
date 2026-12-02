@@ -297,6 +297,46 @@ for this single-reth-SGX PoC. See the
 [verifier readiness checklist](etna-sgx-verifier-readiness.md) for the separate
 L1 acceptance preparation.
 
+## Cold compact-job acquisition check (2026-12-02)
+
+A new cold experiment started only with the existing caller job `(7650,7750]`,
+Q3852, original blob and expected digest. Prior complete packets, projections,
+SSZ captures and execution witnesses were not inputs. Public network reads
+supplied 100 execution witnesses, 355 linked ancestor headers, 101 Comet blocks
+and commits, 100 parent-hash-pinned staking proofs and the parent anchor's Inbox
+proof. Independent MPT checks authenticated 25,800 staking words, seven anchor
+words and eleven Q origin/context words. Archived parent/current validator keys
+and powers hash to the original parent header's current/next set commitments;
+fallback keys match the authenticated anchor and origin hashes. Fresh beacon
+reads produced one state, 21 shared helpers and nine payload siblings; independent
+SSZ checks and 30 mutations passed. KZG material was regenerated from caller blobs.
+
+No necessary node API was demonstrated missing. Pruned old `/val_state` responses
+are not a guest requirement: archived `/validators` supplies the required parent
+set preimages and both hashes checked successfully. The fixed 258-slot sample
+is not a general dynamic supplemental-target derivation test.
+
+**The full automatic compact-job-to-native/SGX flow did not complete.** There is
+no maintained host composer joining those resources into a backend packet.
+Testing the existing landing-oriented `BatchBuilder` exposed two couplings:
+
+1. It selects the current landed checkpoint and applies a current Comet-tip/U
+   operational gate; that does not implement conditional caller-owned proving.
+2. It scans backwards to find the parent block's carried anchor witness. The
+   stopped historical diagnostic made 1,068 exchanges, including 524 blocks and
+   commits, while the parent header already identifies anchor3534. Directly
+   fetching that L1 header and its authenticated Inbox state took two reads.
+
+The diagnostic explicitly pinned historical snapshot/head selectors and retained
+upstream originals. It was not a production collector or a claim of current
+landability. The next host composer must preserve caller p/h/Q, reuse typed
+fetching and validation APIs, obtain parent-anchor resources directly, derive
+supplemental targets, invoke the existing execution collector, generate SSZ
+witnesses and assemble the existing `Raiko2EtnaRequest`. Guest consensus/U/context
+checks remain mandatory. The new resources were not fed into full native
+acceptance or submitted to SGX in this experiment; the earlier complete-packet
+hardware replay remains separate evidence.
+
 ## Existing client inputs to reuse
 
 `ProofProvider::prove(&ProofRequest)` is already the backend boundary; implement

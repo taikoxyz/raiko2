@@ -40,10 +40,10 @@ pub(crate) mod v4;
 
 use super::proof_types::{
     AggregateProofRequest, AggregateStatus, ApiData, ApiOk, BatchProofType, BatchShastaRequest,
-    CanonicalProposal, ClearProverStatus, LegacyProofData, LegacyProofEnvelope, LegacyProofError,
-    LegacyTaskStatus, ProposalStatus, ProverNetworkStatus, ProverSkippedStatusCounts, ProverStatus,
-    ProverTaskStatusCounts, PruneStatus, PublicProverArgs, RootRuntime, RootTaskState,
-    ShastaProposal, TaskData, TaskRuntime,
+    CanonicalProposal, ClearProverStatus, EtnaTaskStatus, LegacyProofData, LegacyProofEnvelope,
+    LegacyProofError, LegacyTaskStatus, ProposalStatus, ProverNetworkStatus,
+    ProverSkippedStatusCounts, ProverStatus, ProverTaskStatusCounts, PruneStatus, PublicProverArgs,
+    RootRuntime, RootTaskState, ShastaProposal, TaskData, TaskRuntime,
 };
 use crate::config::{ResolvedNetworkPair, ServerAclFeature};
 use crate::server::lifecycle::RecoveryOutcome;
@@ -199,6 +199,14 @@ fn build_canonical_batch_submission(
 ) -> Result<Option<CanonicalBatchSubmission>, ApiError> {
     validate_request_shape(&req)?;
     let pair = resolved_pair(state, req.network.as_deref(), req.l1_network.as_deref())?;
+    if state.config.prover.etna.is_some()
+        && pair.network == crate::config::ETNA_NETWORK
+        && pair.l1_network == crate::config::ETNA_L1_NETWORK
+    {
+        return Err(ApiError::bad_request(
+            "this pair serves Etna; submit a compact Etna range",
+        ));
+    }
     let requested_prover_config = augment_system_prover_config(
         &pair,
         validate_public_prover_args(req.proof_type, &req.prover_args)?,
@@ -961,6 +969,7 @@ fn build_task_metadata(
 ) -> TaskMetadata {
     let runtime = RuntimeMetadata::current();
     TaskMetadata {
+        etna: None,
         network_pair: pair.key.clone(),
         network: params.network.to_string(),
         l1_network: params.l1_network.to_string(),
@@ -1002,6 +1011,7 @@ fn execution_plan(plan: &SubmissionPlan) -> EngineExecutionPlan {
             inputs: plan.aggregate_inputs.clone(),
         });
     EngineExecutionPlan {
+        etna: None,
         proposals,
         aggregate,
     }
@@ -1526,6 +1536,7 @@ fn external_aggregate_recovery_execution_plan(
         )
     };
     Ok(EngineExecutionPlan {
+        etna: None,
         proposals: Vec::new(),
         aggregate: Some(EngineAggregationPlan { request, inputs }),
     })
@@ -1731,6 +1742,7 @@ async fn handle_created_external_aggregate_task(
             &root,
             engine,
             EngineExecutionPlan {
+                etna: None,
                 proposals: Vec::new(),
                 aggregate: Some(EngineAggregationPlan {
                     request: submission.request.clone(),
@@ -1797,8 +1809,19 @@ async fn load_task_data_from_lookup(
             &record,
         )
         .await?;
-    let root_engine_state_present = proposal_engine_state_present || aggregate_engine_state_present;
-    let root_state = resolve_root_task_state(
+    let etna_state_present = if let Some(etna) = &lookup.metadata.etna {
+        lookup
+            .engine
+            .get_status(etna.request.task_id())
+            .await
+            .map_err(|err| ApiError::internal(format!("failed to read Etna task status: {err}")))?
+            .is_some()
+    } else {
+        false
+    };
+    let root_engine_state_present =
+        proposal_engine_state_present || aggregate_engine_state_present || etna_state_present;
+    let mut root_state = resolve_root_task_state(
         record.runner_status,
         &proposals,
         aggregate.as_ref(),
@@ -1807,17 +1830,29 @@ async fn load_task_data_from_lookup(
     );
     let root_proof_location =
         root_proof_location(&record, &lookup.metadata, &proposals, aggregate.as_ref());
-    let root_proof = root_state.proof;
-    let root_proof = if root_proof.is_none()
+    let material = if root_state.proof.is_none()
         && matches!(root_state.status, ProofStatus::Completed)
         && root_proof_artifact_refs(&lookup.metadata, record.pipeline_key).is_some()
     {
-        load_persisted_root_proof(state.runtime.as_ref(), &record, &lookup.metadata).await?
+        load_persisted_root_proof_material(state.runtime.as_ref(), &record, &lookup.metadata)
+            .await?
     } else {
-        root_proof
+        None
     };
+    let signed_input = material.as_ref().and_then(|proof| proof.input);
+    let root_proof = root_state
+        .proof
+        .take()
+        .or_else(|| material.and_then(|proof| proof.proof));
+    let etna = etna_task_status(
+        &lookup.metadata,
+        &mut root_state,
+        root_proof.is_some(),
+        signed_input,
+    );
     Ok(TaskData {
         task_id: id.to_string(),
+        etna,
         route: canonical_persisted_route(&lookup.record)?.to_string(),
         prover_type: lookup.metadata.prover_type_str(),
         execution_mode: lookup.metadata.execution_mode_str(),
@@ -1837,16 +1872,28 @@ async fn load_task_data_from_lookup(
     })
 }
 
-async fn load_persisted_root_proof(
-    runtime: &RuntimeManager,
-    record: &raiko2_runtime::RuntimeTaskRecord,
+fn etna_task_status(
     metadata: &TaskMetadata,
-) -> Result<Option<String>, ApiError> {
-    Ok(
-        load_persisted_root_proof_material(runtime, record, metadata)
-            .await?
-            .and_then(|proof| proof.proof),
-    )
+    root_state: &mut RootTaskState,
+    has_proof: bool,
+    signed_input: Option<alloy_primitives::B256>,
+) -> Option<EtnaTaskStatus> {
+    metadata.etna.as_ref().map(|etna| {
+        let request = &etna.request;
+        if matches!(root_state.status, ProofStatus::Completed) && !has_proof {
+            root_state.status = ProofStatus::Failed;
+            root_state.error =
+                Some("completed Etna task has no readable proof artifact".to_string());
+        }
+        EtnaTaskStatus {
+            parent: request.parent,
+            last: request.last,
+            reference_number: request.reference_number,
+            reference_hash: request.reference_hash,
+            expected_statement_hash: request.statement_hash,
+            signed_input,
+        }
+    })
 }
 
 async fn load_persisted_root_proof_material(
@@ -2197,6 +2244,9 @@ fn metadata_queue_task_ids(
     pipeline_key: PipelineKey,
 ) -> HashSet<EngineTaskId> {
     let mut task_ids = HashSet::new();
+    if let Some(etna) = &metadata.etna {
+        task_ids.insert(etna.request.task_id());
+    }
     for proposal in &metadata.proposals {
         let task_id = proposal.engine_task_id(pipeline_key);
         task_ids.extend(proposal_task_chain_ids(&task_id));
@@ -3931,6 +3981,7 @@ mod tests {
     fn task_metadata_with_stage(stage: Option<&str>) -> TaskMetadata {
         let request = test_proposal_request(42);
         TaskMetadata {
+            etna: None,
             network_pair: "taiko_dev/ethereum".to_string(),
             network: "taiko_dev".to_string(),
             l1_network: "ethereum".to_string(),
@@ -4825,6 +4876,7 @@ mod tests {
         let recovery = recover_existing_task(&state, &record, move || {
             calls.fetch_add(1, Ordering::Relaxed);
             Ok(EngineExecutionPlan {
+                etna: None,
                 proposals: Vec::new(),
                 aggregate: None,
             })
@@ -5544,6 +5596,7 @@ mod tests {
                 &[],
                 &replacement_engine,
                 EngineExecutionPlan {
+                    etna: None,
                     proposals: vec![request],
                     aggregate: None,
                 },
@@ -5670,6 +5723,7 @@ mod tests {
                         &[],
                         &engine,
                         EngineExecutionPlan {
+                            etna: None,
                             proposals: vec![request_a],
                             aggregate: None,
                         },
@@ -5690,6 +5744,7 @@ mod tests {
                         &[],
                         &engine,
                         EngineExecutionPlan {
+                            etna: None,
                             proposals: vec![request],
                             aggregate: None,
                         },
@@ -5884,6 +5939,7 @@ mod tests {
                 &recovered,
                 &engine,
                 EngineExecutionPlan {
+                    etna: None,
                     proposals: Vec::new(),
                     aggregate: None,
                 },

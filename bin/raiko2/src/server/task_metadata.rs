@@ -1,7 +1,8 @@
 use alloy_primitives::{hex, keccak256};
 use anyhow::{Context, Result};
 use raiko2_engine::{
-    AggregationTaskRequest, EngineTaskId, EngineTaskKey, ProposalStage, ProposalTaskRequest,
+    AggregationTaskRequest, EngineTaskId, EngineTaskKey, EtnaTaskRequest, ProposalStage,
+    ProposalTaskRequest,
 };
 use raiko2_pipeline::{GuestSystem, PipelineKey, PipelineRoute, RunnerKind};
 use raiko2_primitives::{L2BlockRange, ProofType, ShastaCheckpoint, proof_type::lowercase};
@@ -61,6 +62,8 @@ pub(crate) struct TaskMetadata {
     pub(crate) aggregate_requested: bool,
     pub(crate) proposals: Vec<ProposalTask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) etna: Option<EtnaTaskMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) aggregate_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) aggregate_request: Option<AggregationTaskRequest>,
@@ -68,6 +71,14 @@ pub(crate) struct TaskMetadata {
     pub(crate) aggregate_input_artifacts: Vec<AggregateInputProofArtifact>,
     #[serde(default)]
     pub(crate) runtime: RuntimeMetadata,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EtnaTaskMetadata {
+    pub(crate) environment: String,
+    pub(crate) namespace: String,
+    pub(crate) request: EtnaTaskRequest,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +228,38 @@ impl TaskMetadata {
     }
 
     fn validate_execution_identity(&self, record: &RuntimeTaskRecord) -> Result<()> {
+        if let Some(metadata) = &self.etna {
+            let etna = &metadata.request;
+            anyhow::ensure!(
+                record.pipeline_key == PipelineKey::EtnaSgx
+                    && record.task_kind == "etna_range"
+                    && !self.aggregate_requested
+                    && self.proposals.is_empty()
+                    && self.aggregate_request.is_none()
+                    && self.aggregate_task_id.is_none()
+                    && self.aggregate_input_artifacts.is_empty()
+                    && etna.parent < etna.last
+                    && etna.last < (1 << 48)
+                    && etna.reference_number < (1 << 48),
+                "runtime Etna metadata does not match its executor or range"
+            );
+            let identity = etna_fingerprint(
+                &metadata.environment,
+                &metadata.namespace,
+                &record.network_pair,
+                etna,
+            );
+            anyhow::ensure!(
+                identity.as_str() == record.request_fingerprint
+                    && identity.public_task_id() == record.task_id,
+                "runtime Etna request fingerprint does not match its canonical job"
+            );
+            return Ok(());
+        }
+        anyhow::ensure!(
+            record.pipeline_key != PipelineKey::EtnaSgx,
+            "Etna root has no Etna metadata"
+        );
         anyhow::ensure!(
             !self.proposals.is_empty() || self.aggregate_request.is_some(),
             "runtime task metadata has no execution request"
@@ -364,6 +407,10 @@ impl TaskMetadata {
                 .proposals
                 .iter()
                 .any(|proposal| proposal.engine_task_id(*pipeline) == *task_id),
+            EngineTaskKey::Etna { request } => self
+                .etna
+                .as_ref()
+                .is_some_and(|metadata| metadata.request == *request),
             EngineTaskKey::Aggregate { pipeline, .. } => self
                 .aggregate_engine_task_id(*pipeline)
                 .as_ref()
@@ -505,10 +552,44 @@ pub(crate) fn proposal_proof_artifact_refs(
     vec![proposal_task_ref(pipeline_key, &proposal.request)]
 }
 
+pub(crate) fn etna_fingerprint(
+    environment: &str,
+    namespace: &str,
+    pair: &str,
+    request: &EtnaTaskRequest,
+) -> crate::server::request_identity::RequestFingerprint {
+    use crate::server::request_identity::FingerprintSink;
+    let mut sink = FingerprintSink::new("etna-range-v1");
+    sink.str("environment", environment);
+    sink.str("namespace", namespace);
+    sink.str("pair", pair);
+    sink.b256("statement_hash", &request.statement_hash);
+    sink.b256("input_hash", &request.input_hash);
+    sink.b256("policy_hash", &request.policy_hash);
+    sink.u64("parent", request.parent);
+    sink.u64("last", request.last);
+    sink.u64("reference_number", request.reference_number);
+    sink.b256("reference_hash", &request.reference_hash);
+    sink.finish()
+}
+
+pub(crate) fn etna_proof_ref(request: &EtnaTaskRequest) -> String {
+    stable_ref(
+        "proof",
+        &serde_json::json!({ "kind": "etna_range", "request": request }),
+    )
+}
+
 pub(crate) fn root_proof_artifact_refs(
     metadata: &TaskMetadata,
     pipeline_key: PipelineKey,
 ) -> Option<ProofArtifactRefs> {
+    if let Some(etna) = &metadata.etna {
+        return Some(ProofArtifactRefs {
+            refs: vec![etna_proof_ref(&etna.request)],
+            kind: ProofArtifactKind::Proposal,
+        });
+    }
     if let Some(request) = metadata.aggregate_request.as_ref() {
         return Some(ProofArtifactRefs {
             refs: vec![aggregate_task_ref(pipeline_key, request)],
@@ -538,6 +619,9 @@ pub(crate) fn publication_proof_artifact_refs(
             }
         }
     }
+    if let Some(etna) = &metadata.etna {
+        refs.push(etna.request.input_ref());
+    }
     for artifact in &metadata.aggregate_input_artifacts {
         if !refs.contains(&artifact.proof_ref) {
             refs.push(artifact.proof_ref.clone());
@@ -551,6 +635,7 @@ pub(crate) fn stage_task_ref(task_id: &EngineTaskId) -> String {
         EngineTaskKey::Proposal { pipeline, request } => {
             stable_stage_ref(*pipeline, request, ProposalStage::Prove)
         }
+        EngineTaskKey::Etna { request } => etna_proof_ref(request),
         EngineTaskKey::Aggregate { pipeline, request } => aggregate_task_ref(*pipeline, request),
     }
 }
@@ -560,6 +645,10 @@ pub(crate) fn stage_task_ref_for_stage(task_id: &EngineTaskId, stage: ProposalSt
         EngineTaskKey::Proposal { pipeline, request } => {
             stable_stage_ref(*pipeline, request, stage)
         }
+        EngineTaskKey::Etna { request } => stable_ref(
+            "stage",
+            &serde_json::json!({ "kind": "etna_range", "request": request, "stage": stage }),
+        ),
         EngineTaskKey::Aggregate { pipeline, request } => aggregate_task_ref(*pipeline, request),
     }
 }
@@ -822,6 +911,7 @@ mod tests {
             prover_config: raiko2_engine::ProverTaskConfig::default(),
         };
         TaskMetadata {
+            etna: None,
             network_pair: "taiko_hoodi/hoodi".to_string(),
             network: "taiko_hoodi".to_string(),
             l1_network: "hoodi".to_string(),
@@ -901,6 +991,7 @@ mod tests {
     #[test]
     fn task_metadata_roundtrips_canonical_proof_type() {
         let metadata = TaskMetadata {
+            etna: None,
             network_pair: "taiko_hoodi/hoodi".to_string(),
             network: "taiko_hoodi".to_string(),
             l1_network: "hoodi".to_string(),
@@ -1098,6 +1189,7 @@ mod tests {
     #[test]
     fn task_metadata_tracks_stage_timing_durations() {
         let mut metadata = TaskMetadata {
+            etna: None,
             network_pair: "taiko_dev/ethereum".to_string(),
             network: "taiko_dev".to_string(),
             l1_network: "ethereum".to_string(),

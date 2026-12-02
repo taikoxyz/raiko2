@@ -41,15 +41,17 @@ pub enum PipelineKey {
     ShastaNative,
     ShastaSgx,
     ShastaSgxGeth,
+    EtnaSgx,
 }
 
 impl PipelineKey {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ShastaRisc0,
         Self::ShastaSp1,
         Self::ShastaNative,
         Self::ShastaSgx,
         Self::ShastaSgxGeth,
+        Self::EtnaSgx,
     ];
 
     #[must_use]
@@ -60,6 +62,7 @@ impl PipelineKey {
             PipelineKey::ShastaNative => "shasta-native-local",
             PipelineKey::ShastaSgx => "shasta-sgx-remote",
             PipelineKey::ShastaSgxGeth => "shasta-sgxgeth-remote",
+            PipelineKey::EtnaSgx => "etna-sgx-remote",
         }
     }
 
@@ -69,7 +72,9 @@ impl PipelineKey {
             Self::ShastaRisc0 => PipelineRoute::new(GuestSystem::Risc0, RunnerKind::Local),
             Self::ShastaSp1 => PipelineRoute::new(GuestSystem::Sp1, RunnerKind::Local),
             Self::ShastaNative => PipelineRoute::new(GuestSystem::Native, RunnerKind::Local),
-            Self::ShastaSgx => PipelineRoute::new(GuestSystem::Sgx, RunnerKind::Remote),
+            Self::ShastaSgx | Self::EtnaSgx => {
+                PipelineRoute::new(GuestSystem::Sgx, RunnerKind::Remote)
+            }
             Self::ShastaSgxGeth => PipelineRoute::new(GuestSystem::SgxGeth, RunnerKind::Remote),
         }
     }
@@ -80,7 +85,7 @@ impl PipelineKey {
             Self::ShastaRisc0 => ProofType::Risc0,
             Self::ShastaSp1 => ProofType::Sp1,
             Self::ShastaNative => ProofType::Native,
-            Self::ShastaSgx => ProofType::Sgx,
+            Self::ShastaSgx | Self::EtnaSgx => ProofType::Sgx,
             Self::ShastaSgxGeth => ProofType::SgxGeth,
         }
     }
@@ -108,7 +113,7 @@ impl PipelineKey {
                     runner: RunnerKind::Local,
                 }
             ) | (
-                Self::ShastaSgx,
+                Self::ShastaSgx | Self::EtnaSgx,
                 PipelineRoute {
                     guest_system: GuestSystem::Sgx,
                     runner: RunnerKind::Remote,
@@ -158,6 +163,7 @@ impl FromStr for PipelineKey {
             "shasta-native-local" => Ok(Self::ShastaNative),
             "shasta-sgx-remote" => Ok(Self::ShastaSgx),
             "shasta-sgxgeth-remote" => Ok(Self::ShastaSgxGeth),
+            "etna-sgx-remote" => Ok(Self::EtnaSgx),
             _ => Err(format!("Unknown pipeline key: {s}")),
         }
     }
@@ -538,6 +544,33 @@ pub trait PipelineSpec: Send + Sync {
     fn preflight(&self) -> &Self::Preflight;
     fn validation(&self) -> &Self::Validation;
     fn manifest_builder(&self) -> &Self::ManifestBuilder;
+
+    #[cfg(feature = "etna-host")]
+    fn etna_policy_hash(&self) -> Option<alloy_primitives::B256> {
+        None
+    }
+
+    #[cfg(feature = "etna-host")]
+    fn preflight_etna(
+        &self,
+        _request: &forks::etna::EtnaHostRequest,
+    ) -> impl std::future::Future<Output = RaikoResult<Self::GuestInput>> + Send {
+        async { Err(etna_pipeline_required()) }
+    }
+
+    /// Validate the exact Etna input before proof encoding.
+    ///
+    /// # Errors
+    /// Returns an error for unsupported forks or invalid Etna input.
+    #[cfg(feature = "etna-host")]
+    fn validate_etna(&self, _input: &Self::GuestInput) -> RaikoResult<()> {
+        Err(etna_pipeline_required())
+    }
+}
+
+#[cfg(feature = "etna-host")]
+fn etna_pipeline_required() -> RaikoError {
+    RaikoError::InvalidRequestConfig("Etna requires an Etna pipeline".to_owned())
 }
 
 /// Prover backend abstraction for selecting guest programs.

@@ -12,22 +12,18 @@ asynchronous proposal-side proof requests. Every Taiko network runs the Unzen fo
 supports proposal validation and proving only for Unzen and later. Both proposal timestamps and every
 witness block timestamp must meet the input chain's built-in Unzen activation.
 
-Etna development reuses the native DA/SSZ/EVM/QC verifier and the existing SGX
-runtime through an explicit internal-devnet request. See the
-[client integration contract](docs/etna-client-integration.md) for the dedicated
-endpoint and supported profile. The optional `etna-host` library and
-`prepare_etna_request` example fetch Comet/L1/SSZ/execution resources for the
-caller's exact conditional range, validate it natively and optionally send it to
-SGX. The compact Etna HTTP/async task surface is not mounted yet. A local hardware-SGX image has signed the captured real 100-block range;
-production attestation trust, instance registration and L1 acceptance remain
-separate gates. The
-[Etna implementation plan](docs/superpowers/plans/2026-11-17-etna-shared-proving.md)
-records its exact development pins, native Rust 1.99 requirement and acceptance
-gates. The default network schedules remain unchanged.
+The main service accepts compact Etna range jobs at `POST /v4/proof/etna`
+when the internal devnet profile is enabled. Preflight acquires Comet, L1,
+beacon and execution resources for the caller's exact range. Native acceptance
+runs before the request goes to the configured Etna SGX backend. Poll the
+existing `GET /v4/tasks/{id}` endpoint for the proof. The
+[Etna client handoff](docs/etna-client-handoff.md) describes the request and
+proof conversion. The [API](docs/API.md#etna-range-tasks) and
+[configuration example](config.example.toml) show how to enable the route.
 
 ## At a Glance
 
-- Typed v4 proposal-side proof endpoint
+- Typed v4 proposal and Etna range proof endpoints
 - Canonical routes: `native/local`, `risc0/local`, `sp1/local`, `sp1/network`
 - Default binaries include RISC Zero local proving and SP1 proving
 - Optional remote SGX routes for configured external prover providers

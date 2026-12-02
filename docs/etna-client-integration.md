@@ -1,13 +1,14 @@
 # Etna client to Raiko2 integration
 
 Start with the [Etna client handoff](etna-client-handoff.md) for the compact
-job and process-backed `ProofProvider` adapter. The dedicated devnet verifier
-stack is deployed with a real Intel/DCAP-registered instance (ID `0`). A fresh
-35-block range passed cold composition, native acceptance, hardware SGX,
-live child/outer verification and frozen-state Inbox landing simulation. The
-live Inbox still uses MockProofVerifier. Client wiring, the live Inbox update
-and a real blob landing remain open. See the
-[verified deployment](etna-sgx-verifier-readiness.md).
+job and the main-service HTTP `ProofProvider` adapter. The
+[December 3 live runs](#main-service-live-proof-2026-12-03) proved fresh
+15- and 29-block jobs through compact HTTP admission and the shared task lifecycle.
+The dedicated devnet verifier stack accepted the proof from its Intel/DCAP
+registered instance (ID `0`). The [December 2 deployment record](etna-sgx-verifier-readiness.md)
+covers the earlier 35-block proof and frozen-state Inbox landing simulation.
+The live Inbox still uses MockProofVerifier. Client wiring, the Inbox update
+and a live blob landing remain open.
 
 The dated capture sections below preserve evidence from earlier development
 checkpoints. Their earlier verifier-domain, registration and deployment status
@@ -42,6 +43,58 @@ parent/EIP-2935 wording. Complete real-devnet native replay is recorded below;
 the captured-range hardware-SGX replay is recorded separately below. The later
 registered-image and frozen landing evidence is in the
 [deployment record](etna-sgx-verifier-readiness.md).
+
+## Main service live proof (2026-12-03)
+
+A fresh compact job submitted to `POST /v4/proof/etna` completed in **30.209 s**
+including witness acquisition, full native acceptance, hardware SGX, and proof
+retrieval from `GET /v4/tasks/{id}`. The test used an isolated loopback host with
+memory storage and the existing registered SGX service. The exact duplicate
+returned the same task ID. The service rejected unauthenticated admission and
+submission of the compact body at the Unzen proposal endpoint.
+
+| Evidence | Value |
+| --- | --- |
+| Caller range and snapshot | `(28520,28535]`, Q `13553`, snapshot `13554` |
+| Range contents | 15 blocks, 45 published transactions, 1 original blob, 14 cut leaves |
+| Task ID | `task_af0c8db849c662f50122ac5700c4b7489e995d47066dd858d0bd609e728cc787` |
+| Bare landing digest | `0x1fac82d625b1e1cae5248571700728c31a08312767cb53debdfffcab6e3577b2` |
+| SGX signature-domain hash | `0x4d6738604acc6184cf7c700a91dfbca0deb888f226f704fc9ecc27c4a7acaf75` |
+| Verifier call block | `13577`, hash `0xdad9cd83a2b07d08a7d5a6c1be623b05ddbd9249772a009e64cdb291f9cd731f` |
+
+The 89-byte proof had instance ID `0`. Signature recovery matched its registered
+application address `0x3a4cfc3064d87183054a88aed7af66c4f24f4c5e`. Read-only calls
+to the actual SGX child and outer accepted the proof at the recorded L1 block.
+A changed statement, instance ID or signature reverted. This run made no L1
+state changes. The [main API contract](API.md#etna-range-tasks) describes the
+request, task persistence, and proof fields.
+
+### Final-binary stage accounting
+
+The first live run exposed an inflight gauge imbalance. The Etna task wrapper
+claimed the prove stage's tracking key before the actual prove stage started.
+The fix reports each actual stage and assigns a terminal input rejection to
+preflight. The focused regression failed before the fix and passed after it.
+Independent checks passed 387 server tests and 390 shared-crate tests.
+
+A fresh `(28575,28604]` job at Q `13585` covered 29 blocks, 72 published transactions
+and 28 cut leaves. The final SDK-free server completed admission, preflight,
+native validation, encoding, SGX proving and polling in **40.218 s**.
+
+| Evidence | Value |
+| --- | --- |
+| Server binary SHA-256 | `70c463d28f4714115919017bc284b289196988d0fd70534b811cf2fe5589b95b` |
+| Task ID | `task_e06b2b37b7f72bc545f00df18e246e4be8d6eea0a3a20ce771fa689fdde0dd10` |
+| Bare landing digest | `0xbe6f639f032f106849cc0f0ad08e65777127eaefba6493392a90f1b6e7e540bf` |
+| SGX signature-domain hash | `0xf6ea3815611a8b78c53515393d9a5b1bd8a1d741cb34b390e53b70753b0737fa` |
+| Verifier call block | `13607`, hash `0xb4936fe358b8c659f1249f958a8e8b6afb81d01efae49b64f8d488c92df16bf2` |
+
+Each of preflight, validation, encoding and proving started once, completed
+once, and had zero inflight tasks at readback. The 89-byte proof recovered the
+registered application for instance ID `0`. The actual child and outer
+accepted it by `eth_call`. Changed statement, instance ID and signature cases
+reverted. The live Inbox still used its mock verifier and the run sent no L1
+transactions.
 
 ## Captured devnet native replay (2026-12-01)
 
@@ -239,7 +292,7 @@ but does not thereby become a landable checkpoint.
 Two layers are intentionally distinct:
 
 - `EtnaHostRequest`, schema `raiko2-etna-host-request-v1`, is the compact host
-  job type in `crates/prover/src/remote_prover/protocol/etna_host.rs`. Its only
+  job type in `crates/pipeline/src/forks/etna/job.rs`. Its only
   fields are `schema`, `statement: LandStatementInput`, `original_blobs` and
   `expected_statement_hash`. The statement is the single location for p/h/Q,
   endpoint hashes, cuts and domain. RPC endpoints, supported deployment,
@@ -282,29 +335,24 @@ mutations reject. Unit tests cover the SGX sender using a local mock response;
 the separate hardware run above also exercises that sender against the actual
 local enclave.
 
-These host components do not yet mount a compact HTTP endpoint or register an
-Etna task in the asynchronous `/v4` queue. Maintained Comet/L1/SSZ acquisition and final
-owned-packet assembly are available through the optional `etna-host` library
-and standalone example described below; main-service admission remains separate. Reuse the existing runtime
-lifecycle when that surface is added; never encode an Etna range as an Unzen
-proposal ID. Q-free intermediate proofs and Merge/Lift remain separate work.
+The main service mounts compact admission at `POST /v4/proof/etna` with
+`[prover.etna]` enabled. The range has a typed task identity and uses the
+existing durable task lifecycle. Poll it at `GET /v4/tasks/{id}`. See the
+[main endpoint contract](API.md#etna-range-tasks). Q-free intermediate proofs
+and Merge/Lift remain separate work.
 
 ## Witness availability versus service wiring
 
-The captured 100-block range has **all required witnesses**: existing execution,
-EIP-1186, Comet and beacon APIs supplied a complete packet, and that packet passed
-native and actual hardware-SGX verification. No witness category was skipped.
-The optional host composer now integrates Comet/L1/SSZ acquisition and assembly.
-Mounting it in the main compact-job service remains unfinished wiring, not
-evidence of an unavailable witness API. The sample does not establish every possible range,
-anchor change, switching start or two-week historical-data availability.
+The captured 100-block range has all required witnesses. Existing execution,
+EIP-1186, Comet and beacon APIs supplied a complete packet that passed native
+and hardware-SGX verification. The sample does not establish availability for
+every range, anchor change, switching start or historical-data window.
 
-A client can integrate **now** by supplying the complete `Raiko2EtnaRequest` to
-`POST /prove/etna`. Sending only the compact statement/blobs job and asking the
-main Raiko2 server to fetch and assemble everything is not yet a mounted API.
-The caller still owns p/h/Q. The checklist below describes ownership for direct
-backend integration; a later compact host service can perform resource collection
-on the caller's behalf without moving those selectors or consensus logic.
+The client supplies the compact job to the main endpoint. The host fetches
+witnesses, checks native acceptance and submits the complete
+`Raiko2EtnaRequest` to the dedicated backend at `POST /prove/etna`.
+The caller continues to select p/h/Q and the original blobs. The checklist
+below describes the backend data flow.
 
 `Gaiko2Prover` is also the name of Raiko2's shared Rust HTTP adapter; its name does
 not imply a call to the external Go `gaiko2` service. This Etna method selects

@@ -18,6 +18,14 @@ use crate::remote_prover::protocol::{
 const ETNA_PROVE_PATH: &str = "/prove/etna";
 const SGX_SUBPROOF_BYTES: usize = 89;
 
+/// Checked wire bytes bound to the response domain used by the Etna SGX sender.
+pub struct EncodedEtnaRequest {
+    body: Vec<u8>,
+    chain_id: u64,
+    landing_digest: B256,
+    verifier_address: Address,
+}
+
 impl Gaiko2Prover {
     /// Submit a complete Etna range request to the configured SGX prover.
     ///
@@ -32,29 +40,53 @@ impl Gaiko2Prover {
         request: &Raiko2EtnaRequest,
         max_blocks: usize,
     ) -> RaikoResult<Proof> {
+        let input = self.encode_etna_request(request, max_blocks)?;
+        self.prove_encoded_etna_request(input).await
+    }
+
+    pub(crate) fn encode_etna_request(
+        &self,
+        request: &Raiko2EtnaRequest,
+        max_blocks: usize,
+    ) -> RaikoResult<EncodedEtnaRequest> {
         if self.label != SGX_LABEL {
             return Err(RaikoError::InvalidRequestConfig(
                 "Etna proving requires the SGX provider".to_string(),
             ));
         }
         let chain_id = validate_etna_request(request, max_blocks)?;
-        let payload = &request.payload;
-        let landing_digest = payload.expected_statement_hash;
-
         let mut body = EtnaRequestBody(Vec::new());
         serde_json::to_writer(&mut body, request).map_err(|err| {
             RaikoError::InvalidRequestConfig(format!("failed to encode Etna request: {err}"))
         })?;
+        Ok(EncodedEtnaRequest {
+            body: body.0,
+            chain_id,
+            landing_digest: request.payload.expected_statement_hash,
+            verifier_address: request.payload.verifier_address,
+        })
+    }
+
+    pub(crate) async fn prove_encoded_etna_request(
+        &self,
+        input: EncodedEtnaRequest,
+    ) -> RaikoResult<Proof> {
         let url = self.prove_url.join(ETNA_PROVE_PATH).map_err(|err| {
             RaikoError::InvalidRequestConfig(format!("invalid Etna prove URL: {err}"))
         })?;
-        let (envelope, result) = self.post_request(url, body.0).await?;
+        let (envelope, result) = self
+            .post_request_with_transport(url, input.body, true)
+            .await?;
         let instance = validate_etna_sgx_proof(&result)?;
 
         let input_hash = B256::from_str(&result.input)
             .map_err(|err| RaikoError::Guest(format!("invalid Etna SGX input hash: {err}")))?;
-        let expected_input =
-            hash_public_input(landing_digest, chain_id, payload.verifier_address, instance);
+        let expected_input = hash_public_input(
+            input.landing_digest,
+            input.chain_id,
+            input.verifier_address,
+            instance,
+        );
         if input_hash != expected_input {
             return Err(RaikoError::Guest(format!(
                 "Etna SGX input mismatch: expected {expected_input:#x}, got {input_hash:#x}"
@@ -62,7 +94,7 @@ impl Gaiko2Prover {
         }
 
         let mut metadata = gaiko2_metadata(&envelope.schema, &result);
-        metadata["landing_digest"] = json!(landing_digest);
+        metadata["landing_digest"] = json!(input.landing_digest);
         let extra_data = Map::from_iter([(SGX_LABEL.to_string(), metadata)]);
         Ok(Proof {
             proof: result.proof,
@@ -645,7 +677,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_remote_error_without_retrying_shasta_routes() {
+    async fn classifies_busy_and_preserves_remote_error_without_using_shasta_routes() {
         let server = MockServer::start();
         let prover = prover(&server, ProofType::Sgx);
         let request = request();
@@ -662,6 +694,7 @@ mod tests {
             let mut etna = mock_etna(&server, &request, status, response.clone());
             let error = prover.prove_etna_request(&request, 2).await.unwrap_err();
             etna.assert();
+            assert_eq!(matches!(error, RaikoError::RPC(_)), status == 503);
             assert!(
                 error
                     .to_string()
@@ -671,5 +704,24 @@ mod tests {
             etna.delete();
         }
         fallback.assert_hits(0);
+    }
+
+    #[tokio::test]
+    async fn retries_can_recover_from_non_json_busy_response() {
+        let server = MockServer::start();
+        let prover = prover(&server, ProofType::Sgx);
+        let request = request();
+        let mut busy = server.mock(|when, then| {
+            when.method(POST).path("/prove/etna");
+            then.status(503).body("busy");
+        });
+        let error = prover.prove_etna_request(&request, 2).await.unwrap_err();
+        assert!(matches!(error, RaikoError::RPC(_)));
+        busy.assert();
+        busy.delete();
+
+        let ready = mock_etna(&server, &request, 200, ok_response(&request));
+        assert!(prover.prove_etna_request(&request, 2).await.is_ok());
+        ready.assert();
     }
 }

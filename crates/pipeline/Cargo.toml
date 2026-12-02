@@ -25,6 +25,7 @@ alethia-reth-consensus.workspace = true
 alethia-reth-primitives.workspace = true
 
 alloy-consensus.workspace = true
+alloy-eips.workspace = true
 alloy-primitives.workspace = true
 alloy-rlp.workspace = true
 alloy-rpc-types-eth.workspace = true
@@ -47,13 +48,13 @@ tendermint = { version = "0.40", default-features = false, optional = true }
 
 [dev-dependencies]
 alethia-reth-chainspec.workspace = true
-alloy-eips.workspace = true
+raiko2-primitives = { workspace = true, default-features = false, features = ["kzg-host"] }
 alloy-hardforks.workspace = true
 alloy-trie.workspace = true
 alloy-primitives.workspace = true
 risc0-ethereum-trie.workspace = true
 
 [features]
-etna-host = ["dep:etna-core", "dep:tendermint", "raiko2-provider/etna-host"]
+etna-host = ["dep:etna-core", "dep:tendermint", "raiko2-provider/etna-host", "raiko2-primitives/kzg-host"]
 default = ["chain-spec-json"]
 chain-spec-json = ["raiko2-primitives/chain-spec-json", "raiko2-provider/chain-spec-json"]

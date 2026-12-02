@@ -1,56 +1,71 @@
 # Raiko2 API
 
+## Etna range tasks
+
+Submit a compact job to the main Raiko2 listener at `POST /v4/proof/etna`.
+Build the host with `etna-host` and configure `[prover.etna]` alongside the
+`taiko_dev/taiko_dev_l1` RPC pair. The opt-in profile uses L1 chain 32382 and L2
+chain 167001 and checks the supported L1 genesis. Configure an Etna SGX backend
+and its concrete child verifier. An Etna-only host should explicitly disable
+the unused `native`, `risc0`, `sp1`, `sgx` and `sgxgeth` lanes under
+`[prover]`. Enabled legacy lanes still undergo their usual readiness checks.
+See the [configuration example](../config.example.toml).
+
+The JSON body has the two fields below.
+
+| Field | Value |
+| --- | --- |
+| `proof_type` | `"sgx"` |
+| `job` | Compact [EtnaHostRequest](etna-client-handoff.md#compact-job-json) using schema `raiko2-etna-host-request-v1` |
+
+The route checks the same `prover.submit` ACL as proposal submission before
+decoding the body and caps that body at 2 MiB. Unknown fields, unsupported proof
+types and jobs for another network or Inbox are rejected at admission. The
+`/v4/proof/proposal` route retains its existing 1 MiB limit and proposal schema.
+A deployment serving both forks should configure the Unzen pair first for the
+v4 proposal route, which uses the first configured pair.
+
+On admission the server returns `{"status":"ok","data":{...}}`. Use
+`data.task_id` with `GET /v4/tasks/{id}`. The usual root status, runtime stage,
+proof and error fields apply. The `data.etna` object reports the exact
+`parent`, `last`, `reference_number`, `reference_hash` and
+`expected_statement_hash`. The `proposals` array is empty. On success,
+`data.proof` is the raw 89-byte SGX subproof in hex and
+`data.etna.signed_input` is the signature-domain hash. The expected statement
+hash is the bare landing digest. Status and clear with `proof_type=sgx`
+include Etna SGX tasks.
+
+The queue keeps the compact job in its immutable runtime object storage.
+Preflight fetches execution, Comet, L1 and beacon witnesses and binds the
+original blobs. Complete native acceptance precedes SGX submission. Supported
+unlanded parents remain eligible for proving. Missing resources and validation
+failures surface in task status. An exact repost reuses the same task identity
+and can reattach a dormant task or retry a failed task. Use GCS runtime storage
+for persistence across server restarts. The proof conditions stay tied to the
+original range, reference and blobs.
+
 ## Etna SGX development endpoint
 
-Start with the [Etna client handoff](etna-client-handoff.md) for the current
-process adapter and verified devnet deployment. The mounted Etna route is the
-standalone SGX backend. Client integration uses the Rust composer today.
+The dedicated SGX backend exposes `POST /prove/etna` only under
+`serve --fork etna`. It accepts the complete `raiko2-etna-request-v1` witness
+packet produced by host preflight and returns `raiko2-proof-v1`. The host's
+`[prover.etna].max_blocks` and the backend's `serve --etna-max-blocks N` or
+`RAIKO2_SGX_ETNA_MAX_BLOCKS=N` are separate limits. Both default to 64, and
+the backend CLI overrides its environment setting. Set both explicitly for
+a 100-block run. The backend retains its 64 MiB packet limit, a 30-second
+body-read deadline and single-flight admission with HTTP 503 on contention.
 
-The dedicated `raiko2-sgx-prover` also exposes `POST /prove/etna` with
-`raiko2-etna-request-v1` when serving with `--fork etna`. This initial profile
-supports the built-in 167001 internal devnet and reuses existing execution
-witnesses, signer, quote and `raiko2-proof-v1` response types. It is a direct
-prover-backend API; adding it does not add an Etna task variant to the main
-asynchronous `/v4` queue. Existing Unzen/Shasta routes retain their format.
-
-The standalone service accepts `serve --etna-max-blocks N` or
-`RAIKO2_SGX_ETNA_MAX_BLOCKS=N` (positive block count, default 64, CLI takes
-precedence). The environment setting is resolved only for Etna; other forks ignore
-it. For the 100-block PoC, select 100 explicitly. This is an operator
-admission setting; it is not a JSON request field, main `/v4` option, or
-`[prover.sgx]` TOML field. Independent request-byte and witness budgets still apply.
-
-The compact caller-owned host job type is `EtnaHostRequest`, schema
-`raiko2-etna-host-request-v1`: statement (including p/h/Q), original ordered
-blobs and expected landing digest. It is not the witness-complete backend packet
-and no compact host HTTP route is mounted yet. The optional `etna-host` feature
-provides `remote_prover::prepare_etna_request(job, sources, policy, verifier)`;
-the host-only `prepare_etna_request` example wires the four operator-configured
-sources, performs full native acceptance and optionally sends the resulting
-packet to SGX. It preserves the caller's exact p/h/Q and original blob bytes,
-including supported ranges whose parent is unlanded. It does not use the current
-landed checkpoint to select or admit a proof. L1 authenticates the public
-starting identity at landing. Durable main-server Etna admission remains separate.
-The initial beacon producer supports direct Q and the internal Fulu profile's
-recent 8192-slot ring; unavailable historical data fails explicitly.
-
-See [Etna client integration](etna-client-integration.md) for the exact request
-fields, resource limits, public-input hash, witness mapping and client checklist.
-The endpoint verifies supplied blocks/QCs and complete context before signing;
-it does not collect QCs, choose Q or submit L1 transactions. The route exists only
-under `--fork etna`. Admission is single-flight before request-body extraction;
-concurrent requests receive 503 `PROVER_BUSY`, stalled body reads time out after
-30 seconds with 408 `BODY_TIMEOUT`, and oversized bodies receive 413. The body
-read deadline does not limit proof-verification duration.
-The FI-disabled profile rejects pending FI queues. The verified devnet stack has
-an actual registered SGX instance and accepted the new-domain proof in live
-verifier calls. The live Inbox still uses the mock. See the
-[deployment and simulation evidence](etna-sgx-verifier-readiness.md).
+The FI-disabled profile rejects pending FI queues. The initial beacon producer
+supports direct Q and the internal Fulu profile's recent 8192-slot ring. The
+[host CLI](etna-client-handoff.md#diagnostic-cli) can separately produce and
+inspect complete packets. See the [integration record](etna-client-integration.md)
+for the verifier inputs and the [deployment and simulation evidence](etna-sgx-verifier-readiness.md)
+for the registered devnet instance and current Inbox status.
 
 ## Overview
 
-Raiko2 exposes a `/v4` API for explicit proof-type proposal proving,
-aggregation, task lookup, status, and clear operations.
+Raiko2 exposes a `/v4` API for proposal proving and aggregation, Etna range
+proving, task lookup, status, and clear operations.
 
 Proposal validation and proving support Unzen and later only. The proposal timestamp and every
 witness block timestamp must be at or after the built-in Unzen activation for the input chain.
@@ -69,6 +84,7 @@ operators can:
 The public API surface is:
 
 - `POST /v4/proof/proposal`
+- `POST /v4/proof/etna`
 - `GET /v4/tasks/{id}`
 - `GET /v4/prover/status`
 - `POST /v4/prover/clear`
@@ -79,8 +95,8 @@ The public API surface is:
 ACL-protected API surface requires an `x-api-key` whose ACL allows the listed feature:
 
 - A key with `admin` is accepted for any ACL-protected endpoint.
-- `POST /v4/proof/proposal` requires `prover.submit` when a `prover.submit` or `admin`
-  ACL key is configured
+- `POST /v4/proof/proposal` and `POST /v4/proof/etna` require `prover.submit` when a
+  `prover.submit` or `admin` ACL key is configured
 - `GET /v4/tasks/{id}` requires `prover.submit` when a `prover.submit` or `admin` ACL
   key is configured
 - `POST /v4/prover/clear` requires `prover.clear`
@@ -194,14 +210,15 @@ proof types are accepted.
 
 ## V4 Prover API Spec
 
-V4 is the complete explicit-proof-type interface for proposal proving, aggregation, task lookup,
-status, and clear operations. A raiko2 instance serves one configured chain environment, so v4
-requests do not carry chain-selection fields. V4 does not accept `zk_any`; callers must choose a
-concrete proof type for each request.
+V4 uses explicit proof types for proposal proving, aggregation and Etna range
+proving. RPC pairs come from operator configuration. The proposal route uses
+the first configured pair. The Etna route checks the statement against its
+configured devnet profile. Callers choose a concrete proof type for each request.
 
 V4 routes:
 
 - `POST /v4/proof/proposal`
+- `POST /v4/proof/etna`
 - `GET /v4/tasks/{id}`
 - `GET /v4/prover/status`
 - `POST /v4/prover/clear`
@@ -211,7 +228,9 @@ Endpoint responsibilities:
 - `POST /v4/proof/proposal` registers or polls one proof task. `aggregate=false` accepts exactly
   one proposal. `aggregate=true` accepts one or more contiguous proposals and registers the
   aggregation stage for that same proposal batch.
-- `GET /v4/tasks/{id}` is an inspection/debugging endpoint, not the taiko-client polling path.
+- [`POST /v4/proof/etna`](#etna-range-tasks) registers a compact SGX range job.
+- `GET /v4/tasks/{id}` polls Etna task progress and returns the completed proof.
+  It also exposes proposal and aggregate task details.
 
 V4 success envelope:
 
@@ -236,11 +255,12 @@ The v4 proof request endpoint (`POST /v4/proof/proposal`) returns request errors
 this JSON envelope, matching the v3 polling style. Only source HTTP 400 and 409 errors are rewritten
 to HTTP 200 on this proof request endpoint.
 Authentication, authorization, missing-feature/not-found, rate-limit, and server-side failures keep
-their HTTP status codes. Other v4 inspection/admin endpoints return this envelope with the matching
-source HTTP status code. Clients should match the stable snake_case `error`; `message` is diagnostic
-and not stable.
+their HTTP status codes. Etna submission and the other v4 endpoints use the
+matching HTTP status code. An oversized compact Etna request returns HTTP 413
+with `request_too_large`. Clients should match the stable snake_case `error`.
+The message is diagnostic.
 
-V4 error codes:
+V4 error codes for proposal submission and common task operations:
 
 | Error | Source HTTP | Proof Request HTTP | Description |
 | --- | --- | --- | --- |
@@ -429,8 +449,9 @@ Validation:
 
 ### Query V4 Task
 
-Task lookup is an inspection/debugging endpoint. Taiko-client is expected to poll proposal and
-aggregation progress by repeating proof submission requests, not by calling this endpoint.
+Poll Etna range tasks through this endpoint. Proposal and aggregation clients
+can repeat their original submission request to poll progress. Task lookup also
+reports their persisted status and artifact details.
 
 ```http
 GET /v4/tasks/{id}

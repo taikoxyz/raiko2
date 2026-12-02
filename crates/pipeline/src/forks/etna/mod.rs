@@ -3,7 +3,12 @@
 //! Range selection and L1 landing authority remain outside the prover.
 
 pub mod execution;
+mod job;
 pub use execution::{EtnaExecutionResources, collect_etna_execution_resources};
+pub use job::{
+    ETNA_INPUT_REF_PREFIX, EtnaHostRequest, RAIKO2_ETNA_HOST_REQUEST_SCHEMA,
+    RAIKO2_ETNA_MAX_COMPACT_BYTES,
+};
 
 #[cfg(feature = "etna-host")]
 mod consensus;

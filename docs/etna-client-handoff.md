@@ -1,11 +1,11 @@
 # Etna SGX client handoff
 
-The `taiko-client-rs` lander can use the Rust `prepare_etna_request` CLI as a
-process-backed `ProofProvider`. It supplies a compact immutable range job. The
-CLI collects the witnesses, checks complete native acceptance and sends the full
-packet to the dedicated SGX service. The provider returns the composed proof
-bytes to the existing lander. Integration starts on the draft Raiko2 branch in
-[PR #305](https://github.com/taikoxyz/raiko2/pull/305).
+The `taiko-client-rs` lander can implement `ProofProvider` using the main
+Raiko2 service. Submit one compact immutable range job to `POST /v4/proof/etna`
+and poll `GET /v4/tasks/{id}`. Raiko2 collects the witnesses, checks complete
+native acceptance and submits to SGX. The client composes the returned raw SGX
+proof for its existing lander. See the [HTTP contract](API.md#etna-range-tasks)
+and [draft PR #305](https://github.com/taikoxyz/raiko2/pull/305).
 
 ## Verified devnet deployment
 
@@ -20,13 +20,16 @@ bytes to the existing lander. Integration starts on the draft Raiko2 branch in
 | Registered instance | ID `0`, `0x3a4cfc3064d87183054a88aed7af66c4f24f4c5e` |
 | Acceptance profile | FI disabled, SGX service cap 100, observed Inbox `maxBatchBlocks()` 120 |
 
-As of the December 2 validation, the child and outer accept the new hardware
-proof by live `eth_call`. The live Inbox still points at MockProofVerifier. The
-Inbox implementation update and actual blob publication and landing remain
-cutover work. The [deployment evidence](etna-sgx-verifier-readiness.md) records
-registration, the exact verified range and the fork landing simulation. Verify
-the genesis identities when configuring endpoints because this devnet has
-reused chain IDs after a reset.
+On December 3, the final main-service build proved `(28575,28604]` at Q `13585`
+in **40.218 s** through compact HTTP submission and polling. The actual
+child and outer accepted the registered SGX proof by read-only `eth_call`.
+See the [live proof record](etna-client-integration.md#main-service-live-proof-2026-12-03).
+
+The live Inbox still points at MockProofVerifier. The Inbox update and live
+blob landing remain cutover work. The [deployment evidence](etna-sgx-verifier-readiness.md)
+records registration and the earlier fork landing simulation. Verify the genesis
+identities when configuring endpoints because this devnet has reused chain IDs
+after a reset.
 
 ## Client adapter
 
@@ -37,20 +40,21 @@ reused chain IDs after a reset.
    [Proof trait](https://github.com/taikoxyz/taiko-mono/blob/5fb74db9a03c1a79e63e975269c942bfb72083cc/packages/taiko-client-rs/crates/lander/src/proof.rs)
    · [Lander CLI](https://github.com/taikoxyz/taiko-mono/blob/5fb74db9a03c1a79e63e975269c942bfb72083cc/packages/taiko-client-rs/bin/client/src/commands/lander.rs)
 2. Project the existing batch to `EtnaHostRequest` below. Reuse the lander's
-   original sidecar and canonical V6 encoder output. Pass the compact JSON file
-   to the Raiko2 process. The Rust host acquires the witness resources from
-   operator-configured L1, L2, Comet and beacon RPCs.
-3. Read the fresh CLI proof output after successful process exit. Check its
-   landing digest against `batch.statement_hash`, validate the registered signer
-   and domain as described below, and return the ABI-encoded outer proof as
-   `Bytes` through the trait. The existing `land_calldata` and transaction
+   original sidecar and canonical V6 encoder output. Submit
+   `{"proof_type":"sgx","job":<compact job>}` to the main Raiko2 endpoint.
+   Save the returned task ID and poll it within the lander's deadline.
+3. On completion, compare `data.etna.expected_statement_hash` with
+   `batch.statement_hash`. Read the raw SGX proof from `data.proof`,
+   check `data.etna.signed_input` against the configured signature domain, and
+   authenticate the registered signer as described below. Return the ABI-encoded
+   outer proof as `Bytes` through the trait. The existing `land_calldata` and transaction
    builder supply the original input, cuts and sidecar.
    [Runner](https://github.com/taikoxyz/taiko-mono/blob/5fb74db9a03c1a79e63e975269c942bfb72083cc/packages/taiko-client-rs/crates/lander/src/runner.rs)
    · [Transaction builder](https://github.com/taikoxyz/taiko-mono/blob/5fb74db9a03c1a79e63e975269c942bfb72083cc/packages/taiko-client-rs/crates/lander/src/tx.rs)
 
 ### Compact job JSON
 
-[EtnaHostRequest](../crates/prover/src/remote_prover/protocol/etna_host.rs) rejects
+[EtnaHostRequest](../crates/pipeline/src/forks/etna/job.rs) rejects
 unknown fields. Its four top-level members are:
 
 | Field | Value |
@@ -92,7 +96,23 @@ height order. Each leaf commits the height, EL hash, Comet hash and FI cursor.
 For this FI-disabled profile, require `head == tail` in the landing snapshot
 and preserve the cursor through the range. Use the existing client [statement and cut encoding](https://github.com/taikoxyz/taiko-mono/blob/5fb74db9a03c1a79e63e975269c942bfb72083cc/packages/taiko-client-rs/crates/lander/src/statement.rs).
 
-### Run the existing host composer
+### Submit and poll
+
+```sh
+jq -n --slurpfile job "$ETNA_JOB_JSON" '{proof_type:"sgx",job:$job[0]}' |
+  curl --fail-with-body -sS -H "x-api-key: $RAIKO2_API_KEY" \
+    -H 'content-type: application/json' --data-binary @- \
+    "$RAIKO2_URL/v4/proof/etna"
+curl --fail-with-body -sS -H "x-api-key: $RAIKO2_API_KEY" \
+  "$RAIKO2_URL/v4/tasks/$RAIKO2_TASK_ID"
+```
+
+Set `RAIKO2_TASK_ID` from `data.task_id` in the submission response. Use the
+operator-provided main Raiko2 URL and omit the key header on a service without
+a submit ACL. Integrate the same task ID with the lander's timeout and retry
+policy. Use the same original blob bytes and order when landing.
+
+## Diagnostic CLI
 
 Build the [CLI example](../crates/prover/examples/prepare_etna_request.rs) from
 the Raiko2 checkout. Linked worktrees use the shared target in `AGENTS.md`.
@@ -135,28 +155,31 @@ For an in-process Rust adapter, feature `etna-host` exposes
 with explicit sources, policy and SGX child. It returns `Raiko2EtnaRequest`.
 The CLI adds native acceptance and `Gaiko2Prover::prove_etna_request` for SGX.
 Only the complete `raiko2-etna-request-v1` packet is accepted by `POST /prove/etna`.
-Keep the compact job on the host adapter boundary. Compact HTTP and main `/v4`
-Etna task admission remain future work. [HTTP contract](API.md#etna-sgx-development-endpoint)
+The main service hosts the compact entry at `POST /v4/proof/etna`.
+[HTTP contract](API.md#etna-range-tasks)
 
 ## Proof response and landing
 
 The raw SGX HTTP response is `raiko2-proof-v1` with `status` and `result` or
 `error`. The CLI proof output is the Rust [`Proof`](../crates/primitives/src/proof.rs)
-object. Use `extra_data.sgx.landing_digest` for bare job identity. `Proof.input`
-and the raw HTTP `result.input` both hold the signature-domain hash:
+object. Its `extra_data.sgx.landing_digest` matches the main task's
+`data.etna.expected_statement_hash`. The main task's `data.etna.signed_input`,
+CLI `Proof.input` and backend `result.input` hold the signature-domain hash:
 
 ```text
 keccak256(abi.encode(bytes32("VERIFY_PROOF"), uint256(l2ChainId),
                      sgxChildAddress, bareLandingDigest, instanceAddress))
 ```
 
-Decode `Proof.proof` to exactly 89 bytes: a big-endian `uint32` instance ID,
+Decode the main task's `data.proof` or the CLI's `Proof.proof` to exactly 89 bytes.
+The frame contains a big-endian `uint32` instance ID,
 20-byte application address and 65-byte ECDSA signature (`r || s || v`, with
 `v` 27 or 28). ID `0` is valid. The Rust sender checks framing, canonical
 signature encoding and domain equality. Authenticate the signer with local
 recovery and a registry check, or with read-only `verifyProof` calls to the child
 and outer for the bare landing digest. L1 verifies the signature against the
-registered instance. Keep the quote as proof metadata. Bind cached proofs to
+registered instance. Retain the quote if collecting diagnostic CLI or backend
+output. Bind cached proofs to
 the configured child, chain and registered instance as well as the bare digest.
 Read the child from operator configuration. `Inbox.proofVerifier()` identifies
 the outer verifier slot and still returns the mock on this live Inbox.

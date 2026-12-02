@@ -7,4 +7,6 @@ pub use protocol::*;
 #[cfg(feature = "etna-host")]
 mod etna_host;
 #[cfg(feature = "etna-host")]
-pub use etna_host::{EtnaHostSources, prepare_etna_request};
+pub use etna_host::{
+    ETNA_NATIVE_STACK_BYTES, EtnaHostSources, prepare_etna_request, verify_native_etna_request,
+};

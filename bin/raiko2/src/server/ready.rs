@@ -239,6 +239,19 @@ async fn check_accelerator_health(config: &Config) -> Result<()> {
             .await
             .with_context(|| format!("{proof_type} accelerator backend is not responsive"))?;
     }
+    if let Some(etna) = &config.prover.etna {
+        let prover = Gaiko2Prover::new_for_proof_type(
+            &Gaiko2Config {
+                base_url: etna.sgx_url.to_string(),
+                timeout_ms: etna.sgx_timeout_ms,
+            },
+            ProofType::Sgx,
+        )?;
+        prover
+            .health_check()
+            .await
+            .context("Etna SGX backend is not responsive")?;
+    }
     #[cfg(feature = "cuda")]
     check_local_cuda_devices(config)
         .await

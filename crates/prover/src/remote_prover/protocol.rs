@@ -1,10 +1,11 @@
 mod etna;
-mod etna_host;
 pub use etna::{
     RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaExecutionWitness,
     Raiko2EtnaPayload, Raiko2EtnaRequest,
 };
-pub use etna_host::{EtnaHostRequest, RAIKO2_ETNA_HOST_REQUEST_SCHEMA};
+pub use raiko2_pipeline::forks::etna::{
+    EtnaHostRequest, RAIKO2_ETNA_HOST_REQUEST_SCHEMA, RAIKO2_ETNA_MAX_COMPACT_BYTES,
+};
 
 use alloy_consensus::TrieAccount;
 use alloy_primitives::map::AddressMap;

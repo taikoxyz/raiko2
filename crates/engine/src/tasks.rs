@@ -1,4 +1,4 @@
-use alloy_primitives::Bytes;
+use alloy_primitives::{B256, Bytes, keccak256};
 use raiko2_pipeline::{PipelineKey, PipelineRoute, PipelineStageResult};
 use raiko2_primitives::{L2BlockRange, Proof, ShastaCheckpoint};
 use raiko2_prover::sp1_config::{Sp1ConfigOverrides, Sp1SystemConfig};
@@ -46,6 +46,51 @@ pub struct AggregationTaskRequest {
     pub prover_config: ProverTaskConfig,
 }
 
+/// Durable identity of one compact Etna range. The exact caller bytes live in the runtime object store.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EtnaTaskRequest {
+    pub parent: u64,
+    pub last: u64,
+    pub reference_number: u64,
+    pub reference_hash: B256,
+    pub statement_hash: B256,
+    pub input_hash: B256,
+    pub policy_hash: B256,
+}
+
+impl EtnaTaskRequest {
+    #[must_use]
+    pub fn task_id(&self) -> EngineTaskId {
+        EngineTaskId::new(EngineTaskKey::Etna {
+            request: self.clone(),
+        })
+    }
+
+    #[cfg(feature = "etna-host")]
+    #[must_use]
+    pub fn matches_job(&self, job: &raiko2_prover::remote_prover::EtnaHostRequest) -> bool {
+        let input = &job.statement.input;
+        u64::try_from(input.parent_height) == Ok(self.parent)
+            && u64::try_from(input.last_height) == Ok(self.last)
+            && u64::try_from(input.l1_reference_block_number) == Ok(self.reference_number)
+            && job.statement.l1_reference_block_hash == self.reference_hash
+            && job.expected_statement_hash == self.statement_hash
+    }
+
+    #[must_use]
+    pub fn input_ref(&self) -> String {
+        let mut identity = [0u8; 64];
+        identity[..32].copy_from_slice(self.policy_hash.as_slice());
+        identity[32..].copy_from_slice(self.input_hash.as_slice());
+        format!(
+            "{}{:x}",
+            raiko2_pipeline::forks::etna::ETNA_INPUT_REF_PREFIX,
+            keccak256(identity)
+        )
+    }
+}
+
 /// A root-owned proving execution submitted as one in-memory queue projection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineExecutionPlan {
@@ -53,6 +98,7 @@ pub struct EngineExecutionPlan {
     pub proposals: Vec<ProposalTaskRequest>,
     /// Optional aggregate task consuming the proposal artifacts.
     pub aggregate: Option<EngineAggregationPlan>,
+    pub etna: Option<EtnaTaskRequest>,
 }
 
 /// Aggregate node included in an [`EngineExecutionPlan`].
@@ -94,6 +140,9 @@ pub enum EngineTaskKey {
         pipeline: PipelineKey,
         request: AggregationTaskRequest,
     },
+    Etna {
+        request: EtnaTaskRequest,
+    },
 }
 
 impl EngineTaskKey {
@@ -102,6 +151,7 @@ impl EngineTaskKey {
         match self {
             EngineTaskKey::Proposal { pipeline, .. }
             | EngineTaskKey::Aggregate { pipeline, .. } => *pipeline,
+            EngineTaskKey::Etna { .. } => PipelineKey::EtnaSgx,
         }
     }
 }
@@ -128,6 +178,7 @@ impl ReadyQueueSort for EngineTaskKey {
             EngineTaskKey::Aggregate { request, .. } => {
                 aggregate_ready_sort_prefix(&request.proposal_ids)
             }
+            EngineTaskKey::Etna { request } => proposal_ready_sort_prefix(request.last),
         }
     }
 }
@@ -162,6 +213,10 @@ pub enum EngineTask {
     PublishProof {
         task: Box<EngineTask>,
         proof: Box<Proof>,
+    },
+    Etna {
+        request: EtnaTaskRequest,
+        stage: Option<ProposalStage>,
     },
 }
 

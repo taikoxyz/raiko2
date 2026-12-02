@@ -23,6 +23,9 @@ pub struct ProverConfig {
     pub sgxgeth: RemoteProverConfig,
     /// Request sampling policy for `proof_type=zk_any`.
     pub zk_any: ZkAnyConfig,
+    /// Dedicated Etna profile for the built-in internal devnet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub etna: Option<EtnaProverConfig>,
 }
 
 impl ProverConfig {
@@ -104,7 +107,7 @@ impl ProverConfig {
     ///
     /// Returns an error if a configured route or prover setting is invalid.
     pub fn validate(&self) -> Result<()> {
-        if self.iter_routes().next().is_none() {
+        if self.iter_routes().next().is_none() && self.etna.is_none() {
             bail!("at least one prover must be enabled");
         }
 
@@ -125,6 +128,15 @@ impl ProverConfig {
 
         self.sgx.validate("prover.sgx")?;
         self.sgxgeth.validate("prover.sgxgeth")?;
+        if let Some(etna) = &self.etna {
+            #[cfg(not(feature = "etna-host"))]
+            {
+                let _ = etna;
+                bail!("prover.etna requires building raiko2 with etna-host");
+            }
+            #[cfg(feature = "etna-host")]
+            etna.validate()?;
+        }
 
         self.zk_any.validate()?;
         if self.zk_any.sp1.is_some() && !self.is_enabled(ProofType::Sp1) {
@@ -142,6 +154,95 @@ impl ProverConfig {
             bail!("prover.risc0.execution_po2 must be greater than zero");
         }
         Ok(())
+    }
+}
+
+pub(crate) const ETNA_NETWORK: &str = "taiko_dev";
+pub(crate) const ETNA_L1_NETWORK: &str = "taiko_dev_l1";
+
+/// Operator-only endpoints and parameters for the current Etna devnet profile.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EtnaProverConfig {
+    pub inbox: alloy_primitives::Address,
+    pub staking: alloy_primitives::Address,
+    pub unsettled_limit: u64,
+    pub sgx_verifier: alloy_primitives::Address,
+    pub sgx_url: url::Url,
+    pub comet_rpc: url::Url,
+    pub beacon_rpc: url::Url,
+    #[serde(default = "default_etna_timeout_ms")]
+    pub sgx_timeout_ms: u64,
+    #[serde(default = "default_etna_timeout_ms")]
+    pub prepare_timeout_ms: u64,
+    #[serde(default = "default_etna_max_blocks")]
+    pub max_blocks: usize,
+    #[serde(default = "default_etna_max_response_bytes")]
+    pub max_rpc_response_bytes: usize,
+    #[serde(default)]
+    pub max_fallback_log_blocks: u64,
+}
+
+impl std::fmt::Debug for EtnaProverConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EtnaProverConfig")
+            .field("inbox", &self.inbox)
+            .field("sgx_verifier", &self.sgx_verifier)
+            .finish_non_exhaustive()
+    }
+}
+
+const fn default_etna_timeout_ms() -> u64 {
+    600_000
+}
+const fn default_etna_max_blocks() -> usize {
+    64
+}
+const fn default_etna_max_response_bytes() -> usize {
+    64 * 1024 * 1024
+}
+
+impl EtnaProverConfig {
+    #[cfg(feature = "etna-host")]
+    pub(crate) const L1_GENESIS: alloy_primitives::B256 =
+        alloy_primitives::b256!("28143b64626728a956ca2888fb861a298a143793f46272fd5482131ab09732c1");
+
+    #[cfg(feature = "etna-host")]
+    fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.inbox.is_zero()
+                && !self.staking.is_zero()
+                && self.unsettled_limit > 0
+                && !self.sgx_verifier.is_zero()
+                && self.sgx_timeout_ms > 0
+                && self.prepare_timeout_ms > 0
+                && self.max_blocks > 0
+                && self.max_rpc_response_bytes > 0,
+            "prover.etna addresses and limits must be nonzero"
+        );
+        for (field, endpoint) in [
+            ("sgx_url", &self.sgx_url),
+            ("comet_rpc", &self.comet_rpc),
+            ("beacon_rpc", &self.beacon_rpc),
+        ] {
+            anyhow::ensure!(
+                matches!(endpoint.scheme(), "http" | "https") && endpoint.host().is_some(),
+                "prover.etna.{field} must be an HTTP(S) URL"
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "etna-host")]
+    pub(crate) fn policy(&self) -> raiko2_prover::etna::EtnaAcceptancePolicy {
+        raiko2_prover::etna::EtnaAcceptancePolicy::devnet(
+            alloy_primitives::U256::from(32_382),
+            self.inbox,
+            self.staking,
+            self.unsettled_limit,
+            self.max_blocks,
+        )
     }
 }
 

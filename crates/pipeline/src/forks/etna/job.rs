@@ -1,6 +1,6 @@
 //! Compact Etna host proving request.
 
-use alloy::eips::eip4844::BYTES_PER_BLOB;
+use alloy_eips::eip4844::BYTES_PER_BLOB;
 use alloy_primitives::{B256, Bytes, U256, aliases::U48};
 use raiko2_primitives::{
     RaikoError, RaikoResult,
@@ -12,6 +12,12 @@ use serde::{Deserialize, Serialize};
 
 /// Schema identifier for the compact host request.
 pub const RAIKO2_ETNA_HOST_REQUEST_SCHEMA: &str = "raiko2-etna-host-request-v1";
+
+/// Maximum JSON size for the caller compact job, including six original blobs.
+pub const RAIKO2_ETNA_MAX_COMPACT_BYTES: usize = 2 * 1024 * 1024;
+
+/// Reserved object reference prefix for durable Etna input bytes.
+pub const ETNA_INPUT_REF_PREFIX: &str = "etna-input-";
 
 // The guest enforces the same Etna payload limit independently.
 const MAX_BLOBS: usize = 6;
@@ -160,7 +166,7 @@ impl EtnaHostRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloy::eips::eip4844::BYTES_PER_BLOB;
+    use alloy_eips::eip4844::BYTES_PER_BLOB;
     use alloy_primitives::{Address, U256, aliases::U48, b256};
     use raiko2_primitives::{
         RaikoError,

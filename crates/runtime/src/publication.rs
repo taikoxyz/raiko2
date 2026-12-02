@@ -1,5 +1,6 @@
 use crate::{
-    ProofArtifactLifecycle, ProofArtifactPutResult, ProofArtifactRegistration, RuntimeManager,
+    ProofArtifactKey, ProofArtifactLifecycle, ProofArtifactPutResult, ProofArtifactRegistration,
+    RuntimeManager,
 };
 use anyhow::{Context, Result};
 use raiko2_pipeline::{PipelineKey, PipelineRoute};
@@ -22,6 +23,33 @@ impl std::fmt::Display for ProofArtifactCleanupPending {
 
 impl std::error::Error for ProofArtifactCleanupPending {}
 
+#[derive(Clone, Copy)]
+pub enum CanonicalArtifactPayload {
+    Proof,
+    EtnaInput,
+}
+
+impl CanonicalArtifactPayload {
+    pub(crate) fn validate(self, bytes: &[u8]) -> Result<()> {
+        match self {
+            Self::Proof => validate_canonical_proof(bytes),
+            Self::EtnaInput => {
+                use raiko2_pipeline::forks::etna::{
+                    EtnaHostRequest, RAIKO2_ETNA_MAX_COMPACT_BYTES,
+                };
+                anyhow::ensure!(
+                    bytes.len() <= RAIKO2_ETNA_MAX_COMPACT_BYTES,
+                    "canonical Etna compact input exceeds its byte budget"
+                );
+                let job: EtnaHostRequest = serde_json::from_slice(bytes)
+                    .context("canonical Etna input is not a compact request")?;
+                job.validate(usize::MAX)
+                    .context("canonical Etna input failed validation")
+            }
+        }
+    }
+}
+
 impl RuntimeManager {
     /// Publishes a checkpointed proof and records a durable, unreadable pending lifecycle.
     ///
@@ -41,10 +69,31 @@ impl RuntimeManager {
         proof_ref: &str,
         proof_bytes: &[u8],
     ) -> Result<ProofArtifactPutResult> {
+        self.commit_canonical_artifact(
+            &Self::artifact_key(network_pair, pipeline_key, route, proof_ref),
+            proof_bytes,
+            CanonicalArtifactPayload::Proof,
+        )
+        .await
+    }
+
+    pub(crate) async fn commit_canonical_artifact(
+        &self,
+        key: &ProofArtifactKey,
+        bytes: &[u8],
+        payload: CanonicalArtifactPayload,
+    ) -> Result<ProofArtifactPutResult> {
+        let ProofArtifactKey {
+            network_pair,
+            pipeline_key,
+            route,
+            proof_ref,
+        } = key;
+        let (pipeline_key, route) = (*pipeline_key, *route);
         let _artifact_lifecycle = self
             .artifact_lifecycle_guard(network_pair, pipeline_key, route, proof_ref)
             .await;
-        validate_canonical_proof(proof_bytes)?;
+        payload.validate(bytes)?;
         if self
             .get_proof_artifact_including_invalidated(network_pair, pipeline_key, route, proof_ref)
             .await?
@@ -58,18 +107,18 @@ impl RuntimeManager {
                 pipeline_key,
                 route,
                 proof_ref,
-                proof_bytes,
+                bytes,
             )
             .await
-            .context("failed to publish proof artifact")?;
+            .context("failed to publish canonical artifact")?;
         let artifact = publication
             .try_object()
             .context("canonical proof conflict references missing content")?;
-        validate_canonical_proof(&artifact.bytes)?;
+        payload.validate(&artifact.bytes)?;
 
         let registration = ProofArtifactRegistration {
-            network_pair: network_pair.to_string(),
-            proof_ref: proof_ref.to_string(),
+            network_pair: network_pair.clone(),
+            proof_ref: proof_ref.clone(),
             pipeline_key,
             route,
             proof_uri: artifact.proof_uri.clone(),

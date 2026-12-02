@@ -10,16 +10,14 @@ use std::{
 use alloy_primitives::{Address, U256};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
-use raiko2_guest_common::etna::{
-    EtnaAcceptancePolicy, EtnaBlockExecutionWitness, etna_devnet_config,
-    verify_range_input_acceptance,
-};
+use raiko2_guest_common::etna::EtnaAcceptancePolicy;
 use raiko2_primitives::ProofType;
 use raiko2_prover::{
     gaiko2::{Gaiko2Config, Gaiko2Prover},
     remote_prover::{
-        EtnaHostSources, prepare_etna_request,
-        protocol::{EtnaHostRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES, Raiko2EtnaRequest},
+        ETNA_NATIVE_STACK_BYTES, EtnaHostSources, prepare_etna_request,
+        protocol::{EtnaHostRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES},
+        verify_native_etna_request,
     },
 };
 use raiko2_provider::{
@@ -130,37 +128,6 @@ fn write_fresh(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn verify_native(
-    request: Raiko2EtnaRequest,
-    policy: &EtnaAcceptancePolicy,
-) -> Result<Raiko2EtnaRequest> {
-    let payload = &request.payload;
-    let first = payload.input.range.blocks.first().context("empty range")?;
-    let config = etna_devnet_config(policy.chain.l2_chain_id, first.execution_header.timestamp)?;
-    let witnesses = payload
-        .executions
-        .iter()
-        .map(|resource| EtnaBlockExecutionWitness {
-            witness: &resource.witness,
-            ancestor_headers: &resource.ancestor_headers,
-        })
-        .collect::<Vec<_>>();
-    let digest = verify_range_input_acceptance(
-        &payload.input,
-        &payload.data_source,
-        &witnesses,
-        &payload.shared_state_nodes,
-        &config,
-        policy,
-    )
-    .context("complete native Etna acceptance failed")?;
-    ensure!(
-        digest == payload.expected_statement_hash,
-        "native result differs from the immutable caller job"
-    );
-    Ok(request)
-}
-
 fn read_job(path: &Path, max_blocks: usize) -> Result<EtnaHostRequest> {
     let mut input = Vec::new();
     File::open(path)?
@@ -227,8 +194,11 @@ async fn run(cli: Cli) -> Result<()> {
     // Strict MPT/execution replay in debug builds needs more than the default thread stack.
     let request = std::thread::Builder::new()
         .name("etna-native-preflight".to_owned())
-        .stack_size(16 * 1024 * 1024)
-        .spawn(move || verify_native(request, &policy))?
+        .stack_size(ETNA_NATIVE_STACK_BYTES)
+        .spawn(move || {
+            verify_native_etna_request(&request, &policy)?;
+            Ok::<_, raiko2_primitives::RaikoError>(request)
+        })?
         .join()
         .map_err(|_| anyhow::anyhow!("native preflight worker panicked"))??;
     write_fresh(&cli.output, &encoded.bytes)?;

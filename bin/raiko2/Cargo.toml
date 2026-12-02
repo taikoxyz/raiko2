@@ -60,7 +60,8 @@ dotenvy = "0.15"
 uuid.workspace = true
 
 [features]
-default = ["local-provers"]
+default = ["local-provers", "etna-host"]
+etna-host = ["raiko2-engine/etna-host", "raiko2-prover/etna-host"]
 host = ["raiko2-prover/sp1"]
 local-provers = [
     "host",

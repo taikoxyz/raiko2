@@ -2607,5 +2607,40 @@ Pause after G01-G03.
   landing. The live Inbox still points to MockProofVerifier. The verification
   work performed a fork-only upgrade and landing, with no live blob publication.
 
-Compact host HTTP, main `/v4` Etna task admission and production release gates
-remain deferred. PR #305 stays draft.
+At this checkpoint, compact HTTP and main `/v4` Etna admission were still
+pending. PR #305 remained draft.
+
+### 2026-12-03: Etna main service and durable tasks
+
+- [x] **Preflight and proving.** Register an Etna SGX pipeline in the existing
+  engine and queue. Reuse witness collection, full native acceptance and the
+  SGX sender. Preserve the exact caller-selected range, Q and blob bytes.
+- [x] **Durable lifecycle.** Use typed task identities and the existing object
+  lifecycle to persist the bounded compact job separately from the proof.
+  Exact retries, cancellation, restart and publication use the normal runtime
+  lifecycle. Independent tests cover recovery after an input write before
+  activation and confirm that an input object cannot complete the proof task.
+- [x] **API and live verification.** Mount SGX-only compact admission on
+  `POST /v4/proof/etna` with the submit ACL and its own 2 MiB body limit.
+  Poll the existing task endpoint. The SDK-free build passed 387 main-service
+  and 389 shared-crate tests, along with warnings-denied production Clippy.
+  Independent review and verification covered the final implementation.
+
+The [live main-service run](../../etna-client-integration.md#main-service-live-proof-2026-12-03)
+proved `(28520,28535]` at Q `13553` in 30.209 s from compact HTTP submission
+through native acceptance, hardware SGX and task polling. Both deployed
+verifiers accepted the registered ID `0` proof by read-only calls at L1 block
+`13577`. Wrong-statement, wrong-instance and wrong-signature cases reverted.
+
+The first run exposed a stage-accounting imbalance. The fix stopped the Etna
+wrapper from claiming the prove stage's key and attributed terminal input
+failure to preflight. The regression passed, and final checks counted 387
+server tests and 390 shared-crate tests. The final SDK-free server proved
+`(28575,28604]` at Q `13585` in 40.218 s with 29 blocks and 72 published
+transactions. Preflight, validation, encode and prove each started and
+completed once, with zero inflight tasks at readback. Both deployed verifiers
+accepted the ID `0` proof at block `13607`, and all three
+negative calls reverted. The server binary SHA-256 was `70c463d28f4714115919017bc284b289196988d0fd70534b811cf2fe5589b95b`.
+
+The client adapter, publishing the main endpoint for the lander, the live Inbox
+update and actual blob landing remain open. PR #305 stays draft.

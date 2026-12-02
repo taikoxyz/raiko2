@@ -357,11 +357,37 @@ impl NetworkProvider {
         config: &RpcClientConfig,
         max_response_bytes: usize,
     ) -> RaikoResult<Self> {
+        Self::new_etna_pair_with_witness_rpc(
+            l1_rpc_url,
+            l2_rpc_url,
+            l2_rpc_url,
+            config,
+            max_response_bytes,
+        )
+    }
+
+    /// Builds a bounded Etna execution pair with a separately configured witness endpoint.
+    ///
+    /// # Errors
+    /// Returns an error if an operator URL or RPC resource limit is invalid.
+    #[cfg(feature = "etna-host")]
+    pub fn new_etna_pair_with_witness_rpc(
+        l1_rpc_url: &str,
+        l2_rpc_url: &str,
+        l2_witness_rpc_url: &str,
+        config: &RpcClientConfig,
+        max_response_bytes: usize,
+    ) -> RaikoResult<Self> {
         use crate::etna::build_bounded_rpc_client;
 
         let l1_client = build_bounded_rpc_client(l1_rpc_url, config, max_response_bytes)?;
         let l2_client = build_bounded_rpc_client(l2_rpc_url, config, max_response_bytes)?;
-        let l2_rpc = RpcL2Provider::from_clients(l2_client.clone(), l2_client, None);
+        let witness_client = if l2_witness_rpc_url == l2_rpc_url {
+            l2_client.clone()
+        } else {
+            build_bounded_rpc_client(l2_witness_rpc_url, config, max_response_bytes)?
+        };
+        let l2_rpc = RpcL2Provider::from_clients(l2_client, witness_client, None);
         Self::from_clients(
             l1_client,
             Arc::new(RethL2Provider::new(l2_rpc)),

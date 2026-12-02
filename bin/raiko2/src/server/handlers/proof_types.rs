@@ -74,6 +74,8 @@ pub(crate) struct TaskData {
     pub(crate) current_index: Option<usize>,
     pub(crate) proposals: Vec<ProposalStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) etna: Option<EtnaTaskStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) aggregate: Option<AggregateStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) proof: Option<String>,
@@ -83,6 +85,17 @@ pub(crate) struct TaskData {
     pub(crate) proof_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct EtnaTaskStatus {
+    pub(crate) parent: u64,
+    pub(crate) last: u64,
+    pub(crate) reference_number: u64,
+    pub(crate) reference_hash: alloy_primitives::B256,
+    pub(crate) expected_statement_hash: alloy_primitives::B256,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) signed_input: Option<alloy_primitives::B256>,
 }
 
 #[derive(Serialize)]

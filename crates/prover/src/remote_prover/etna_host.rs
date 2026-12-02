@@ -3,7 +3,10 @@
 use std::io::{self, Write};
 
 use alloy_primitives::Address;
-use raiko2_guest_common::etna::EtnaAcceptancePolicy;
+use raiko2_guest_common::etna::{
+    EtnaAcceptancePolicy, EtnaBlockExecutionWitness, etna_devnet_config,
+    verify_range_input_acceptance,
+};
 use raiko2_pipeline::forks::etna::{EtnaHostResources, collect_etna_host_resources};
 use raiko2_primitives::{RaikoError, RaikoResult};
 
@@ -71,6 +74,54 @@ pub async fn prepare_etna_request(
         .map_err(|err| RaikoError::Preflight(format!("Etna backend request encoding: {err}")))?;
     Ok(request)
 }
+
+/// Applies the complete native acceptance relation before a host submits the Etna packet.
+///
+/// # Errors
+/// Returns an error for an unsupported profile or any native acceptance or digest mismatch.
+pub fn verify_native_etna_request(
+    request: &Raiko2EtnaRequest,
+    policy: &EtnaAcceptancePolicy,
+) -> RaikoResult<()> {
+    let invalid = |error: &dyn std::fmt::Display| {
+        RaikoError::InvalidRequestConfig(format!("native Etna acceptance failed: {error}"))
+    };
+    let payload = &request.payload;
+    let first = payload
+        .input
+        .range
+        .blocks
+        .first()
+        .ok_or_else(|| invalid(&"empty range"))?;
+    let config = etna_devnet_config(policy.chain.l2_chain_id, first.execution_header.timestamp)
+        .map_err(|error| invalid(&error))?;
+    let witnesses = payload
+        .executions
+        .iter()
+        .map(|resource| EtnaBlockExecutionWitness {
+            witness: &resource.witness,
+            ancestor_headers: &resource.ancestor_headers,
+        })
+        .collect::<Vec<_>>();
+    let digest = verify_range_input_acceptance(
+        &payload.input,
+        &payload.data_source,
+        &witnesses,
+        &payload.shared_state_nodes,
+        &config,
+        policy,
+    )
+    .map_err(|error| invalid(&error))?;
+    if digest != payload.expected_statement_hash {
+        return Err(invalid(
+            &"native digest differs from the immutable caller job",
+        ));
+    }
+    Ok(())
+}
+
+/// Native Etna replay needs additional stack for the execution and trie validators.
+pub const ETNA_NATIVE_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 struct PacketLimit(usize);
 

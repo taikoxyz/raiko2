@@ -17,8 +17,8 @@ pub mod worker;
 
 pub use tasks::{
     AggregateProofInput, AggregationSource, AggregationTaskRequest, EncodedGuestInput,
-    EngineAggregationPlan, EngineExecutionPlan, EngineTaskId, EngineTaskKey, ProofArtifactRef,
-    ProposalStage, ProposalTaskRequest, ProverTaskConfig,
+    EngineAggregationPlan, EngineExecutionPlan, EngineTaskId, EngineTaskKey, EtnaTaskRequest,
+    ProofArtifactRef, ProposalStage, ProposalTaskRequest, ProverTaskConfig,
 };
 
 use std::sync::{
@@ -107,6 +107,7 @@ enum TaskExecutionError {
     Stage {
         error: String,
         observer_task: Box<EngineTask>,
+        terminal: bool,
     },
     ProofPublication {
         error: String,
@@ -137,6 +138,24 @@ impl TaskExecutionError {
         Self::Stage {
             error,
             observer_task: Box::new(observer_task),
+            terminal: false,
+        }
+    }
+}
+
+#[cfg(feature = "etna-host")]
+impl TaskExecutionError {
+    fn etna(error: &raiko2_primitives::RaikoError, task: &EngineTask) -> Self {
+        let terminal = !matches!(
+            error,
+            raiko2_primitives::RaikoError::RPC(_)
+                | raiko2_primitives::RaikoError::RpcWithContext { .. }
+                | raiko2_primitives::RaikoError::Preflight(_)
+        );
+        Self::Stage {
+            error: error.to_string(),
+            observer_task: Box::new(task.clone()),
+            terminal,
         }
     }
 }
@@ -186,7 +205,10 @@ fn apply_execution_failure_policy(
         Err(TaskExecutionError::Coordination(_)) => {
             lease.execution_policy.retry = durability_retry_policy();
         }
-        Err(TaskExecutionError::ProofInvalidated(_)) => {
+        Err(
+            TaskExecutionError::ProofInvalidated(_)
+            | TaskExecutionError::Stage { terminal: true, .. },
+        ) => {
             lease.execution_policy.retry = RetryPolicy::None;
         }
         _ => {}
@@ -231,6 +253,10 @@ fn proof_observer_task(id: &EngineTaskId, task: &EngineTask) -> EngineTask {
             input_task: id.clone(),
         },
         EngineTaskKey::Aggregate { .. } => task.publication_source().clone(),
+        EngineTaskKey::Etna { request } => EngineTask::Etna {
+            request: request.clone(),
+            stage: Some(ProposalStage::Prove),
+        },
     }
 }
 
@@ -331,6 +357,17 @@ impl ProofCompletionPermit {
     reason = "async-trait adds must_use to already must-use boxed futures"
 )]
 pub trait EngineObserver: Send + Sync {
+    #[cfg(feature = "etna-host")]
+    async fn load_etna_input(
+        &self,
+        _id: &EngineTaskId,
+        _execution_permit: &TaskExecutionPermit,
+    ) -> Result<alloy_primitives::Bytes, EngineObserverError> {
+        Err(EngineObserverError::ProofInvalidated(
+            "Etna input store is unavailable".to_owned(),
+        ))
+    }
+
     async fn acquire_task_execution_permit(
         &self,
         _id: &EngineTaskId,
@@ -562,7 +599,7 @@ where
 
 impl<S> Engine<S>
 where
-    S: PipelineSpec,
+    S: PipelineSpec + 'static,
     S::Prover: Prover<S::Backend, GuestInput = S::GuestInput>,
     S::Backend: ProverBackend,
     S::Provider: Provider,
@@ -714,6 +751,32 @@ where
         }
     }
 
+    async fn attach_etna_execution(
+        &self,
+        owner: RootOwner,
+        request: EtnaTaskRequest,
+    ) -> Result<AttachOutcome, TaskStoreError> {
+        let mut policy = self.externally_stateful_stage_execution_policy();
+        policy.retry = RetryPolicy::Fixed {
+            max_attempts: 2,
+            delay: Duration::from_secs(1),
+        };
+        let node = ExecutionNode {
+            id: request.task_id(),
+            task: NewTask {
+                priority: PROPOSAL_TASK_PRIORITY,
+                payload: EngineTask::Etna {
+                    request,
+                    stage: None,
+                },
+            },
+            dependencies: Vec::new(),
+            execution_policy: policy,
+        };
+        self.attach_execution(owner, ExecutionGraph::new(vec![node]))
+            .await
+    }
+
     /// Attaches an entire root-owned proving plan atomically to the queue projection.
     ///
     /// # Errors
@@ -724,6 +787,24 @@ where
         owner: RootOwner,
         plan: EngineExecutionPlan,
     ) -> Result<AttachOutcome, TaskStoreError> {
+        if let Some(request) = plan.etna {
+            if !plan.proposals.is_empty()
+                || plan.aggregate.is_some()
+                || self.inner.spec.pipeline_key() != raiko2_pipeline::PipelineKey::EtnaSgx
+            {
+                return Err(TaskStoreError::corrupt_msg(
+                    "Etna execution requires its own range pipeline",
+                ));
+            }
+
+            return self.attach_etna_execution(owner, request).await;
+        }
+        if self.inner.spec.pipeline_key() == raiko2_pipeline::PipelineKey::EtnaSgx {
+            return Err(TaskStoreError::corrupt_msg(
+                "Etna pipeline accepts only typed range execution",
+            ));
+        }
+
         let mut nodes =
             Vec::with_capacity(plan.proposals.len() + usize::from(plan.aggregate.is_some()));
         let mut proposal_ids = std::collections::HashSet::new();
@@ -769,9 +850,9 @@ where
                             "aggregation input must reference a proposal in this execution plan",
                         ));
                     }
-                    EngineTaskKey::Aggregate { .. } => {
+                    EngineTaskKey::Aggregate { .. } | EngineTaskKey::Etna { .. } => {
                         return Err(TaskStoreError::corrupt_msg(
-                            "aggregation input cannot reference an aggregate task",
+                            "aggregation input must reference a proposal task",
                         ));
                     }
                 }
@@ -1031,7 +1112,10 @@ where
         }
         if let Some(observer) = &self.inner.observer
             && !matches!(payload, EngineTask::PublishProof { .. })
-            && !matches!(payload.publication_source(), EngineTask::Proposal { .. })
+            && !matches!(
+                payload.publication_source(),
+                EngineTask::Proposal { .. } | EngineTask::Etna { stage: None, .. }
+            )
         {
             observer
                 .on_task_started(&lease.id, terminal_observer_task, worker, execution_permit)
@@ -1391,7 +1475,40 @@ where
         payload: EngineTask,
         execution_permit: Arc<TaskExecutionPermit>,
     ) -> Result<EngineOutput<S::GuestInput>, TaskExecutionError> {
-        let execute = self.execute(task_id, payload, &lease.worker, execution_permit);
+        #[cfg(feature = "etna-host")]
+        if let EngineTask::Etna { request, .. } = payload {
+            let blocking = Arc::new(tokio::sync::Mutex::new(()));
+            let result = self
+                .execute_under_lease(
+                    lease,
+                    self.execute_etna(
+                        task_id,
+                        request,
+                        &lease.worker,
+                        &execution_permit,
+                        &blocking,
+                    ),
+                )
+                .await;
+            // Interruptions drop the stage future. Wait for any in-progress blocking work
+            // before releasing this worker so cancellation cannot build up detached replay.
+            let _blocking = blocking.lock().await;
+            return result;
+        }
+        self.execute_under_lease(
+            lease,
+            self.execute(task_id, payload, &lease.worker, execution_permit),
+        )
+        .await
+    }
+
+    async fn execute_under_lease(
+        &self,
+        lease: &TaskLease<EngineTask, EngineTaskKey>,
+        execute: impl std::future::Future<
+            Output = Result<EngineOutput<S::GuestInput>, TaskExecutionError>,
+        >,
+    ) -> Result<EngineOutput<S::GuestInput>, TaskExecutionError> {
         let interrupted =
             self.wait_lease_interruption(&lease.id, &lease.lease_token, lease.attempt);
         tokio::pin!(execute);
@@ -1532,14 +1649,14 @@ where
         }
     }
 
-    async fn execute_proposal_stage<T>(
+    async fn execute_input_stage<T>(
         &self,
         task_id: &EngineTaskId,
         task: &EngineTask,
         worker: &str,
         stage: PipelineStage,
         execution_permit: &Arc<TaskExecutionPermit>,
-        execute: impl std::future::Future<Output = Result<PipelineStageResult<T>, String>>,
+        execute: impl std::future::Future<Output = Result<PipelineStageResult<T>, TaskExecutionError>>,
     ) -> Result<PipelineStageResult<T>, TaskExecutionError> {
         notify_stage_started(
             self.inner.observer.as_ref(),
@@ -1572,7 +1689,7 @@ where
                 .map_err(TaskExecutionError::from)?;
                 Ok(output)
             }
-            Err(error) => Err(TaskExecutionError::stage(error, task.clone())),
+            Err(error) => Err(error),
         }
     }
 
@@ -1590,13 +1707,17 @@ where
             request: request.clone(),
         };
         let preflight = self
-            .execute_proposal_stage(
+            .execute_input_stage(
                 task_id,
                 &preflight_task,
                 worker,
                 PipelineStage::Preflight,
                 execution_permit,
-                async { pipeline.preflight(&ctx).await.map_err(|e| e.to_string()) },
+                async {
+                    pipeline.preflight(&ctx).await.map_err(|e| {
+                        TaskExecutionError::stage(e.to_string(), preflight_task.clone())
+                    })
+                },
             )
             .await?;
 
@@ -1605,16 +1726,16 @@ where
             preflight_task: task_id.clone(),
         };
         let validated = self
-            .execute_proposal_stage(
+            .execute_input_stage(
                 task_id,
                 &validation_task,
                 worker,
                 PipelineStage::Validation,
                 execution_permit,
                 async {
-                    pipeline
-                        .validate(&ctx, preflight.output)
-                        .map_err(|e| e.to_string())
+                    pipeline.validate(&ctx, preflight.output).map_err(|e| {
+                        TaskExecutionError::stage(e.to_string(), validation_task.clone())
+                    })
                 },
             )
             .await?;
@@ -1745,6 +1866,173 @@ where
         ))))
     }
 
+    #[cfg(feature = "etna-host")]
+    async fn load_etna_job(
+        &self,
+        task_id: &EngineTaskId,
+        request: &EtnaTaskRequest,
+        permit: &TaskExecutionPermit,
+    ) -> Result<raiko2_prover::remote_prover::EtnaHostRequest, TaskExecutionError> {
+        use raiko2_prover::remote_prover::{EtnaHostRequest, RAIKO2_ETNA_MAX_COMPACT_BYTES};
+        if self.inner.spec.etna_policy_hash() != Some(request.policy_hash) {
+            return Err(TaskExecutionError::ProofInvalidated(
+                "Etna task does not match the configured verifier domain".to_owned(),
+            ));
+        }
+        let observer = self.inner.observer.as_ref().ok_or_else(|| {
+            TaskExecutionError::ProofInvalidated("Etna requires a durable input store".to_owned())
+        })?;
+        let bytes = observer.load_etna_input(task_id, permit).await?;
+        if bytes.len() > RAIKO2_ETNA_MAX_COMPACT_BYTES
+            || alloy_primitives::keccak256(&bytes) != request.input_hash
+        {
+            return Err(TaskExecutionError::ProofInvalidated(
+                "Etna input object identity mismatch".to_owned(),
+            ));
+        }
+        let job: EtnaHostRequest = serde_json::from_slice(&bytes).map_err(|error| {
+            TaskExecutionError::ProofInvalidated(format!("invalid persisted Etna input: {error}"))
+        })?;
+        if !request.matches_job(&job) {
+            return Err(TaskExecutionError::ProofInvalidated(
+                "Etna input range identity mismatch".to_owned(),
+            ));
+        }
+        Ok(job)
+    }
+
+    #[cfg(feature = "etna-host")]
+    async fn preflight_etna(
+        &self,
+        task_id: &EngineTaskId,
+        request: &EtnaTaskRequest,
+        permit: &TaskExecutionPermit,
+        task: &EngineTask,
+    ) -> Result<PipelineStageResult<S::GuestInput>, TaskExecutionError> {
+        let job =
+            self.load_etna_job(task_id, request, permit)
+                .await
+                .map_err(|error| match error {
+                    TaskExecutionError::ProofInvalidated(error) => TaskExecutionError::Stage {
+                        error,
+                        observer_task: Box::new(task.clone()),
+                        terminal: true,
+                    },
+                    other => other,
+                })?;
+        Pipeline::new(&self.inner.spec)
+            .preflight_etna(&job)
+            .await
+            .map_err(|error| TaskExecutionError::etna(&error, task))
+    }
+
+    #[cfg(feature = "etna-host")]
+    async fn execute_etna(
+        &self,
+        task_id: &EngineTaskId,
+        request: EtnaTaskRequest,
+        worker: &str,
+        permit: &Arc<TaskExecutionPermit>,
+        blocking: &Arc<tokio::sync::Mutex<()>>,
+    ) -> Result<EngineOutput<S::GuestInput>, TaskExecutionError> {
+        use raiko2_prover::remote_prover::ETNA_NATIVE_STACK_BYTES;
+
+        let stage = |stage| EngineTask::Etna {
+            request: request.clone(),
+            stage: Some(stage),
+        };
+        let preflight_task = stage(ProposalStage::Preflight);
+        let loaded = self.preflight_etna(task_id, &request, permit, &preflight_task);
+        let preflight = self
+            .execute_input_stage(
+                task_id,
+                &preflight_task,
+                worker,
+                PipelineStage::Preflight,
+                permit,
+                loaded,
+            )
+            .await?;
+
+        let validation = stage(ProposalStage::Validation);
+        let inner = Arc::clone(&self.inner);
+        let execution_permit = Arc::clone(permit);
+        let verify = async {
+            let blocking = Arc::clone(blocking).lock_owned().await;
+            let result = tokio::task::spawn_blocking(move || {
+                let _blocking = blocking;
+                let _permit = execution_permit;
+                std::thread::Builder::new()
+                    .name("etna-native-acceptance".to_string())
+                    .stack_size(ETNA_NATIVE_STACK_BYTES)
+                    .spawn(move || Pipeline::new(&inner.spec).validate_etna(preflight.output))?
+                    .join()
+                    .map_err(|_| std::io::Error::other("native Etna validator panicked"))
+            })
+            .await
+            .map_err(|error| TaskExecutionError::stage(error.to_string(), validation.clone()))?
+            .map_err(|error| TaskExecutionError::stage(error.to_string(), validation.clone()))?;
+            result.map_err(|error| TaskExecutionError::etna(&error, &validation))
+        };
+        let validated = self
+            .execute_input_stage(
+                task_id,
+                &validation,
+                worker,
+                PipelineStage::Validation,
+                permit,
+                verify,
+            )
+            .await?;
+
+        let encode = stage(ProposalStage::Encode);
+        let inner = Arc::clone(&self.inner);
+        let encoded = self
+            .execute_input_stage(
+                task_id,
+                &encode,
+                worker,
+                PipelineStage::Encode,
+                permit,
+                async {
+                    let blocking = Arc::clone(blocking).lock_owned().await;
+                    let result = tokio::task::spawn_blocking(move || {
+                        let _blocking = blocking;
+                        inner.spec.prover().encode_etna(&validated.output)
+                    })
+                    .await
+                    .map_err(|error| {
+                        TaskExecutionError::stage(error.to_string(), encode.clone())
+                    })?;
+                    result
+                        .map(|output| PipelineStageResult::new(PipelineStage::Encode, output))
+                        .map_err(|error| TaskExecutionError::etna(&error, &encode))
+                },
+            )
+            .await?;
+
+        let prove = stage(ProposalStage::Prove);
+        notify_stage_started(
+            self.inner.observer.as_ref(),
+            task_id,
+            &prove,
+            worker,
+            permit,
+        )
+        .await;
+        let proof = self
+            .inner
+            .spec
+            .prover()
+            .prove_etna_encoded(encoded.output)
+            .await
+            .map_err(|error| TaskExecutionError::etna(&error, &prove))?;
+        Ok(EngineOutput::Proof(Box::new(PipelineStageResult::new(
+            PipelineStage::Prove,
+            proof,
+        ))))
+    }
+
     async fn execute(
         &self,
         task_id: &EngineTaskId,
@@ -1753,6 +2041,9 @@ where
         execution_permit: Arc<TaskExecutionPermit>,
     ) -> Result<EngineOutput<S::GuestInput>, TaskExecutionError> {
         match task {
+            EngineTask::Etna { .. } => Err(TaskExecutionError::ProofInvalidated(
+                "Etna task requires the Etna worker path".to_owned(),
+            )),
             EngineTask::Proposal { request } => {
                 self.execute_proposal(task_id, request, worker, &execution_permit)
                     .await
@@ -1834,7 +2125,9 @@ where
             }
             EngineTask::PublishProof { proof, .. } => {
                 let stage = match &task_id.0 {
-                    EngineTaskKey::Proposal { .. } => PipelineStage::Prove,
+                    EngineTaskKey::Proposal { .. } | EngineTaskKey::Etna { .. } => {
+                        PipelineStage::Prove
+                    }
                     EngineTaskKey::Aggregate { .. } => PipelineStage::Aggregate,
                 };
                 Ok(EngineOutput::Proof(Box::new(PipelineStageResult::new(
@@ -2642,6 +2935,7 @@ mod tests {
                 .attach_execution_plan(
                     owner.clone(),
                     EngineExecutionPlan {
+                        etna: None,
                         proposals: vec![request],
                         aggregate: None,
                     },
@@ -2660,6 +2954,7 @@ mod tests {
                 .attach_execution_plan(
                     owner.clone(),
                     EngineExecutionPlan {
+                        etna: None,
                         proposals: $proposals,
                         aggregate: Some(EngineAggregationPlan {
                             request,
@@ -2679,6 +2974,90 @@ mod tests {
             raiko2_queue::MemoryStore::new(),
             scheduler_config,
         )
+    }
+
+    #[cfg(feature = "etna-host")]
+    #[tokio::test]
+    async fn etna_reports_the_failed_preflight_stage_without_starting_a_wrapper_stage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ProposalStage;
+        use raiko2_queue::MemoryStore;
+
+        #[derive(Default)]
+        struct Observer {
+            starts: Mutex<Vec<Option<ProposalStage>>>,
+            failures: Mutex<Vec<Option<ProposalStage>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl EngineObserver for Observer {
+            async fn on_task_started(
+                &self,
+                _id: &EngineTaskId,
+                task: &EngineTask,
+                _worker: &str,
+                _permit: &crate::TaskExecutionPermit,
+            ) {
+                let EngineTask::Etna { stage, .. } = task else {
+                    panic!("expected Etna stage");
+                };
+                self.starts.lock().unwrap().push(*stage);
+            }
+
+            async fn on_task_failed(
+                &self,
+                _id: &EngineTaskId,
+                task: &EngineTask,
+                _error: &str,
+                permit: crate::TerminalFailurePermit,
+            ) -> Result<crate::TerminalFailureProjection, EngineObserverError> {
+                let EngineTask::Etna { stage, .. } = task else {
+                    panic!("expected Etna stage");
+                };
+                self.failures.lock().unwrap().push(*stage);
+                Ok(permit.into_projection(Vec::new()))
+            }
+        }
+
+        let observer = Arc::new(Observer::default());
+        let engine = Engine::with_store_scheduler_config_and_observer(
+            TestSpec::new(MockProver).with_pipeline_key(PipelineKey::EtnaSgx),
+            test_context(),
+            MemoryStore::new(),
+            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
+            Some(observer.clone()),
+        );
+        let request = super::EtnaTaskRequest {
+            parent: 1,
+            last: 2,
+            reference_number: 3,
+            reference_hash: alloy_primitives::B256::ZERO,
+            statement_hash: alloy_primitives::B256::ZERO,
+            input_hash: alloy_primitives::B256::ZERO,
+            policy_hash: alloy_primitives::B256::ZERO,
+        };
+        engine
+            .attach_execution_plan(
+                RootOwner::new("etna-stage-test".to_owned(), uuid::Uuid::new_v4()),
+                EngineExecutionPlan {
+                    proposals: Vec::new(),
+                    aggregate: None,
+                    etna: Some(request),
+                },
+            )
+            .await?;
+        // The test spec deliberately supplies no Etna policy, so this is a terminal preflight error.
+        assert!(engine.run_one("worker").await?);
+        let starts = observer.starts.lock().unwrap();
+        let failures = observer.failures.lock().unwrap();
+        assert_eq!(
+            (starts.as_slice(), failures.as_slice()),
+            (
+                &[Some(ProposalStage::Preflight)][..],
+                &[Some(ProposalStage::Preflight)][..]
+            ),
+        );
+        Ok(())
     }
 
     #[tokio::test]
@@ -2715,6 +3094,7 @@ mod tests {
         let second_id = engine.proposal_task_id(second.clone());
         let owner = RootOwner::new("root", uuid::Uuid::new_v4());
         let plan = EngineExecutionPlan {
+            etna: None,
             proposals: vec![first, second],
             aggregate: Some(EngineAggregationPlan {
                 request: aggregation_request("root"),
@@ -2869,6 +3249,7 @@ mod tests {
             .attach_execution_plan(
                 RootOwner::new("aggregate-empty", uuid::Uuid::new_v4()),
                 EngineExecutionPlan {
+                    etna: None,
                     proposals: vec![],
                     aggregate: Some(EngineAggregationPlan {
                         request: aggregation_request("agg-empty"),
@@ -2903,6 +3284,7 @@ mod tests {
             .attach_execution_plan(
                 RootOwner::new("aggregate-wrong-pipeline", uuid::Uuid::new_v4()),
                 EngineExecutionPlan {
+                    etna: None,
                     proposals: vec![],
                     aggregate: Some(EngineAggregationPlan {
                         request: aggregation_request("agg-wrong-pipeline"),
@@ -2933,6 +3315,7 @@ mod tests {
             .attach_execution_plan(
                 batch_owner,
                 EngineExecutionPlan {
+                    etna: None,
                     proposals: vec![proposal_request(1), shared_request.clone()],
                     aggregate: None,
                 },
@@ -2943,6 +3326,7 @@ mod tests {
             .attach_execution_plan(
                 standalone_owner.clone(),
                 EngineExecutionPlan {
+                    etna: None,
                     proposals: vec![shared_request],
                     aggregate: None,
                 },
@@ -3166,6 +3550,7 @@ mod tests {
             .attach_execution_plan(
                 owner.clone(),
                 EngineExecutionPlan {
+                    etna: None,
                     proposals: vec![request.clone()],
                     aggregate: None,
                 },
@@ -3183,6 +3568,7 @@ mod tests {
             .attach_execution_plan(
                 replacement_owner,
                 EngineExecutionPlan {
+                    etna: None,
                     proposals: vec![request],
                     aggregate: None,
                 },
@@ -3307,6 +3693,7 @@ mod tests {
         );
         let task_id = engine.proposal_task_id(request.clone());
         let plan = EngineExecutionPlan {
+            etna: None,
             proposals: vec![request],
             aggregate: None,
         };
@@ -3357,6 +3744,7 @@ mod tests {
             .attach_execution_plan(
                 owner.clone(),
                 EngineExecutionPlan {
+                    etna: None,
                     proposals: vec![request],
                     aggregate: None,
                 },
@@ -3567,6 +3955,7 @@ mod tests {
         );
         let request = proposal_request(1);
         let plan = EngineExecutionPlan {
+            etna: None,
             proposals: vec![request],
             aggregate: None,
         };

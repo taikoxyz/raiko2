@@ -220,6 +220,32 @@ impl ProofLifecycle {
         replacement_engine: &Arc<dyn EngineHandle>,
         replacement_plan: EngineExecutionPlan,
     ) -> Result<Option<RuntimeTaskRecord>> {
+        self.replace_root(
+            expected,
+            registration,
+            artifact_preconditions,
+            Some((replacement_engine, replacement_plan)),
+        )
+        .await
+    }
+
+    /// Replaces the root while leaving its execution unattached until its input is durable.
+    #[cfg(feature = "etna-host")]
+    pub(crate) async fn replace_detached(
+        &self,
+        expected: &RuntimeTaskRecord,
+        registration: TaskRegistration,
+    ) -> Result<Option<RuntimeTaskRecord>> {
+        self.replace_root(expected, registration, &[], None).await
+    }
+
+    async fn replace_root(
+        &self,
+        expected: &RuntimeTaskRecord,
+        registration: TaskRegistration,
+        artifact_preconditions: &[ProofArtifactPrecondition],
+        execution: Option<(&Arc<dyn EngineHandle>, EngineExecutionPlan)>,
+    ) -> Result<Option<RuntimeTaskRecord>> {
         let previous_engine = self
             .pipelines
             .get(&expected.network_pair, expected.pipeline_key);
@@ -246,12 +272,15 @@ impl ProofLifecycle {
                     )
                     .await?;
             }
-            replacement_engine
-                .attach_execution_plan(
-                    RootOwner::new(replacement.task_id.clone(), replacement.incarnation_id),
-                    replacement_plan,
-                )
-                .await
+            if let Some((engine, plan)) = execution {
+                engine
+                    .attach_execution_plan(
+                        RootOwner::new(replacement.task_id.clone(), replacement.incarnation_id),
+                        plan,
+                    )
+                    .await?;
+            }
+            Ok::<_, raiko2_queue::TaskStoreError>(())
         }
         .await
         .map_err(anyhow::Error::from);
@@ -1010,6 +1039,7 @@ mod tests {
                     &attach_record,
                     &attach_engine,
                     EngineExecutionPlan {
+                        etna: None,
                         proposals: Vec::new(),
                         aggregate: None,
                     },
@@ -1070,6 +1100,7 @@ mod tests {
                     &attach_record,
                     &attach_engine,
                     EngineExecutionPlan {
+                        etna: None,
                         proposals: Vec::new(),
                         aggregate: None,
                     },
@@ -1084,6 +1115,7 @@ mod tests {
             recover_lifecycle
                 .recover_if_inactive(&recover_record, || {
                     Ok(EngineExecutionPlan {
+                        etna: None,
                         proposals: Vec::new(),
                         aggregate: None,
                     })
@@ -1134,6 +1166,7 @@ mod tests {
         let error = lifecycle
             .recover_if_inactive(&record, || {
                 Ok(EngineExecutionPlan {
+                    etna: None,
                     proposals: Vec::new(),
                     aggregate: None,
                 })

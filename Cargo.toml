@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/unzen-guard",
+    "bin/zkgas",
     "xtask",
     "xtask/build-guest",
     "crates/guest-common",
@@ -61,6 +63,7 @@ opt-level = 1
 
 [workspace.dependencies]
 # Raiko2 crates
+raiko2-unzen-guard = { path = "./crates/unzen-guard" }
 raiko2-primitives = { path = "./crates/primitives", default-features = false }
 raiko2-guest-common = { path = "./crates/guest-common" }
 raiko2-prover = { path = "./crates/prover" }
@@ -87,16 +90,16 @@ risc0-zkvm = { version = "=3.1.0", features = ["prove"] }
 sp1-sdk = { version = "=6.8.1", features = ["blocking", "network"] }
 
 # Alethia reth
-alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "516bcb98c79ea79443882db698964263e0a81dd5", default-features = false, features = [
+alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8f560065daded2350782dedd592bde0449a73135", default-features = false, features = [
     "prover",
     "serde",
 ] }
-alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "516bcb98c79ea79443882db698964263e0a81dd5", default-features = false }
-alethia-reth-consensus = { git = "https://github.com/taikoxyz/alethia-reth", rev = "516bcb98c79ea79443882db698964263e0a81dd5", default-features = false, features = [
+alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8f560065daded2350782dedd592bde0449a73135", default-features = false }
+alethia-reth-consensus = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8f560065daded2350782dedd592bde0449a73135", default-features = false, features = [
     "full",
 ] }
-alethia-reth-evm = { git = "https://github.com/taikoxyz/alethia-reth", rev = "516bcb98c79ea79443882db698964263e0a81dd5", default-features = false }
-alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "516bcb98c79ea79443882db698964263e0a81dd5", default-features = false }
+alethia-reth-evm = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8f560065daded2350782dedd592bde0449a73135", default-features = false }
+alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8f560065daded2350782dedd592bde0449a73135", default-features = false }
 
 # Reth (aligned with alethia-reth's OP-reth v2.7 compatibility surface)
 reth-ethereum-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false, features = [

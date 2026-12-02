@@ -26,6 +26,7 @@ jobs:
       guest_artifacts: ${{ steps.filter.outputs.guest_artifacts }}
       opcode_gas: ${{ steps.filter.outputs.opcode_gas }}
       zkgas_experiments: ${{ steps.filter.outputs.zkgas_experiments }}
+      guard_sampler: ${{ steps.filter.outputs.guard_sampler }}
       workflow: ${{ steps.filter.outputs.workflow }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +57,16 @@ jobs:
               - 'crates/guests/elf/**'
             opcode_gas:
               - 'experiments/opcode-gas/**'
+            guard_sampler:
+              - 'bin/zkgas/sp1-estimator/**'
             zkgas_experiments:
+              - 'bin/zkgas/bench/**'
+              - 'bin/zkgas/src/**'
+              - 'bin/zkgas/tests/**'
+              - 'bin/zkgas/Cargo.toml'
+              - 'crates/unzen-guard/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
               - 'experiments/opcode-gas/**'
               - 'experiments/risc0-zkgas/**'
               - 'xtask/src/export_unzen_zk_gas_schedule.rs'
@@ -84,8 +94,33 @@ jobs:
         run: |
           python -m unittest discover -s experiments/opcode-gas/tests
           python -m unittest discover -s experiments/risc0-zkgas/tests
+          python -m unittest discover -s bin/zkgas/bench/tests
         env:
           PYTHONDONTWRITEBYTECODE: "1"
+
+  guard-sampler-tests:
+    needs: changes
+    if: needs.changes.outputs.guard_sampler == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
+        with:
+          toolchain: "1.95.0"
+          components: rustfmt
+      - name: install protobuf compiler
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: format independent SDK 6.3 sampler
+        run: cargo +1.95.0 fmt --manifest-path bin/zkgas/sp1-estimator/Cargo.toml -- --check
+      - name: test independent SDK 6.3 sampler
+        run: cargo +1.95.0 test --locked --manifest-path bin/zkgas/sp1-estimator/Cargo.toml
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
 
   rust-fmt:
     needs: changes
@@ -159,6 +194,9 @@ jobs:
           --
           -D warnings
 
+      - name: clippy optional native fixture constructor
+        run: cargo clippy --locked -p zkgas --features fixture --all-targets -- -D warnings
+
       - name: clippy engine core
         run: cargo clippy -p raiko2-engine --no-default-features -- -D warnings
 
@@ -189,6 +227,10 @@ jobs:
         with:
           shared-key: ci-rust
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
       # Split test lanes by dependency weight to stay under runner disk limits.
       - name: test foundation
         run: >
@@ -201,6 +243,16 @@ jobs:
           -p raiko2-stateless
           -p raiko2-unzen-guard
           -p zkgas
+
+      - name: test optional native fixture constructor
+        run: cargo test --locked -p zkgas --features fixture
+
+      - name: test native output with Python validators
+        run: python bin/zkgas/bench/tests/test_native_e2e.py
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          ZKGAS_FIXTURE_BIN: ${{ github.workspace }}/target/debug/zkgas-fixture
+          ZKGAS_NATIVE_BIN: ${{ github.workspace }}/target/debug/zkgas-unzen-guard-native
 
       - name: test stateless MPT metrics
         run: cargo test -p raiko2-stateless --features mpt-metrics --lib
@@ -433,13 +485,20 @@ jobs:
       - rust-test-runtime
       - rust-test-prover
       - rust-test-xtask
-    if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.guest_artifacts == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch')
+      - zkgas-experiments
+      - guard-sampler-tests
+    if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.guest_artifacts == 'true' || needs.changes.outputs.opcode_gas == 'true' || needs.changes.outputs.zkgas_experiments == 'true' || needs.changes.outputs.guard_sampler == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - name: verify rust lanes
         env:
           FULL_RUST_LANES_REQUIRED: ${{ needs.changes.outputs.rust == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch' }}
+          XTASK_REQUIRED: ${{ needs.changes.outputs.rust == 'true' || needs.changes.outputs.guest_artifacts == 'true' || needs.changes.outputs.opcode_gas == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch' }}
+          ZKGAS_REQUIRED: ${{ needs.changes.outputs.zkgas_experiments == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch' }}
+          SAMPLER_REQUIRED: ${{ needs.changes.outputs.guard_sampler == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch' }}
+          ZKGAS_RESULT: ${{ needs.zkgas-experiments.result }}
+          SAMPLER_RESULT: ${{ needs.guard-sampler-tests.result }}
           FMT_RESULT: ${{ needs.rust-fmt.result }}
           CLIPPY_RESULT: ${{ needs.rust-clippy.result }}
           TEST_FOUNDATION_RESULT: ${{ needs.rust-test-foundation.result }}
@@ -448,7 +507,16 @@ jobs:
           TEST_PROVER_RESULT: ${{ needs.rust-test-prover.result }}
           TEST_XTASK_RESULT: ${{ needs.rust-test-xtask.result }}
         run: |
-          test "${TEST_XTASK_RESULT}" = "success"
+          check_lane() {
+            if [ "$1" = "true" ]; then
+              test "$2" = "success"
+            else
+              test "$2" = "success" || test "$2" = "skipped"
+            fi
+          }
+          check_lane "${XTASK_REQUIRED}" "${TEST_XTASK_RESULT}"
+          check_lane "${ZKGAS_REQUIRED}" "${ZKGAS_RESULT}"
+          check_lane "${SAMPLER_REQUIRED}" "${SAMPLER_RESULT}"
           if [ "${FULL_RUST_LANES_REQUIRED}" = "true" ]; then
             test "${FMT_RESULT}" = "success"
             test "${CLIPPY_RESULT}" = "success"

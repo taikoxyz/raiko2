@@ -32,12 +32,12 @@ GitHub merge belongs to this batch.
   upstream regressions alongside Etna's CLI/env/budget behavior. Independently
   review the merge result against both parents, run focused SGX/stateless/Etna
   checks and commit the coherent integration before freezing an image archive.
-- [ ] **G02 — Build and bootstrap the isolated local image.** Build one non-EDMM
+- [x] **G02 — Build and bootstrap the isolated local image.** Build one non-EDMM
   SGX variant from the clean frozen commit, capture immutable image/OCI revision
   and public measurement metadata. Bootstrap a new instance in the enclave and
   start TEE/Etna with a 100-block budget on a separate loopback port. Read back
   image/mode/config/device/mount/health state. No old instance-state reuse.
-- [ ] **G03 — Verify actual acceptance and persistence.** Submit the frozen real
+- [x] **G03 — Verify actual acceptance and persistence.** Submit the frozen real
   packet, independently recover and verify its signature/domain/instance and
   image/quote binding, and reject mutated public responses. Restart the new
   service and confirm instance/signature persistence without re-bootstrap.
@@ -68,3 +68,26 @@ Tee paths and seven filesystem guards. Production SGX/stateless/pipeline Clippy,
 formatting and diff checks pass. The optional actual100-block native HTTP test
 and fresh hardware signing remain the next verification stage. Independent
 whole-merge review found no material issue. No guest SDK/ELF compilation occurred.
+
+## G02-G03 completed checkpoint
+
+Frozen sourcecc8524fe built `raiko2-sgx:etna-fixed-cc8524fe-local`, immutable
+local imageID3c9b2883403865401d01bb5b1d388a8422f6a2c3d6de45319f2e5b032f7ebcae.
+Fresh TEE instance3a4cfc3064d87183054a88aed7af66c4f24f4c5e uses the encrypted
+fixed mount; custom-key-directory rejection passed on the actual image. The
+isolated loopback19091 service is healthy, and existing providers were preserved.
+The genuine100-block/252-user-transaction packet passes actual SGX before and
+after process restart, preserving bootstrap bytes/app key/domain/proof without
+re-bootstrap. Independent signature/quote/image validation and11mutations per
+response pass; old proof/new instance binding rejects.
+
+Intel software QVL verified bootstrap/bothresponse quotes with unexpired public
+collateral: API0, QE0, resultCONFIG_AND_SW_HARDENING_NEEDED0xA008, advisories
+00657/00767/00615. This is not pureOK or an actual Automata/registration result.
+Current contract policy permits the corresponding Automata named status; no
+policy relaxation was made. Registration and L1 acceptance remain unexecuted.
+
+All three tasks are complete. See the integration document for exact source,
+measurements, identities, timings and evidence limits. No registry push, ZK
+build, chain transaction, deployment or GitHub merge occurred. PR305 stays
+draft; main HTTP/task integration remains deferred by the user. Pause here.

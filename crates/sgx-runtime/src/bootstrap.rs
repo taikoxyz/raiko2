@@ -326,7 +326,7 @@ mod tests {
             ..GlobalOpts::default()
         };
         let metadata = bootstrap(&options).expect("native bootstrap without filesystem access");
-        assert!(metadata.quote.is_empty());
+        assert_eq!(metadata.quote, "");
         crate::check(&options).expect("native check without filesystem access");
     }
 }

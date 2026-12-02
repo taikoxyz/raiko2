@@ -444,6 +444,72 @@ The SGX service is still the explicitly disposable pre-#309 test image described
 above. Never register or allowlist it. The fixed-runtime rebase/rebuild/fresh
 bootstrap and repeated hardware verification remain release gates.
 
+
+## Fixed-runtime SGX validation (2026-12-02)
+
+This checkpoint supersedes the pending #309 hardware gate for the local test
+image. Etna source `cc8524fe192190b11453bd94361366f01c3cfc40` merges exact
+upstream `b24d4997364bcdeacdb49fcb82b3b5b85ef62fee`, preserving the fixed
+`TEE_SECRET_DIR` validation, encrypted mount and no-follow/regular-file key I/O.
+The later mainline gaiko2/RISC0 SDK upgrades are outside this SGX-only batch.
+Incoming upstream ZK artifacts were not rebuilt or certified for the Etna graph.
+Compact main HTTP/task integration is explicitly deferred by the user.
+
+The canonical local SGX Compose/Dockerfile built one non-EDMM image from the
+clean frozen source using the existing BuildKit cache:
+
+| Item | Verified local value |
+| --- | --- |
+| Image | `raiko2-sgx:etna-fixed-cc8524fe-local` |
+| Immutable local image ID | `sha256:3c9b2883403865401d01bb5b1d388a8422f6a2c3d6de45319f2e5b032f7ebcae` |
+| OCI source revision | `cc8524fe192190b11453bd94361366f01c3cfc40` |
+| MRENCLAVE | `5b24dbbf12157d8cf6cad23d1c26d58ee64f3501c2618deee1d5f76ea19e9c8f` |
+| MRSIGNER | `7c0910bb5f601e10569ad270b7922476fdf320001e2d2d60bf283643f57d86f8` (disposable local signer) |
+| Application instance | `0x3a4cfc3064d87183054a88aed7af66c4f24f4c5e` |
+| Service | loopback `http://127.0.0.1:19091`, TEE/Etna, maximum100blocks |
+| Local instance ID | 1, unregistered |
+
+Bootstrap used fresh encrypted-mount state; none of the pre-#309 instance state
+was copied. The actual image rejects a custom Tee key directory before I/O.
+That negative control used a read-only container with no host state mounted.
+The old image/measurement remains historical and must never be registered.
+
+Both before and after restarting only the new service, the actual `/prove/etna`
+route accepted the unchanged 59,430,308-byte `(18697,18797]`, Q8885 packet with
+252 user transactions. HTTP200 transfers took0.875707s and0.830399s; these two
+runs are functional regressions, not throughput measurements. Independent
+checking verified the raw backend status,89-byte proof, full statement/domain,
+new signer, quote/image binding and11 rejected mutations per response. An old
+instance proof rejects against the new bootstrap. After restart, process ID and
+start time changed while public bootstrap bytes, application identity, signature
+domain and proof bytes remained identical. Bootstrap was not repeated.
+
+The bare landing digest remains
+`0x843b6e33f448913dce06af2a201258a642dc06c6df71e9fe24ef4c0b3ae88cfb`;
+the new instance's signed input is
+`0x63c6255672448fa9ebbfdbbed57ab2b69abe545225f15e9ab6987b13739c0781`.
+The response-file SHA-256 values are
+`20e2707bc97319c4e6a9be5021b915061766eb16bfc41c1f4d12d1ce4ec5681c`
+and `fc8b05cdf404eed346d27f6bb81aba0fc3017e3e29a6fe6c2a1affb516463be7`.
+
+Installed Intel DCAP software QVL independently verified the bootstrap and both
+response quotes against explicit, signed public PCCS collateral. Both official
+QVL APIs returned API success with **CONFIG_AND_SW_HARDENING_NEEDED** (`0xA008`),
+not pure `OK`. Collateral expiration status and QE identity status were zero;
+supplemental3.3 reports `INTEL-SA-00657`, `INTEL-SA-00767`, `INTEL-SA-00615`.
+Quote-signature bitflips rejected. This is software QVL, not enclave-authenticated
+QvE. The current SecureSgxVerifier permits the corresponding named Automata
+TCB status, but Intel and Automata enum values are different namespaces. No
+actual Automata/PCCS registration call, policy update or L1 landing was executed.
+
+Source integration passed390focused tests, an independent64-case runtime run
+and the explicit real100-block native/HTTP regression. Production-library and
+SGX all-targets Clippy pass. Two imported `cfg(test)` expressions were adjusted
+for Rust1.99 lints after the image freeze; these and subsequent documentation do
+not change production behavior or the image's recorded source revision.
+Existing providers and PCCS remained running. No registry publication, ZK guest
+build, registration, cluster deployment or GitHub merge occurred.
+
 ## Existing client inputs to reuse
 
 `ProofProvider::prove(&ProofRequest)` is already the backend boundary; implement

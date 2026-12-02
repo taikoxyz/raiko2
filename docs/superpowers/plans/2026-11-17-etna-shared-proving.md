@@ -2555,3 +2555,31 @@ repeat hardware checks and actual DCAP/registration/landing remain gates. The
 source review's normative SSZ/profile reconciliation gate remains open. No
 registration, L1 transaction, deployment or merge occurred. PR305 stays draft.
 Pause after H04-H06 for the requested three-task review.
+
+
+### 2026-12-02: fixed-runtime image, batch G01-G03
+
+- [x] **G01 — Fixed upstream runtime.** Integrate exact #309 checkpointb24d4997
+  into Etna via reviewed mergecc8524fe, preserving both Etna and fixed key paths.
+  All3offline Cargo lock resolutions retain package versions/sources.390focused
+  tests, independent64runtime tests and the actual100-block native/HTTP case
+  pass. Production-library and SGX all-targets Clippy pass. The later mainline
+  RISC0 SDK/gaiko2 upgrades and Etna ZK artifact refresh remain outside this batch.
+- [x] **G02 — Rebuilt image/new encrypted instance.** Canonical cached local
+  non-EDMM image `raiko2-sgx:etna-fixed-cc8524fe-local`, fresh instance and loopback
+  port19091. Actualimage customTeeDir rejection passes. No old state reuse.
+- [x] **G03 — Hardware, trust checks and persistence.** The same genuine100-block/
+  252-user-transaction request signs before and after process restart. Public
+  bootstrap/app key/domain/proof persist;11mutations per response reject.
+  Intel software QVL checks actualquotes and unexpired collateral with conditional
+  CONFIG_AND_SW_HARDENING_NEEDED status0xA008/advisories00657/00767/00615, not
+  pureOK. Current contract permits the corresponding Automata status, but no
+  actual registration/L1 execution is claimed.
+
+[Detailed fixed-runtime plan](2026-12-02-etna-sgx-validation.md) and
+[integration evidence](../../etna-client-integration.md#fixed-runtime-sgx-validation-2026-12-02)
+record immutableimage/source, measurement/instance and remaining gates. The old
+pre-#309 image remains never-to-be-registered. The new image uses a disposable
+local enclave signer and unregisteredID1, not an official release. MainHTTP/task
+integration is explicitly deferred; no registry/chain/cluster deployment occurred.
+Pause after G01-G03.

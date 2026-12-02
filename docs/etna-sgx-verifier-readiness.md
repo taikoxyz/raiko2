@@ -19,6 +19,33 @@ Raiko2's `Gaiko2Prover::prove_etna_request` uses the Rust/reth SGX runtime; it
 explicitly rejects the external `SgxGeth` backend. Updating external gaiko2 is
 separate work if a geth-based Etna proof is later required.
 
+
+## Current fixed-runtime local checkpoint
+
+The local image now includes #309 via merge source
+`cc8524fe192190b11453bd94361366f01c3cfc40`, built as
+`raiko2-sgx:etna-fixed-cc8524fe-local`, immutable ID
+`sha256:3c9b2883403865401d01bb5b1d388a8422f6a2c3d6de45319f2e5b032f7ebcae`.
+It uses new encrypted-mount instance
+`0x3a4cfc3064d87183054a88aed7af66c4f24f4c5e` and MRENCLAVE
+`5b24dbbf12157d8cf6cad23d1c26d58ee64f3501c2618deee1d5f76ea19e9c8f`.
+The local MRSIGNER remains disposable; this is not an official Taiko release.
+The genuine100-block/252-user-transaction request proves successfully before
+and after restart, retaining the same application key without re-bootstrap.
+The service is available at loopback port19091; old providers are unchanged.
+
+Intel software QVL verified the actual public quotes and unexpired collateral,
+returning `CONFIG_AND_SW_HARDENING_NEEDED` (`0xA008`), with QE status0 and
+advisories00657/00767/00615. This is a conditional TCB result, not pure `OK`.
+SecureSgxVerifier permits Automata's corresponding named status, but actual
+Automata/QE convergence, verifier policy/identity/attributes and registration
+must still be executed. The local ID1 remains unregistered. The reportData
+still uses `instance_address || zeroes(44)`, so permissionless recent-L1-block
+registration is not enabled. See the
+[full fixed-image evidence](etna-client-integration.md#fixed-runtime-sgx-validation-2026-12-02).
+The following older image table remains a historical record, not registration
+input for this new instance.
+
 ## Required PoC composition
 
 Use a dedicated Etna SGX subverifier and a dedicated internal-devnet
@@ -102,8 +129,11 @@ not a substitute for attestation in the actual SGX acceptance checkpoint.
   deployment helper in [PR #22463](https://github.com/taikoxyz/taiko-mono/pull/22463).
   It checks chain IDs, owner, registrar, validity delay and dependency code. The PR
   awaits upstream review/CI; no deployment has occurred.
-- [ ] Verify real DCAP collateral/TCB acceptance, configure enclave policies,
-  register the instance and read back its real ID and validity.
+- [x] Integrate #309, rebuild one local SGX image, bootstrap fresh fixed-mount
+  state and verify real100-block proofs plus restart persistence. Intel software
+  QVL verifies its quotes with the conditional TCB status recorded above.
+- [ ] Execute actual Automata/DCAP and registration-policy acceptance, configure
+  enclave policies, register the new instance and read back its real ID/validity.
 - [ ] Give the selected composed verifier to the devnet Inbox configuration.
   `EtnaInbox` stores its verifier as an immutable: replacing the current mock
   requires the appropriate authorized implementation/deployment update, not

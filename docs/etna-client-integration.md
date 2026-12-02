@@ -1,12 +1,25 @@
 # Etna client to Raiko2 integration
 
+Start with the [Etna client handoff](etna-client-handoff.md) for the compact
+job and process-backed `ProofProvider` adapter. The dedicated devnet verifier
+stack is deployed with a real Intel/DCAP-registered instance (ID `0`). A fresh
+35-block range passed cold composition, native acceptance, hardware SGX,
+live child/outer verification and frozen-state Inbox landing simulation. The
+live Inbox still uses MockProofVerifier. Client wiring, the live Inbox update
+and a real blob landing remain open. See the
+[verified deployment](etna-sgx-verifier-readiness.md).
+
+The dated capture sections below preserve evidence from earlier development
+checkpoints. Their earlier verifier-domain, registration and deployment status
+applies to those captures.
+
 This is the initial internal-devnet, SGX-first integration contract. FI is omitted
 from this PoC; RISC0/SP1 and production acceptance are later work. Existing
 `shasta` API and pipeline names cover the Unzen path. Etna reuses its execution,
 witness, signer, quote and response infrastructure with an explicit Etna request
 because the statement and consensus inputs differ.
 
-Baseline: Raiko2 draft PR #305; client PR #22280 at `87f95412`; design PR #22425
+Historical source baseline: Raiko2 draft PR #305; client PR #22280 at `87f95412`; design PR #22425
 at `4bb5cff1`; protocol PR #22286 at `9b8d5b4c`. These are development sources,
 not a frozen release or a deployed verifier claim.
 
@@ -26,9 +39,9 @@ The previous Nov28 snapshots remain historical evidence in Git, rather than a
 second production compatibility profile. SSZ ancestry remains the selected
 Raiko2 design; its link kind still needs reconciliation with the normative spec's
 parent/EIP-2935 wording. Complete real-devnet native replay is recorded below;
-a captured-range hardware-SGX replay is now recorded separately below. A
-production client provider, attestation trust/registration and L1 SGX acceptance
-remain separate integration gates.
+the captured-range hardware-SGX replay is recorded separately below. The later
+registered-image and frozen landing evidence is in the
+[deployment record](etna-sgx-verifier-readiness.md).
 
 ## Captured devnet native replay (2026-12-01)
 
@@ -87,6 +100,8 @@ removal preserves the two-block result and avoids duplicating every window.
 
 ## Captured-range hardware SGX replay (2026-12-02)
 
+Historical pre-#309 replay in the earlier mock verifier domain.
+
 A clean archive of Raiko2 source `2e467e52c0ca5ce9a5128ff72bc100cd4f3e8a65`
 was built with the canonical `Dockerfile.sgx` and documented local SGX Compose
 flow. No registry push or ZK guest build was performed.
@@ -109,10 +124,8 @@ zero-user-transaction replay, not a throughput or capacity benchmark. No live
 range recapture, checkpoint admission, L1 transaction or landing was attempted.
 
 This image predates main's #309 key-isolation fix. Its measurement and instance
-are disposable local test evidence: **never register this image or allowlist its
-MRENCLAVE**. Rebase onto the fixed runtime, rebuild, bootstrap a fresh instance
-in `TEE_SECRET_DIR` and repeat the hardware run before registration. These local
-runs do not test the post-rebase key-storage path.
+are disposable local test evidence. **Never register this image or allowlist its
+MRENCLAVE.** The fixed-runtime checkpoint below used new encrypted-mount state.
 
 Independent public-only verification checked:
 
@@ -138,11 +151,9 @@ The typed request SHA-256 is
 `4ab788575f0c8ab769bb709521ca0e81e3b6be659a4a4d09b879e6d68e508a51`;
 the returned public Proof JSON SHA-256 is
 `8a82e8d7f275d277af240560cfd899006b2f893451d51a2982355780e7cb9c9f`.
-The request still names the captured devnet MockProofVerifier. A real SGX
-subverifier address requires a corresponding proof domain; this result cannot
-be reused as evidence of on-chain SGX acceptance. Full Intel attestation trust,
-instance registration, the production client provider and the compact main
-HTTP/async route remain open. PR #305 stays draft.
+This request used the captured MockProofVerifier domain. The later deployment
+used a separate job and new SGX child domain for registered proof verification.
+See the [registered devnet evidence](etna-sgx-verifier-readiness.md).
 
 ## HTTP boundary
 
@@ -404,6 +415,8 @@ trust.
 
 ### Fresh complete cold/native/SGX regression
 
+Historical 100-block conditional run, in the earlier mock verifier domain.
+
 The maintained composer completed a new cold run for caller-selected
 `(18697,18797]`, Q8885/hash
 `0xba410b4061873359942f49a02c8384dc44dcd1642240c9236e48e3b1174c0bd1`.
@@ -440,15 +453,15 @@ proof-window rule with both number and canonical-hash selectors. It was left
 unchanged. The successful run above used a separately generated new caller job;
 no automatic fallback, range shortening or Q substitution occurred.
 
-The SGX service is still the explicitly disposable pre-#309 test image described
-above. Never register or allowlist it. The fixed-runtime rebase/rebuild/fresh
-bootstrap and repeated hardware verification remain release gates.
+This run used the disposable pre-#309 image above. Its registration prohibition
+still applies. The later fixed-runtime image and registered-domain verification
+are recorded separately.
 
 
 ## Fixed-runtime SGX validation (2026-12-02)
 
-This checkpoint supersedes the pending #309 hardware gate for the local test
-image. Etna source `cc8524fe192190b11453bd94361366f01c3cfc40` merges exact
+Historical fixed-image validation before the later live registration. This
+checkpoint closed the #309 local hardware gate. Etna source `cc8524fe192190b11453bd94361366f01c3cfc40` merges exact
 upstream `b24d4997364bcdeacdb49fcb82b3b5b85ef62fee`, preserving the fixed
 `TEE_SECRET_DIR` validation, encrypted mount and no-follow/regular-file key I/O.
 The later mainline gaiko2/RISC0 SDK upgrades are outside this SGX-only batch.
@@ -467,7 +480,7 @@ clean frozen source using the existing BuildKit cache:
 | MRSIGNER | `7c0910bb5f601e10569ad270b7922476fdf320001e2d2d60bf283643f57d86f8` (disposable local signer) |
 | Application instance | `0x3a4cfc3064d87183054a88aed7af66c4f24f4c5e` |
 | Service | loopback `http://127.0.0.1:19091`, TEE/Etna, maximum100blocks |
-| Local instance ID | 1, unregistered |
+| Instance ID during this replay | 1, unregistered at this checkpoint |
 
 Bootstrap used fresh encrypted-mount state; none of the pre-#309 instance state
 was copied. The actual image rejects a custom Tee key directory before I/O.
@@ -500,72 +513,47 @@ supplemental3.3 reports `INTEL-SA-00657`, `INTEL-SA-00767`, `INTEL-SA-00615`.
 Quote-signature bitflips rejected. This is software QVL, not enclave-authenticated
 QvE. The current SecureSgxVerifier permits the corresponding named Automata
 TCB status, but Intel and Automata enum values are different namespaces. No
-actual Automata/PCCS registration call, policy update or L1 landing was executed.
+Automata/PCCS registration call or policy update took place in this replay.
+The [later checkpoint](etna-sgx-verifier-readiness.md) records their actual execution.
 
 Source integration passed390focused tests, an independent64-case runtime run
 and the explicit real100-block native/HTTP regression. Production-library and
 SGX all-targets Clippy pass. Two imported `cfg(test)` expressions were adjusted
 for Rust1.99 lints after the image freeze; these and subsequent documentation do
 not change production behavior or the image's recorded source revision.
-Existing providers and PCCS remained running. No registry publication, ZK guest
-build, registration, cluster deployment or GitHub merge occurred.
+Existing providers and PCCS remained running during this image validation. It
+was an isolated local replay before the later on-chain setup.
 
 ## Existing client inputs to reuse
 
-`ProofProvider::prove(&ProofRequest)` is already the backend boundary; implement
-a Raiko2 provider there instead of changing block production. `PreparedBatch`
-already contains the immutable statement hash, ABI landing input, cut leaves,
-blobs, exact block/commit pairs, parent EL/Comet headers, signer sets, origin
-fallback keys and raw starting/per-anchor/switch witnesses.
-
-Preserve original canonical protobuf and EIP2718 bytes; do not reconstruct them
-through a lossy domain adapter. Derive and verify exact required-certificate
-coverage; `commit_heights` is metadata. At the first two generation heights the
-origin fallback supplies the bootstrap sets omitted by optional client fields.
-Decode the seven-field `LandInput` ABI exactly and preserve full-width words.
-
-Convert EIP-1186 proof nodes to existing `ExecutionWitness`/`WitnessStateNode`
-resources. Use the established shared-pool index convention; unused pool nodes
-are not implicitly part of an inline witness. `staking_reads` values and
-`AnchorState` metadata are advisory and cannot substitute for authenticated nodes.
+`taiko-client-rs` provides `ProofProvider::prove(&ProofRequest)` and its
+`PreparedBatch` already binds the exact statement, seven-field ABI `LandInput`,
+cut leaves and original ordered sidecar. The [client handoff](etna-client-handoff.md)
+shows the four-field compact request projection and exact CLI arguments. The
+Rust composer acquires and assembles the backend witnesses, including SSZ
+history and exact parent-state paths.
 
 ## Client implementation checklist
 
-- [ ] Implement the HTTP `ProofProvider` adapter, error/retry handling and exact
-  immutable statement identity comparison; replace the current dummy backend
-  only in explicitly selected SGX mode.
-- [ ] Map the existing batch fields and original witness bytes to the request
-  above. Merge switch-start implementation proof nodes into the existing parent
-  execution resources when required.
-- [ ] Attach actual per-block execution witnesses using existing debug witness
-  APIs. Supplement untouched staking snapshot and missing-validator seat slots
-  with standard historical `eth_getProof`, pinned to each exact parent hash.
-  `HeightReads` alone contains values, not the required MPT nodes. This does not
-  require a new custom execution-node RPC. Existing Raiko2 host code already
-  exposes `L2Provider::batch_storage_proof_witnesses`; reuse existing fetching
-  and node types rather than duplicate trie verification.
-- [ ] Supply a fallback-key preimage for each anchor required by the current
-  Raiko2 composer, including anchors where the candidate wins. The client's
-  existing list-by-hash lookup can provide it; `fallback_key_lists` currently
-  retains only lists for actual fallback decisions.
-- [ ] **Extend history witness transport:** supply `AnchoredL1Blocks` for the
-  lander-selected Q, including beacon reference header, execution payload
-  openings and historical/state multiproof helpers for older anchors. Current
-  `reference_headers` are a raw EL parent chain and cannot be passed as SSZ
-  evidence. An anchor equal to Q needs no beacon opening. Keep Q selection and
-  retry in the lander.
-- [ ] Confirm the actual testnet SGX verifier address, instance registration,
-  single-SGX acceptance configuration and compose-proof encoding. Provide any
-  switching-start deployment constants before using that profile.
-
-Only the SSZ transport/builder is a new witness capability in this inventory.
-Other items use existing data, existing RPCs or ordinary backend adaptation.
-No missing API is represented by a host-approved flag inside the verifier.
+- [ ] Add an explicit Etna SGX `ProofProvider` mode alongside the dummy provider.
+  Invoke the existing Rust CLI or library with the unchanged prepared job.
+- [ ] Validate the returned job digest, configured child domain and registered
+  signer. Return the composed SGX_RETH envelope through the existing trait.
+- [ ] Preserve the scheduler's immutable job, original sidecar, eligibility and
+  retry checks through transaction construction. Provide a reachable SGX
+  service endpoint to the adapter.
+- [ ] Coordinate the authorized Inbox implementation update to the deployed
+  outer verifier. Recheck live cutover conditions and run the first real
+  landing separately.
 
 ## Short-window anchor-history PoC (2026-11-28)
 
-The initial devnet target is a 24-hour anchor lookback; four hours is an
-acceptable fallback while bringing up the integration. The at-least-two-week
+This historical section records the pre-reset history prototype. The maintained
+composer and the registered devnet run above supersede its open replay and
+application-wiring items.
+
+The initial devnet target was a 24-hour anchor lookback, with a four-hour
+fallback for bringing up the integration. The at-least-two-week
 history guarantee and provider-side selective proof API are deferred TODOs,
 not prerequisites for the first SGX PoC. Q remains selected by the lander.
 
@@ -636,9 +624,9 @@ Fresh producer output is additionally replayed by the actual native history
 verifier at source `fcf9f850`: Q 55,995, anchors 53,995 / 55,595. All six devnet
 cases and all 17 history cases passed, along with fmt, Clippy, foundation,
 pipeline and runtime in [CI 46101835480](https://github.com/taikoxyz/raiko2/actions/runs/46101835480).
-Independent source/producer/native verification passed. This closes the PoC
-producer-to-owned-native-history path, while application provider wiring,
-complete real SGX range execution and L1 acceptance remain open.
+Independent source, producer and native verification passed. At this point the
+PoC verified the owned native history. The maintained composer and later
+registered devnet verification provide the subsequent proof and landing evidence.
 - [ ] **Deferred:** guarantee arbitrary used anchor heights over at least two
   weeks, including completed-period data, missed slots, boundaries and restarts.
 - [ ] **Deferred:** generate small selective proofs near the beacon node and
@@ -660,7 +648,8 @@ job remains red at a third-party recursion-artifact download (HTTP 403).
 Native tests, independent source review and software signing tests do not prove
 an enclave measurement, attestation registration or successful L1 landing. Those
 require an actual testnet fixture and separately authorized operational execution.
-The full FI relation and production networks remain outside this initial profile.
+The [deployment record](etna-sgx-verifier-readiness.md) separates those later live
+checks from the frozen-state landing simulation. The full FI relation and production networks remain outside this initial profile.
 
 
 ## Production release boundary
@@ -690,9 +679,9 @@ checkpoint and any required parent/anchor bootstrap remain authenticated inputs.
 - Complete native singleton/multi-block/100-block EVM/MPT/QC tests use synthetic
   ranges with real execution and signatures. They are separate from the genuine
   L1-history fixture replay and the captured real-devnet native range above.
-- The devnet Inbox still uses MockProofVerifier and the deployed lander still
-  selects DummyProofProvider. Actual SGX verifier/instance setup and client
-  backend wiring remain subsequent gates.
+- At this historical checkpoint the devnet used MockProofVerifier and the
+  lander selected DummyProofProvider. The later verified SGX stack is deployed
+  separately while client wiring and the Inbox update remain open.
 
 Validation for this compatibility slice is recorded in the implementation plan
 and the exact-head CI run. No local image or guest rebuild is part of this slice.

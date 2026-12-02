@@ -2,6 +2,10 @@
 
 ## Etna SGX development endpoint
 
+Start with the [Etna client handoff](etna-client-handoff.md) for the current
+process adapter and verified devnet deployment. The mounted Etna route is the
+standalone SGX backend. Client integration uses the Rust composer today.
+
 The dedicated `raiko2-sgx-prover` also exposes `POST /prove/etna` with
 `raiko2-etna-request-v1` when serving with `--fork etna`. This initial profile
 supports the built-in 167001 internal devnet and reuses existing execution
@@ -38,7 +42,10 @@ under `--fork etna`. Admission is single-flight before request-body extraction;
 concurrent requests receive 503 `PROVER_BUSY`, stalled body reads time out after
 30 seconds with 408 `BODY_TIMEOUT`, and oversized bodies receive 413. The body
 read deadline does not limit proof-verification duration.
-FI processing is omitted from this first PoC; pending FI queues must be rejected. Software/native checks do not establish enclave or L1 acceptance.
+The FI-disabled profile rejects pending FI queues. The verified devnet stack has
+an actual registered SGX instance and accepted the new-domain proof in live
+verifier calls. The live Inbox still uses the mock. See the
+[deployment and simulation evidence](etna-sgx-verifier-readiness.md).
 
 ## Overview
 

@@ -1373,7 +1373,7 @@ them the acceptance definition for the new relation.
 - [x] Independently review the previous Raiko2 consensus gate: seven authored tests, six independent groups, focused strict Clippy and workspace formatting.
 
 Evidence: [historical diagnostic results](../../research/2026-11-18-etna-shared-core-guest-compatibility.md),
-[gate tests](../../../crates/protocol-etna/tests/certified_envelope.rs), and
+[historical gate tests](https://github.com/taikoxyz/raiko2/blob/c66747d5b7aebb774f4ec35bf814a168f747f03c/crates/protocol-etna/tests/certified_envelope.rs), and
 [#305](https://github.com/taikoxyz/raiko2/pull/305). These are not real proofs of
 #22412. The diagnostic workspace/lock additions were later removed. Root manifest and build-tool changes still require production provenance refresh.
 
@@ -2583,3 +2583,29 @@ pre-#309 image remains never-to-be-registered. The new image uses a disposable
 local enclave signer and unregisteredID1, not an official release. MainHTTP/task
 integration is explicitly deferred; no registry/chain/cluster deployment occurred.
 Pause after G01-G03.
+
+
+### 2026-12-02: genuine devnet deployment and client handoff
+
+- [x] Deploy the dedicated SGX child and devnet-only outer from taiko-mono
+  `a494d6069` and complete all 55 verified L1 transactions. Use official
+  Automata staged FMSPC writes pinned to `094dfcb0` to fit the Osaka transaction
+  cap. Register the fixed `cc8524fe` image's real Intel/DCAP quote at instance
+  ID `0`. Keep the same encrypted mount and signer when updating the service ID.
+- [x] Build a fresh immutable 35-block caller job `(22375,22410]`, `Q = 10602`.
+  Cold composition, strict native acceptance and hardware SGX completed in
+  42,886 ms. Live child and outer verification passed. All six frozen-state
+  landing tests passed at L1 block `10603`, including rejection controls.
+- [x] Document existing compact job, Rust CLI/library adapter, proof conversion
+  and client boundaries in the [Etna client handoff](../../etna-client-handoff.md).
+  The [verified deployment record](../../etna-sgx-verifier-readiness.md) updates
+  the status of the earlier pre-registration checkpoints above.
+- [ ] Implement the opt-in `ProofProvider` in `taiko-client-rs` and configure a
+  network endpoint accessible to the lander. Reuse its scheduler, original
+  blobs and transaction builder.
+- [ ] Coordinate the authorized live Inbox implementation update and actual
+  landing. The live Inbox still points to MockProofVerifier. The verification
+  work performed a fork-only upgrade and landing, with no live blob publication.
+
+Compact host HTTP, main `/v4` Etna task admission and production release gates
+remain deferred. PR #305 stays draft.

@@ -40,6 +40,7 @@ alethia-reth-consensus.workspace = true
 alethia-reth-primitives.workspace = true
 
 [dev-dependencies]
+alloy-eips.workspace = true
 alloy-signer-local.workspace = true
 raiko2-primitives-shasta.workspace = true
 serde_json.workspace = true

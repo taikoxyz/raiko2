@@ -153,6 +153,8 @@ jobs:
           -p raiko2-queue
           -p raiko2-runtime
           -p raiko2-stateless
+          -p raiko2-unzen-guard
+          -p zkgas
           -p preflight
           --
           -D warnings
@@ -197,6 +199,8 @@ jobs:
           -p raiko2-protocol-shasta
           -p raiko2-guest-common
           -p raiko2-stateless
+          -p raiko2-unzen-guard
+          -p zkgas
 
       - name: test stateless MPT metrics
         run: cargo test -p raiko2-stateless --features mpt-metrics --lib

@@ -251,7 +251,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-block"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=516bcb98c79ea79443882db698964263e0a81dd5#516bcb98c79ea79443882db698964263e0a81dd5"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=8f560065daded2350782dedd592bde0449a73135#8f560065daded2350782dedd592bde0449a73135"
 dependencies = [
  "alethia-reth-chainspec 1.5.1",
  "alethia-reth-evm",
@@ -305,7 +305,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-chainspec"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=516bcb98c79ea79443882db698964263e0a81dd5#516bcb98c79ea79443882db698964263e0a81dd5"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=8f560065daded2350782dedd592bde0449a73135#8f560065daded2350782dedd592bde0449a73135"
 dependencies = [
  "alloy-chains",
  "alloy-consensus 2.5.0",
@@ -339,7 +339,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-consensus"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=516bcb98c79ea79443882db698964263e0a81dd5#516bcb98c79ea79443882db698964263e0a81dd5"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=8f560065daded2350782dedd592bde0449a73135#8f560065daded2350782dedd592bde0449a73135"
 dependencies = [
  "alethia-reth-chainspec 1.5.1",
  "alethia-reth-evm",
@@ -361,7 +361,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-evm"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=516bcb98c79ea79443882db698964263e0a81dd5#516bcb98c79ea79443882db698964263e0a81dd5"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=8f560065daded2350782dedd592bde0449a73135#8f560065daded2350782dedd592bde0449a73135"
 dependencies = [
  "alethia-reth-chainspec 1.5.1",
  "alethia-reth-primitives 1.5.1",
@@ -370,6 +370,7 @@ dependencies = [
  "reth-evm 2.7.0",
  "reth-revm 2.7.0",
  "revm-database-interface 43.0.1",
+ "serde",
  "tracing",
 ]
 
@@ -395,7 +396,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-primitives"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=516bcb98c79ea79443882db698964263e0a81dd5#516bcb98c79ea79443882db698964263e0a81dd5"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=8f560065daded2350782dedd592bde0449a73135#8f560065daded2350782dedd592bde0449a73135"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
@@ -8864,6 +8865,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "raiko2-unzen-guard"
+version = "0.1.0"
+dependencies = [
+ "alethia-reth-block",
+ "alethia-reth-evm",
+ "alloy-primitives",
+ "anyhow",
+ "flate2",
+ "raiko2-guest-common",
+ "raiko2-primitives-shasta",
+ "raiko2-stateless",
+ "reth-ethereum-primitives 2.7.0",
+ "reth-evm 2.7.0",
+ "reth-primitives-traits 0.8.1",
+ "reth-revm 2.7.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "rand"
 version = "0.8.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14751,6 +14773,23 @@ dependencies = [
  "tracing",
  "tracing-actix-web",
  "tracing-subscriber 0.3.23",
+]
+
+[[package]]
+name = "zkgas"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "clap",
+ "hex",
+ "raiko2-primitives-shasta",
+ "raiko2-unzen-guard",
+ "rustix 1.1.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

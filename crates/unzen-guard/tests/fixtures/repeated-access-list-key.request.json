@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "program": {
+    "code_hex": "0x00",
+    "input_hex": "0x",
+    "expected_route_counts": {
+      "opcode:0x00": 1
+    },
+    "access_list": {
+      "pattern": "repeated_key",
+      "count": 4
+    }
+  }
+}

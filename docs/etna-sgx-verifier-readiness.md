@@ -57,12 +57,19 @@ an explicit recent-block input to quote generation and a corresponding
 registration flow; it is not an SSZ anchor-Q witness requirement. The Q chosen
 for an Etna range and the block used for registration freshness are independent.
 
-Current local image identity and public configuration evidence:
+Historical local image identity and public configuration evidence:
+
+The image below predates main's #309 key-isolation fix. **Do not register it or
+allowlist its MRENCLAVE.** The old runtime does not guarantee encrypted storage
+at its CLI-selected secret directory, and that instance state must not be
+assumed portable across the rebase. Before registration: rebase onto the fixed
+runtime, rebuild, bootstrap a fresh instance in `TEE_SECRET_DIR`, and repeat the
+complete hardware/signature/attestation checks with the new measurement.
 
 | Parameter | Observed value / required handling |
 | --- | --- |
 | L1 / L2 chain IDs | 32382 / 167001; verify against the intended deployment |
-| MRENCLAVE | `cd69d2437ae8dbc0c086dcbf7bb3acbf48de5bca8ecb22895e6f3f0c37f296d0` |
+| MRENCLAVE | `cd69d2437ae8dbc0c086dcbf7bb3acbf48de5bca8ecb22895e6f3f0c37f296d0` — disposable pre-#309 test measurement; never register or allowlist |
 | MRSIGNER | `7c0910bb5f601e10569ad270b7922476fdf320001e2d2d60bf283643f57d86f8` (disposable local signer) |
 | SGX quote version | 3 |
 | ATTRIBUTES, in raw quote byte order | `0500000000000000e700000000000000` |
@@ -70,7 +77,8 @@ Current local image identity and public configuration evidence:
 | Local configured instance ID | 1, **not** evidence of registration or an allocated on-chain instance ID |
 | Current captured job verifier domain | `0x044c2e53e9edddd1353a9d923fa39c1fa821e88e`, a mock, **not** the new SGX subverifier |
 
-Configure both measurement/signer allowlists and the SecureSgxVerifier
+For the rebuilt, independently verified image only, configure measurement/signer
+allowlists and the SecureSgxVerifier
 per-MRENCLAVE attribute policy. A full 16-byte mask can pin the observed raw
 ATTRIBUTES above. The mask must cover the contract's universally forbidden
 bits, and the expected attributes must clear those bits. A rebuilt image may
@@ -81,8 +89,9 @@ Call `registerInstance` through the configured registrar and read back the
 returned ID/event and stored instance, validity time, expiry and policy. Non-owner
 registrations have a configured validity delay; do not assume immediate validity.
 Use the real allocated ID in service configuration instead of assuming local
-ID 1. Preserve the existing encrypted instance state; do not bootstrap it again
-to change the ID.
+ID 1. The newly bootstrapped fixed-runtime instance must retain its own
+`TEE_SECRET_DIR` state; changing its configured ID does not require another
+bootstrap. Do not reuse the pre-#309 instance or its state across the rebase.
 
 The owner-only `addInstances` path can isolate local signature tests, but it is
 not a substitute for attestation in the actual SGX acceptance checkpoint.

@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 # Workspace dependencies
+raiko2-provider = { workspace = true, default-features = false, optional = true }
 raiko2-guest-common.workspace = true
 raiko2-primitives = { workspace = true, default-features = false, features = ["kzg-host"] }
 raiko2-primitives-shasta.workspace = true
@@ -49,6 +50,7 @@ sp1-cuda = { version = "=6.8.1", optional = true }
 sp1-primitives = { version = "=6.8.1", optional = true }
 
 [features]
+etna-host = ["dep:raiko2-provider", "raiko2-pipeline/etna-host"]
 default = ["chain-spec-json", "risc0", "sp1"]
 chain-spec-json = ["raiko2-primitives/chain-spec-json", "raiko2-pipeline/chain-spec-json"]
 risc0 = ["dep:risc0-zkvm", "dep:risc0-ethereum-contracts"]
@@ -56,7 +58,13 @@ sp1 = ["dep:sp1-sdk"]
 # Local NVIDIA GPU proving for RISC0 (in-process CUDA kernels; needs nvcc at build time) and SP1
 # (`sp1-gpu-server` sidecar process). Opt-in: the default build stays CPU-only.
 cuda = ["risc0", "sp1", "risc0-zkvm/cuda", "sp1-sdk/cuda", "dep:rustix", "dep:sp1-cuda", "dep:sp1-primitives"]
+[[example]]
+name = "prepare_etna_request"
+path = "examples/prepare_etna_request.rs"
+required-features = ["etna-host", "chain-spec-json"]
+
 [dev-dependencies]
+clap.workspace = true
 alloy-signer-local.workspace = true
 httpmock = "0.7"
 alloy-signer = "=1.8.3"

@@ -13,11 +13,25 @@ struct FixtureProvider {
     witnesses: Vec<ExecutionWitness>,
     storage_targets: StorageProofTargets,
     storage_nodes: AccountProofWitnessNodes,
+    #[cfg(feature = "etna-host")]
+    block_reads: Option<std::sync::Mutex<Vec<Vec<u64>>>>,
 }
 
 #[async_trait::async_trait]
 impl Provider for FixtureProvider {
     async fn batch_blocks(&self, blocks: &[u64]) -> RaikoResult<Vec<Block>> {
+        #[cfg(feature = "etna-host")]
+        if let Some(reads) = &self.block_reads {
+            reads.lock().unwrap().push(blocks.to_vec());
+            let first = self
+                .block_numbers
+                .iter()
+                .position(|height| height == &blocks[0])
+                .unwrap();
+            let end = first + blocks.len();
+            assert_eq!(blocks, &self.block_numbers[first..end]);
+            return Ok(self.blocks[first..end].to_vec());
+        }
         assert!(!blocks.is_empty() && blocks == self.block_numbers);
         Ok(self.blocks.clone())
     }
@@ -133,6 +147,8 @@ fn fixture(first_ancestor: u64, parent: u64, last: u64) -> (FixtureProvider, Lan
             witnesses,
             storage_targets,
             storage_nodes,
+            #[cfg(feature = "etna-host")]
+            block_reads: None,
         },
         statement,
     )
@@ -342,4 +358,31 @@ async fn rejects_invalid_ranges_and_targets_before_rpc() {
             "{error}"
         );
     }
+}
+
+#[cfg(feature = "etna-host")]
+#[tokio::test]
+async fn metered_collection_stops_before_requesting_the_next_block_batch() {
+    let (mut provider, statement) = fixture(0, 0, 64);
+    provider.block_reads = Some(std::sync::Mutex::new(Vec::new()));
+    let mut budget = ResourceBudget::new(1);
+    let error = collect_execution(
+        &provider,
+        &statement,
+        &provider.storage_targets,
+        64,
+        Some(&mut budget),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("execution header exceeds aggregate resource byte limit"),
+        "{error}"
+    );
+    assert_eq!(
+        provider.block_reads.unwrap().into_inner().unwrap(),
+        [provider.block_numbers[..METERED_BLOCK_BATCH].to_vec()]
+    );
 }

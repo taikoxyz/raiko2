@@ -163,8 +163,18 @@ pub fn build_rpc_client(rpc_url: &str, config: &RpcClientConfig) -> RaikoResult<
 
     let base = ReqwestTransport::new(url);
     let is_local = base.guess_local();
-    let mut transport = BoxTransport::new(base);
+    Ok(configure_rpc_transport(
+        BoxTransport::new(base),
+        is_local,
+        config,
+    ))
+}
 
+pub(crate) fn configure_rpc_transport(
+    mut transport: BoxTransport,
+    is_local: bool,
+    config: &RpcClientConfig,
+) -> RpcClient {
     if config.concurrency_limit > 0 {
         transport = BoxTransport::new(ConcurrencyLimitTransport::new(
             transport,
@@ -188,7 +198,7 @@ pub fn build_rpc_client(rpc_url: &str, config: &RpcClientConfig) -> RaikoResult<
         transport = BoxTransport::new(retry.layer(transport));
     }
 
-    Ok(RpcClient::new(transport, is_local))
+    RpcClient::new(transport, is_local)
 }
 
 #[cfg(test)]

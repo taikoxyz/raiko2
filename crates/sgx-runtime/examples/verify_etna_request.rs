@@ -23,7 +23,7 @@ const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
     about = "Verify an Etna request natively, without signing, enclave access or network calls"
 )]
 struct Cli {
-    /// Canonical Raiko2EtnaRequest JSON, at most 64 MiB.
+    /// Canonical `Raiko2EtnaRequest` JSON, at most 64 MiB.
     #[arg(long)]
     request: PathBuf,
     /// Operator-selected covered-block budget; defaults to two blocks.

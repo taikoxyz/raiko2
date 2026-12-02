@@ -2519,3 +2519,39 @@ Next host tasks, preserving the existing architecture and guest checks:
 
 Pause after C01-C03 for the requested three-task review. The previous completed-
 packet native/hardware results do not prove these pending host tasks complete.
+
+
+### 2026-12-02: conditional host composer, batch H04-H06
+
+- [x] **H04 — Exact caller-owned acquisition/composition.** Implement optional
+  `etna-host` Comet/L1 adapters, direct parent-anchor authentication, archived
+  parent sets, dynamic staking targets and complete packet assembly. Preserve
+  existing Provider/EVM/trie/guest acceptance, immutable p/h/Q/DA and unlanded
+  parents. Bound responses and meter execution batches.
+- [x] **H05 — Maintained Rust SSZ producer.** Support the trusted internal Fulu
+  recent8192-slot ring and directQ, authenticating state/body roots and running
+  the existing history verifier before returning.13independent history tests
+  pass; older historical-summary production remains unsupported.
+- [x] **H06 — Complete conditional/cold acceptance.** Genuine offline unlanded
+  p2→4 and origin0→1 cases pass full composer/native acceptance; blob/QC
+  mutants reject. Fresh live `(18697,18797]`, Q8885, contains252published
+  execution transactions and passes cold acquisition, native acceptance and
+  actual local SGX.59,430,308-byte packet;84,713ms total;11public-result
+  mutations reject. Q MPT independently proves no p18697 landing record.
+
+The detailed [host-composer plan](2026-12-02-etna-host-composer.md) and
+[integration contract](../../etna-client-integration.md) record scope and limits.
+Independent source review passed after fixing Q-first fallback retrieval and
+bounded L2 acquisition.44focused host library tests,13independent history tests,
+production-library/example Clippy and formatting pass. No guest source/lock/ELF
+or dependency versions changed in this batch; only existing-package host edges
+were added. Main compact HTTP/durable admission remains unmounted.
+
+Follow-up review also corrected the existing native-example documentation lint
+and marked the pre-#309 local SGX measurement/instance as never to be registered
+or allowlisted. The old image's hardware run tests compatibility only, not the
+fixed encrypted-mount key path. Rebase, fresh fixed-runtime image/bootstrap,
+repeat hardware checks and actual DCAP/registration/landing remain gates. The
+source review's normative SSZ/profile reconciliation gate remains open. No
+registration, L1 transaction, deployment or merge occurred. PR305 stays draft.
+Pause after H04-H06 for the requested three-task review.

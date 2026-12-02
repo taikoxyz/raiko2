@@ -15,10 +15,10 @@ witness block timestamp must meet the input chain's built-in Unzen activation.
 Etna development reuses the native DA/SSZ/EVM/QC verifier and the existing SGX
 runtime through an explicit internal-devnet request. See the
 [client integration contract](docs/etna-client-integration.md) for the dedicated
-endpoint, supported profile and remaining witness transport work. Caller-owned
-range jobs, execution-resource preflight and an explicit SGX remote sender are
-host library components; a compact Etna HTTP/async task surface is not mounted
-yet. A local hardware-SGX image has signed the captured real 100-block range;
+endpoint and supported profile. The optional `etna-host` library and
+`prepare_etna_request` example fetch Comet/L1/SSZ/execution resources for the
+caller's exact conditional range, validate it natively and optionally send it to
+SGX. The compact Etna HTTP/async task surface is not mounted yet. A local hardware-SGX image has signed the captured real 100-block range;
 production attestation trust, instance registration and L1 acceptance remain
 separate gates. The
 [Etna implementation plan](docs/superpowers/plans/2026-11-17-etna-shared-proving.md)

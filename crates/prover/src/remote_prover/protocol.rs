@@ -1,7 +1,8 @@
 mod etna;
 mod etna_host;
 pub use etna::{
-    RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaExecutionWitness, Raiko2EtnaPayload, Raiko2EtnaRequest,
+    RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaExecutionWitness,
+    Raiko2EtnaPayload, Raiko2EtnaRequest,
 };
 pub use etna_host::{EtnaHostRequest, RAIKO2_ETNA_HOST_REQUEST_SCHEMA};
 

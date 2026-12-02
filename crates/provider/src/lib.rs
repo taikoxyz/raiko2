@@ -2,6 +2,8 @@
 #![allow(unreachable_pub)]
 #![allow(clippy::redundant_pub_crate)]
 
+#[cfg(feature = "etna-host")]
+pub mod etna;
 pub mod network;
 pub mod on_the_spot_witness;
 pub mod rpc;

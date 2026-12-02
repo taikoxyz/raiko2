@@ -19,15 +19,16 @@ admission setting; it is not a JSON request field, main `/v4` option, or
 The compact caller-owned host job type is `EtnaHostRequest`, schema
 `raiko2-etna-host-request-v1`: statement (including p/h/Q), original ordered
 blobs and expected landing digest. It is not the witness-complete backend packet
-and no compact host HTTP route is mounted yet. Host execution collection and an
-explicit SGX remote sender are available as library components; Comet/L1/SSZ
-acquisition, final packet assembly and durable Etna task admission remain to be
-wired into the maintained compact-job service. All witness categories were
-obtained for the captured 100-block range and passed hardware-SGX verification;
-there is no missing witness category in that sample. A caller with the complete
-backend packet can use `/prove/etna` now. The prover does not choose the range or
-require that p already landed;
-L1 authenticates the public starting identity at landing.
+and no compact host HTTP route is mounted yet. The optional `etna-host` feature
+provides `remote_prover::prepare_etna_request(job, sources, policy, verifier)`;
+the host-only `prepare_etna_request` example wires the four operator-configured
+sources, performs full native acceptance and optionally sends the resulting
+packet to SGX. It preserves the caller's exact p/h/Q and original blob bytes,
+including supported ranges whose parent is unlanded. It does not use the current
+landed checkpoint to select or admit a proof. L1 authenticates the public
+starting identity at landing. Durable main-server Etna admission remains separate.
+The initial beacon producer supports direct Q and the internal Fulu profile's
+recent 8192-slot ring; unavailable historical data fails explicitly.
 
 See [Etna client integration](etna-client-integration.md) for the exact request
 fields, resource limits, public-input hash, witness mapping and client checklist.

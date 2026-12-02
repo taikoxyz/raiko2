@@ -104,16 +104,27 @@ impl RpcL2Provider {
     ) -> RaikoResult<Self> {
         let l2_client = build_rpc_client(l2_rpc_url, config)?;
         let l2_witness_client = build_rpc_client(l2_witness_rpc_url.unwrap_or(l2_rpc_url), config)?;
-        let l2_witness_provider = ProviderBuilder::new()
-            .connect_client(l2_witness_client.clone())
-            .erased();
+        Ok(Self::from_clients(
+            l2_client,
+            l2_witness_client,
+            l2_chain_spec,
+        ))
+    }
 
-        Ok(Self {
-            client: l2_client,
-            witness_client: l2_witness_client,
-            witness_provider: l2_witness_provider,
-            chain_spec: l2_chain_spec,
-        })
+    fn from_clients(
+        client: RpcClient,
+        witness_client: RpcClient,
+        chain_spec: Option<ChainSpec>,
+    ) -> Self {
+        let witness_provider = ProviderBuilder::new()
+            .connect_client(witness_client.clone())
+            .erased();
+        Self {
+            client,
+            witness_client,
+            witness_provider,
+            chain_spec,
+        }
     }
 }
 
@@ -335,6 +346,31 @@ impl NetworkProvider {
         Self::new_pair_with_chain_specs_and_config(l1_rpc_url, l2_rpc_url, None, None, None, config)
     }
 
+    /// Construct the execution provider for Etna with a cap on each L1/L2 RPC response.
+    ///
+    /// # Errors
+    /// Returns an error for invalid endpoints, timeout or response limit.
+    #[cfg(feature = "etna-host")]
+    pub fn new_etna_pair_with_config(
+        l1_rpc_url: &str,
+        l2_rpc_url: &str,
+        config: &RpcClientConfig,
+        max_response_bytes: usize,
+    ) -> RaikoResult<Self> {
+        use crate::etna::build_bounded_rpc_client;
+
+        let l1_client = build_bounded_rpc_client(l1_rpc_url, config, max_response_bytes)?;
+        let l2_client = build_bounded_rpc_client(l2_rpc_url, config, max_response_bytes)?;
+        let l2_rpc = RpcL2Provider::from_clients(l2_client.clone(), l2_client, None);
+        Self::from_clients(
+            l1_client,
+            Arc::new(RethL2Provider::new(l2_rpc)),
+            None,
+            None,
+            config,
+        )
+    }
+
     /// # Errors
     ///
     /// Returns an error if either RPC URL is invalid or a client cannot be constructed.
@@ -370,9 +406,6 @@ impl NetworkProvider {
         config: &RpcClientConfig,
     ) -> RaikoResult<Self> {
         let l1_client = build_rpc_client(l1_rpc_url, config)?;
-        let l1_provider = ProviderBuilder::new()
-            .connect_client(l1_client.clone())
-            .erased();
         let l2_rpc = RpcL2Provider::new(
             l2_rpc_url,
             l2_chain_spec.clone(),
@@ -384,6 +417,19 @@ impl NetworkProvider {
             L2ProviderKind::Geth => Arc::new(GethL2Provider::new(l2_rpc)),
             L2ProviderKind::GethLocalWitness => Arc::new(GethLocalWitnessL2Provider::new(l2_rpc)),
         };
+        Self::from_clients(l1_client, l2_provider, l1_chain_spec, l2_chain_spec, config)
+    }
+
+    fn from_clients(
+        l1_client: RpcClient,
+        l2_provider: Arc<dyn L2Provider>,
+        l1_chain_spec: Option<ChainSpec>,
+        l2_chain_spec: Option<ChainSpec>,
+        config: &RpcClientConfig,
+    ) -> RaikoResult<Self> {
+        let l1_provider = ProviderBuilder::new()
+            .connect_client(l1_client.clone())
+            .erased();
         let mut http_client_builder = reqwest::Client::builder();
         if config.timeout_ms > 0 {
             http_client_builder =

@@ -2,13 +2,53 @@
 
 use alloy_consensus::Header;
 use alloy_primitives::U256;
-use raiko2_primitives::{ExecutionWitness, RaikoError, RaikoResult, WitnessHeader};
+use alloy_rlp::Encodable;
+use raiko2_primitives::{
+    ExecutionWitness, RaikoError, RaikoResult, WitnessHeader, WitnessStateNode,
+};
 use raiko2_protocol_etna::input::LandStatementInput;
 use raiko2_provider::{Provider, StorageProofTargets};
-use reth_ethereum_primitives::Block;
+use reth_ethereum_primitives::{Block, BlockBody};
 
 const UINT48_MAX: u64 = (1 << 48) - 1;
 const BLOCK_HASH_HISTORY: u16 = 256;
+
+const METERED_BLOCK_BATCH: usize = 32;
+const METERED_WITNESS_BATCH: usize = 8;
+
+pub(super) struct ResourceBudget(usize);
+
+impl ResourceBudget {
+    #[cfg(feature = "etna-host")]
+    pub(super) const fn new(max_bytes: usize) -> Self {
+        Self(max_bytes)
+    }
+
+    pub(super) fn charge(&mut self, bytes: usize, context: &str) -> RaikoResult<()> {
+        self.0 = self.0.checked_sub(bytes).ok_or_else(|| {
+            RaikoError::Preflight(format!(
+                "Etna {context} exceeds aggregate resource byte limit"
+            ))
+        })?;
+        Ok(())
+    }
+
+    pub(super) fn charge_witness(&mut self, witness: &ExecutionWitness) -> RaikoResult<()> {
+        self.charge_nodes(&witness.state)?;
+        for bytes in witness.codes.iter().chain(&witness.keys) {
+            self.charge(bytes.len(), "witness codes or keys")?;
+        }
+        Ok(())
+    }
+
+    fn charge_nodes(&mut self, nodes: &[WitnessStateNode]) -> RaikoResult<()> {
+        for node in nodes {
+            self.charge(node.bytes.len(), "witness state nodes")?;
+            self.charge(32, "witness node hashes")?;
+        }
+        Ok(())
+    }
+}
 
 /// Resources for the exact Etna execution range in statement order.
 #[derive(Debug)]
@@ -39,6 +79,16 @@ pub async fn collect_etna_execution_resources(
     storage_targets: &StorageProofTargets,
     max_blocks: usize,
 ) -> RaikoResult<EtnaExecutionResources> {
+    collect_execution(provider, statement, storage_targets, max_blocks, None).await
+}
+
+pub(super) async fn collect_execution(
+    provider: &dyn Provider,
+    statement: &LandStatementInput,
+    storage_targets: &StorageProofTargets,
+    max_blocks: usize,
+    mut budget: Option<&mut ResourceBudget>,
+) -> RaikoResult<EtnaExecutionResources> {
     let parent = statement.input.parent_height;
     let last = statement.input.last_height;
     if parent >= last || last > U256::from(UINT48_MAX) {
@@ -67,7 +117,13 @@ pub async fn collect_etna_execution_resources(
     let heights = (first_ancestor..=last.to::<u64>()).collect::<Vec<_>>();
     let covered_start = heights.len() - block_count;
     let execution_heights = &heights[covered_start..];
-    let mut blocks = provider.batch_blocks(&heights).await?;
+    let mut blocks = collect_blocks(
+        provider,
+        &heights,
+        first_execution_height,
+        budget.as_deref_mut(),
+    )
+    .await?;
     let headers = validate_header_window(&heights, &blocks)?;
 
     let origin = &headers[covered_start - 1];
@@ -87,36 +143,110 @@ pub async fn collect_etna_execution_resources(
         )));
     }
 
-    let mut witnesses = provider.batch_witnesses(execution_heights).await?;
-    require_batch_len("witness", witnesses.len(), block_count)?;
-    for (witness, height) in witnesses.iter().zip(execution_heights) {
-        if !witness.state_indices.is_empty() {
-            return Err(RaikoError::Preflight(format!(
-                "Etna execution witness at height {height} contains unresolved shared state indices"
-            )));
+    let mut ancestor_headers = Vec::with_capacity(block_count);
+    for index in covered_start..headers.len() {
+        let window = &headers[index.saturating_sub(usize::from(BLOCK_HASH_HISTORY))..index];
+        if let Some(budget) = budget.as_deref_mut() {
+            for header in window {
+                if let Some(header) = header.full_header() {
+                    budget.charge(header.length(), "ancestor header window")?;
+                }
+            }
         }
+        ancestor_headers.push(window.to_vec());
     }
-    // The provider takes execution heights and derives the parent height internally.
-    let proof_nodes = provider
-        .batch_storage_proof_witnesses(execution_heights, storage_targets)
-        .await?;
-    require_batch_len("storage proof", proof_nodes.len(), block_count)?;
-    for (witness, nodes) in witnesses.iter_mut().zip(proof_nodes) {
-        let mut state = std::mem::take(&mut witness.state);
-        state.extend(nodes);
-        witness.state = ExecutionWitness::canonicalize_state_nodes(state);
-        witness.headers.clear();
-    }
-
-    let ancestor_headers = (covered_start..headers.len())
-        .map(|index| headers[index.saturating_sub(usize::from(BLOCK_HASH_HISTORY))..index].to_vec())
-        .collect();
+    let witnesses = collect_witnesses(provider, execution_heights, storage_targets, budget).await?;
     Ok(EtnaExecutionResources {
         parent_header: blocks[covered_start - 1].header.clone(),
         blocks: blocks.split_off(covered_start),
         witnesses,
         ancestor_headers,
     })
+}
+
+async fn collect_blocks(
+    provider: &dyn Provider,
+    heights: &[u64],
+    first_execution_height: u64,
+    mut budget: Option<&mut ResourceBudget>,
+) -> RaikoResult<Vec<Block>> {
+    let block_batch = if budget.is_some() {
+        METERED_BLOCK_BATCH
+    } else {
+        heights.len()
+    };
+    let mut blocks = Vec::with_capacity(block_batch.min(heights.len()));
+    for chunk in heights.chunks(block_batch) {
+        let mut received = provider.batch_blocks(chunk).await?;
+        require_batch_len("block", received.len(), chunk.len())?;
+        if let Some(budget) = budget.as_deref_mut() {
+            for (block, &height) in received.iter_mut().zip(chunk) {
+                budget.charge(block.header.length(), "execution header")?;
+                if height < first_execution_height {
+                    // Headers before the covered range only supply ancestry.
+                    block.body = BlockBody::default();
+                } else {
+                    budget.charge(block.body.length(), "execution block body")?;
+                }
+            }
+        }
+        blocks.append(&mut received);
+    }
+    Ok(blocks)
+}
+
+async fn collect_witnesses(
+    provider: &dyn Provider,
+    execution_heights: &[u64],
+    storage_targets: &StorageProofTargets,
+    mut budget: Option<&mut ResourceBudget>,
+) -> RaikoResult<Vec<ExecutionWitness>> {
+    let count = execution_heights.len();
+    let witness_batch = if budget.is_some() {
+        METERED_WITNESS_BATCH
+    } else {
+        count
+    };
+    let mut witnesses = Vec::with_capacity(count);
+    for (index, heights) in execution_heights.chunks(witness_batch).enumerate() {
+        let start = index * witness_batch;
+        let end = start + heights.len();
+        let mut chunk = provider.batch_witnesses(heights).await?;
+        require_batch_len("witness", chunk.len(), heights.len())?;
+        for (witness, height) in chunk.iter().zip(heights) {
+            if !witness.state_indices.is_empty() {
+                return Err(RaikoError::Preflight(format!(
+                    "Etna execution witness at height {height} contains unresolved shared state indices"
+                )));
+            }
+            if let Some(budget) = budget.as_deref_mut() {
+                budget.charge_witness(witness)?;
+            }
+        }
+        // The provider takes execution heights and derives the parent height internally.
+        let target_chunk;
+        let targets = if heights.len() == count {
+            storage_targets
+        } else {
+            target_chunk = storage_targets[start..end].to_vec();
+            &target_chunk
+        };
+        let proof_nodes = provider
+            .batch_storage_proof_witnesses(heights, targets)
+            .await?;
+        require_batch_len("storage proof", proof_nodes.len(), heights.len())?;
+        for (witness, nodes) in chunk.iter_mut().zip(proof_nodes) {
+            if let Some(budget) = budget.as_deref_mut() {
+                budget.charge_nodes(&nodes)?;
+            }
+            let mut state = std::mem::take(&mut witness.state);
+            state.extend(nodes);
+            witness.state = ExecutionWitness::canonicalize_state_nodes(state);
+            witness.headers.clear();
+        }
+        witnesses.append(&mut chunk);
+    }
+    Ok(witnesses)
 }
 
 fn require_batch_len(kind: &str, actual: usize, expected: usize) -> RaikoResult<()> {

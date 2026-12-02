@@ -12,11 +12,10 @@ use serde_json::{Map, Value, json};
 
 use super::{Gaiko2Prover, SGX_LABEL, gaiko2_metadata};
 use crate::remote_prover::protocol::{
-    RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest, Raiko2ProofResult,
+    RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest, Raiko2ProofResult,
 };
 
 const ETNA_PROVE_PATH: &str = "/prove/etna";
-const ETNA_MAX_REQUEST_BODY_BYTES: usize = 64 * 1024 * 1024;
 const SGX_SUBPROOF_BYTES: usize = 89;
 
 impl Gaiko2Prover {
@@ -181,7 +180,7 @@ struct EtnaRequestBody(Vec<u8>);
 
 impl Write for EtnaRequestBody {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > ETNA_MAX_REQUEST_BODY_BYTES - self.0.len() {
+        if bytes.len() > RAIKO2_ETNA_MAX_REQUEST_BYTES - self.0.len() {
             return Err(io::Error::other(
                 "Etna request exceeds the 64 MiB body limit",
             ));

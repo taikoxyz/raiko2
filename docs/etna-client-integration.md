@@ -108,6 +108,12 @@ The actual `Gaiko2Prover::prove_etna_request` HTTP sender submitted the typed
 zero-user-transaction replay, not a throughput or capacity benchmark. No live
 range recapture, checkpoint admission, L1 transaction or landing was attempted.
 
+This image predates main's #309 key-isolation fix. Its measurement and instance
+are disposable local test evidence: **never register this image or allowlist its
+MRENCLAVE**. Rebase onto the fixed runtime, rebuild, bootstrap a fresh instance
+in `TEE_SECRET_DIR` and repeat the hardware run before registration. These local
+runs do not test the post-rebase key-storage path.
+
 Independent public-only verification checked:
 
 - The application secp256k1 signature recovers the bootstrap instance, with
@@ -119,7 +125,7 @@ Independent public-only verification checked:
 - Both bootstrap and response SGX quotes bind the same instance and match the
   image's non-debug MRENCLAVE
   `cd69d2437ae8dbc0c086dcbf7bb3acbf48de5bca8ecb22895e6f3f0c37f296d0`
-  and MRSIGNER
+  (**never register or allowlist this pre-#309 measurement**) and MRSIGNER
   `7c0910bb5f601e10569ad270b7922476fdf320001e2d2d60bf283643f57d86f8`.
   Their P256 self-signatures and QE key/auth-data hashes verify. This does not
   establish the Intel PCK/DCAP collateral chain, TCB status or registration.
@@ -266,8 +272,9 @@ the separate hardware run above also exercises that sender against the actual
 local enclave.
 
 These host components do not yet mount a compact HTTP endpoint or register an
-Etna task in the asynchronous `/v4` queue. Comet/L1/SSZ acquisition and final
-owned-packet assembly still need production wiring. Reuse the existing runtime
+Etna task in the asynchronous `/v4` queue. Maintained Comet/L1/SSZ acquisition and final
+owned-packet assembly are available through the optional `etna-host` library
+and standalone example described below; main-service admission remains separate. Reuse the existing runtime
 lifecycle when that surface is added; never encode an Etna range as an Unzen
 proposal ID. Q-free intermediate proofs and Merge/Lift remain separate work.
 
@@ -276,10 +283,9 @@ proposal ID. Q-free intermediate proofs and Merge/Lift remain separate work.
 The captured 100-block range has **all required witnesses**: existing execution,
 EIP-1186, Comet and beacon APIs supplied a complete packet, and that packet passed
 native and actual hardware-SGX verification. No witness category was skipped.
-The execution collector is a host library; the remaining Comet/L1/SSZ acquisition
-and assembly currently use external capture/assembly tooling. Making that tooling
-part of the maintained compact-job service is unfinished wiring, not evidence of
-an unavailable witness API. The sample does not establish every possible range,
+The optional host composer now integrates Comet/L1/SSZ acquisition and assembly.
+Mounting it in the main compact-job service remains unfinished wiring, not
+evidence of an unavailable witness API. The sample does not establish every possible range,
 anchor change, switching start or two-week historical-data availability.
 
 A client can integrate **now** by supplying the complete `Raiko2EtnaRequest` to
@@ -316,8 +322,9 @@ are not a guest requirement: archived `/validators` supplies the required parent
 set preimages and both hashes checked successfully. The fixed 258-slot sample
 is not a general dynamic supplemental-target derivation test.
 
-**The full automatic compact-job-to-native/SGX flow did not complete.** There is
-no maintained host composer joining those resources into a backend packet.
+**Historical experiment:** the full automatic compact-job-to-native/SGX flow
+did not complete at that checkpoint. The new maintained host composer below
+replaces its external acquisition/assembly tooling.
 Testing the existing landing-oriented `BatchBuilder` exposed two couplings:
 
 1. It selects the current landed checkpoint and applies a current Comet-tip/U
@@ -329,13 +336,113 @@ Testing the existing landing-oriented `BatchBuilder` exposed two couplings:
 
 The diagnostic explicitly pinned historical snapshot/head selectors and retained
 upstream originals. It was not a production collector or a claim of current
-landability. The next host composer must preserve caller p/h/Q, reuse typed
+landability. The resulting host-composer requirements were to preserve caller p/h/Q, reuse typed
 fetching and validation APIs, obtain parent-anchor resources directly, derive
 supplemental targets, invoke the existing execution collector, generate SSZ
 witnesses and assemble the existing `Raiko2EtnaRequest`. Guest consensus/U/context
 checks remain mandatory. The new resources were not fed into full native
 acceptance or submitted to SGX in this experiment; the earlier complete-packet
 hardware replay remains separate evidence.
+
+
+## Maintained conditional host composer
+
+Enable `raiko2-prover/etna-host` to use
+`remote_prover::prepare_etna_request(&job, &sources, &policy, sgx_verifier)`.
+`EtnaHostSources` injects the existing L2 execution `Provider`, exact-height
+`EtnaCometSource`, exact-hash `EtnaL1Source` and `EtnaHistorySource`. The
+composer returns the existing `Raiko2EtnaRequest`; native/guest acceptance
+remains authoritative. The concrete verifier must be the SGX child, not the
+Inbox's outer compose-verifier getter.
+
+The collector fetches the original native blocks and required certificates,
+archived parent current/next validator sets, Q's generation/origin/config,
+covered-anchor context and distinct parent-only committee context. It derives
+dynamic missing-validator seat slots in addition to snapshot slots, authenticates
+supplemental proofs under the exact predecessor roots and reuses the existing
+EVM witness collector. The generation-origin case does not query Comet height
+zero. No current checkpoint, live Comet tip or backward anchor-carrier scan is
+part of this path. It never changes p/h/Q or clips an original blob to a suffix.
+
+The host-only Rust `BeaconHistoryProvider` uses bounded standard beacon HTTP
+responses. It reconstructs and checks the reference state/body roots and returns
+minimal shared helpers, then calls the existing `verify_l1_history`. Its initial
+profile supports the internal chain-32382 Fulu deployment and the recent 8192-slot
+ring, plus direct-Q openings without beacon I/O. Historical-summary production
+and other beacon profiles are not implemented here; their existing guest checks
+are unchanged. Node proof retention is a separate availability limit: a supported
+conditional statement may still fail acquisition when `eth_getProof` has pruned
+its predecessor state. The composer reports that error rather than moving the
+caller's range to the head.
+
+The standalone example runs the whole host path, full native acceptance and,
+optionally, the existing SGX sender. Run `--help` for trusted policy and endpoint
+flags:
+
+```sh
+cargo run -p raiko2-prover --no-default-features \
+  --features etna-host,chain-spec-json --example prepare_etna_request -- --help
+```
+
+For a linked worktree, use the shared-target convention in `AGENTS.md`.
+`--request` accepts only the compact job. `--output` writes the complete native-
+verified packet to a fresh file. `--sgx-url` and `--proof-output` must be supplied
+together to obtain the existing public proof after native validation. This tool
+has no L1 transaction, instance-registration or deployment path. It uses the
+shared 64 MiB request bound, per-response caps, deadlines and bounded execution
+batches; these limits are operator policy, not fields controlled by the job.
+
+Independent full-native mock-source verification covers genuine signed-QC/MPT/
+execution fixtures for unlanded `(2,4]` and generation-origin `(0,1]`. The Q MPT
+proves no parent-2 landing record, and the host source rejects any request for
+that record. Mutating the original blob or terminal QC rejects. Maintained
+component tests additionally cover changing certificate coverage, dynamic seat
+targets, parent-only anchors and resource limits. These offline fixtures do not
+establish real chain landing, nonempty-user-transaction coverage or attestation
+trust.
+
+
+### Fresh complete cold/native/SGX regression
+
+The maintained composer completed a new cold run for caller-selected
+`(18697,18797]`, Q8885/hash
+`0xba410b4061873359942f49a02c8384dc44dcd1642240c9236e48e3b1174c0bd1`.
+Its only file input was the 270,141-byte compact job, including one original
+regenerated blob, 99 cuts and the expected statement. No previously assembled
+packet, execution witness, Comet capture or beacon proof was an input. The
+standalone composer fetched its resources from the configured public devnet
+RPC/Comet/beacon endpoints, passed complete native acceptance and submitted to
+the existing local hardware-SGX service. The 100 blocks contain 252 published
+execution transactions; the independent packet check distinguishes user
+transactions from system-call execution.
+
+- Caller job SHA-256:
+  `146d2cf6648f67a18eefc1251bfd496532739b957657dc6bc3230ce84b489c72`.
+- Complete packet: 59,430,308 bytes, below the unchanged 64 MiB body limit.
+- Bare landing digest:
+  `0x843b6e33f448913dce06af2a201258a642dc06c6df71e9fe24ef4c0b3ae88cfb`.
+- SGX signed input:
+  `0x01159179d6d428c58afcbed8a1d4187b664b24c2a7b056ecb447e5e97cee5961`.
+- Entire preparation/native/SGX path: 84,713 ms; this single run is not a
+  throughput benchmark.
+- Independent public-result checking recovers the expected instance, verifies
+  the signature/domain/quote/image consistency and rejects all 11 mutations.
+  This does not authenticate Intel DCAP/PCK/TCB, registration or L1 acceptance.
+
+A separate diagnostic authenticated Q's checkpoint18654 and proved all three
+parent18697 landing-record words zero under Q's state root. That proof was not
+fed to the composer and is not an admission gate. Thus this real run also covers
+an unlanded conditional parent. The selected anchors lie within the supported
+recent beacon ring.
+
+The earlier `(7650,7750]` job now fails the live node's `eth_getProof` maximum
+proof-window rule with both number and canonical-hash selectors. It was left
+unchanged. The successful run above used a separately generated new caller job;
+no automatic fallback, range shortening or Q substitution occurred.
+
+The SGX service is still the explicitly disposable pre-#309 test image described
+above. Never register or allowlist it. The fixed-runtime rebase/rebuild/fresh
+bootstrap and repeated hardware verification remain release gates.
 
 ## Existing client inputs to reuse
 

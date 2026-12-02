@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 /// Explicit schema: Etna statements do not use the Shasta carry-data relation.
 pub const RAIKO2_ETNA_REQUEST_SCHEMA: &str = "raiko2-etna-request-v1";
 
+/// Maximum serialized request size accepted by the Etna SGX proof route.
+pub const RAIKO2_ETNA_MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Raiko2EtnaRequest {

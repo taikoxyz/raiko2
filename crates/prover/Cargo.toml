@@ -10,7 +10,7 @@ workspace = true
 [dependencies]
 # Workspace dependencies
 raiko2-guest-common.workspace = true
-raiko2-primitives = { workspace = true, default-features = false }
+raiko2-primitives = { workspace = true, default-features = false, features = ["kzg-host"] }
 raiko2-primitives-shasta.workspace = true
 raiko2-protocol-shasta.workspace = true
 raiko2-protocol.workspace = true

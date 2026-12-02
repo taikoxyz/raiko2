@@ -152,6 +152,70 @@ The statement's domain, retained parent record and canonical Q identity are also
 bound by L1's recomputed public input. Raiko2 does not add a second RPC approval
 of those public words, collect QCs, choose Q or submit transactions.
 
+## Caller-owned range jobs and host preflight (2026-12-02)
+
+The caller selects the exact interval `(p,h]` and Q. Raiko2 does not select a
+latest checkpoint, change the requested end or submit the landing. The current
+guest relation is conditional on the supplied parent identity: it checks the
+parent EL/Comet hashes, full ancestry, execution, consensus and L1 context. It
+does not require an L1 storage proof that p has already landed. An optional host
+checkpoint lookup is advisory. L1 authenticates the exact public starting
+identity when accepting the landing; checking a height alone is insufficient.
+Under the current Inbox ABI, the proof origin must have an eligible retained
+record at landing time. An arbitrary unlanded parent can be proved in advance,
+but does not thereby become a landable checkpoint.
+
+Two layers are intentionally distinct:
+
+- `EtnaHostRequest`, schema `raiko2-etna-host-request-v1`, is the compact host
+  job type in `crates/prover/src/remote_prover/protocol/etna_host.rs`. Its only
+  fields are `schema`, `statement: LandStatementInput`, `original_blobs` and
+  `expected_statement_hash`. The statement is the single location for p/h/Q,
+  endpoint hashes, cuts and domain. RPC endpoints, supported deployment,
+  staking/U, verifier and budgets belong to resolved operator configuration.
+  Original blobs are required because Etna proving precedes landing: there is
+  no already-published Unzen proposal event from which to fetch this exact DA.
+  `validate` checks the cheap job shape and digest; `prepare_data_source` binds
+  the original ordered bytes to their versioned hashes and uses the existing
+  KZG helpers to produce guest resources. These are not proof-verification calls.
+- `Raiko2EtnaRequest` remains the complete internal prover-backend packet accepted
+  by `POST /prove/etna`; it contains all execution/consensus/history witnesses.
+  The caller need not manually assemble those witness arrays for the host job.
+
+`collect_etna_execution_resources` in `crates/pipeline/src/forks/etna` reuses the
+existing `Provider` batch methods. It fetches the exact parent/covered blocks and
+full ancestor windows, checks their numbers, links and requested endpoint hashes,
+collects execution witnesses and supplements parent-state paths. The storage
+proof provider takes execution heights H and reads H-1. Nodes use the existing
+canonicalization; full ancestors remain explicit and duplicate witness.headers
+are cleared. Collection does not certify cryptographic completeness; strict
+native/guest replay still decides whether the resources suffice. No L1 p-record
+lookup or new EVM/trie implementation is introduced.
+
+`Gaiko2Prover::prove_etna_request` is the explicit SGX remote sender. Construct it
+with `new_for_proof_type(..., ProofType::Sgx)`; SGXGETH is unsupported for this
+path. It reuses the configured HTTP client, timeout and response envelope, sends
+only to `/prove/etna`, enforces the body limit and checks the returned SGX frame
+and signature-domain input against the requested landing digest, chain, verifier
+and embedded instance address. `Proof.input` stays the SGX signature-domain hash;
+`Proof.extra_data["sgx"]["landing_digest"]` retains the bare landing digest.
+These response checks do not authenticate enclave registration or attestations;
+the actual SGX/L1 verifier remains authoritative.
+
+Independent regression reconstructed the real `(7650,7750]` input with Q3852
+from the compact 270,140-byte host job and original RPC captures. All 100 collected
+execution resources match the earlier complete request. The typed backend JSON
+is 52,935,547 bytes under the unchanged 64 MiB limit, and unchanged native
+acceptance returns the same client digest. Twelve independent host/collector
+mutations reject. Unit tests cover the SGX sender using a local mock response;
+this is not evidence of a deployed enclave or real SGX signature.
+
+These host components do not yet mount a compact HTTP endpoint or register an
+Etna task in the asynchronous `/v4` queue. Comet/L1/SSZ acquisition and final
+owned-packet assembly still need production wiring. Reuse the existing runtime
+lifecycle when that surface is added; never encode an Etna range as an Unzen
+proposal ID. Q-free intermediate proofs and Merge/Lift remain separate work.
+
 ## Existing client inputs to reuse
 
 `ProofProvider::prove(&ProofRequest)` is already the backend boundary; implement
@@ -214,9 +278,10 @@ not prerequisites for the first SGX PoC. Q remains selected by the lander.
 Read-only observations of the actual L1 devnet (chain ID 32382) confirm 12-second
 slots, 32 slots per epoch, 8,192 historical block roots and Fulu active from
 slot zero. Thus the recent-vector path spans about 27.3 hours in slot time.
-The observed genesis time is 1794749112, differing from the older default chain
-configuration; fetch and review the actual deployment profile rather than
-silently reusing that default.
+These November 28 samples belong to the pre-reset deployment, whose observed
+genesis time was 1794749112. They are historical evidence, not inputs for the
+current genesis 1796089284 profile documented above. Fetch and review the actual
+deployment profile rather than silently reusing a same-chain-ID default.
 
 A standalone offline PoC reconstructed the complete reference state root and
 both target beacon roots, checked canonical execution-header RLP/Keccak, and

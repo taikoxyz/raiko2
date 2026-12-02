@@ -1,0 +1,345 @@
+use super::*;
+use alloy_primitives::{Address, B256, Bytes, U256, map::AddressMap};
+use alloy_trie::TrieAccount;
+use raiko2_primitives::WitnessStateNode;
+use raiko2_protocol_etna::statement::LandInput;
+use raiko2_provider::AccountProofWitnessNodes;
+
+#[derive(Default)]
+struct FixtureProvider {
+    block_numbers: Vec<u64>,
+    execution_heights: Vec<u64>,
+    blocks: Vec<Block>,
+    witnesses: Vec<ExecutionWitness>,
+    storage_targets: StorageProofTargets,
+    storage_nodes: AccountProofWitnessNodes,
+}
+
+#[async_trait::async_trait]
+impl Provider for FixtureProvider {
+    async fn batch_blocks(&self, blocks: &[u64]) -> RaikoResult<Vec<Block>> {
+        assert!(!blocks.is_empty() && blocks == self.block_numbers);
+        Ok(self.blocks.clone())
+    }
+
+    async fn batch_accounts(
+        &self,
+        _blocks: &[u64],
+        _accounts: &[Vec<Address>],
+    ) -> RaikoResult<Vec<AddressMap<TrieAccount>>> {
+        panic!("Etna execution collection only needs supplemental storage proofs");
+    }
+
+    async fn batch_l1_headers(&self, _blocks: &[u64]) -> RaikoResult<Vec<Header>> {
+        panic!("collecting a caller-selected range does not require L1 membership");
+    }
+
+    async fn batch_witnesses(&self, blocks: &[u64]) -> RaikoResult<Vec<ExecutionWitness>> {
+        assert!(!blocks.is_empty() && blocks == self.execution_heights);
+        Ok(self.witnesses.clone())
+    }
+
+    async fn batch_storage_proof_witnesses(
+        &self,
+        blocks: &[u64],
+        targets: &StorageProofTargets,
+    ) -> RaikoResult<AccountProofWitnessNodes> {
+        assert!(!blocks.is_empty() && blocks == self.execution_heights);
+        assert_eq!(*targets, self.storage_targets);
+        Ok(self.storage_nodes.clone())
+    }
+}
+
+fn proof_node(parent_height: u64) -> WitnessStateNode {
+    WitnessStateNode::from_bytes(Bytes::copy_from_slice(&parent_height.to_be_bytes()))
+}
+
+fn fixture(first_ancestor: u64, parent: u64, last: u64) -> (FixtureProvider, LandStatementInput) {
+    let mut parent_hash = B256::ZERO;
+    let blocks = (first_ancestor..=last)
+        .map(|number| {
+            let header = Header {
+                number,
+                parent_hash,
+                state_root: B256::repeat_byte(0x42),
+                ..Header::default()
+            };
+            parent_hash = header.hash_slow();
+            Block {
+                header,
+                ..Block::default()
+            }
+        })
+        .collect::<Vec<_>>();
+    let parent_header = &blocks[usize::try_from(parent - first_ancestor).unwrap()].header;
+    let last_header = &blocks.last().unwrap().header;
+    let statement = LandStatementInput {
+        l1_chain_id: U256::from(1),
+        l2_chain_id: U256::from(2),
+        inbox: Address::repeat_byte(0x52),
+        generation: U256::ONE,
+        parent_hash: parent_header.hash_slow(),
+        parent_comet_hash: B256::ZERO,
+        config_hash: B256::ZERO,
+        input: LandInput {
+            parent_height: U256::from(parent),
+            last_height: U256::from(last),
+            last_block_hash: last_header.hash_slow(),
+            last_comet_hash: B256::ZERO,
+            last_state_root: last_header.state_root,
+            l1_reference_block_number: U256::from(100),
+            forced_inclusion_head: U256::ZERO,
+        },
+        l1_reference_block_hash: B256::repeat_byte(0x37),
+        blob_hashes: vec![],
+        forced_inclusion_head_before: U256::ZERO,
+        cut_leaves: (parent + 1..last).map(|_| B256::ZERO).collect(),
+    };
+    let debug_node = proof_node(0xff00);
+    let execution_heights = (parent + 1..=last).collect::<Vec<_>>();
+    let witnesses = execution_heights
+        .iter()
+        .map(|&number| ExecutionWitness {
+            state: vec![
+                debug_node.clone(),
+                proof_node(number - 1),
+                debug_node.clone(),
+            ],
+            codes: vec![Bytes::from_static(b"code")],
+            keys: vec![Bytes::copy_from_slice(&number.to_be_bytes())],
+            headers: vec![WitnessHeader::default()],
+            ..ExecutionWitness::default()
+        })
+        .collect();
+    let storage_targets = execution_heights
+        .iter()
+        .map(|&number| {
+            vec![(
+                Address::repeat_byte(0x23),
+                vec![B256::left_padding_from(&number.to_be_bytes())],
+            )]
+        })
+        .collect();
+    let storage_nodes = execution_heights
+        .iter()
+        .map(|&number| vec![proof_node(number - 1), proof_node(number - 1 + 1024)])
+        .collect();
+
+    (
+        FixtureProvider {
+            block_numbers: (first_ancestor..=last).collect(),
+            execution_heights,
+            blocks,
+            witnesses,
+            storage_targets,
+            storage_nodes,
+        },
+        statement,
+    )
+}
+
+async fn collect(
+    provider: &FixtureProvider,
+    statement: &LandStatementInput,
+) -> RaikoResult<EtnaExecutionResources> {
+    collect_etna_execution_resources(provider, statement, &provider.storage_targets, 2).await
+}
+
+async fn assert_preflight_error(
+    provider: &FixtureProvider,
+    statement: &LandStatementInput,
+    expected: &str,
+) {
+    let error = collect(provider, statement).await.unwrap_err();
+    assert!(
+        matches!(&error, RaikoError::Preflight(message) if message.contains(expected)),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn collects_exact_caller_selected_range_and_full_ancestry() {
+    let (provider, statement) = fixture(45, 300, 302);
+    let result = collect(&provider, &statement).await.unwrap();
+
+    assert_eq!(result.parent_header, provider.blocks[255].header);
+    assert_eq!(result.parent_header.hash_slow(), statement.parent_hash);
+    assert_eq!(result.blocks, provider.blocks[256..]);
+    assert_eq!(result.witnesses.len(), 2);
+    assert_eq!(result.ancestor_headers.len(), 2);
+    for (index, ancestors) in result.ancestor_headers.iter().enumerate() {
+        assert_eq!(ancestors.len(), 256);
+        for (ancestor, source) in ancestors.iter().zip(&provider.blocks[index..index + 256]) {
+            assert_eq!(ancestor.full_header(), Some(&source.header));
+            assert_eq!(ancestor.hash, source.header.hash_slow());
+        }
+
+        let witness = &result.witnesses[index];
+        assert_eq!(witness.codes, provider.witnesses[index].codes);
+        assert_eq!(witness.keys, provider.witnesses[index].keys);
+        assert!(witness.headers.is_empty());
+        assert!(witness.state_indices.is_empty());
+        assert_eq!(witness.state.len(), 3);
+        assert!(
+            witness
+                .state
+                .windows(2)
+                .all(|pair| pair[0].hash < pair[1].hash)
+        );
+        assert!(witness.state.contains(&proof_node(0xff00)));
+        assert!(
+            witness
+                .state
+                .contains(&proof_node(300 + u64::try_from(index).unwrap()))
+        );
+        assert!(
+            witness
+                .state
+                .contains(&proof_node(1324 + u64::try_from(index).unwrap()))
+        );
+    }
+}
+
+#[tokio::test]
+async fn uses_genesis_prefix_without_requesting_execution_at_genesis() {
+    let (provider, statement) = fixture(0, 0, 2);
+    let result = collect(&provider, &statement).await.unwrap();
+
+    assert_eq!(result.parent_header, provider.blocks[0].header);
+    assert_eq!(result.blocks, provider.blocks[1..]);
+    let heights = result
+        .ancestor_headers
+        .iter()
+        .map(|headers| {
+            headers
+                .iter()
+                .map(|header| header.number)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(heights, vec![vec![0], vec![0, 1]]);
+}
+
+#[tokio::test]
+async fn rejects_incomplete_reordered_and_unlinked_block_windows() {
+    let (mut provider, statement) = fixture(45, 300, 302);
+    provider.blocks.pop();
+    assert_preflight_error(&provider, &statement, "block batch length").await;
+
+    let (mut provider, statement) = fixture(45, 300, 302);
+    provider.blocks.swap(254, 255);
+    assert_preflight_error(&provider, &statement, "block number mismatch").await;
+
+    let (mut provider, statement) = fixture(45, 300, 302);
+    provider.blocks[0].header.timestamp += 1;
+    assert_preflight_error(&provider, &statement, "parent hash mismatch").await;
+
+    let (mut provider, statement) = fixture(45, 300, 302);
+    provider.blocks[256].header.timestamp += 1;
+    assert_preflight_error(&provider, &statement, "parent hash mismatch").await;
+}
+
+#[tokio::test]
+async fn rejects_mismatched_statement_execution_endpoints() {
+    let (provider, mut statement) = fixture(0, 1, 3);
+    let original = statement.clone();
+    statement.parent_hash = B256::ZERO;
+    assert_preflight_error(&provider, &statement, "origin execution hash").await;
+
+    statement = original.clone();
+    statement.input.last_block_hash = B256::ZERO;
+    assert_preflight_error(&provider, &statement, "terminal execution hash").await;
+
+    statement = original;
+    statement.input.last_state_root = B256::ZERO;
+    assert_preflight_error(&provider, &statement, "terminal state root").await;
+}
+
+#[tokio::test]
+async fn rejects_missing_witness_and_proof_batches() {
+    let (mut provider, statement) = fixture(0, 1, 3);
+    let witness = provider.witnesses.pop().unwrap();
+    assert_preflight_error(&provider, &statement, "witness batch length").await;
+    provider.witnesses.push(witness);
+
+    provider.storage_nodes.pop();
+    assert_preflight_error(&provider, &statement, "storage proof batch length").await;
+}
+
+#[tokio::test]
+async fn rejects_unresolved_shared_witness_indices() {
+    let (mut provider, statement) = fixture(0, 1, 3);
+    provider.witnesses[0].state_indices = vec![0];
+
+    assert_preflight_error(&provider, &statement, "shared state indices").await;
+}
+
+#[tokio::test]
+async fn rejects_invalid_ranges_and_targets_before_rpc() {
+    // An unexpected provider call panics because there are no configured request heights.
+    let provider = FixtureProvider::default();
+    let (_, mut statement) = fixture(0, 1, 3);
+    let original = statement.clone();
+    let targets = vec![vec![], vec![]];
+    let overflow = (U256::ONE << 96) + U256::from(3);
+    let above_uint48 = U256::ONE << 48;
+    let cases = [
+        (
+            U256::ONE,
+            U256::from(3),
+            0,
+            targets.as_slice(),
+            "block budget",
+        ),
+        (
+            U256::ONE,
+            U256::from(3),
+            1,
+            targets.as_slice(),
+            "block budget",
+        ),
+        (
+            overflow,
+            U256::from(3),
+            2,
+            targets.as_slice(),
+            "height range",
+        ),
+        (U256::ONE, overflow, 2, targets.as_slice(), "height range"),
+        (
+            U256::ONE,
+            above_uint48,
+            2,
+            targets.as_slice(),
+            "height range",
+        ),
+        (U256::ONE, U256::ONE, 2, targets.as_slice(), "height range"),
+        (
+            U256::from(4),
+            U256::from(3),
+            2,
+            targets.as_slice(),
+            "height range",
+        ),
+        (
+            U256::ONE,
+            U256::from(3),
+            2,
+            &targets[..1],
+            "storage target count",
+        ),
+    ];
+    for (parent, last, max_blocks, targets, expected) in cases {
+        statement = original.clone();
+        statement.input.parent_height = parent;
+        statement.input.last_height = last;
+        let error =
+            collect_etna_execution_resources(&provider, &statement, &targets.to_vec(), max_blocks)
+                .await
+                .unwrap_err();
+        assert!(
+            matches!(&error, RaikoError::InvalidRequestConfig(message) if message.contains(expected)),
+            "{error}"
+        );
+    }
+}

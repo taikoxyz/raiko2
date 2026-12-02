@@ -16,6 +16,15 @@ it. For the 100-block PoC, select 100 explicitly. This is an operator
 admission setting; it is not a JSON request field, main `/v4` option, or
 `[prover.sgx]` TOML field. Independent request-byte and witness budgets still apply.
 
+The compact caller-owned host job type is `EtnaHostRequest`, schema
+`raiko2-etna-host-request-v1`: statement (including p/h/Q), original ordered
+blobs and expected landing digest. It is not the witness-complete backend packet
+and no compact host HTTP route is mounted yet. Host execution collection and an
+explicit SGX remote sender are available as library components; Comet/L1/SSZ
+acquisition, final packet assembly and durable Etna task admission remain to be
+wired. The prover does not choose the range or require that p already landed;
+L1 authenticates the public starting identity at landing.
+
 See [Etna client integration](etna-client-integration.md) for the exact request
 fields, resource limits, public-input hash, witness mapping and client checklist.
 The endpoint verifies supplied blocks/QCs and complete context before signing;

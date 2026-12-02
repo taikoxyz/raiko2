@@ -2302,3 +2302,111 @@ registration or L1 landing. The configured verifier is still a mock. Preserve
 SSZ reconciliation, deferred FI and production release/artifact gates explicit.
 See `docs/etna-client-integration.md` for the replay command, exact request hash
 and remaining coverage limits. No guest, image or deployment was changed.
+
+
+### 2026-12-02: caller-owned ranges and host integration, batch H01-H03
+
+User clarification: the caller chooses `(p,h]` and Q. A proving request is a
+conditional block-to-block relation; p need not already be an L1 checkpoint.
+Optional host checkpoint lookup is advisory. Landing authenticates the exact
+public starting identity (or its matching retained cut), not just its height.
+Existing guest acceptance already has these semantics; do not add an L1 p-record
+proof or feed a fresh latest-checkpoint snapshot into Raiko2 to choose the range.
+
+Use the existing isolated branch and primary shared Cargo target. Do not modify
+Unzen guest, trie/EVM implementations, scheduling identities, guest artifacts or
+live deployment. Native/SGX-first direct Q-bound ranges remain the selected PoC;
+Q-free child certificates and recursive Merge/Lift remain separate work.
+
+- [x] **H01 — Lightweight host job and exact DA binding.** Add
+  `crates/prover/src/remote_prover/protocol/etna_host.rs` and export it through
+  `protocol.rs`. `EtnaHostRequest` carries one authoritative `LandStatementInput`,
+  original ordered blob bytes and expected statement digest, with a distinct
+  host-request schema. p/h/Q and all hashes live only in the statement; resolved
+  operator configuration owns endpoints, staking/U, verifier and resource caps.
+  Reuse statement digest and existing blob commitment/PoE helpers. Reject bad
+  schema, empty/reversed/overflowed/over-budget ranges, cut/blob count mismatch,
+  invalid blob widths, changed blob hashes and wrong expected digest before
+  forwarding. Prove valid p need not be the current/landed checkpoint. No HTTP
+  route or queue capability is implied merely by defining this type.
+- [x] **H02 — Existing-provider execution preflight.** Add
+  `crates/pipeline/src/forks/etna/execution.rs`, its parent module and focused
+  tests. Expose `collect_etna_execution_resources(provider, statement,
+  storage_targets, max_blocks)` returning exact parent/header/block/witness/
+  explicit-ancestor resources. Reuse `Provider::batch_blocks`, `batch_witnesses`
+  and `batch_storage_proof_witnesses`; the latter takes execution heights and
+  reads their parents. Verify complete counts/order, p/h identities and parent
+  links before using resources; canonicalize supplemented node bags and retain
+  all 256 full ancestors while leaving unused duplicate witness.headers empty.
+  Reject missing/reordered/reorged headers, truncated witnesses/proof batches and
+  malformed target counts; never shorten or choose another interval. No L1
+  membership API is needed by this collector. Comet/L1/SSZ resource acquisition
+  and final owned-packet assembly remain explicit next slices.
+- [x] **H03 — Etna remote SGX sender.** Add `crates/prover/src/gaiko2/etna.rs`
+  and minimally wire its existing parent module. Reuse the configured client,
+  timeout, response envelope and transport path; add an explicit Etna method
+  rather than sending Etna through Shasta carry-data or a fabricated proposal.
+  Select `/prove/etna`, reject unsupported provider/schema, oversized requests,
+  absent/malformed proof or instance identity, and any response whose SGX input
+  differs from `hash_public_input(landing_digest, chain, verifier, instance)`.
+  Preserve the bare digest as separate metadata. Tests use a local mock server
+  and ephemeral/fixture identities only; no real signing key or endpoint access.
+  Keep Unzen routes/serialized packets untouched.
+
+Validation: focused new tests with RED/GREEN evidence where practical, locked
+commands, workspace formatting, exact real 100-block input as a regression for
+job/DA binding and collected execution resources, then independent complete-diff
+review and independent behavioral verification. Review actual failure diagnostics;
+no deserialization-only failure substitutes for a semantic check. Pause after
+these three tasks and report remaining compact-API, Comet/L1/SSZ producer and
+durable async wiring work without claiming it already exists.
+
+
+H01-H03 verification completed on 2026-12-02:
+
+- Semantic RED: H02's seven tests rejected the intentional collector stub;
+  H01/H03's combined tests ran 18 cases, with 17 expected stub failures and the
+  valid arbitrary-parent case passing. Implementation then passed all 99 pipeline
+  and 57 prover library tests, including all 25 new Etna cases and existing Unzen
+  cases. Repeated the complete two-library suites after the final test-style fixes.
+- Exact command: `cargo test --locked --offline --profile dev -p raiko2-pipeline
+  -p raiko2-prover --no-default-features --features
+  raiko2-pipeline/chain-spec-json,raiko2-prover/chain-spec-json --lib`, with the
+  shared target, two Cargo jobs, incremental disabled and
+  `RUST_MIN_STACK=16777216`. The JSON feature supplies existing built-in specs;
+  omitting it caused 28 existing Shasta fixture failures. The unoptimized debug
+  profile also exceeded the default test-thread stack in
+  `preflight_defaults_invalid_manifest_before_tx_list_witness`; the same exact
+  binary and test passes with the larger test-thread stack. No Shasta code changed.
+- `cargo fmt --all -- --check`, `git diff --check` and warnings-denied Clippy for
+  both changed production libraries passed. The Clippy command uses the same
+  package/features above with `--lib -- -D warnings`. A broader `--tests` lint
+  identified two new H01 test-style issues, both fixed, and an unrelated empty
+  cfg-disabled RISC0 integration crate warning (`aggregation_adapter_risc0.rs`:
+  missing crate docs). That integration lint is not claimed green; no SDK backend
+  was enabled or unrelated RISC0 test edited to hide it.
+- Independent source review found no material issue. Independent behavioral
+  verification used actual raw RPC captures, rather than feeding previously
+  assembled witness arrays back to the collector: 356 original headers, 100
+  debug witnesses and 100 parent-pinned 258-slot proofs. All nodes, code/keys and
+  explicit 256-header windows match the prior valid real request. Twelve separate
+  semantic refusals pass; no L1 checkpoint query is made.
+- The compact host job is 270,140 JSON bytes. Regenerated KZG material matches
+  the original sidecar exactly. Typed host recomposition produces 52,935,547
+  backend JSON bytes, below the unchanged 64 MiB cap; complete unchanged native
+  acceptance returns client digest
+  `0x9f3654c09e1b649de27075be6cb155cb885d1b57430ad7b58db06d5d7250a7b6`.
+  This remains the real empty-user-transaction `(7650,7750]` sample with Q3852;
+  it is not a new SGX proof, current checkpoint admission or L1 landing.
+- Cargo.lock adds only the direct pipeline-to-protocol-etna dependency edge;
+  no package versions/sources/checksums changed. Guest locks, execution/trie/
+  consensus sources, artifacts and deployments were untouched. Existing PR
+  feedback about genesis 1794749112 is addressed by marking those old samples
+  explicitly pre-reset; current genesis 1796089284 is unchanged.
+
+Next batch (not implemented here): production Comet/native/L1/SSZ resource
+acquisition and optional advisory checkpoint lookup; final complete-packet
+assembly; compact caller HTTP/durable Etna task admission using the existing
+runtime lifecycle. Preserve exact caller p/h/Q and job identity through all of
+those steps. Actual enclave registration/signing and L1 acceptance remain their
+own deployment gates. Pause after H01-H03 for the requested three-task review.

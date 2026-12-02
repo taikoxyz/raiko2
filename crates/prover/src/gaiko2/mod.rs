@@ -1,3 +1,5 @@
+mod etna;
+
 use std::{str::FromStr, time::Duration};
 
 use alloy_primitives::{Address, B256, Bytes};

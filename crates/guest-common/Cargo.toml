@@ -11,27 +11,27 @@ raiko2-protocol = { path = "../protocol" }
 raiko2-protocol-shasta = { path = "../protocol-shasta" }
 raiko2-stateless = { path = "../stateless" }
 taiko-client-protocol.workspace = true
-alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "59e06d049beed8442218e7ab258138c060511c87", default-features = false }
-alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "59e06d049beed8442218e7ab258138c060511c87", default-features = false, features = [
+alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "516bcb98c79ea79443882db698964263e0a81dd5", default-features = false }
+alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "516bcb98c79ea79443882db698964263e0a81dd5", default-features = false, features = [
     "prover",
     "serde",
 ] }
 alethia-reth-consensus.workspace = true
-alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "59e06d049beed8442218e7ab258138c060511c87", default-features = false }
+alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "516bcb98c79ea79443882db698964263e0a81dd5", default-features = false }
 alloy-primitives = { version = "=1.6.1", default-features = false }
-alloy-consensus = { version = "=2.4.2", default-features = false, features = ["serde"] }
+alloy-consensus = { version = "=2.5.0", default-features = false, features = ["serde"] }
 alloy-sol-types = { version = "=1.6.1", default-features = false }
 alloy-rlp = { version = "=0.3.16", default-features = false }
-alloy-hardforks = "=0.4.8"
+alloy-hardforks = "=0.4.9"
 anyhow = "=1.0.102"
-reth-ethereum-primitives = { git = "https://github.com/ethereum-optimism/reth", rev = "d9bd9875fe88dcc0183d78b187ce2ceab0c93e93", default-features = false, features = [
+reth-ethereum-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false, features = [
     "serde",
 ] }
 
 [dev-dependencies]
 raiko2-primitives = { path = "../primitives", features = ["chain-spec-json"] }
-alloy-signer = { version = "2.0", default-features = false }
-alloy-signer-local = { version = "2.0", default-features = false }
+alloy-signer = { version = "=2.5.0", default-features = false }
+alloy-signer-local = { version = "=2.5.0", default-features = false }
 risc0-ethereum-trie.workspace = true
 
 [features]

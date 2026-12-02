@@ -287,13 +287,30 @@ DOCKER_CARGO_CACHE=none just build-guest risc0
 DOCKER_SCCACHE_CACHE=none just build-guest sp1
 ```
 
-Override volume names when sharing or isolating cache state across worktrees:
+The default volume prefix comes from the checkout directory name, so linked worktrees
+create separate Docker caches. Sharing `CARGO_TARGET_DIR` shares compiled outputs; Docker
+Cargo-home and `sccache` volumes still need explicit names. Reuse chosen per-backend volumes
+when running several worktrees against the same SDK. Override them for isolation:
 
 ```bash
 DOCKER_CARGO_CACHE_VOLUME=raiko2-cargo-sp1-dev \
 DOCKER_SCCACHE_CACHE_VOLUME=raiko2-sccache-sp1-dev \
   just build-guest sp1
 ```
+
+The host build-tool library embeds its checkout path. When switching checkouts with a shared
+release target, verify that the tool was rebuilt for the intended checkout. If Cargo reuses a
+library with the previous checkout's `CARGO_MANIFEST_DIR`, invalidate the build-tool package and
+invoke it again from the intended checkout:
+
+```bash
+CARGO_TARGET_DIR="$shared_target" cargo clean --release -p xtask-build-guest
+CARGO_TARGET_DIR="$shared_target" just build-guest sp1
+```
+
+This preserves the SDK dependency cache. A cached "up to date" message is valid only after the
+intended checkout's source and artifact fingerprints have been checked. Replacing this compiled
+path with explicit runtime root selection is a separate tooling follow-up.
 
 To compare guest build speed, capture cold, warm, and fingerprint-hit runs separately:
 

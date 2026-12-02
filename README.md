@@ -18,7 +18,9 @@ runtime through an explicit internal-devnet request. See the
 endpoint, supported profile and remaining witness transport work. Caller-owned
 range jobs, execution-resource preflight and an explicit SGX remote sender are
 host library components; a compact Etna HTTP/async task surface is not mounted
-yet. Real enclave and L1 acceptance remain unverified. The
+yet. A local hardware-SGX image has signed the captured real 100-block range;
+production attestation trust, instance registration and L1 acceptance remain
+separate gates. The
 [Etna implementation plan](docs/superpowers/plans/2026-11-17-etna-shared-proving.md)
 records its exact development pins, native Rust 1.99 requirement and acceptance
 gates. The default network schedules remain unchanged.

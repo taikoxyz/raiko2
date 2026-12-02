@@ -26,8 +26,9 @@ The previous Nov28 snapshots remain historical evidence in Git, rather than a
 second production compatibility profile. SSZ ancestry remains the selected
 Raiko2 design; its link kind still needs reconciliation with the normative spec's
 parent/EIP-2935 wording. Complete real-devnet native replay is recorded below;
-a production client provider, real enclave signature and L1 SGX acceptance remain
-separate integration gates.
+a captured-range hardware-SGX replay is now recorded separately below. A
+production client provider, attestation trust/registration and L1 SGX acceptance
+remain separate integration gates.
 
 ## Captured devnet native replay (2026-12-01)
 
@@ -83,6 +84,59 @@ an anchor change or historical-summary recovery. Full ancestor headers are
 provided through `executions[].ancestor_headers`; the redundant
 `ExecutionWitness.headers` field is empty for this explicit-resource API. Its
 removal preserves the two-block result and avoids duplicating every window.
+
+## Captured-range hardware SGX replay (2026-12-02)
+
+A clean archive of Raiko2 source `2e467e52c0ca5ce9a5128ff72bc100cd4f3e8a65`
+was built with the canonical `Dockerfile.sgx` and documented local SGX Compose
+flow. No registry push or ZK guest build was performed.
+
+- Local image: `raiko2-sgx:etna-2e467e52-local`.
+- Local immutable image ID:
+  `sha256:28d41c5c438d5f7df0c36c955e12a66e89a8d0def303e4cd335828cb5d6362d8`.
+- Isolated service: `raiko2-etna-sgx`, loopback `http://127.0.0.1:19090`,
+  `mode=tee`, `fork=etna`, configured maximum 100 blocks. Existing provider
+  services and state were preserved.
+- Fresh bootstrap generated instance
+  `0xf2c82aa0d59c75248648c4a5fa77eec70b52f42b` inside the enclave. Local instance
+  ID 1 is not an on-chain registration. This image uses a disposable local enclave
+  signer, not the official Taiko release signer.
+
+The actual `Gaiko2Prover::prove_etna_request` HTTP sender submitted the typed
+52,935,547-byte captured `(7650,7750]` request to `/prove/etna`. It returned an
+89-byte proof in 2,601 ms, measured around the sender call. This is a single
+zero-user-transaction replay, not a throughput or capacity benchmark. No live
+range recapture, checkpoint admission, L1 transaction or landing was attempted.
+
+Independent public-only verification checked:
+
+- The application secp256k1 signature recovers the bootstrap instance, with
+  the expected 4-byte instance ID, 20-byte address and 65-byte signature frame.
+- The bare landing digest is unchanged at
+  `0x9f3654c09e1b649de27075be6cb155cb885d1b57430ad7b58db06d5d7250a7b6`;
+  the signed verifier-domain input is
+  `0x617bc3daca55f38f843f98f05f49e767ff4cea7210ecc97646d8d3865e49870a`.
+- Both bootstrap and response SGX quotes bind the same instance and match the
+  image's non-debug MRENCLAVE
+  `cd69d2437ae8dbc0c086dcbf7bb3acbf48de5bca8ecb22895e6f3f0c37f296d0`
+  and MRSIGNER
+  `7c0910bb5f601e10569ad270b7922476fdf320001e2d2d60bf283643f57d86f8`.
+  Their P256 self-signatures and QE key/auth-data hashes verify. This does not
+  establish the Intel PCK/DCAP collateral chain, TCB status or registration.
+- All 11 public-response mutations were rejected by the independent checker,
+  covering signature, verifier domain, instance, input, quote binding,
+  measurements, quote signature and truncation. These are offline checker
+  negatives, not additional enclave requests.
+
+The typed request SHA-256 is
+`4ab788575f0c8ab769bb709521ca0e81e3b6be659a4a4d09b879e6d68e508a51`;
+the returned public Proof JSON SHA-256 is
+`8a82e8d7f275d277af240560cfd899006b2f893451d51a2982355780e7cb9c9f`.
+The request still names the captured devnet MockProofVerifier. A real SGX
+subverifier address requires a corresponding proof domain; this result cannot
+be reused as evidence of on-chain SGX acceptance. Full Intel attestation trust,
+instance registration, the production client provider and the compact main
+HTTP/async route remain open. PR #305 stays draft.
 
 ## HTTP boundary
 
@@ -208,7 +262,8 @@ execution resources match the earlier complete request. The typed backend JSON
 is 52,935,547 bytes under the unchanged 64 MiB limit, and unchanged native
 acceptance returns the same client digest. Twelve independent host/collector
 mutations reject. Unit tests cover the SGX sender using a local mock response;
-this is not evidence of a deployed enclave or real SGX signature.
+the separate hardware run above also exercises that sender against the actual
+local enclave.
 
 These host components do not yet mount a compact HTTP endpoint or register an
 Etna task in the asynchronous `/v4` queue. Comet/L1/SSZ acquisition and final

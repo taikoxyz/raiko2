@@ -2410,3 +2410,42 @@ assembly; compact caller HTTP/durable Etna task admission using the existing
 runtime lifecycle. Preserve exact caller p/h/Q and job identity through all of
 those steps. Actual enclave registration/signing and L1 acceptance remain their
 own deployment gates. Pause after H01-H03 for the requested three-task review.
+
+
+### 2026-12-02: local hardware SGX integration, batch I01-I03
+
+This dated checkpoint supersedes earlier pending hardware-signing statements;
+it does not close the production release or L1-acceptance gates.
+
+- [x] **I01 — Frozen local image.** Build the clean `2e467e52` archive using
+  canonical SGX Dockerfile/Compose, the existing BuildKit cache and a disposable
+  local enclave signer. Image `raiko2-sgx:etna-2e467e52-local`, immutable ID
+  `sha256:28d41c5c438d5f7df0c36c955e12a66e89a8d0def303e4cd335828cb5d6362d8`.
+  No registry push, RISC0/SP1 guest build or existing service replacement.
+- [x] **I02 — Bootstrap and serve.** Generate fresh encrypted instance state in
+  the enclave and start an isolated TEE/Etna service on loopback port 19090 with
+  maximum 100 blocks. Docker readback confirms the frozen image, running/healthy
+  state and unchanged existing providers. Independent launch/source review passed.
+- [x] **I03 — Actual H03 sender and independent proof verification.** The
+  captured real `(7650,7750]`, Q3852 request passes the actual remote sender and
+  hardware enclave, returning an 89-byte proof in 2,601 ms. Independent verification
+  recovers the bootstrap instance, checks the expected signing domain and image/
+  quote/instance consistency, verifies quote self-signatures and rejects 11
+  mutated public responses. See the dated hardware replay section in
+  `docs/etna-client-integration.md` for exact hashes, measurements and limits.
+
+Actual commands completed: canonical `docker compose build --builder
+raiko2-local-cache` (SGX service only), one-shot init and `up -d --no-build
+--no-deps`, actual `Gaiko2Prover::prove_etna_request` with a 600-second timeout,
+and the independent Python public-result checker with `--mutations`. The sender
+and checker are external integration harnesses, not a newly mounted main API.
+No private state was inspected. This is the existing empty-user-transaction
+capture, not a throughput benchmark or a currently landable request.
+
+Still pending: production Comet/L1/SSZ acquisition and complete-packet assembly;
+compact caller HTTP/durable Etna task integration; real SGX verifier-domain setup,
+full Intel/DCAP collateral/TCB validation and instance registration/L1 acceptance.
+The current mock-verifier-domain signature does not close those gates. FI and
+ZK/aggregation remain deferred. PR #305 is draft; main #309 rebase feedback and
+its key-isolation requirements are also retained for the later integration step.
+Pause after I01-I03 for the requested three-task review.

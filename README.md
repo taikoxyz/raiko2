@@ -229,6 +229,11 @@ ignore the Etna environment setting. This setting does not
 change protocol validity checks, request formats, or the independent byte/node
 budgets. See [Etna integration](docs/etna-client-integration.md).
 
+The dedicated `raiko2-sgx-prover` runtime stores its Tee signing key only at
+`/var/lib/raiko2/sgx/secrets/priv.key`, inside the manifest's encrypted mount. Tee mode rejects a
+different `--secret-dir`; metadata in the config directory remains public. See
+[the API notes](docs/API.md#dedicated-sgx-runtime-key-storage) for details.
+
 ### SGX Compose on kernels without MPTCP
 
 The SGX Compose files disable MPTCP through `net.mptcp.enabled=0` in each provider's network

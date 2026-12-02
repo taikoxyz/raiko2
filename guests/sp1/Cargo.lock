@@ -3903,6 +3903,7 @@ dependencies = [
  "alethia-reth-block",
  "alethia-reth-chainspec 1.5.0",
  "alethia-reth-consensus 1.5.0",
+ "alethia-reth-primitives 1.5.0",
  "alloy-consensus 2.5.0",
  "alloy-primitives",
  "alloy-rlp",

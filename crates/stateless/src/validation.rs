@@ -13,6 +13,7 @@ use alethia_reth_chainspec::{hardfork::TaikoHardforks, spec::TaikoChainSpec};
 use alethia_reth_consensus::validation::{
     TaikoBeaconConsensus, TaikoBlockReader, validate_anchor_transaction_in_block,
 };
+use alethia_reth_primitives::transaction::is_allowed_tx_type;
 use alloy_consensus::{BlockHeader, Header, TxReceipt, proofs, transaction::Recovered};
 use alloy_primitives::{Address, B256, U256};
 use raiko2_primitives::{
@@ -315,6 +316,9 @@ fn build_derived_block(
     block_transactions.push(anchor_tx.into_inner());
 
     for tx in transactions {
+        if !is_allowed_tx_type(&tx) {
+            continue;
+        }
         if let Ok(recovered_tx) = tx.try_into_recovered() {
             senders.push(recovered_tx.signer());
             block_transactions.push(recovered_tx.into_inner());
@@ -349,8 +353,8 @@ fn build_derived_block(
 ///
 /// The `anchor_tx` is always executed first and is treated as fatal if it cannot be executed.
 /// All transactions in `transactions` are treated as non-anchor candidates:
-/// unrecoverable or invalid transactions are skipped, while committed transactions are recorded in
-/// the generated block body.
+/// disallowed EIP-4844 candidates are dropped before recovery or execution; unrecoverable or invalid
+/// transactions are skipped, while committed transactions are recorded in the generated block body.
 ///
 /// # Errors
 ///
@@ -795,10 +799,11 @@ mod tests {
     use alethia_reth_chainspec::{TAIKO_DEVNET, TAIKO_MAINNET};
     use alethia_reth_consensus::validation::{ANCHOR_V3_V4_GAS_LIMIT, ANCHOR_V4_SELECTOR};
     use alloy_consensus::{
-        Header, SignableTransaction, TrieAccount, TxEip1559, constants::KECCAK_EMPTY, proofs,
-        transaction::Recovered,
+        Header, SignableTransaction, TrieAccount, TxEip1559, TxEip4844, constants::KECCAK_EMPTY,
+        proofs, transaction::Recovered,
     };
     use alloy_primitives::{Address, Bytes, Signature, TxKind, U256, keccak256};
+    use alloy_signer_local::PrivateKeySigner;
     use alloy_trie::EMPTY_ROOT_HASH;
     use raiko2_primitives::{
         ExecutionWitness, StatelessValidationError, WitnessHeader, WitnessStateNode,
@@ -926,6 +931,20 @@ mod tests {
         .into()
     }
 
+    fn test_blob_tx(chain_id: u64) -> TransactionSigned {
+        TxEip4844 {
+            chain_id,
+            gas_limit: 21_000,
+            max_fee_per_gas: 25_000_000,
+            max_fee_per_blob_gas: 1,
+            to: Address::with_last_byte(0x22),
+            blob_versioned_hashes: vec![alloy_primitives::B256::from([1; 32])],
+            ..Default::default()
+        }
+        .into_signed(Signature::test_signature())
+        .into()
+    }
+
     fn golden_touch_address() -> Address {
         alloy_primitives::address!("0000777735367b36bc9b61c50022d9d0700db4ec")
     }
@@ -1002,6 +1021,45 @@ mod tests {
         assert_eq!(
             derived_block.header().withdrawals_root,
             body.calculate_withdrawals_root()
+        );
+    }
+
+    #[test]
+    fn build_derived_block_skips_blob_candidates_without_dropping_allowed_transactions() {
+        let chain_id = TAIKO_DEVNET.inner.chain().id();
+        let anchor = test_signed_tx(chain_id, 0, Signature::test_signature());
+        let first = test_signed_tx(chain_id, 1, Signature::test_signature());
+        let last = test_signed_tx(chain_id, 2, Signature::test_signature());
+        let blob = test_blob_tx(chain_id);
+        assert!(
+            blob.recover_signer().is_ok(),
+            "the blob candidate must be recoverable"
+        );
+        let parent_header =
+            SealedHeader::seal_slow(shanghai_header(0, 100, alloy_primitives::B256::ZERO));
+        let derived_block = build_derived_block(
+            &parent_header,
+            anchor
+                .clone()
+                .try_into_recovered()
+                .expect("anchor recovers"),
+            vec![first.clone(), blob, last.clone()],
+            TaikoNextBlockEnvAttributes {
+                timestamp: 101,
+                suggested_fee_recipient: Address::ZERO,
+                prev_randao: alloy_primitives::B256::ZERO,
+                gas_limit: 30_000_000,
+                extra_data: shasta_extra_data(),
+                base_fee_per_gas: 25_000_000,
+                parent_beacon_block_root: None,
+            },
+        );
+
+        assert_eq!(derived_block.body().transactions, vec![anchor, first, last]);
+        assert_eq!(derived_block.senders().len(), 3);
+        assert_eq!(
+            derived_block.header().transactions_root,
+            proofs::calculate_transaction_root(&derived_block.body().transactions),
         );
     }
 
@@ -1353,6 +1411,124 @@ mod tests {
         .expect("reconstruction should succeed while skipping invalid nonce tx");
 
         assert_eq!(outcome.filtered_block.body().transactions().count(), 1);
+    }
+
+    #[test]
+    fn reconstruct_block_skips_blob_non_anchor_transaction() {
+        let chain_spec = TAIKO_DEVNET.clone();
+        let evm_config = TaikoEvmConfig::new(chain_spec.clone());
+        let chain_id = chain_spec.inner.chain().id();
+        let signer = PrivateKeySigner::from_bytes(&keccak256(b"raiko2:blob-filter-test-only"))
+            .expect("public deterministic test signer");
+        let recipient = Address::with_last_byte(0x44);
+        let allowed = |nonce, value| {
+            let tx = TxEip1559 {
+                chain_id,
+                nonce,
+                gas_limit: 21_000,
+                max_fee_per_gas: 25_000_000,
+                to: TxKind::Call(recipient),
+                value: U256::from(value),
+                ..Default::default()
+            };
+            let signature: Signature = signer
+                .credential()
+                .sign_prehash_recoverable(tx.signature_hash().as_slice())
+                .expect("sign allowed test transaction")
+                .into();
+            TransactionSigned::from(tx.into_signed(signature))
+        };
+        let first = allowed(0, 17_u64);
+        let last = allowed(1, 23_u64);
+        let blob = TxEip4844 {
+            chain_id,
+            nonce: 1,
+            gas_limit: 21_000,
+            max_fee_per_gas: 25_000_000,
+            max_fee_per_blob_gas: 1,
+            to: recipient,
+            value: U256::from(99),
+            blob_versioned_hashes: vec![alloy_primitives::B256::from([1; 32])],
+            ..Default::default()
+        };
+        let signature: Signature = signer
+            .credential()
+            .sign_prehash_recoverable(blob.signature_hash().as_slice())
+            .expect("sign blob test transaction")
+            .into();
+        let blob = TransactionSigned::from(blob.into_signed(signature));
+        for tx in [&first, &blob, &last] {
+            assert_eq!(
+                tx.recover_signer().expect("recover test signer"),
+                signer.address()
+            );
+        }
+        let anchor_signer = golden_touch_address();
+        let anchor_tx = Recovered::new_unchecked(
+            test_anchor_tx(chain_spec.inner.chain().id(), 0),
+            anchor_signer,
+        );
+        let mut trie = Trie::default();
+        // Both allowed transfers share the funded blob sender. Executing the skipped candidate
+        // would consume nonce 1 and change balances, preventing the final allowed transfer.
+        for address in [anchor_signer, signer.address(), recipient] {
+            trie.insert(
+                keccak256(address),
+                alloy_rlp::encode(TrieAccount {
+                    nonce: 0,
+                    balance: U256::from(1_000_000_000_000_000u64),
+                    storage_root: EMPTY_ROOT_HASH,
+                    code_hash: KECCAK_EMPTY,
+                }),
+            );
+        }
+        let parent_header = Header {
+            number: 0,
+            timestamp: 100,
+            gas_limit: 30_000_000,
+            base_fee_per_gas: Some(25_000_000),
+            state_root: trie.hash_slow(),
+            ..Default::default()
+        };
+        let witness = witness_from_state_nodes(trie.rlp_nodes(), parent_header.state_root);
+        let reconstruct = |transactions| {
+            reconstruct_block_from_transactions_with_witness_resources(
+                anchor_tx.clone(),
+                transactions,
+                TaikoNextBlockEnvAttributes {
+                    timestamp: 101,
+                    suggested_fee_recipient: Address::ZERO,
+                    prev_randao: alloy_primitives::B256::ZERO,
+                    gas_limit: 30_000_000,
+                    extra_data: shasta_extra_data(),
+                    base_fee_per_gas: 25_000_000,
+                    parent_beacon_block_root: None,
+                },
+                &witness,
+                &witness.headers,
+                &[],
+                &chain_spec,
+                &evm_config,
+            )
+            .expect("reconstruct transfers without executing blob candidates")
+        };
+        let expected = reconstruct(vec![first.clone(), last.clone()]);
+        let actual = reconstruct(vec![first.clone(), blob, last.clone()]);
+
+        assert_eq!(
+            actual.filtered_block.body().transactions,
+            vec![anchor_tx.into_inner(), first, last]
+        );
+        assert_eq!(actual.execution_result.receipts.len(), 3);
+        assert_eq!(
+            actual.execution_result.receipts,
+            expected.execution_result.receipts
+        );
+        assert_eq!(
+            actual.filtered_block.header().state_root,
+            expected.filtered_block.header().state_root
+        );
+        assert_eq!(actual.filtered_block.hash(), expected.filtered_block.hash());
     }
 
     #[test]

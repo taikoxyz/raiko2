@@ -1,6 +1,6 @@
 //! Configuration types for the dedicated SGX runtime.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use clap::{Args, ValueEnum};
@@ -13,9 +13,10 @@ pub const BOOTSTRAP_INFO_FILENAME: &str = "bootstrap.json";
 pub const REGISTERED_INFO_FILENAME: &str = "registered.json";
 /// SGX private key filename.
 pub const PRIV_KEY_FILENAME: &str = "priv.key";
+/// Immutable encrypted mount in the production Gramine manifest.
+pub const TEE_SECRET_DIR: &str = "/var/lib/raiko2/sgx/secrets";
 
 const DEFAULT_RAIKO2_SGX_CONFIG_SUBDIR: &str = ".config/raiko2/sgx/config";
-const DEFAULT_RAIKO2_SGX_SECRET_SUBDIR: &str = ".config/raiko2/sgx/secrets";
 /// Default operator budget for covered Etna blocks.
 pub const DEFAULT_ETNA_MAX_BLOCKS: usize = 64;
 const DEFAULT_FORK: &str = "shasta";
@@ -42,7 +43,7 @@ pub struct GlobalOpts {
     /// Directory containing bootstrap metadata.
     #[arg(long, default_value_os_t = default_config_dir())]
     pub config_dir: PathBuf,
-    /// Directory containing sealed private key material.
+    /// Private key directory; Tee mode requires the manifest's encrypted secrets mount.
     #[arg(long, default_value_os_t = default_secret_dir())]
     pub secret_dir: PathBuf,
 }
@@ -54,6 +55,21 @@ impl Default for GlobalOpts {
             config_dir: default_config_dir(),
             secret_dir: default_secret_dir(),
         }
+    }
+}
+
+impl GlobalOpts {
+    /// Validate paths before lifecycle I/O or HTTP startup.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a caller-selected signing key directory in Tee mode.
+    pub fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.mode != RuntimeMode::Tee || self.secret_dir == Path::new(TEE_SECRET_DIR),
+            "--secret-dir cannot be changed in tee mode: use {TEE_SECRET_DIR}, the Gramine encrypted secrets mount"
+        );
+        Ok(())
     }
 }
 
@@ -125,7 +141,7 @@ pub fn default_config_dir() -> PathBuf {
 /// Default secrets directory for the SGX private key.
 #[must_use]
 pub fn default_secret_dir() -> PathBuf {
-    default_dir(DEFAULT_RAIKO2_SGX_SECRET_SUBDIR)
+    PathBuf::from(TEE_SECRET_DIR)
 }
 
 /// Resolve the serving configuration, preferring an explicit instance id and
@@ -133,12 +149,13 @@ pub fn default_secret_dir() -> PathBuf {
 ///
 /// # Errors
 ///
-/// Returns an error when the registered mapping cannot be loaded, does not contain the
-/// requested fork, resolves to a value that does not fit in `u32`, or the Etna block budget is zero.
+/// Returns an error for an alternate Tee secrets path, a zero Etna block budget, or when
+/// the registered mapping cannot be loaded, lacks the requested fork, or overflows `u32`.
 pub fn resolve_service_config(
     global_opts: &GlobalOpts,
     serve_opts: &ServeOpts,
 ) -> Result<ServiceConfig> {
+    global_opts.validate()?;
     // Etna-only environment settings must not prevent other fork services from starting.
     let etna_max_blocks = if serve_opts.fork.eq_ignore_ascii_case("etna") {
         let limit = match serve_opts.etna_max_blocks {
@@ -419,10 +436,38 @@ mod tests {
     }
 
     #[test]
-    fn default_secret_dir_uses_raiko2_sgx_namespace() {
-        let dir = default_secret_dir();
-        let raw = dir.to_string_lossy();
-        assert!(raw.contains(".config/raiko2/sgx/secrets"), "{raw}");
+    fn tee_default_secret_dir_is_the_encrypted_manifest_mount() {
+        assert_eq!(
+            default_secret_dir(),
+            std::path::Path::new("/var/lib/raiko2/sgx/secrets")
+        );
+    }
+
+    #[test]
+    fn tee_serving_rejects_a_plaintext_secret_directory() {
+        let global_opts = GlobalOpts {
+            secret_dir: std::path::PathBuf::from("/var/lib/raiko2/sgx/config"),
+            ..GlobalOpts::default()
+        };
+        let serve_opts = ServeOpts {
+            instance_id: Some(7),
+            ..ServeOpts::default()
+        };
+
+        let result = resolve_service_config(&global_opts, &serve_opts);
+        assert!(result.is_err(), "Tee must reject a plaintext key directory");
+    }
+
+    #[test]
+    fn native_mode_accepts_custom_directories() {
+        let options = GlobalOpts {
+            mode: RuntimeMode::Native,
+            secret_dir: std::path::PathBuf::from("unused-native-key-directory"),
+            ..GlobalOpts::default()
+        };
+        let config =
+            resolve_service_config(&options, &ServeOpts::default()).expect("native config");
+        assert_eq!(config.instance_id, DEFAULT_NATIVE_INSTANCE_ID);
     }
 
     #[test]

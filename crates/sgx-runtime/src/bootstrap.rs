@@ -31,13 +31,15 @@ pub struct BootstrapData {
 ///
 /// # Errors
 ///
-/// Returns an error when the selected runtime mode cannot produce its bootstrap metadata.
+/// Returns an error for an alternate Tee secrets path or when the selected runtime mode
+/// cannot produce its bootstrap metadata.
 /// `tee` mode persists bootstrap artifacts to disk, while `native` mode is a no-op that only
 /// returns the fixed signer identity.
 pub fn bootstrap(opts: &GlobalOpts) -> Result<BootstrapData> {
+    opts.validate()?;
     match opts.mode {
         RuntimeMode::Tee => {
-            let provider = GramineProvider::new(opts.secret_dir.clone());
+            let provider = GramineProvider::new();
             bootstrap_with_provider(&provider, &opts.config_dir)
         }
         RuntimeMode::Native => bootstrap_native(),
@@ -297,5 +299,34 @@ mod tests {
             !secret_dir.join(PRIV_KEY_FILENAME).exists(),
             "native bootstrap should not persist a private key"
         );
+    }
+
+    #[test]
+    fn tee_bootstrap_rejects_an_alternate_secret_directory_before_writing() {
+        let root = temp_dir("tee-path-validation");
+        let opts = GlobalOpts {
+            mode: RuntimeMode::Tee,
+            config_dir: root.join("config"),
+            secret_dir: root.join("secrets"),
+        };
+
+        let error = bootstrap(&opts).expect_err("reject alternate Tee directory");
+        let config_created = opts.config_dir.exists();
+        let secret_created = opts.secret_dir.exists();
+        std::fs::remove_dir_all(root).expect("remove isolated directory");
+        assert!(error.to_string().contains("--secret-dir"));
+        assert!(!config_created, "metadata must not be written");
+        assert!(!secret_created, "keys must not be written");
+    }
+
+    #[test]
+    fn native_bootstrap_and_check_need_no_access_to_default_secret_mount() {
+        let options = GlobalOpts {
+            mode: RuntimeMode::Native,
+            ..GlobalOpts::default()
+        };
+        let metadata = bootstrap(&options).expect("native bootstrap without filesystem access");
+        assert!(metadata.quote.is_empty());
+        crate::check(&options).expect("native check without filesystem access");
     }
 }

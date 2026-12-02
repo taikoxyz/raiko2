@@ -271,6 +271,32 @@ owned-packet assembly still need production wiring. Reuse the existing runtime
 lifecycle when that surface is added; never encode an Etna range as an Unzen
 proposal ID. Q-free intermediate proofs and Merge/Lift remain separate work.
 
+## Witness availability versus service wiring
+
+The captured 100-block range has **all required witnesses**: existing execution,
+EIP-1186, Comet and beacon APIs supplied a complete packet, and that packet passed
+native and actual hardware-SGX verification. No witness category was skipped.
+The execution collector is a host library; the remaining Comet/L1/SSZ acquisition
+and assembly currently use external capture/assembly tooling. Making that tooling
+part of the maintained compact-job service is unfinished wiring, not evidence of
+an unavailable witness API. The sample does not establish every possible range,
+anchor change, switching start or two-week historical-data availability.
+
+A client can integrate **now** by supplying the complete `Raiko2EtnaRequest` to
+`POST /prove/etna`. Sending only the compact statement/blobs job and asking the
+main Raiko2 server to fetch and assemble everything is not yet a mounted API.
+The caller still owns p/h/Q. The checklist below describes ownership for direct
+backend integration; a later compact host service can perform resource collection
+on the caller's behalf without moving those selectors or consensus logic.
+
+`Gaiko2Prover` is also the name of Raiko2's shared Rust HTTP adapter; its name does
+not imply a call to the external Go `gaiko2` service. This Etna method selects
+`ProofType::Sgx` and the Rust/reth SGX runtime. The external geth SGX provider needs
+its own Etna implementation before supporting `SgxGeth`, but it is not required
+for this single-reth-SGX PoC. See the
+[verifier readiness checklist](etna-sgx-verifier-readiness.md) for the separate
+L1 acceptance preparation.
+
 ## Existing client inputs to reuse
 
 `ProofProvider::prove(&ProofRequest)` is already the backend boundary; implement

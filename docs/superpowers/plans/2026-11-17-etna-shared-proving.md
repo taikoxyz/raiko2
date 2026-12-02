@@ -2449,3 +2449,33 @@ The current mock-verifier-domain signature does not close those gates. FI and
 ZK/aggregation remain deferred. PR #305 is draft; main #309 rebase feedback and
 its key-isolation requirements are also retained for the later integration step.
 Pause after I01-I03 for the requested three-task review.
+
+
+### 2026-12-02: client/witness clarification and verifier preparation
+
+- [x] **V01 — Clarify the actual integration boundary.** Every witness category
+  needed for the captured real 100-block range was obtained and verified through
+  hardware SGX. The direct complete-packet API is usable now. Productionizing
+  Comet/L1/SSZ capture and assembly behind a compact job is unfinished wiring,
+  not a missing witness category or node API for that sample. Do not infer
+  arbitrary historical availability from this one captured range.
+- [x] **V02 — Prepare verifier configuration.** Record the exact protocol/client/
+  provider pins, public local measurement/attributes/instance, signing-domain
+  requirements, actual-ID registration flow and immutable Inbox verifier wiring
+  in `docs/etna-sgx-verifier-readiness.md`. External geth gaiko2 is not required
+  for this reth SGX PoC. Existing signature verification is reusable; current
+  deployment/switch scripts mandate ZkRequiredVerifier, so single-SGX devnet
+  composition must use a separate path. Current quote zero padding is incompatible
+  with permissionless freshness; the supported trusted-registrar path still
+  requires real DCAP/TCB and enclave-policy acceptance.
+- [x] **V03 — Independent actual-proof contract checks.** Isolated offline
+  Foundry verification against exact protocol `447f9cb8` passes 13/13 tests with
+  no skips: real proof/signature domain, registration identity, invalid inputs,
+  single-SGX AnyVerifier acceptance and ZK-required rejection, quote-freshness
+  compatibility, registrar delay and signer revocation. Mocked DCAP and test-only
+  address/state setup are explicit; this is not real registration or L1 landing.
+
+The deployment helper/transactions, real attestation verification and actual
+Inbox configuration/landing remain operational integration work. No production
+policy or source behavior changed in this preparation checkpoint. Pause after
+V01-V03 for the requested three-task review.

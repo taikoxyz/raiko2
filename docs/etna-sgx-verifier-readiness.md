@@ -1,0 +1,139 @@
+# Etna SGX-only PoC verifier readiness
+
+This is an internal-devnet preparation checklist, not a production proof-policy
+change or a deployment record. Raiko2 PR #305 remains draft. No transaction is
+part of this checkpoint.
+
+## Verified source boundary (2026-12-02)
+
+- Protocol PR #22286: `447f9cb87bd915e6121c198dfa90b06e37a1a75c`.
+- Client PR #22280: `5fb74db9a03c1a79e63e975269c942bfb72083cc`.
+- Local SGX product source: `2e467e52c0ca5ce9a5128ff72bc100cd4f3e8a65`.
+- External Go gaiko2 main: `42f7509980a5d0b1b0fe8971fe96dbb424e13911`;
+  its API still exposes Shasta proposal/aggregation, not Etna.
+
+The existing `SgxVerifier.verifyProof` accepts a generic bytes32 statement digest,
+computes the five-word chain/verifier/digest/instance signing domain and checks
+an 89-byte proof. Etna does not require rewriting that verification algorithm.
+Raiko2's `Gaiko2Prover::prove_etna_request` uses the Rust/reth SGX runtime; it
+explicitly rejects the external `SgxGeth` backend. Updating external gaiko2 is
+separate work if a geth-based Etna proof is later required.
+
+## Required PoC composition
+
+Use a dedicated Etna SGX subverifier and a dedicated internal-devnet
+`AnyVerifier(sgxReth, address(0), address(0))`. Encode one
+`ComposeVerifier.SubProof` with `verifierId = SGX_RETH` (numeric ID 4) and the
+returned raw SGX proof. The outer proof is `abi.encode(subProofs)`; a bare 89-byte
+subproof is not the Inbox's composed-proof argument.
+
+Keep the production deployment path unchanged. The current
+`DeployEtnaVerifiers.s.sol` deploys `ZkRequiredVerifier`, which requires two
+subproofs including a ZK proof. It cannot accept the initial SGX-only PoC.
+`DeployEtnaSwitch.s.sol` also checks that exact ZK-required runtime policy. A
+separate devnet deployment helper must deliberately select the PoC composition;
+do not weaken either production script or pass AnyVerifier through the switch
+script's identity gate. The plain `DeployEtnaDevnet.s.sol` accepts an explicit
+`ETNA_PROOF_VERIFIER` with code.
+
+## Registration and quote compatibility
+
+Prefer the existing `SecureSgxVerifier` with an explicit trusted registrar for
+this controlled PoC; no new signature-verifier implementation is needed. The
+registrar address and owner are deployment inputs, not prover-selected values.
+An actual Automata DCAP attestation entrypoint and its collateral must be
+available on this L1. A trusted registrar skips only the quote-freshness gate,
+not DCAP authentication, TCB policy, enclave identity or attribute checks.
+
+The current local quote binds `instance_address || zeroes(44)`. In the exact
+protocol source, permissionless registration (`registrar == address(0)`) instead
+requires the 60-byte prefix
+`instance_address || uint64(L1 block number) || bytes32(L1 block hash)`, with the
+referenced block in the previous 256 L1 blocks. Canonical encoders can zero-pad
+the remaining four reportData bytes; this contract does not check those bytes. The
+current quote cannot pass that permissionless branch. Supporting it requires
+an explicit recent-block input to quote generation and a corresponding
+registration flow; it is not an SSZ anchor-Q witness requirement. The Q chosen
+for an Etna range and the block used for registration freshness are independent.
+
+Current local image identity and public configuration evidence:
+
+| Parameter | Observed value / required handling |
+| --- | --- |
+| L1 / L2 chain IDs | 32382 / 167001; verify against the intended deployment |
+| MRENCLAVE | `cd69d2437ae8dbc0c086dcbf7bb3acbf48de5bca8ecb22895e6f3f0c37f296d0` |
+| MRSIGNER | `7c0910bb5f601e10569ad270b7922476fdf320001e2d2d60bf283643f57d86f8` (disposable local signer) |
+| SGX quote version | 3 |
+| ATTRIBUTES, in raw quote byte order | `0500000000000000e700000000000000` |
+| Application instance | `0xf2c82aa0d59c75248648c4a5fa77eec70b52f42b` |
+| Local configured instance ID | 1, **not** evidence of registration or an allocated on-chain instance ID |
+| Current captured job verifier domain | `0x044c2e53e9edddd1353a9d923fa39c1fa821e88e`, a mock, **not** the new SGX subverifier |
+
+Configure both measurement/signer allowlists and the SecureSgxVerifier
+per-MRENCLAVE attribute policy. A full 16-byte mask can pin the observed raw
+ATTRIBUTES above. The mask must cover the contract's universally forbidden
+bits, and the expected attributes must clear those bits. A rebuilt image may
+change identity and needs fresh verification.
+Never treat the local signer as an official release signer.
+
+Call `registerInstance` through the configured registrar and read back the
+returned ID/event and stored instance, validity time, expiry and policy. Non-owner
+registrations have a configured validity delay; do not assume immediate validity.
+Use the real allocated ID in service configuration instead of assuming local
+ID 1. Preserve the existing encrypted instance state; do not bootstrap it again
+to change the ID.
+
+The owner-only `addInstances` path can isolate local signature tests, but it is
+not a substitute for attestation in the actual SGX acceptance checkpoint.
+
+## Landing preparation and remaining gates
+
+- [ ] Prepare the separate devnet-only SGX/AnyVerifier deployment helper and
+  verify chain IDs, owner, registrar, positive validity delay and dependency code.
+- [ ] Verify real DCAP collateral/TCB acceptance, configure enclave policies,
+  register the instance and read back its real ID and validity.
+- [ ] Give the selected composed verifier to the devnet Inbox configuration.
+  `EtnaInbox` stores its verifier as an immutable: replacing the current mock
+  requires the appropriate authorized implementation/deployment update, not
+  a nonexistent in-place verifier setter. Preserve all unrelated Inbox settings.
+- [ ] Set `payload.verifier_address` to the actual SGX **subverifier**, then
+  request a new proof. The current mock-domain signature cannot verify under
+  the new subverifier's address.
+- [ ] Wrap the proof as the one-element SGX_RETH array. First call the concrete
+  SGX verifier and composed verifier through read-only `eth_call`; then simulate
+  the exact Inbox `land` input, original blob availability and current retained
+  origin/Q context. Historic proof success does not establish current landability.
+- [ ] Run an actual authorized devnet landing and read back the settled state.
+  This remains separate from preparing code/configuration and local tests.
+
+FI processing, geth/gaiko2 Etna support, ZK proving and Merge/Lift remain outside
+the first single-reth-SGX PoC. The full witness packet is already obtainable and
+verified for the captured range; production compact-job service wiring is tracked
+in the integration contract rather than mislabeled as a missing witness API.
+
+
+## Independent local contract verification (2026-12-02)
+
+An isolated offline Foundry harness compiled eight verifier source files copied
+unchanged from protocol `447f9cb8` with the existing pinned dependency tree.
+All **13 tests passed**, with no skips:
+
+- Actual 89-byte hardware-SGX proof verifies under SecureSgxVerifier after
+  test-only owner registration at its captured signing-domain address.
+- Unregistered instance, wrong chain/digest/verifier address/instance/ID/signature
+  and truncated frame are rejected.
+- The one-element SGX_RETH AnyVerifier envelope succeeds; the same SGX-only
+  proof is rejected by ZkRequiredVerifier.
+- The actual zero-tail quote fails permissionless registration's freshness gate,
+  even with a mock-success attestation backend. With an explicit registrar and
+  strict measurement/attribute pins, registration succeeds, its validity delay
+  is enforced and the actual proof verifies after that delay. Revoking signer
+  trust rejects the registered instance.
+
+The actual check was a bounded `forge test --offline` invocation with solc
+0.8.30; its source/fixture hashes and full command are in the independent local
+verification report. The harness uses test-only code/storage placement at the
+old mock-domain address and explicitly mocked DCAP output. These tests establish
+contract/signature-format and policy compatibility. They do not validate Intel
+collateral, deploy anything, register a real L1 instance, simulate the complete
+Inbox landing, or prove that an actual deployed verifier has this configuration.

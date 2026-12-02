@@ -22,7 +22,11 @@ blobs and expected landing digest. It is not the witness-complete backend packet
 and no compact host HTTP route is mounted yet. Host execution collection and an
 explicit SGX remote sender are available as library components; Comet/L1/SSZ
 acquisition, final packet assembly and durable Etna task admission remain to be
-wired. The prover does not choose the range or require that p already landed;
+wired into the maintained compact-job service. All witness categories were
+obtained for the captured 100-block range and passed hardware-SGX verification;
+there is no missing witness category in that sample. A caller with the complete
+backend packet can use `/prove/etna` now. The prover does not choose the range or
+require that p already landed;
 L1 authenticates the public starting identity at landing.
 
 See [Etna client integration](etna-client-integration.md) for the exact request

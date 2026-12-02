@@ -14780,7 +14780,7 @@ name = "zkgas"
 version = "0.1.0"
 dependencies = [
  "alethia-reth-block",
- "alethia-reth-consensus 1.5.0",
+ "alethia-reth-consensus 1.5.1",
  "alethia-reth-evm",
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",

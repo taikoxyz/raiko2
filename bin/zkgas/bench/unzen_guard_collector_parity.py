@@ -243,7 +243,8 @@ def compare_reports(reports):
 def build_report(manifest, base):
     """Compare declared reports without trusting absent observations as zero."""
     validate_manifest(manifest)
-    require('reference_executable_sha256' in manifest, 'distinct reference executable hash required')
+    require('reference_executable_sha256' in manifest,
+            'legacy single-hash manifests are unsupported for comparison; supply reference_executable_sha256')
     rows = []
     for sample in manifest['samples']:
         reports, identities, unavailable, mismatches = {}, {}, [], []

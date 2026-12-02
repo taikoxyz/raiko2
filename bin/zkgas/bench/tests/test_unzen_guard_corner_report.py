@@ -70,6 +70,29 @@ def history(name, **overrides):
 
 
 class UnzenGuardCornerReportTests(unittest.TestCase):
+    def test_collector_execution_profile_must_match_program(self):
+        from test_unzen_guard_collector_parity import INPUT, native
+        row = sample('profile-mismatch', input_sha256=INPUT, unzen_per_block=[10],
+                     linear_per_block=[1192], pair_aware_per_block=[1192])
+        receipt = native('reserves-only')
+        receipt['observations']['execution_profile'] = 'legacy-unzen'
+        with self.assertRaisesRegex(ValueError, 'collector execution profile mismatch'):
+            build_report(evidence(row), None, {INPUT: receipt})
+
+    def test_each_model_is_verified_even_if_other_model_is_unavailable(self):
+        from test_unzen_guard_collector_parity import INPUT, native
+        for quoted, missing in (('linear', 'pair_aware'), ('pair_aware', 'linear')):
+            with self.subTest(quoted=quoted):
+                field = quoted + '_per_block'
+                row = sample('one-quote', input_sha256=INPUT, unzen_per_block=[10],
+                             **{field: [1192], missing + '_per_block': None})
+                reports = {INPUT: native('reserves-only')}
+                result = build_report(evidence(row), None, reports)
+                self.assertEqual(result['formula_verification']['checked_samples'], 1)
+                row[field] = [1193]
+                with self.assertRaisesRegex(ValueError, quoted + ' quote mismatch'):
+                    build_report(evidence(row), None, reports)
+
     def test_supplied_collector_receipts_reprice_and_bind_normalized_quotes(self):
         import unzen_guard_formula as formula
         from test_unzen_guard_collector_parity import native

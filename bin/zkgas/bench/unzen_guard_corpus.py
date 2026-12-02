@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 import zlib
 
-from artifacts import exclusive_json, identity, regular, require
+from artifacts import exclusive_json, exclusive_write, identity, regular, require
 import process_guard
 import unzen_guard_collector_parity as parity
 import unzen_guard_formula as formula
@@ -72,11 +72,12 @@ def retain_report(report, root):
     data = bounded(report, parity.MAX_REPORT)
     target = report.with_suffix('.json.gz')
     encoded = gzip.compress(data, compresslevel=1, mtime=0)
-    with target.open('xb') as out:
+    encoded_sha256 = sha(encoded)
+    with exclusive_write(target, 'wb') as out:
         out.write(encoded)
-    require(identity(target) == (sha(encoded), len(encoded)), 'compressed report identity')
+    require(identity(target) == (encoded_sha256, len(encoded)), 'compressed report identity')
     report.unlink()
-    return dict(path=str(target.relative_to(root)), compression='gzip', sha256=sha(encoded),
+    return dict(path=str(target.relative_to(root)), compression='gzip', sha256=encoded_sha256,
                 byte_length=len(encoded), decoded_sha256=sha(data), decoded_byte_length=len(data))
 
 
@@ -132,12 +133,16 @@ def execute(args):
     args.candidate = args.candidate.absolute()
     require(parity.digest(args.candidate_sha256) and parity.digest(args.reference_sha256),
             'expected lowercase SHA256 pins')
+    manifest_pin = args.reference_manifest_sha256
+    require(manifest_pin is None or parity.digest(manifest_pin), 'expected lowercase reference manifest SHA256 pin')
     require(args.candidate_sha256 != args.reference_sha256,
             'candidate and reference executable hashes must be distinct')
     require(identity(args.candidate)[0] == args.candidate_sha256, 'candidate executable identity')
     catalog_bytes = bounded(args.catalog, parity.MAX_MANIFEST)
     rows = load_catalog(parity.parse_json(catalog_bytes), args.execution_profile)
     reference_bytes = bounded(args.reference_manifest, parity.MAX_MANIFEST)
+    reference_manifest_sha256 = sha(reference_bytes)
+    require(manifest_pin is None or reference_manifest_sha256 == manifest_pin, 'reference manifest identity mismatch')
     reference = parity.parse_json(reference_bytes)
     parity.validate_manifest(reference)
     require(reference['execution_profile'] == args.execution_profile, 'reference admission profile')
@@ -148,7 +153,7 @@ def execute(args):
     root.mkdir()
     exclusive_json(root / 'attempt.json', dict(candidate_sha256=args.candidate_sha256,
                    reference_executable_sha256=args.reference_sha256, catalog_sha256=sha(catalog_bytes),
-                   reference_manifest_sha256=sha(reference_bytes), execution_profile=args.execution_profile))
+                   reference_manifest_sha256=reference_manifest_sha256, execution_profile=args.execution_profile))
     manifest = dict(schema_version=1, native_executable_sha256=args.candidate_sha256,
                     reference_executable_sha256=args.reference_sha256,
                     execution_profile=args.execution_profile, samples=[])
@@ -186,6 +191,7 @@ def main(argv=None):
         parser.add_argument('--' + name, required=True, type=Path)
     for name in ('candidate-sha256', 'reference-sha256'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--reference-manifest-sha256', help='expected SHA256 of the exact reference manifest bytes')
     parser.add_argument('--execution-profile', choices=('evm-gas-only', 'legacy-unzen'), required=True)
     args = parser.parse_args(argv)
     try:

@@ -248,7 +248,7 @@ jobs:
         run: cargo test --locked -p zkgas --features fixture
 
       - name: test native output with Python validators
-        run: python -m unittest discover -s bin/zkgas/bench/tests -p test_native_e2e.py
+        run: python bin/zkgas/bench/tests/test_native_e2e.py
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           ZKGAS_FIXTURE_BIN: ${{ github.workspace }}/target/debug/zkgas-fixture

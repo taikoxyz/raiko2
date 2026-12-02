@@ -1,4 +1,5 @@
 """Bounded artifact IO; compression never discards the only verified copy."""
+from contextlib import contextmanager
 import gzip
 import hashlib
 import json
@@ -33,16 +34,16 @@ def identity(path, compressed=False, limit=None):
     return digest.hexdigest(), length
 
 
-def exclusive_json(path, value):
-    """Publish a complete synced JSON file atomically, without replacing any path."""
+@contextmanager
+def exclusive_write(path, mode):
+    """Publish a complete synced file atomically, without replacing any path."""
     path = Path(path)
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix='.' + path.name + '.',
+        with tempfile.NamedTemporaryFile(mode=mode, dir=path.parent, prefix='.' + path.name + '.',
                                          delete=False) as target:
             temporary = Path(target.name)
-            json.dump(value, target, indent=2, sort_keys=True, allow_nan=False)
-            target.write('\n')
+            yield target
             target.flush()
             os.fsync(target.fileno())
         os.link(temporary, path)
@@ -58,6 +59,12 @@ def exclusive_json(path, value):
             temporary.unlink(missing_ok=True)
 
 
+def exclusive_json(path, value):
+    with exclusive_write(path, 'w') as target:
+        json.dump(value, target, indent=2, sort_keys=True, allow_nan=False)
+        target.write('\n')
+
+
 def read_json(path, limit=MAX_INPUT):
     regular(path)
     opener = gzip.open if Path(path).suffix == '.gz' else open
@@ -65,14 +72,6 @@ def read_json(path, limit=MAX_INPUT):
         raw = source.read(limit + 1)
     require(len(raw) <= limit, 'JSON exceeds byte limit')
     return json.loads(raw)
-
-
-def safe_child(root, name):
-    require(isinstance(name, str) and name not in ('', '.', '..') and Path(name).name == name,
-            'artifact must have a plain filename')
-    path = root / name
-    require(not path.is_symlink(), 'refusing symlink artifact')
-    return path
 
 
 def receipt(path):
@@ -110,30 +109,3 @@ def restore(archive, output, record):
         os.fsync(target.fileno())
     require(identity(output) == (record['uncompressed_sha256'], record['uncompressed_length']),
             'restored identity mismatch')
-
-
-def validate_artifacts(root, records):
-    names = set()
-    for record in records:
-        require(record['path'] not in names, 'duplicate artifact receipt')
-        names.add(record['path'])
-        path = safe_child(root, record['path'])
-        require(identity(path) == (record['sha256'], record['length']), 'artifact identity mismatch')
-        if 'uncompressed_sha256' in record:
-            require(identity(path, compressed=True, limit=MAX_INPUT) ==
-                    (record['uncompressed_sha256'], record['uncompressed_length']),
-                    'compressed artifact identity mismatch')
-    actual = {p.name for p in root.iterdir() if p.name not in ('started.json', 'status.json')}
-    require(names == actual, 'attempt artifact closure changed')
-
-
-def copy_exclusive(source, target, expected=None, limit=MAX_INPUT):
-    before = identity(source, limit=limit)
-    require(expected is None or before[0] == expected, 'source identity mismatch')
-    with Path(source).open('rb') as original, target.open('xb') as output:
-        count = 0
-        while block := original.read(CHUNK):
-            count += len(block)
-            require(count <= limit, 'source grew beyond limit')
-            output.write(block)
-    require(identity(target) == before and identity(source) == before, 'copy identity mismatch')

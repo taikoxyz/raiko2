@@ -1,6 +1,8 @@
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,6 +13,15 @@ import test_unzen_guard_collector_parity as examples
 
 
 class CrossExecutableTests(unittest.TestCase):
+    def test_legacy_single_hash_reference_cannot_be_used_as_comparison(self):
+        fixture = examples.CollectorParityTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        manifest = fixture.evidence()
+        del manifest['reference_executable_sha256']
+        with self.assertRaisesRegex(ValueError, 'legacy single-hash.*reference_executable_sha256'):
+            fixture.build(manifest)
+
     def test_role_bound_sources(self):
         fixture = examples.CollectorParityTests()
         self.addCleanup(fixture.doCleanups)
@@ -94,10 +105,37 @@ class CorpusTests(unittest.TestCase):
             root = Path(temp)
             args = Namespace(catalog=root / 'missing-catalog', reference_manifest=root / 'missing-reference',
                              candidate=root / 'missing-candidate', candidate_sha256='a' * 64,
-                             reference_sha256='a' * 64, output=root / 'attempt')
+                             reference_sha256='a' * 64, reference_manifest_sha256=None, output=root / 'attempt')
             with self.assertRaisesRegex(ValueError, 'distinct'):
                 driver.execute(args)
             self.assertFalse(args.output.exists())
+
+    def test_driver_rejects_changed_reference_manifest_bytes_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            candidate = root / 'candidate'
+            candidate.write_bytes(b'candidate')
+            reference_pin = 'a' * 64
+            profile = 'evm-gas-only'
+            sample = dict(input_sha256='b' * 64, canonical_byte_length=1)
+            catalog = root / 'catalog.json'
+            catalog.write_text(json.dumps(dict(schema_version=1, execution_profile=profile,
+                                               rows=[dict(sample, input={})])))
+            manifest = root / 'reference.json'
+            reference = dict(schema_version=1, execution_profile=profile, native_executable_sha256=reference_pin,
+                             samples=[dict(sample, mode_reports=dict.fromkeys(examples.MODES), failure=None)])
+            pinned = json.dumps(reference).encode()
+            manifest.write_bytes(pinned + b'\n')
+            attempt = root / 'attempt'
+            command = [sys.executable, str(BENCH / 'unzen_guard_corpus.py'), '--catalog', str(catalog),
+                       '--reference-manifest', str(manifest), '--candidate', str(candidate),
+                       '--candidate-sha256', hashlib.sha256(candidate.read_bytes()).hexdigest(),
+                       '--reference-sha256', reference_pin, '--execution-profile', profile,
+                       '--output', str(attempt), '--reference-manifest-sha256', hashlib.sha256(pinned).hexdigest()]
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b'reference manifest identity', result.stderr)
+            self.assertFalse(attempt.exists())
 
     def test_actual_stages_bind_candidate_continue_after_bad_gzip_and_exclude_other_runners(self):
         import gzip
@@ -135,6 +173,7 @@ class CorpusTests(unittest.TestCase):
                 candidate.write_bytes(bytes([n]))
                 args = Namespace(catalog=catalog, reference_manifest=manifest, candidate=candidate,
                                  candidate_sha256=driver.sha(candidate.read_bytes()), reference_sha256=pin,
+                                 reference_manifest_sha256=driver.sha(manifest.read_bytes()) if n else None,
                                  execution_profile=profile, output=base / f'attempt-{n}')
                 def fake_run(command, folder, stage, limits, growing):
                     self.assertEqual(Path(command[2]).read_bytes(), b'good')
@@ -151,12 +190,59 @@ class CorpusTests(unittest.TestCase):
                     with self.assertRaises(FileExistsError):
                         driver.execute(args)
                 result = json.loads((args.output / 'parity.json').read_bytes())
+                attempt = json.loads((args.output / 'attempt.json').read_bytes())
+                self.assertEqual(attempt['reference_manifest_sha256'], driver.sha(manifest.read_bytes()))
                 self.assertEqual(result['native_executable_sha256'], args.candidate_sha256)
                 self.assertEqual((result['passed_samples'], result['unavailable_samples']), (1, 1))
                 self.assertEqual(json.loads((args.output / 'formula.json').read_bytes())['checked_blocks'], 1)
 
 
 class AdditionalFileInterfaces(unittest.TestCase):
+    def test_required_native_e2e_fails_when_binary_environment_is_missing(self):
+        env = dict(os.environ)
+        for name in ('ZKGAS_FIXTURE_BIN', 'ZKGAS_NATIVE_BIN'):
+            env.pop(name, None)
+        result = subprocess.run([sys.executable, str(BENCH / 'tests' / 'test_native_e2e.py')],
+                                env=env, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'ZKGAS_FIXTURE_BIN', result.stderr)
+        self.assertIn(b'ZKGAS_NATIVE_BIN', result.stderr)
+
+    def test_failed_gzip_file_sync_never_publishes_or_removes_source(self):
+        import unzen_guard_corpus as driver
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            report = root / 'report.json'
+            report.write_bytes(b'{"value": 1}\n')
+            with patch('os.fsync', side_effect=OSError('file sync failed')):
+                with self.assertRaisesRegex(OSError, 'file sync failed'):
+                    driver.retain_report(report, root)
+            self.assertEqual(report.read_bytes(), b'{"value": 1}\n')
+            self.assertEqual(list(root.iterdir()), [report])
+
+    def test_failed_gzip_directory_sync_retains_source(self):
+        import gzip
+        import stat
+        import unzen_guard_corpus as driver
+        from unittest.mock import patch
+        fsync = os.fsync
+
+        def fail_directory_sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError('directory sync failed')
+            fsync(fd)
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            report = root / 'report.json'
+            report.write_bytes(b'{"value": 1}\n')
+            with patch('os.fsync', side_effect=fail_directory_sync):
+                with self.assertRaisesRegex(OSError, 'directory sync failed'):
+                    driver.retain_report(report, root)
+            self.assertEqual(report.read_bytes(), b'{"value": 1}\n')
+            self.assertEqual(gzip.decompress(report.with_suffix('.json.gz').read_bytes()), report.read_bytes())
+
     def test_failed_json_encoding_never_publishes_partial_output(self):
         from artifacts import exclusive_json
         with tempfile.TemporaryDirectory() as temp:

@@ -145,6 +145,10 @@ Unzen. Raw Unzen remains a unitless score and retains the different-unit restric
 A fitted scalar used only for workload-shape analysis remains a calibrated diagnostic under
 those rules.
 
+The fixed conversion divides total measured proposal PGU by total raw Unzen across
+the 18 Hoodi training proposals in the original training/evaluation split.
+[Atlas patched-Unzen training partition and conversion](https://github.com/taikoxyz/raiko2-atlas/blob/8bc11933e3faff7fc0710947e12b8a48f8f1b301/fixtures/benchmarks/unzen-patched-baseline-tail-v1/README.md)
+
 Committed reserves price accepted execution. Attempted reserves and attempted transaction
 counts retain discarded work for collector diagnostics. Report the attempted-minus-committed
 residual separately; a committed quote does not cover discarded attempts merely because

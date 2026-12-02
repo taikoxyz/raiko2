@@ -15,8 +15,11 @@ import unzen_guard_formula as formula
 import unzen_guard_corner_report as corner
 
 
-@unittest.skipUnless(os.environ.get('ZKGAS_FIXTURE_BIN') and os.environ.get('ZKGAS_NATIVE_BIN'),
-                     'requires compiled fixture and native binaries; exercised in CI foundation lane')
+REQUIRED_ENV = ('ZKGAS_FIXTURE_BIN', 'ZKGAS_NATIVE_BIN')
+MISSING_ENV = [name for name in REQUIRED_ENV if not os.environ.get(name)]
+
+
+@unittest.skipIf(MISSING_ENV, 'requires compiled fixture and native binaries')
 class NativeValidatorIntegration(unittest.TestCase):
     def test_real_two_block_reports_validate_and_reprice(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -56,3 +59,9 @@ class NativeValidatorIntegration(unittest.TestCase):
                               pair_aware_per_block=[b['total_pgu_equivalent'] for b in profiles['pair-aware']['blocks']])
             checked = corner.validate_guard_quotes([normalized], {row['input_sha256']: reserve})
             self.assertEqual(checked['status'], 'complete')
+
+
+if __name__ == '__main__':
+    if MISSING_ENV:
+        raise SystemExit(f"Missing required native test environment: {', '.join(MISSING_ENV)}")
+    unittest.main()

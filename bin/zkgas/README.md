@@ -132,7 +132,8 @@ the reference manifest bind both the encoded file and its decoded contents for g
 python3 bin/zkgas/bench/unzen_guard_corpus.py \
   --catalog inputs.json --reference-manifest reference-manifest.json \
   --candidate target/debug/zkgas-unzen-guard-native --candidate-sha256 "$CANDIDATE_SHA256" \
-  --reference-sha256 "$REFERENCE_SHA256" --execution-profile evm-gas-only --output attempt-1
+  --reference-sha256 "$REFERENCE_SHA256" --reference-manifest-sha256 "$REFERENCE_MANIFEST_SHA256" \
+  --execution-profile evm-gas-only --output attempt-1
 python3 bin/zkgas/bench/unzen_guard_collector_parity.py \
   --manifest attempt-1/manifest.json --output comparison.json
 ```
@@ -143,9 +144,18 @@ executable SHA-256 pins must differ. Comparison manifests require an explicit
 `reference_executable_sha256` for Full Shadow. The candidate must identify its implementation
 as `standalone-unzen-guard`; the frozen historical reference predates that label and must
 retain its unlabeled Full Shadow role and full-model node observations. Historical
-reference-only manifests may retain their original single reference hash.
+reference-only manifests may retain their original single reference hash when supplied
+to the corpus driver. The maintained parity command requires the two executable
+fields in the resulting comparison manifest. For Atlas's historical Full Shadow
+inputs, set `REFERENCE_MANIFEST_SHA256` from the independently obtained
+`files["manifest.json"].sha256` entry in the collector-conformance source metadata.
+The optional flag checks the exact manifest bytes before the driver creates an output
+directory. Every run records the observed digest in `attempt.json`.
+[Atlas collector-conformance source identities](https://github.com/taikoxyz/raiko2-atlas/blob/db8765ca996dddbde88404b2a68db20a20f58479/fixtures/benchmarks/unzen-guard-collector-conformance-v1/source-identities.json)
+
 The driver retains commands, outcomes and compressed reports per
-input. Inspect `parity.json` for receipt and public-output differences and `formula.json`
+input. Driver JSON and compressed reports are published with owner-only read/write
+permissions. Inspect `parity.json` for receipt and public-output differences and `formula.json`
 for independent per-block and proposal arithmetic. The file-only parity command itself
 recomputes both guard profiles for both Full Shadow and Reserves Only; matching stale
 quotes cannot pass by agreeing with each other. Attempted transaction counts are compared
@@ -205,7 +215,8 @@ the sampler's `executable_sha256`, `elf_sha256`, `program_manifest_sha256`,
 program, input, profile, SDK options and public output. The SDK 6.3 canonical
 options digest is `1fabe34edc34ec2a536390c7afb7cd023c7fb9fd29867dc9b272f5c0539fbb8f`.
 The sampler computes actual PGU as `floor(sum(chunk_raw_gas) * 10 / 191)`, once per
-proposal. Guard estimates round the raw-Unzen conversion up per block before summing;
+proposal. Sampler JSON is published with owner-only read/write permissions.
+Guard estimates round the raw-Unzen conversion up per block before summing;
 these policies differ. Whole-proposal actual PGU is compared to the sum of committed block
 quotes. Sampling is independent of native replay.
 

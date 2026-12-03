@@ -475,6 +475,26 @@ docker run --rm --entrypoint cat \
 image. Use that value with your external SGX verifier registration flow; this repository does not
 apply SGX attester registration onchain.
 
+### SGX Image Pins
+
+The enclave trusts every file under `/lib/x86_64-linux-gnu`, both CA certificate directories and
+the prover binary, so `mr_enclave` changes whenever an apt package in the runtime image changes.
+`Dockerfile.sgx` pins every input that reaches those files:
+
+- both base images by digest
+- the builder's Debian packages through `DEBIAN_SNAPSHOT` (`snapshot.debian.org`)
+- the runtime's Ubuntu packages through `UBUNTU_SNAPSHOT` (`snapshot.ubuntu.com`)
+- the Intel SGX packages through `SGX_PSW_VERSION` and `SGX_DCAP_VERSION`, because Intel's apt
+  repository has no snapshots
+
+An apt preference blocks any Intel package that the install step does not request at an explicit
+version, so a new Intel dependency fails the build instead of resolving to the latest release.
+
+Updating a pin is a release change: it produces a new `mr_enclave` that needs verifier
+registration. To update the Intel packages, change the two version arguments and list every
+Intel package the install step adds or upgrades. Compare `dpkg-query -W` output from the base image
+and the built image.
+
 ## SGX Regression Stack
 
 For SGX regression work, use the unified compose stack:

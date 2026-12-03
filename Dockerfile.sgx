@@ -1,11 +1,22 @@
 # Dedicated Gramine-based image for the raiko2 SGX proving runtime.
+#
+# Base images, apt archives and Intel SGX packages are pinned so that a later rebuild of the same
+# commit reproduces the release MRENCLAVE. Changing any pin changes MRENCLAVE. See
+# docs/operations.md#sgx-image-pins.
 
-FROM rust:1.95.0-bookworm AS builder
+FROM rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS builder
+
+ARG DEBIAN_SNAPSHOT=20261201T000000Z
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV RUSTUP_TOOLCHAIN=1.95.0-x86_64-unknown-linux-gnu
 
-RUN apt-get update && \
+RUN sed -i \
+        -e "s#^URIs: http://deb.debian.org/debian-security\$#URIs: https://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}#" \
+        -e "s#^URIs: http://deb.debian.org/debian\$#URIs: https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}#" \
+        /etc/apt/sources.list.d/debian.sources && \
+    ! grep -q 'deb.debian.org' /etc/apt/sources.list.d/debian.sources && \
+    apt-get -o Acquire::Check-Valid-Until=false update && \
     apt-get install -y --no-install-recommends \
     build-essential \
     clang \
@@ -26,11 +37,14 @@ COPY xtask ./xtask
 
 RUN cargo +1.95.0 build --release -p raiko2-sgx-prover
 
-FROM gramineproject/gramine:1.8-jammy AS runtime
+FROM gramineproject/gramine:1.8-jammy@sha256:6053b8032160b23e1fbeafe15c4c3309eb61a533459028ce34f42de754d285ea AS runtime
 
 ARG GRAMINE_LOG_LEVEL=error
 ARG GRAMINE_ENCLAVE_KEY_SHA256
 ARG SGX_EDMM_ENABLE=false
+ARG UBUNTU_SNAPSHOT=20261201T000000Z
+ARG SGX_PSW_VERSION=2.30.101.1-jammy1
+ARG SGX_DCAP_VERSION=1.27.101.1-jammy1
 
 ENV DEBIAN_FRONTEND=noninteractive \
     RAIKO2_SGX_CONFIG_DIR=/var/lib/raiko2/sgx/config \
@@ -42,16 +56,31 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 WORKDIR /opt/raiko2-sgx
 
-RUN apt-get update && \
+# The enclave trusts every file under /lib/x86_64-linux-gnu and the CA certificate directories, so
+# the packages installed here are part of MRENCLAVE. Ubuntu packages come from a fixed archive
+# snapshot. Intel's repository has no snapshots, so apt may take an Intel package only at a version
+# requested below; a new Intel dependency fails the build until it is listed.
+RUN sed -i -E "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/#" \
+        /etc/apt/sources.list && \
+    ! grep -Eq '(archive|security)\.ubuntu\.com' /etc/apt/sources.list && \
+    printf 'Package: *\nPin: origin download.01.org\nPin-Priority: -1\n' \
+        > /etc/apt/preferences.d/intel-sgx-explicit-versions && \
+    apt-get update && \
     apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     cracklib-runtime \
-    libsgx-dcap-default-qpl \
-    libsgx-dcap-ql \
-    libsgx-urts \
+    libsgx-ae-id-enclave=${SGX_DCAP_VERSION} \
+    libsgx-ae-pce=${SGX_PSW_VERSION} \
+    libsgx-ae-qe3=${SGX_DCAP_VERSION} \
+    libsgx-dcap-default-qpl=${SGX_DCAP_VERSION} \
+    libsgx-dcap-ql=${SGX_DCAP_VERSION} \
+    libsgx-enclave-common=${SGX_PSW_VERSION} \
+    libsgx-pce-logic=${SGX_DCAP_VERSION} \
+    libsgx-qe3-logic=${SGX_DCAP_VERSION} \
+    libsgx-urts=${SGX_PSW_VERSION} \
     python3 \
-    sgx-pck-id-retrieval-tool && \
+    sgx-pck-id-retrieval-tool=${SGX_DCAP_VERSION} && \
     apt-get clean all && \
     rm -rf /var/lib/apt/lists/*
 

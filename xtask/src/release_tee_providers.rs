@@ -1013,6 +1013,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn release_tee_providers_sgx_dockerfile_pins_measured_inputs() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask crate has a repository parent");
+        let dockerfile = std::fs::read_to_string(repo_root.join("Dockerfile.sgx"))
+            .expect("read repository SGX Dockerfile");
+
+        let from_lines: Vec<_> = dockerfile
+            .lines()
+            .filter(|line| line.starts_with("FROM "))
+            .collect();
+        assert_eq!(from_lines.len(), 2, "expected builder and runtime stages");
+        for line in from_lines {
+            assert!(
+                line.contains("@sha256:"),
+                "base image must be pinned by digest: {line}"
+            );
+        }
+        for pinned_source in [
+            "https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}",
+            "https://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}",
+            "https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/",
+            r"Pin: origin download.01.org\nPin-Priority: -1",
+        ] {
+            assert!(
+                dockerfile.contains(pinned_source),
+                "Dockerfile.sgx must keep {pinned_source}"
+            );
+        }
+    }
+
     fn rendered_local_sgx_manifest(edmm: bool) -> toml::Value {
         let template = include_str!("../../docker/raiko2-sgx-prover.manifest.template");
         let rendered = template

@@ -4,6 +4,7 @@ import argparse
 from fractions import Fraction
 import hashlib
 from itertools import groupby
+import json
 import math
 from pathlib import Path
 import re
@@ -174,11 +175,33 @@ def validate_native(data, row):
                 reserves_error=error, quotes=quotes, profile_errors=errors)
 
 
+def validate_executor_option_numbers(value):
+    # SDK 6.8.1 core and worker option numbers are u64 or usize.
+    if isinstance(value, dict):
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        if type(value) in (int, float):
+            unsigned(value, 64, 'executor_opts numeric value must be u64')
+        return
+    for child in children:
+        validate_executor_option_numbers(child)
+
+
 def validate_actual(data, row, program):
     validate_artifact(data, row, 'ethereum-block-sp1')
     record(data, ('program', 'mode', 'exit_code', 'primary_workload_metric', *SP1_DIAGNOSTICS),
            'actual report')
     require(validate_program(data['program']) == program, 'actual program pin mismatch')
+    options = data.get('executor_opts')
+    record(options, (), 'actual.executor_opts must be an object')
+    validate_executor_option_numbers(options)
+    # Match the Rust host's recursively sorted compact serde_json UTF-8 encoding.
+    canonical = json.dumps(options, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
+                           allow_nan=False).encode('utf-8')
+    require(hashlib.sha256(canonical).hexdigest() == program['executor_opts_sha256'],
+            'actual.executor_opts_sha256 does not match the executor_opts body')
     unsigned(data['exit_code'], 64, 'actual.exit_code')
     require(data['mode'] == 'execute' and data['exit_code'] == 0, 'expected successful execute mode')
     result, public_values = validate_result(data, row['source'])

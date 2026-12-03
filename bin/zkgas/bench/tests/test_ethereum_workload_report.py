@@ -15,10 +15,32 @@ from unzen_guard_formula import FIELDS
 
 TOOL = BENCH / 'ethereum_workload_report.py'
 SCOPE = 'ethereum-mainnet-execution-payload'
+# SDK 6.8.1 CPU host settings with both gas worker environment limits set to one.
+EXECUTOR_OPTS = {
+    'core': {
+        'retained_events_presets': ['Bls12381Field', 'Bn254Field', 'Poseidon2', 'Sha256', 'U256Ops'],
+        'minimal_trace_chunk_threshold': 16777216,
+        'gas_trace_chunk_threshold': 134217728,
+        'trace_chunk_slots': 5,
+        'gas_trace_chunk_slots': 2,
+        'memory_limit': 25769803776,
+        'shard_size': 16777216,
+        'sharding_threshold': {'height_threshold': 4194304, 'element_threshold': 402653184},
+        'global_dependencies_opt': False,
+        'recompute_gkr_trace': False,
+        'drop_ldes': False,
+        'full_size_shards': False,
+    },
+    'max_cycles': 1000000000000,
+    'calculate_gas': True,
+    'deferred_proof_verification': True,
+    'worker_number_of_gas_executors': 1,
+    'worker_gas_executor_buffer_size': 1,
+}
 PROGRAM = {
     'elf_sha256': 'a' * 64,
     'sdk_version': '6.8.1',
-    'executor_opts_sha256': 'b' * 64,
+    'executor_opts_sha256': 'f2fd04ad252b68a79dc79c8131227c443685d4ac20f626a345d94397467370c3',
     'measurement_policy': 'sp1-sdk-6.8.1-executionreport-gas',
 }
 
@@ -71,6 +93,7 @@ class EthereumWorkloadReportTests(unittest.TestCase):
                                                      reserves=reserves, reserves_error=None)]))
         measured = dict(copy.deepcopy(body), implementation='ethereum-block-sp1',
                         executable=dict(sha256='d' * 64), program=dict(PROGRAM), mode='execute',
+                        executor_opts=copy.deepcopy(EXECUTOR_OPTS),
                         exit_code=0, result=dict(result), public_values=public_values,
                         primary_workload_metric=dict(label='prover_gas', count=actual),
                         wall_time_ms=10, instructions=1234, syscalls=1)
@@ -269,6 +292,43 @@ class EthereumWorkloadReportTests(unittest.TestCase):
         actual['program']['executor_opts'] = {'gas': False}
         self.artifact(row, 'actual', actual)
         self.assertIsNone(self.run_cli(2, 'program'))
+
+    def test_actual_executor_options_body_must_match_pinned_identity(self):
+        row, _, original = self.sample()
+        for mutate in (
+            lambda options: options.update(max_cycles=123),
+            lambda options: options['core']['sharding_threshold'].update(height_threshold=1),
+            lambda options: options['core']['retained_events_presets'].reverse(),
+        ):
+            actual = copy.deepcopy(original)
+            mutate(actual['executor_opts'])
+            self.artifact(row, 'actual', actual)
+            self.assertIsNone(self.run_cli(2, 'executor_opts_sha256'))
+
+    def test_actual_executor_options_are_required_as_an_object(self):
+        row, _, actual = self.sample()
+        del actual['executor_opts']
+        self.artifact(row, 'actual', actual)
+        self.assertIsNone(self.run_cli(2, 'executor_opts'))
+        for options in (None, []):
+            with self.subTest(options=options):
+                self.artifact(row, 'actual', dict(actual, executor_opts=options))
+                self.assertIsNone(self.run_cli(2, 'executor_opts'))
+
+    def test_actual_executor_options_reject_invalid_numbers_even_with_matching_hash(self):
+        row, _, actual = self.sample()
+        cases = [(-1, 'executor_opts'), (2**64, 'executor_opts'), (123.0, 'executor_opts'),
+                 (1e300, 'executor_opts'), (float('nan'), 'nonfinite JSON'),
+                 (float('inf'), 'nonfinite JSON')]
+        for index, (number, error) in enumerate(cases):
+            with self.subTest(number=number):
+                self.output_path = self.root / f'number-{index}.json'
+                actual['executor_opts']['core']['memory_limit'] = number
+                encoded = json.dumps(actual['executor_opts'], sort_keys=True, separators=(',', ':')).encode()
+                actual['program']['executor_opts_sha256'] = hashlib.sha256(encoded).hexdigest()
+                self.catalog['program'] = dict(actual['program'])
+                self.artifact(row, 'actual', actual)
+                self.assertIsNone(self.run_cli(2, error))
 
     def test_actual_pin_input_source_and_public_disagreement_do_not_publish(self):
         row, _, original = self.sample()

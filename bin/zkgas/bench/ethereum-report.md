@@ -33,10 +33,14 @@ digests are 64 lowercase hex characters.
 
 Native receipts identify `ethereum-block-native`. Actual receipts identify
 `ethereum-block-sp1` and report a successful execute-mode measurement with
-primary metric `prover_gas` under the catalog's program pins. The evaluator binds
-each parsed receipt to its declared bytes, checks both receipt input identities
-and the Ethereum source, and checks the exact bincode public bytes against the
-shared result. It independently recomputes each available native quote from
+primary metric `prover_gas` under the catalog's program pins. Each actual
+receipt includes a top-level `executor_opts` object. The evaluator hashes this
+object as compact UTF-8 JSON with recursively sorted keys and compares it with
+the pinned `executor_opts_sha256`. Numeric option values are unsigned 64-bit
+integers. The evaluator binds each parsed receipt to its declared bytes,
+checks both receipt input identities and the Ethereum source, and verifies the
+exact bincode public bytes against the shared result. It independently
+recomputes each available native quote from
 that block's observed raw Unzen and reserve counters.
 
 Optional `operating_points` entries give a `name`, a `model` of `raw-unzen`,

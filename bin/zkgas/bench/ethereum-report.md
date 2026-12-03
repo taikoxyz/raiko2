@@ -51,6 +51,14 @@ rows with actual PGU above capacity by all rows above capacity.
 
 ## Reading the evaluation
 
+Comparable evidence here means matching Ethereum input, source, program, options
+and public-output identities. The evaluator does not certify that the frozen
+pricing calibration targets this program. Its Ethereum guest omits Alethia's raw
+Unzen meter; the ordinary Taiko guest retains that meter with reserves disabled.
+The frozen whole-proposal conversion comes from a different Hoodi research
+program. Ratios and WAPE here are program-transfer diagnostics, rather than a
+Taiko pricing-accuracy certificate or a reason to change production prices.
+
 `rows` preserves input, source, artifact, executable, and execution identities,
 with availability, validated scores, actual PGU, gas used, transaction count,
 and available execution timings. Native timing reports whole validation and

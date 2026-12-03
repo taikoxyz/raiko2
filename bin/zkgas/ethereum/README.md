@@ -2,6 +2,10 @@
 
 Replay a witnessed Ethereum Mainnet execution payload using its original signed transactions, then compare native Unzen quotes with the cost of executing an observer-free SP1 guest. The shared validator accepts Cancun through the last pre-Amsterdam fork and checks the pinned block hash, parent linkage, transactions, receipts, gas, requests and post-state root under Ethereum rules. It rejects block access lists. It also rejects destruction and recreation of a pre-existing account in the same block because that transition requires wiping the old storage. The host uses the stock Ethereum handler for execution and system calls. The raw Unzen score comes from observing included transactions. Ethereum header difficulty plays no part in that score.
 
+These are program-transfer diagnostics. The Ethereum guest charges ordinary Ethereum EVM gas but runs neither Alethia's additional raw Unzen meter nor the reserve collector. The ordinary Taiko Shasta guest keeps its raw Unzen consensus meter even when reserve collection is disabled. The frozen quote conversion was derived from 18 historical Hoodi proposals using a different research program and SDK 6.3; this benchmark uses its own Ethereum program and SDK 6.8.1. Exact input, program and options bindings make the Ethereum observations reproducible. They do not certify compatibility with the Taiko calibration target. Confirm pricing with the intended Taiko guest before changing tariffs or limits.
+
+The native observer does not enforce the old raw Unzen cap. A valid Ethereum block may exceed that cap, so its result also does not describe one admissible Taiko block. No startup cost is inferred from the synthetic control or subtracted from any actual.
+
 ## Build
 
 Run from the Raiko repository root with Rust 1.99, Docker and the repository’s SP1 toolchain image. The image can be built with `just build-sp1-toolchain-image`. The guest builder uses the installed image by immutable ID, takes a fresh output directory and writes the ELF and `build.json` there. Set `PYTHON_BIN` to the managed Python interpreter if needed.

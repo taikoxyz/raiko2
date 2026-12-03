@@ -9,6 +9,8 @@
 //! using state proofs and witness data.
 
 mod analysis;
+#[cfg(feature = "ethereum-bench")]
+pub mod ethereum;
 #[cfg(feature = "mpt-metrics")]
 mod mpt_metrics;
 mod sparse;

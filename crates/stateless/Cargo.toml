@@ -10,6 +10,7 @@ workspace = true
 [features]
 default = []
 mpt-metrics = ["dep:serde"]
+ethereum-bench = ["dep:reth-chainspec", "dep:reth-evm-ethereum", "dep:serde"]
 
 [dependencies]
 # Alloy
@@ -25,6 +26,8 @@ reth-primitives-traits.workspace = true
 reth-consensus.workspace = true
 reth-consensus-common.workspace = true
 reth-ethereum-consensus.workspace = true
+reth-chainspec = { workspace = true, optional = true }
+reth-evm-ethereum = { workspace = true, optional = true }
 reth-execution-types.workspace = true
 reth-revm.workspace = true
 reth-evm.workspace = true
@@ -42,5 +45,6 @@ alethia-reth-primitives.workspace = true
 [dev-dependencies]
 alloy-eips.workspace = true
 alloy-signer-local.workspace = true
+bincode.workspace = true
 raiko2-primitives-shasta.workspace = true
 serde_json.workspace = true

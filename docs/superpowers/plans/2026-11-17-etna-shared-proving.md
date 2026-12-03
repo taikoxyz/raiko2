@@ -2644,3 +2644,28 @@ negative calls reverted. The server binary SHA-256 was `70c463d28f4714115919017b
 
 The client adapter, publishing the main endpoint for the lander, the live Inbox
 update and actual blob landing remain open. PR #305 stays draft.
+
+
+### Deferred until after PoC: Gramine configuration tightening
+
+User decision (2026-12-03): track this work as TODO only. It does not block the
+current Etna PoC. Start a separate branch after PoC completion; do not change the
+current SGX manifest, image, encrypted state or registered instance as part of
+client integration or the first live landing.
+
+- [ ] Review host-controlled command-line arguments and constrain critical TEE
+  mode and secret-path settings while preserving bootstrap/check/serve behavior.
+- [ ] Test Gramine 1.8's default enclave-local eventfd implementation and remove
+  `sys.insecure__allow_eventfd` if the actual runtime and proving flow support it.
+- [ ] Trace CPU/quota detection and test bounded explicit thread configuration;
+  remove host `/proc/self/mountinfo`, `/proc/self/cgroup` and `/sys/fs/cgroup/`
+  mounts and allowlist entries where they are unnecessary.
+- [ ] Narrow `sgx.allowed_files` and validate all mutable public configuration;
+  do not turn untrusted configuration into trusted input merely to silence logs.
+- [ ] Plan the changed MRENCLAVE, attestation policy, instance registration and
+  sealed-state transition together. Existing secrets use `_sgx_mrenclave` and
+  must not be assumed readable by a changed measurement.
+- [ ] Independently review the final change and verify bootstrap, restart,
+  native acceptance, genuine SGX signing and on-chain verifier compatibility
+  before switching the running service. Preserve the existing instance until
+  the replacement path is verified.

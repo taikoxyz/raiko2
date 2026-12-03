@@ -351,11 +351,20 @@ SP1 ELF/VK pairs. The diagnostic lab programs are retained; there is no Etna bin
 | --- | --- | --- |
 | RISC0 proposal | Image ID, binfmt 3.0.6 | `b5b87ae9fc4f448b44eaeadf73fd236a44ffcff89af042e1f9f84db394d6013a` |
 | RISC0 aggregation | Image ID, binfmt 3.0.6 | `67b080361508cb116878f38a80fb17392a1560459a898aecb55369ee2de8572a` |
-| SP1 proposal | SDK `HashableKey::bytes32()` | `0x00d5b501fa9ea5bff5241c9b7b5c9825b458c21106a7a21d3e957e513e50f3fd` |
-| SP1 aggregation | SDK `HashableKey::bytes32()` | `0x00da6d42a0514318e72ca56021cc3a694440f33dc8332b07e36bac30c430dfa7` |
+| SP1 proposal | `vk_bn254` / SDK `bytes32()` | `0x00d5b501fa9ea5bff5241c9b7b5c9825b458c21106a7a21d3e957e513e50f3fd` |
+| SP1 aggregation | `vk_bn254` / SDK `bytes32()` | `0x00da6d42a0514318e72ca56021cc3a694440f33dc8332b07e36bac30c430dfa7` |
 
-These VK identities are not hashes of the serialized VK files. Exact artifact
-file hashes remain in the generated provenance manifests.
+The SP1 rows above are the BN254 field representations. The distinct raw
+`HashableKey::hash_bytes()` identities used by the registration records are:
+
+| Existing Unzen program | `vk_hash_bytes` |
+| --- | --- |
+| SP1 proposal | `0x6ada80fd27a96ffd2483936f35c9825b22c610881a9e88747d2afca23e50f3fd` |
+| SP1 aggregation | `0x6d36a1501450c6396594ac041cc3a694220799ee20ccac1f46d758614430dfa7` |
+
+Do not interchange `vk_bn254`, `vk_hash_bytes`, or the SHA-256 of the serialized
+VK file. Both SDK representations were independently recomputed from the fresh
+VKs. Artifact file hashes remain in the generated provenance manifests.
 
 ### Real SP1 execution comparison
 
@@ -419,3 +428,35 @@ changed execution behavior; RISC0 execution/proof and targeted wide-operand
 regressions remain release work. The SP1 comparison above covers its own target,
 not the RISC0-only adapter. This preserves the release review's behavior-change
 qualification while keeping Etna ZK entrypoints deferred.
+
+
+## Validation alignment and remaining work (2026-12-04)
+
+The author clarified that updating ZK alignment means recording the completed
+verification, not changing the upstream Alethia pin. PR #305 stays on its current
+Etna dependency revision while upstream integration proceeds. Follow-up work
+will use a stacked PR based on this author branch, without rushing #305 into main.
+
+| Item | Status and boundary |
+| --- | --- |
+| Existing Unzen artifact/source alignment | Complete: canonical rebuild, both provenance checks current, all 12 artifact hashes verified; reviewer independently reproduced them byte-for-byte in round 16. |
+| SP1/native SGX-path transition alignment | Complete for the exact 192-block fixture: fresh SP1 real VM journal matches the same carry/domain and prior native SGX-path replay; invalid state-root control cannot commit a success journal. This is not new hardware SGX replay or a full proof. |
+| Artifact IDs and both SP1 VK encodings | Recorded above, including distinct field and raw hash representations. |
+| Fixture-server compile fix | Two test-helper `S: PipelineSpec + 'static` bounds now match Engine. Actual E0310 RED reproduced; the same offline check passes. No Engine/runtime behavior change. |
+| Fixture runtime CI | Must pass on the published follow-up head; the local run type-checked this feature but did not execute its runtime suite. |
+| Alethia upstream integration | Waiting: current pin `9ecf843d` is on the Etna branch, not main. No repin or upstream merge is performed in this record update. |
+| Deployment/release work | RISC0 real execution/proof qualification, a new pinned SGX image/MRE and registration/cutover remain deployment-time conditions per round 16, not new merge blockers for this internal-devnet PoC scope. |
+
+Compile command (shared existing target, locked/offline/dev profile, two jobs):
+
+```sh
+cargo check --offline --locked --profile dev -p raiko2 \
+  --no-default-features --features etna-host,fixture-server \
+  --bin raiko2 --tests
+```
+
+It reproduced all three E0310 diagnostics before the two-line fix and completed
+in 8.09 s afterward. `fixture-server` itself enables local prover dependencies;
+this was a compile check, not a linked test run or a new guest/proof build.
+Formatting and canonical `all --check` passed; the helper-only change leaves
+guest fingerprints and artifacts unchanged.

@@ -756,8 +756,9 @@ Before rollout of a new release:
 2. Use fresh instance state where the changed measurement requires it; keep
    the current registered instance and service available until replacement
    bootstrap, registration and proof verification are independently checked.
-3. Match the intended Unzen verifier configuration to the new image IDs/VKs
-   and verify genuine proofs before that backend's production cutover. Do not
+3. Match the intended Unzen verifier configuration to the new image IDs/VKs,
+   using the required VK representation (`vk_hash_bytes` and `vk_bn254` are
+   distinct), and verify genuine proofs before that backend's production cutover. Do not
    pair a new artifact with an old verifier identity merely because its Rust
    relation is shared.
 4. Perform image publication, policy/registration transactions and service

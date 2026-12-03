@@ -298,7 +298,7 @@ fn fixture_external_aggregate_proof() -> Proof {
 
 async fn drive_engine_to_idle<S>(engine: &Engine<S>)
 where
-    S: raiko2_pipeline::PipelineSpec,
+    S: raiko2_pipeline::PipelineSpec + 'static,
     S::Prover: raiko2_prover::Prover<S::Backend, GuestInput = S::GuestInput>,
     S::Backend: raiko2_pipeline::ProverBackend,
     S::Provider: raiko2_provider::Provider,

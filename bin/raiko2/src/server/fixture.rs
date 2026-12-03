@@ -547,7 +547,7 @@ fn build_engine_with_observer<S>(
     observer: Option<Arc<dyn EngineObserver>>,
 ) -> Engine<S>
 where
-    S: raiko2_pipeline::PipelineSpec,
+    S: raiko2_pipeline::PipelineSpec + 'static,
     S::Prover: raiko2_prover::Prover<S::Backend, GuestInput = S::GuestInput>,
     S::Backend: raiko2_pipeline::ProverBackend,
     S::Provider: Provider,

@@ -18,7 +18,7 @@ an evaluation. An existing output path is preserved.
 ## Catalog
 
 A version 1 catalog uses `execution_scope: "ethereum-mainnet-execution-payload"`
-and a `program` object with `elf_sha256`, `sdk_version: "6.8.1"`,
+and a `program` object with exactly `elf_sha256`, `sdk_version: "6.8.1"`,
 `executor_opts_sha256`, and
 `measurement_policy: "sp1-sdk-6.8.1-executionreport-gas"`.
 

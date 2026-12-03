@@ -61,12 +61,12 @@ def validate_envelope(data, label):
 
 
 def validate_program(program):
-    record(program, PROGRAM_FIELDS, 'program')
+    record(program, PROGRAM_FIELDS, 'program identity fields', exact=True)
     for field in ('elf_sha256', 'executor_opts_sha256'):
         require(digest(program[field]), f'program.{field}')
     require(program['sdk_version'] == SDK_VERSION, 'program.sdk_version')
     require(program['measurement_policy'] == MEASUREMENT_POLICY, 'program.measurement_policy')
-    return {field: program[field] for field in PROGRAM_FIELDS}
+    return program
 
 
 def validate_source(value, fields, label):

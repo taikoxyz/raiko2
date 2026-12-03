@@ -259,6 +259,17 @@ class EthereumWorkloadReportTests(unittest.TestCase):
         row['actual']['byte_length'] += 1
         self.assertIsNone(self.run_cli(2, 'artifact identity'))
 
+    def test_extra_program_key_in_catalog_does_not_publish(self):
+        self.sample()
+        self.catalog['program']['executor_opts'] = {'gas': False}
+        self.assertIsNone(self.run_cli(2, 'program'))
+
+    def test_extra_program_key_in_actual_does_not_publish(self):
+        row, _, actual = self.sample()
+        actual['program']['executor_opts'] = {'gas': False}
+        self.artifact(row, 'actual', actual)
+        self.assertIsNone(self.run_cli(2, 'program'))
+
     def test_actual_pin_input_source_and_public_disagreement_do_not_publish(self):
         row, _, original = self.sample()
         for field, change, error in [

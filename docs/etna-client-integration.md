@@ -15,7 +15,9 @@ checkpoints. Their earlier verifier-domain, registration and deployment status
 applies to those captures.
 
 This is the initial internal-devnet, SGX-first integration contract. FI is omitted
-from this PoC; RISC0/SP1 and production acceptance are later work. Existing
+from this PoC; Etna RISC0/SP1 entrypoints and production acceptance are later
+work. Refreshing the existing Unzen guest artifacts for shared dependency
+compatibility does not add an Etna ZK backend. Existing
 `shasta` API and pipeline names cover the Unzen path. Etna reuses its execution,
 witness, signer, quote and response infrastructure with an explicit Etna request
 because the statement and consensus inputs differ.
@@ -726,17 +728,41 @@ checks from the frozen-state landing simulation. The full FI relation and produc
 
 ## Production release boundary
 
-This branch changes shared guest dependencies, the toolchain and the SGX manifest;
-it does not preserve existing guest image IDs or MRENCLAVE. Both ZK backends need
-fresh artifacts/provenance before a production release, and a rebuilt SGX enclave
-needs identity/registration review. The inherited Alethia #269 RISC0 Unzen zk-gas
-alignment is also a production behavior change. Existing committed ELF bytes have
-not been regenerated for the merged Etna source closure in this SGX-first PoC;
-the main sync only inherits main's committed artifacts. No mainnet/Hoodi
-deployment or image registration is authorized by this document. PR #305 is
-ready for review at the author's request; actual merge and production release
-remain subject to their artifact/CI and approval requirements. The current
-SSZ-only scope and post-merge follow-up are defined above.
+PR #305 delivers basic Etna acceptance and the SGX pipeline. Etna RISC0/SP1
+entrypoints and backend integration remain a subsequent PR. Shared dependency
+changes also affect the existing Unzen guest programs, so those existing
+artifacts have been genuinely rebuilt and their provenance refreshed as
+compatibility work. The [artifact and execution record](superpowers/plans/2026-12-03-etna-review-followup.md#artifact-repair-evidence)
+lists the new Unzen image IDs/VKs, exact fingerprints, independent checks and
+real SP1 execution comparison. A current provenance check does not establish
+production registration or a full proof.
+
+The existing registered internal-devnet SGX service was not rebuilt or replaced
+by this repair. The pinned #319 Dockerfile is retained with the reviewed
+Rust 1.99 digest; its next SGX build needs a newly recorded image measurement.
+No new MRENCLAVE, attestation policy update or registration is claimed here.
+
+Before rollout of a new release:
+
+1. Freeze the candidate source and build the selected SGX variant from the
+   pinned recipe. Record image digest, MRENCLAVE/MRSIGNER and attestation policy;
+   verify its intended fork, proof domain and accepted/rejected inputs.
+2. Use fresh instance state where the changed measurement requires it; keep
+   the current registered instance and service available until replacement
+   bootstrap, registration and proof verification are independently checked.
+3. Match the intended Unzen verifier configuration to the new image IDs/VKs
+   and verify genuine proofs before that backend's production cutover. Do not
+   pair a new artifact with an old verifier identity merely because its Rust
+   relation is shared.
+4. Perform image publication, policy/registration transactions and service
+   cutover only within the separately authorized deployment workflow. No
+   mainnet/Hoodi change is performed by this source repair.
+
+Before any registration beyond the internal devnet, reconcile the declared
+SSZ-only profile with PROOF-6.2-34/34a, either by implementing those modes or by
+adding normative SSZ links and vectors. This is a release condition in the
+[post-305 TODO](superpowers/plans/2026-12-03-etna-review-followup.md#post-305-l1-ancestry-todo).
+External approval and required CI remain necessary for the PR merge decision.
 
 
 ## Current-devnet compatibility regression (2026-12-01)

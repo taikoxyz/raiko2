@@ -8,7 +8,8 @@ to the [post-305 TODO](#post-305-l1-ancestry-todo); do not implement them before
 #305 merges. This supersedes earlier spec-gate language in this historical
 ledger for the PoC scope, without claiming full normative witness conformance
 or reviewer acceptance. Artifact/release CI and external approval remain
-required. No implementation, image or runtime behavior changes in this update.
+required. The ancestry-scope decision itself changed only documentation; the
+later existing-Unzen artifact repair is recorded below.
 
 
 > For agentic workers: use the existing engineering workflow with one implementation owner, independent complete-diff review, and independent behavioral verification. Keep one Cargo owner and reuse the existing linked worktree/shared target.
@@ -231,6 +232,11 @@ Start only after #305 merges. The current PoC keeps SSZ-only historical
 ancestry and direct-Q identity checks; none of the items below is implemented
 or required as an additional feature before this PoC PR merges.
 
+Release condition agreed in review: before any registration beyond the internal
+devnet, either implement PROOF-6.2-34/34a or amend the normative spec to define
+SSZ beacon-history links with conformance vectors. This remains a release
+condition, not merely an optional compatibility enhancement.
+
 - [ ] Add parentHash-chain and EIP-2935 history-link witness modes alongside
   SSZ, retaining SSZ as the default. Reuse existing raw-header and MPT
   verification primitives and return the same authenticated L1-header set.
@@ -249,3 +255,159 @@ or required as an additional feature before this PoC PR merges.
 
 This is a recorded author scope decision, not a statement that the current
 normative spec has changed or that external review threads are resolved.
+
+
+## Basic logic and SGX delivery; existing Unzen artifact compatibility
+
+Author direction: keep #305 focused on basic Etna acceptance and the SGX
+pipeline. Etna zkVM entrypoints, backend integration, aggregation and performance
+work belong to a subsequent PR. The existing RISC0/SP1 bin inventories contain
+only the maintained Shasta/Unzen programs and diagnostic labs, not Etna programs.
+
+Independent source audits confirmed that a feature gate alone cannot preserve
+main's Unzen guest provenance: those programs still compile the changed shared
+Alethia/Reth/Alloy graph and shared local sources. Fingerprints also cover root
+manifests, toolchain, locks and builder code. Retaining two execution dependency
+graphs would be a larger architectural change and is not selected.
+
+The selected repair is to rebuild and verify the **existing Unzen artifacts**
+on the final shared source graph, while adding no Etna ZK entrypoint. This is
+legacy compatibility work, not delivery of an Etna ZK proving backend. Use the
+existing toolchain images/backend targets; do not fabricate provenance, waive
+checks or claim native execution is a zkVM execution/proof.
+
+- [x] Synchronize main #319 at `673f014cf34cb1507d4649127c2f6681e6dd2748`;
+  preserve its measured-input pins while selecting Rust 1.99 with a registry-
+  verified immutable builder digest. Resolve only the actual SGX Dockerfile
+  conflict and preserve the original acceptance logic.
+- [x] Refresh existing RISC0/SP1 ELF/VK artifacts through the canonical builder
+  and run `build-guest all --check` on the exact candidate source closure.
+  Retain the existing artifact inventory and record all identities/fingerprints.
+- [x] Run a bounded real zkVM execution comparison against the same complete
+  Unzen fixture where the cached executor supports it. Compare the appropriate
+  common transition commitment, accounting for backend signature/public-input
+  domains. Record execute, full proof and real SGX registration separately.
+- [x] Independently review and verify the final delta, run relevant native,
+  xtask/pin/format/lint checks, and record exact evidence and remaining limits.
+- [ ] Obtain renewed external approval and required CI on the published head
+  before the merge decision. Deployment and genuine proof release checks retain
+  their separately documented scope.
+
+Initial disk headroom is approximately 18 GiB. Keep an 8 GiB reserve and run
+backends sequentially with bounded concurrency and deadlines. No new duplicate
+target, GPU/full-proof workload, new toolchain image, running service change,
+registry publication, registration or chain transaction is included.
+
+### Etna ZK follow-up
+
+Start in a subsequent PR after the basic-logic/SGX delivery:
+
+- [ ] Define and implement Etna RISC0/SP1 guest entrypoints and host/backend
+  integration using the retained common acceptance relation.
+- [ ] Build and identify those Etna ELF/VK/image artifacts, measure execution
+  cost, generate and verify genuine ZK proofs, and define their release and
+  verifier/registration cutover independently of the current SGX PoC.
+
+
+### Artifact repair evidence
+
+This user-authorized repair supersedes the earlier batch's no-ELF-refresh hold
+for existing Unzen programs only. No Etna ZK entrypoint was added.
+
+Main parent is `673f014cf34cb1507d4649127c2f6681e6dd2748`; author parent is
+`89cec9940ee8eb2d45f88834157e20fd7ed80d36`. The sole conflict was Dockerfile.sgx.
+The resolved Rust 1.99.0 builder uses official OCI index
+`sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6`
+(linux/amd64 child `sha256:b36c246742b4d323472588f789601be34eb4af053255e2af53969078ee8dcec7`).
+Main's Gramine digest, snapshot repositories and Intel version pins are retained.
+
+The correct-worktree canonical builder ran SP1 then RISC0 using the existing
+backend targets/toolchain images, offline and without pulls. Guest containers
+used frozen tracked source, two CPUs/jobs and 7 GiB memory; a disk guard retained
+at least 9 GiB. Missing exact public cache entries were copied from existing
+host caches, with no new dependency downloads. Host launcher optimization did
+not override the guest recipes. Existing cross compilers 1.96.0-dev (SP1 6.8.1)
+and 1.97.0-dev (RISC0) completed their normal recipes successfully.
+
+```sh
+xtask-build-guest sp1 --force
+xtask-build-guest risc0 --force
+xtask-build-guest all --check
+```
+
+The launcher was compiled from this worktree and used the shared existing target;
+a binary compiled from another checkout was not used to check provenance.
+SP1 refresh took 172.39 s, RISC0 97.20 s. Both generated manifests now pass the
+canonical check, independently repeated. All twelve artifact SHA-256 values
+match the manifests, and the inventory remains two RISC0 ELFs and five existing
+SP1 ELF/VK pairs. The diagnostic lab programs are retained; there is no Etna bin.
+
+| Backend | Source fingerprint |
+| --- | --- |
+| SP1 | `cb3de322acf7f846c1802640e290a0a6c828b5618ecefe0853658c4729320493` |
+| RISC0 | `3aad79876ec9a8f4e447b83e4b0c483b5731b090664c727f60d580761eff5c0c` |
+
+| Existing Unzen program | Identity kind | New identity |
+| --- | --- | --- |
+| RISC0 proposal | Image ID, binfmt 3.0.6 | `b5b87ae9fc4f448b44eaeadf73fd236a44ffcff89af042e1f9f84db394d6013a` |
+| RISC0 aggregation | Image ID, binfmt 3.0.6 | `67b080361508cb116878f38a80fb17392a1560459a898aecb55369ee2de8572a` |
+| SP1 proposal | SDK `HashableKey::bytes32()` | `0x00d5b501fa9ea5bff5241c9b7b5c9825b458c21106a7a21d3e957e513e50f3fd` |
+| SP1 aggregation | SDK `HashableKey::bytes32()` | `0x00da6d42a0514318e72ca56021cc3a694440f33dc8332b07e36bac30c430dfa7` |
+
+These VK identities are not hashes of the serialized VK files. Exact artifact
+file hashes remain in the generated provenance manifests.
+
+### Real SP1 execution comparison
+
+Used the unchanged maintained mainnet proposal 41455 fixture (SHA-256
+`20c76ab78f7bde77612f28d82f734912247ee905fd682de0568d9013053cc575`):
+192 post-Unzen blocks, 192 anchors and seven user transactions. The fresh SP1
+proposal ELF SHA-256 is
+`caf756365cf2b52adadb49c22573021e6864ccc92789fc8ccf8477dc893815f2`.
+
+The initial cached CPU-prover CLI attempt timed out after 120 s during proving
+node initialization without producing a journal. It is not a failed guest
+semantic test. A scratch runner then linked the existing SDK 6.8.1 libraries
+and used its real `LightProver` executor, avoiding full prover initialization.
+It ran in an isolated read-only/no-network container with two CPUs, 8 GiB memory
+and an external deadline; no mock execution or proof generation was used.
+
+The real VM completed in **5.194 s** and committed exactly
+`0x459cc28be1f717d59ccfa76de0fe610032429932637f264f5d808fe89bf02941`,
+matching the independently derived four-word Unzen journal from the same carry.
+Its backend-neutral transition hash is
+`0x667e2b1fda60c84aba24ec0fc5303730bbe856f52de4c05d240429e3007be35d`.
+This compares the legacy Unzen relation; it does not compare an Etna SGX
+five-word signer wrapper with a ZK journal.
+
+One first-block state-root bit flip completed in 1.371 s without committing a
+success journal. The required 32-byte journal/equality check rejected it. With
+`calculate_gas(false)`, this SDK returns a default report, including zero
+counters/default status even for that rejected input; do not call it an SDK
+error/panic or treat its counters as measured zero cost. VM journals and the
+normal acceptance check provide the stated positive/negative evidence. No
+prover gas/cycle benchmark, full ZK proof, RISC0 VM execution or new hardware
+SGX replay is claimed by this test.
+
+Independent native regression passed 790 tests, and the SDK-free xtask guard
+suite passed 67 in a clean runtime environment. The known build-only
+`CARGO_TARGET_DIR` temporary-fixture interaction was excluded by running the
+same current-built test binary without that variable, without a source change.
+These checks do not authorize a deployment. Production image measurement,
+registration/cutover and genuine proof verification remain governed by the
+[release boundary and plan](../../etna-client-integration.md#production-release-boundary).
+
+
+Final independent checks also passed production six-package Clippy with
+warnings denied, SDK-free xtask all-target Clippy, formatting and staged/unstaged
+diff checks. The additional changed-xtask lint command was:
+
+```sh
+cargo clippy --offline --locked --profile dev -p xtask \
+  --no-default-features --features image-release,tee-provider-release \
+  --all-targets -- -D warnings
+```
+
+The final complete-diff reviewer rechecked source, all twelve artifact hashes
+against both manifests and staged Git blobs, and the execution/release wording;
+no material finding remained in this source-repair scope.

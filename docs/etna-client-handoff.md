@@ -13,6 +13,11 @@ client request stays unchanged. ParentHash/EIP-2935 ancestry compatibility and
 specification alignment are deferred until after #305 merges. See the
 [declared profile and follow-up](etna-client-integration.md#l1-ancestry-profile).
 
+PR #305 delivers basic Etna acceptance and SGX integration. Etna zkVM guest
+entrypoints and RISC0/SP1 backend integration are a subsequent PR; any existing
+Unzen ELF/provenance refresh is compatibility work for the shared execution
+stack and does not make Etna ZK proving available.
+
 ## Verified devnet deployment
 
 | Setting | Observed value |

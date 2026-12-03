@@ -50,6 +50,9 @@ jobs:
               # source fingerprint; without this filter a docker-only change
               # would skip `all --check` and merge stale provenance.
               - 'docker/**'
+              # xtask tests read the root Dockerfiles (e.g. the Dockerfile.sgx
+              # pins), so a Dockerfile-only change must still run them.
+              - 'Dockerfile*'
               - 'test.json'
               - 'justfile'
             guest_artifacts:

@@ -88,6 +88,8 @@ Attempted reserves are reported separately, not added to the committed price.
 The final discarded attempt may still execute ECMUL, container or access-list
 work; this is an explicit unpriced residual, not a production-capacity guarantee.
 
+For Ethereum Mainnet payload capture, native quotes and independent SP1 CPU measurements, see the [Ethereum workload benchmark](ethereum/README.md).
+
 ## Standalone regression tools
 
 Run from the repository root. The external corpus, canonical inputs and historical

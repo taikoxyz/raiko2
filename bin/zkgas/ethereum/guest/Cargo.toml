@@ -1,0 +1,12 @@
+[package]
+name = "ethereum-workload-guest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ethereum-workload-core.workspace = true
+raiko2-guest-sp1 = { path = "../../../../guests/sp1", default-features = false }
+sp1-zkvm.workspace = true

@@ -1,0 +1,56 @@
+[package]
+name = "ethereum-workload-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+sp1 = ["dep:sp1-sdk"]
+
+[[bin]]
+name = "ethereum-block-capture"
+path = "src/bin/capture.rs"
+
+[[bin]]
+name = "ethereum-block-native"
+path = "src/bin/native.rs"
+
+[[bin]]
+name = "ethereum-block-sp1"
+path = "src/bin/sp1.rs"
+required-features = ["sp1"]
+
+[dependencies]
+ethereum-workload-core.workspace = true
+raiko2-primitives = { workspace = true, features = ["chain-spec-json"] }
+raiko2-provider.workspace = true
+zkgas.workspace = true
+anyhow.workspace = true
+bincode.workspace = true
+clap.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+alloy-primitives.workspace = true
+alloy-evm.workspace = true
+alloy-eips.workspace = true
+alloy-provider.workspace = true
+alloy-rpc-client.workspace = true
+alloy-json-rpc = "=2.5.0"
+alloy-transport = "=2.5.0"
+tower = { version = "0.5", features = ["util"] }
+alloy-transport-http.workspace = true
+alethia-reth-evm.workspace = true
+reth-evm.workspace = true
+reth-evm-ethereum.workspace = true
+reth-ethereum-primitives.workspace = true
+reth-primitives-traits.workspace = true
+reth-revm.workspace = true
+tokio.workspace = true
+url.workspace = true
+sp1-sdk = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -38,11 +38,35 @@ The internal L1 was reset without changing chain ID 32382. The reviewed history
 profile and real two-anchor fixtures are refreshed to genesis time 1796089284.
 The previous Nov28 snapshots remain historical evidence in Git, rather than a
 second production compatibility profile. SSZ ancestry remains the selected
-Raiko2 design; its link kind still needs reconciliation with the normative spec's
-parent/EIP-2935 wording. Complete real-devnet native replay is recorded below;
+Raiko2 PoC profile; additional modes and the normative parent/EIP-2935 wording
+are tracked as [post-305 work](#l1-ancestry-profile). Complete real-devnet native
+replay is recorded below;
 the captured-range hardware-SGX replay is recorded separately below. The later
 registered-image and frozen landing evidence is in the
 [deployment record](etna-sgx-verifier-readiness.md).
+
+## L1 ancestry profile
+
+The current internal-devnet SGX PoC uses **SSZ-only historical ancestry**:
+every distinct pre-Q anchor is authenticated to the caller-selected Q through
+beacon history; an anchor equal to Q is checked directly against Q's exact
+header. ParentHash-chain and EIP-2935 history-link witnesses are not implemented
+by this profile. The host acquires SSZ material during preflight; the compact
+caller API does not ask the client to supply beacon proofs.
+
+Author scope decision (2026-12-03): retain this profile for PR #305 and defer
+additional ancestry modes and specification alignment until **after #305
+merges**. Their implementation is not a prerequisite of this SGX PoC PR.
+The normative PROOF-6.2-34/34a text currently lists parent and EIP-2935 links;
+this profile is an explicit difference, not a claim of full witness-profile
+conformance or an approved upstream specification change. Reviewers must assess
+this declared PoC scope; documenting it does not itself close their threads.
+
+The [post-305 TODO](superpowers/plans/2026-12-03-etna-review-followup.md#post-305-l1-ancestry-todo)
+tracks all three modes, retaining SSZ as the default, plus producer, boundary
+and conformance work. No compatibility mode, guest/image refresh or registration
+is added by this documentation update. Artifact/release CI and external approval
+retain their existing requirements.
 
 ## Main service live proof (2026-12-03)
 
@@ -707,8 +731,12 @@ it does not preserve existing guest image IDs or MRENCLAVE. Both ZK backends nee
 fresh artifacts/provenance before a production release, and a rebuilt SGX enclave
 needs identity/registration review. The inherited Alethia #269 RISC0 Unzen zk-gas
 alignment is also a production behavior change. Existing committed ELF bytes have
-not been regenerated in this SGX-first PoC. No mainnet/Hoodi deployment or image
-registration is authorized here; keep this PR draft until its release gates pass.
+not been regenerated for the merged Etna source closure in this SGX-first PoC;
+the main sync only inherits main's committed artifacts. No mainnet/Hoodi
+deployment or image registration is authorized by this document. PR #305 is
+ready for review at the author's request; actual merge and production release
+remain subject to their artifact/CI and approval requirements. The current
+SSZ-only scope and post-merge follow-up are defined above.
 
 
 ## Current-devnet compatibility regression (2026-12-01)

@@ -1,5 +1,16 @@
 # Raiko2 Etna Integration Plan and Progress
 
+## Current ancestry scope (2026-12-03)
+
+The author retains the [SSZ-only SGX PoC profile](../../etna-client-integration.md#l1-ancestry-profile)
+for #305. Additional parentHash/EIP-2935 modes and specification alignment move
+to the [post-305 TODO](2026-12-03-etna-review-followup.md#post-305-l1-ancestry-todo).
+They are not implementation prerequisites for this PoC PR. Older dated spec-gate
+and draft status below describe earlier checkpoints. Full normative witness
+conformance is not claimed, and CI/artifact and external approval requirements
+are not waived.
+
+
 > **For agentic workers:** Use superpowers:subagent-driven-development or
 > superpowers:executing-plans for implementation. Track work by the stable P00–P08
 > IDs below. Check a task only after its acceptance evidence is recorded.
@@ -1564,7 +1575,7 @@ mark their implementation or upstream specification alignment complete.
 - [ ] **P03-A04 — Distant bridge:** retain N..L, then use a short tail or one authenticated Ethereum beacon `block_roots` / `historical_summaries` bridge from L to newer Q. Bind Q's fork-specific beacon-root field from the same raw header, fork/slot/index/list length and original hash of L. Do not confuse 8191 execution blocks with 8192 beacon slots or L1 beacon roots with L2 anchor state roots. Test missed slots, period boundaries, expired reference and missing archive data.
 - [ ] **P03-A05 — Anchor/root semantics:** reuse existing MPT reads at the authenticated L1 root, check Etna witness presence/inheritance, generation/age/progression, expected addresses/slots and EL anchor-number/parentBeaconBlockRoot equality. Every new or inherited anchor and recovery snapshot keeps its required authentication.
 - [x] **P03-A05a — Structural range transitions:** enforce the generation-first and covered-interior witness/number/inherited-root relation at the existing range caller; authenticate actual L1 root/time, origin floor and the incoming mid-range edge separately.
-- [ ] **P03-A06 — Specification gate:** reconcile the retained historical bridge policy with normative PROOF-6.2-33/34 and BATCH-6.3-5..7 before enabling it; current target still describes a linear resource/recovery limit. The candidate's settled-switch exception is not a general historical-anchor bypass.
+- [ ] **P03-A06 — Post-305 specification alignment:** reconcile the retained SSZ profile with normative PROOF-6.2-33/34 and BATCH-6.3-5..7 and add parentHash/EIP-2935 compatibility after #305 merges. SSZ remains the selected PoC profile. The candidate's settled-switch exception is not a general historical-anchor bypass.
 - [ ] **P03-A07 — Settled-switch candidate:** after source/spec adoption, authenticate an ordinary S(t) with generationStartHeight < S(t) <= p through consecutive same-generation EL hashes/heights back from p's authenticated slot-285 EL hash. Use S(t)'s root only for that rotation's registry witness, still derive D(t)/origin-floor selection and H+2 activation, and reject old-generation/discarded headers. This #22419 candidate does not exempt covered block anchors or recovery R from L1 ancestry.
 
 No historical SSZ guest, archive provider, reference-selection host API or full
@@ -2159,8 +2170,9 @@ compilation or image/SDK builds at the disk reserve; use existing remote CI.
   client base `5fb74db9` with the existing shared header API and five-word origin.
   Raiko2 pins that combined revision in the workspace and all three locks. The
   earlier Nov30 four-word-only observation is superseded; see D01–D03 below.
-- [ ] Design gate: reconcile SSZ links with PROOF-6.2-34/34a and update client
-  witness transport. Preserve the explicitly selected SSZ/Q design meanwhile.
+- [ ] Post-305 follow-up: reconcile SSZ links with PROOF-6.2-34/34a and add
+  parentHash/EIP-2935 witness production/verification. Preserve SSZ as default;
+  the existing compact API keeps witness acquisition in host preflight.
 - [ ] Release gates: mainline dependency pins, both guest artifact/provenance
   refreshes, SGX identity/registration and actual devnet/L1 acceptance. Current
   head's xtask failure is stale RISC0 source provenance, not HTTP 403; its
@@ -2684,5 +2696,6 @@ The [follow-up plan](2026-12-03-etna-review-followup.md) records the six finding
 commands, image/source provenance, 14 mutation rejection controls and limits.
 These fixes do not change guest code, dependency pins, images or live services.
 Native compatibility evidence is separate from zkVM cost/performance. Renewed
-external review, artifact provenance CI and normative SSZ/profile reconciliation
-remain required before the main-branch merge decision.
+external review and artifact provenance CI retain their merge requirements.
+SSZ/profile alignment and additional ancestry modes are post-305 work under the
+current author scope decision above.

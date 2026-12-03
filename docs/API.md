@@ -14,6 +14,11 @@ See the [configuration example](../config.example.toml). An explicit
 to enable this route. The override also applies to the legacy SGX lane, which
 uses its own endpoint configuration.
 
+This PoC uses the [SSZ-only L1 ancestry profile](etna-client-integration.md#l1-ancestry-profile).
+The host fetches that material during preflight; the compact request does not
+accept parentHash/EIP-2935 witness-mode selection. Additional ancestry modes
+and specification alignment are post-#305 work.
+
 The JSON body has the two fields below.
 
 | Field | Value |

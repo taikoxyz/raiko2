@@ -5,7 +5,13 @@ Raiko2 service. Submit one compact immutable range job to `POST /v4/proof/etna`
 and poll `GET /v4/tasks/{id}`. Raiko2 collects the witnesses, checks complete
 native acceptance and submits to SGX. The client composes the returned raw SGX
 proof for its existing lander. See the [HTTP contract](API.md#etna-range-tasks)
-and [draft PR #305](https://github.com/taikoxyz/raiko2/pull/305).
+and [PR #305](https://github.com/taikoxyz/raiko2/pull/305).
+
+The current PoC authenticates L1 ancestry with SSZ (or direct identity when an
+anchor equals Q). Raiko2 fetches that witness during preflight; the compact
+client request stays unchanged. ParentHash/EIP-2935 ancestry compatibility and
+specification alignment are deferred until after #305 merges. See the
+[declared profile and follow-up](etna-client-integration.md#l1-ancestry-profile).
 
 ## Verified devnet deployment
 

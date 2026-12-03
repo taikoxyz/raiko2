@@ -1,5 +1,16 @@
 # Etna PR305 Review Follow-up Implementation Plan
 
+## Current scope decision (2026-12-03)
+
+Retain the existing [SSZ-only internal-devnet SGX profile](../../etna-client-integration.md#l1-ancestry-profile)
+for PR #305. Defer parentHash/EIP-2935 compatibility and specification alignment
+to the [post-305 TODO](#post-305-l1-ancestry-todo); do not implement them before
+#305 merges. This supersedes earlier spec-gate language in this historical
+ledger for the PoC scope, without claiming full normative witness conformance
+or reviewer acceptance. Artifact/release CI and external approval remain
+required. No implementation, image or runtime behavior changes in this update.
+
+
 > For agentic workers: use the existing engineering workflow with one implementation owner, independent complete-diff review, and independent behavioral verification. Keep one Cargo owner and reuse the existing linked worktree/shared target.
 
 **Goal:** Resolve the six new main-service review findings and establish focused Unzen compatibility evidence before deciding main-branch merge readiness.
@@ -212,3 +223,29 @@ compiled from a different checkout was not used as evidence for this tree.
 Running host/SGX services, registration and chain state are outside this
 synchronization and remain untouched. Removing Draft is explicitly requested;
 external approval and all actual merge gates remain required.
+
+
+## Post-305 L1 ancestry TODO
+
+Start only after #305 merges. The current PoC keeps SSZ-only historical
+ancestry and direct-Q identity checks; none of the items below is implemented
+or required as an additional feature before this PoC PR merges.
+
+- [ ] Add parentHash-chain and EIP-2935 history-link witness modes alongside
+  SSZ, retaining SSZ as the default. Reuse existing raw-header and MPT
+  verification primitives and return the same authenticated L1-header set.
+- [ ] Extend host witness production and the owned backend witness schema;
+  keep every anchor bound to the same caller-selected Q and preserve compact
+  caller API semantics where possible.
+- [ ] Cover disconnected/mismatched headers, EIP-2935 address/codeHash/slot and
+  8191-window boundaries, mixed EL links, resource budgets and unchanged SSZ
+  rejection behavior. Arbitrary three-way mixing and automatic cost selection
+  are not required for the first compatibility increment.
+- [ ] Reconcile normative PROOF-6.2-34/34a and related resource budgets with the
+  supported witness profiles, including explicit SSZ permission and conformance
+  vectors. Do not treat implementing EL modes alone as upstream approval of SSZ.
+- [ ] Independently review and verify the added modes; plan any changed guest
+  artifacts, SGX measurement/image and registration before deployment.
+
+This is a recorded author scope decision, not a statement that the current
+normative spec has changed or that external review threads are resolved.

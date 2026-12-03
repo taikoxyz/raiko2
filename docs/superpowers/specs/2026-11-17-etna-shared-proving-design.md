@@ -1,5 +1,16 @@
 # Shared upstream Etna proving implementation
 
+## Current ancestry scope decision (2026-12-03)
+
+PR #305 retains the [SSZ-only internal-devnet PoC profile](../../etna-client-integration.md#l1-ancestry-profile).
+ParentHash/EIP-2935 compatibility and normative witness-profile alignment are
+[post-305 TODOs](../plans/2026-12-03-etna-review-followup.md#post-305-l1-ancestry-todo),
+not implementation prerequisites of this PoC PR. Older pre-adoption spec-gate
+language below is superseded by this author scope decision. Full conformance
+to the normative parent/EIP-2935 witness rules is not claimed; external review
+and artifact/release requirements remain separate.
+
+
 ## Retained devnet relation and SGX API checkpoint (2026-11-27)
 
 The active user-approved PoC omits FI and reuses the existing Unzen/Shasta
@@ -114,10 +125,10 @@ consecutive-header description is retained as historical context.
   normal rejection rules. Existing FI/committee/execution/proof requirements
   and the SGX-first delivery order remain unchanged.
 
-Explicitly reconcile PROOF-6.2-33/34 and BATCH-6.3-5..7 before adopting SSZ in
-place of their raw-parentHash/linear-budget relation in the runtime. The native
-implementation below does not establish measured proving performance, reusable
-proof artifacts or onchain acceptance.
+Track PROOF-6.2-33/34 and BATCH-6.3-5..7 alignment as post-305 work under the
+current scope decision above. The PoC retains SSZ; parentHash/EIP-2935 witness
+compatibility is not claimed. The native implementation below does not establish
+measured proving performance, reusable proof artifacts or onchain acceptance.
 
 ## Native uniform SSZ authentication (2026-11-27)
 

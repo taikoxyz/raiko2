@@ -411,3 +411,11 @@ cargo clippy --offline --locked --profile dev -p xtask \
 The final complete-diff reviewer rechecked source, all twelve artifact hashes
 against both manifests and staged Git blobs, and the execution/release wording;
 no material finding remained in this source-repair scope.
+
+
+The whole PR's shared Alethia bump also includes #269's 32-bit RISC0 Unzen
+zk-gas adapter fix. Rebuilding that backend does not by itself validate its
+changed execution behavior; RISC0 execution/proof and targeted wide-operand
+regressions remain release work. The SP1 comparison above covers its own target,
+not the RISC0-only adapter. This preserves the release review's behavior-change
+qualification while keeping Etna ZK entrypoints deferred.

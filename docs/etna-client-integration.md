@@ -737,6 +737,12 @@ lists the new Unzen image IDs/VKs, exact fingerprints, independent checks and
 real SP1 execution comparison. A current provenance check does not establish
 production registration or a full proof.
 
+The shared Alethia bump includes #269's wide-length zk-gas adapter fix for
+32-bit RISC0 Unzen execution. That is an existing-backend behavior change even
+though Etna ZK integration is deferred. This batch rebuilt RISC0 artifacts but
+did not execute or prove them; its targeted compatibility/proof checks remain
+part of that backend's release validation.
+
 The existing registered internal-devnet SGX service was not rebuilt or replaced
 by this repair. The pinned #319 Dockerfile is retained with the reviewed
 Rust 1.99 digest; its next SGX build needs a newly recorded image measurement.

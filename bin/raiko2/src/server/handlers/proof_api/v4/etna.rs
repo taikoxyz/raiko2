@@ -63,9 +63,8 @@ pub(crate) async fn request_etna_proof(
     let config = state
         .config
         .prover
-        .etna
-        .as_ref()
-        .ok_or_else(|| Error::unsupported_proof_type("Etna SGX is not configured"))?;
+        .enabled_etna()
+        .ok_or_else(|| Error::unsupported_proof_type("Etna SGX is not enabled"))?;
     let request = checked_job(&submission.job, config)?;
     let pair = state
         .config
@@ -100,6 +99,11 @@ fn checked_job(job: &EtnaHostRequest, config: &EtnaProverConfig) -> Result<Check
     {
         return Err(invalid(
             "Etna job does not match the configured FI-disabled devnet profile".to_owned(),
+        ));
+    }
+    if statement.config_hash != policy.chain.config_hash() {
+        return Err(invalid(
+            "Etna job configuration hash differs from the configured deployment".to_owned(),
         ));
     }
     let input = &statement.input;
@@ -182,14 +186,12 @@ async fn admit(
 
     // Exact-byte publication is idempotent and fenced by the runtime's root incarnation.
     // A failed input publish leaves an unattached root available for exact duplicate repair.
-    if !input_descriptor_is_current(runtime, &pair.key, &input_ref).await? {
-        runtime
-            .publish_active_etna_input_bytes(&pair.key, &input_ref, root.incarnation_id, &job.bytes)
-            .await
-            .map_err(|error| {
-                ApiError::internal(format!("failed to publish Etna task input: {error}"))
-            })?;
-    }
+    runtime
+        .ensure_active_etna_input_bytes(&pair.key, &input_ref, root.incarnation_id, &job.bytes)
+        .await
+        .map_err(|error| {
+            ApiError::internal(format!("failed to publish Etna task input: {error}"))
+        })?;
 
     let plan = EngineExecutionPlan {
         etna: Some(job.request),
@@ -255,24 +257,142 @@ fn registration_for_job(
     })
 }
 
-async fn input_descriptor_is_current(
-    runtime: &raiko2_runtime::RuntimeManager,
-    pair: &str,
-    input_ref: &str,
-) -> Result<bool, ApiError> {
-    let key = PipelineKey::EtnaSgx;
-    let route = key.route();
-    let internal =
-        |error| ApiError::internal(format!("failed to check Etna input registration: {error}"));
-    let Some(artifact) = runtime
-        .get_proof_artifact(pair, key, route, input_ref)
-        .await
-        .map_err(internal)?
-    else {
-        return Ok(false);
-    };
-    runtime
-        .proof_artifact_descriptor_is_current(pair, key, route, input_ref, &artifact.descriptor())
-        .await
-        .map_err(internal)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use serde_json::json;
+
+    fn test_config() -> Config {
+        let mut config = Config::default();
+        config.prover.native.enabled = false;
+        config.rpc.pairs = vec![
+            serde_json::from_value(json!({
+                "network": ETNA_NETWORK,
+                "l1_network": ETNA_L1_NETWORK,
+                "l1_rpc": "http://127.0.0.1:12345",
+                "l2_rpc": "http://127.0.0.1:12346",
+            }))
+            .unwrap(),
+        ];
+        config.prover.etna = Some(
+            serde_json::from_value(json!({
+                "inbox": "0x2222222222222222222222222222222222222222",
+                "staking": "0x3333333333333333333333333333333333333333",
+                "unsettled_limit": 3600,
+                "sgx_verifier": "0x4444444444444444444444444444444444444444",
+                "sgx_url": "http://127.0.0.1:12347",
+                "comet_rpc": "http://127.0.0.1:12348",
+                "beacon_rpc": "http://127.0.0.1:12349",
+            }))
+            .unwrap(),
+        );
+        config
+    }
+
+    #[tokio::test]
+    async fn etna_review_native_override_disables_the_remote_lane() -> anyhow::Result<()> {
+        let mut config = test_config();
+        let pair = config.rpc.resolve_pair(ETNA_NETWORK, ETNA_L1_NETWORK)?;
+        let file_config = AppState::new(config.clone()).await?;
+        let file_enabled = file_config
+            .pipelines
+            .get(&pair.key, PipelineKey::EtnaSgx)
+            .is_some();
+        file_config.shutdown().await;
+        assert!(file_enabled, "the file-only Etna route must be served");
+
+        config
+            .prover
+            .apply_routes_override(&"native/local".parse().unwrap());
+        let overridden = AppState::new(config).await?;
+        let etna_enabled = overridden
+            .pipelines
+            .get(&pair.key, PipelineKey::EtnaSgx)
+            .is_some();
+        let legacy_enabled = overridden
+            .pipelines
+            .get(&pair.key, PipelineKey::ShastaNative)
+            .is_some();
+        overridden.shutdown().await;
+        assert!(
+            !etna_enabled,
+            "native-only override left the Etna SGX route enabled"
+        );
+        assert!(!legacy_enabled, "trusted Etna pair became an Unzen pair");
+        Ok(())
+    }
+
+    #[test]
+    fn etna_review_sgx_override_preserves_independent_legacy_url_validation() {
+        let mut config = test_config();
+        assert!(config.validate().is_ok(), "file-only Etna config is valid");
+        config
+            .prover
+            .apply_routes_override(&"sgx/remote".parse().unwrap());
+        assert!(config.prover.enabled_etna().is_some());
+        let error = config
+            .validate()
+            .expect_err("legacy SGX still requires its own URL");
+        assert!(format!("{error:#}").contains("prover.sgx.base_url"));
+        config.prover.sgx.base_url = "http://127.0.0.1:12350".to_owned();
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn etna_review_admission_rejects_stale_deployment_hash() {
+        let config = test_config();
+        let etna = config.prover.etna.as_ref().unwrap();
+        let hash = alloy_primitives::B256::repeat_byte(0x11);
+        let mut job: EtnaHostRequest = serde_json::from_value(json!({
+            "schema": "raiko2-etna-host-request-v1",
+            "statement": {
+                "l1_chain_id": "0x7e7e",
+                "l2_chain_id": "0x28c59",
+                "inbox": etna.inbox,
+                "generation": "0x0",
+                "parent_hash": hash,
+                "parent_comet_hash": hash,
+                "config_hash": hash,
+                "input": {
+                    "parent_height": "0x1",
+                    "last_height": "0x2",
+                    "last_block_hash": hash,
+                    "last_comet_hash": hash,
+                    "last_state_root": hash,
+                    "l1_reference_block_number": "0x3",
+                    "forced_inclusion_head": "0x0",
+                },
+                "l1_reference_block_hash": hash,
+                "blob_hashes": [hash],
+                "forced_inclusion_head_before": "0x0",
+                "cut_leaves": [],
+            },
+            "original_blobs": [alloy_primitives::Bytes::from(vec![0; 131_072])],
+            "expected_statement_hash": hash,
+        }))
+        .unwrap();
+        job.expected_statement_hash = job.statement.as_statement().try_digest().unwrap();
+        assert!(
+            checked_job(&job, etna).is_err(),
+            "stale but self-consistent config admitted"
+        );
+
+        job.statement.config_hash = etna.policy().chain.config_hash();
+        job.expected_statement_hash = job.statement.as_statement().try_digest().unwrap();
+        assert!(checked_job(&job, etna).is_ok());
+    }
+
+    #[test]
+    fn etna_review_uses_chain_unsettled_limit_bounds() {
+        let mut config = test_config();
+        for (limit, accepted) in [(0, false), (1, true), (262_144, true), (262_145, false)] {
+            config.prover.etna.as_mut().unwrap().unsettled_limit = limit;
+            assert_eq!(
+                config.validate().is_ok(),
+                accepted,
+                "unsettled limit {limit}"
+            );
+        }
+    }
 }

@@ -15,6 +15,21 @@ struct FixtureProvider {
     storage_nodes: AccountProofWitnessNodes,
     #[cfg(feature = "etna-host")]
     block_reads: Option<std::sync::Mutex<Vec<Vec<u64>>>>,
+    #[cfg(feature = "etna-host")]
+    header_reads: Option<std::sync::Mutex<Vec<Vec<u64>>>>,
+}
+
+impl FixtureProvider {
+    fn block_window(&self, heights: &[u64]) -> &[Block] {
+        let first = self
+            .block_numbers
+            .iter()
+            .position(|height| height == &heights[0])
+            .unwrap();
+        let end = first + heights.len();
+        assert_eq!(heights, &self.block_numbers[first..end]);
+        &self.blocks[first..end.min(self.blocks.len())]
+    }
 }
 
 #[async_trait::async_trait]
@@ -23,17 +38,20 @@ impl Provider for FixtureProvider {
         #[cfg(feature = "etna-host")]
         if let Some(reads) = &self.block_reads {
             reads.lock().unwrap().push(blocks.to_vec());
-            let first = self
-                .block_numbers
-                .iter()
-                .position(|height| height == &blocks[0])
-                .unwrap();
-            let end = first + blocks.len();
-            assert_eq!(blocks, &self.block_numbers[first..end]);
-            return Ok(self.blocks[first..end].to_vec());
         }
-        assert!(!blocks.is_empty() && blocks == self.block_numbers);
-        Ok(self.blocks.clone())
+        Ok(self.block_window(blocks).to_vec())
+    }
+
+    async fn batch_l2_headers(&self, blocks: &[u64]) -> RaikoResult<Vec<Header>> {
+        #[cfg(feature = "etna-host")]
+        if let Some(reads) = &self.header_reads {
+            reads.lock().unwrap().push(blocks.to_vec());
+        }
+        Ok(self
+            .block_window(blocks)
+            .iter()
+            .map(|block| block.header.clone())
+            .collect())
     }
 
     async fn batch_accounts(
@@ -149,6 +167,8 @@ fn fixture(first_ancestor: u64, parent: u64, last: u64) -> (FixtureProvider, Lan
             storage_nodes,
             #[cfg(feature = "etna-host")]
             block_reads: None,
+            #[cfg(feature = "etna-host")]
+            header_reads: None,
         },
         statement,
     )
@@ -249,6 +269,10 @@ async fn rejects_incomplete_reordered_and_unlinked_block_windows() {
     let (mut provider, statement) = fixture(45, 300, 302);
     provider.blocks[0].header.timestamp += 1;
     assert_preflight_error(&provider, &statement, "parent hash mismatch").await;
+
+    let (mut provider, statement) = fixture(45, 300, 302);
+    provider.blocks[256].header.parent_hash = B256::ZERO;
+    assert_preflight_error(&provider, &statement, "parent hash mismatch at height 301").await;
 
     let (mut provider, statement) = fixture(45, 300, 302);
     provider.blocks[256].header.timestamp += 1;
@@ -362,9 +386,10 @@ async fn rejects_invalid_ranges_and_targets_before_rpc() {
 
 #[cfg(feature = "etna-host")]
 #[tokio::test]
-async fn metered_collection_stops_before_requesting_the_next_block_batch() {
-    let (mut provider, statement) = fixture(0, 0, 64);
+async fn metered_collection_stops_before_requesting_the_next_header_batch() {
+    let (mut provider, statement) = fixture(45, 300, 364);
     provider.block_reads = Some(std::sync::Mutex::new(Vec::new()));
+    provider.header_reads = Some(std::sync::Mutex::new(Vec::new()));
     let mut budget = ResourceBudget::new(1);
     let error = collect_execution(
         &provider,
@@ -382,7 +407,40 @@ async fn metered_collection_stops_before_requesting_the_next_block_batch() {
         "{error}"
     );
     assert_eq!(
-        provider.block_reads.unwrap().into_inner().unwrap(),
+        provider.header_reads.unwrap().into_inner().unwrap(),
         [provider.block_numbers[..METERED_BLOCK_BATCH].to_vec()]
+    );
+    assert!(
+        provider
+            .block_reads
+            .unwrap()
+            .into_inner()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[cfg(feature = "etna-host")]
+#[tokio::test]
+async fn etna_review_full_blocks_are_fetched_only_for_covered_heights() {
+    let (mut provider, statement) = fixture(45, 300, 302);
+    provider.block_reads = Some(std::sync::Mutex::new(Vec::new()));
+    let mut budget = ResourceBudget::new(1 << 20);
+    let result = collect_execution(
+        &provider,
+        &statement,
+        &provider.storage_targets,
+        2,
+        Some(&mut budget),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.ancestor_headers[0].len(), 256);
+    assert_eq!(result.ancestor_headers[0].first().unwrap().number, 45);
+    assert_eq!(result.ancestor_headers[1].last().unwrap().number, 301);
+    assert_eq!(
+        provider.block_reads.unwrap().into_inner().unwrap(),
+        [vec![301, 302]],
+        "full execution block RPCs must be limited to the covered interval",
     );
 }

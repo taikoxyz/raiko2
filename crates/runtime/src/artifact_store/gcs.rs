@@ -1,11 +1,12 @@
 use super::{
     CANONICAL_PREFLIGHT_SCHEMA_V1, CanonicalPreflightDeleteResult, CanonicalPreflightDescriptor,
     CanonicalPreflightKeyV1, CanonicalPreflightObject, CanonicalPreflightPutResult,
-    CanonicalPreflightStore, ExactDeleteResult, ProofArtifactConflict, ProofArtifactDeleteResult,
-    ProofArtifactDescriptor, ProofArtifactKey, ProofArtifactObject, ProofArtifactPutResult,
-    ProofObjectStore, RuntimeStateObject, RuntimeStateStore, RuntimeStateWriteResult,
-    RuntimeStoreScope, StartupCleanupMask, StartupCleanupReport, StartupCleanupScope,
-    StartupCleanupScopeReport, content_hash, encode_component, validate_scope_component,
+    CanonicalPreflightStore, ExactDeleteResult, ProofArtifactConflict, ProofArtifactContentMissing,
+    ProofArtifactDeleteResult, ProofArtifactDescriptor, ProofArtifactKey, ProofArtifactObject,
+    ProofArtifactPutResult, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
+    RuntimeStateWriteResult, RuntimeStoreScope, StartupCleanupMask, StartupCleanupReport,
+    StartupCleanupScope, StartupCleanupScopeReport, content_hash, encode_component,
+    validate_scope_component,
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -539,7 +540,7 @@ impl GcsProofArtifactStore {
         let mut object = self
             .read_named(&name, self.content_uri(key, &manifest.content_hash))
             .await?
-            .context("proof manifest references missing content")?;
+            .ok_or(ProofArtifactContentMissing)?;
         anyhow::ensure!(
             object.content_hash == manifest.content_hash,
             "proof manifest content hash mismatch"

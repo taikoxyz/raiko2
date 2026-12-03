@@ -57,6 +57,7 @@ fn compact_job() -> Value {
         "expected_statement_hash": hash
     });
     let mut job: EtnaHostRequest = serde_json::from_value(value).expect("typed compact fixture");
+    job.statement.config_hash = operator_profile(0x44).policy().chain.config_hash();
     job.expected_statement_hash = job
         .statement
         .as_statement()
@@ -245,6 +246,17 @@ impl super::state::EngineHandle for CapturingEngine {
     }
 }
 
+fn operator_profile(child: u8) -> crate::config::EtnaProverConfig {
+    serde_json::from_value(json!({
+        "inbox":format!("0x{}", "22".repeat(20)),
+        "staking":format!("0x{}", "33".repeat(20)), "unsettled_limit":64,
+        "sgx_verifier":format!("0x{}", format!("{child:02x}").repeat(20)),
+        "sgx_url":"http://127.0.0.1:1", "comet_rpc":"http://127.0.0.1:1",
+        "beacon_rpc":"http://127.0.0.1:1"
+    }))
+    .expect("operator Etna config")
+}
+
 fn configured_service(
     runtime: Arc<RuntimeManager>,
     engine: Arc<CapturingEngine>,
@@ -258,16 +270,7 @@ fn configured_service(
         }))
         .expect("configured pair"),
     ];
-    config.prover.etna = Some(
-        serde_json::from_value(json!({
-            "inbox":format!("0x{}", "22".repeat(20)),
-            "staking":format!("0x{}", "33".repeat(20)), "unsettled_limit":64,
-            "sgx_verifier":format!("0x{}", format!("{child:02x}").repeat(20)),
-            "sgx_url":"http://127.0.0.1:1", "comet_rpc":"http://127.0.0.1:1",
-            "beacon_rpc":"http://127.0.0.1:1"
-        }))
-        .expect("operator Etna config"),
-    );
+    config.prover.etna = Some(operator_profile(child));
     let mut factory = StaticPipelineFactory::default();
     factory.insert(
         "taiko_dev/taiko_dev_l1",
@@ -809,4 +812,134 @@ async fn independent_etna_crash_after_raw_input_write_reclaims_typed_input_on_re
     let (_, after) = get(app, task).await;
     assert_ne!(after["data"]["status"], "completed", "{after}");
     assert!(after["data"]["proof"].is_null());
+}
+
+#[tokio::test]
+async fn independent_explicit_native_override_rejects_etna_without_reclassifying_pair_as_unzen() {
+    let runtime = memory_runtime();
+    let engine = Arc::new(CapturingEngine::default());
+    let mut config = Config::default();
+    config.rpc.pairs = vec![
+        serde_json::from_value(json!({
+            "network":"taiko_dev", "l1_network":"taiko_dev_l1",
+            "l1_rpc":"http://127.0.0.1:1", "l2_rpc":"http://127.0.0.1:1"
+        }))
+        .expect("devnet pair"),
+    ];
+    config.prover.etna = Some(operator_profile(0x44));
+    assert!(
+        config.prover.enabled_etna().is_some(),
+        "file-only Etna stays enabled"
+    );
+    config
+        .prover
+        .apply_routes_override(&"native/local".parse().expect("native override"));
+    assert!(config.prover.enabled_etna().is_none());
+    assert!(
+        config.prover.etna.is_some(),
+        "retain trusted fork designation"
+    );
+    let mut factory = StaticPipelineFactory::default();
+    // Even an accidentally retained engine must not bypass the operator's override.
+    factory.insert(
+        "taiko_dev/taiko_dev_l1",
+        raiko2_pipeline::PipelineKey::EtnaSgx,
+        engine.clone(),
+    );
+    let app = app::build_router(AppState::from_parts(
+        Arc::new(config),
+        Arc::new(factory),
+        Arc::clone(&runtime),
+    ));
+    let (status, response) = post(
+        app.clone(),
+        "/v4/proof/etna",
+        json!({"proof_type":"sgx", "job":compact_job()}).to_string(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    assert_eq!(response["status"], "error");
+    assert_eq!(response["error"], "unsupported_proof_type");
+    let mut legacy = proposal();
+    legacy["proof_type"] = json!("native");
+    let (status, response) = post(app, "/v4/proof/proposal", legacy.to_string(), None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "preserve legacy error envelope: {response}"
+    );
+    assert_eq!(response["status"], "error");
+    assert!(
+        response["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("Etna")),
+        "pair must still reject legacy derivation: {response}"
+    );
+    assert!(engine.plans.lock().expect("plans").is_empty());
+    assert!(runtime.list_tasks().await.expect("tasks").is_empty());
+    assert!(
+        runtime
+            .list_proof_artifacts()
+            .await
+            .expect("artifacts")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn independent_rehashed_wrong_deployment_commitment_is_rejected_before_persistence() {
+    let runtime = memory_runtime();
+    let engine = Arc::new(CapturingEngine::default());
+    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+    let mut job: EtnaHostRequest = serde_json::from_value(compact_job()).expect("job");
+    job.statement.config_hash = alloy_primitives::B256::repeat_byte(0x91);
+    job.expected_statement_hash = job
+        .statement
+        .as_statement()
+        .try_digest()
+        .expect("new digest");
+    job.validate(64)
+        .expect("shape and digest valid; operator commitment must reject");
+    let (status, response) = post(
+        app,
+        "/v4/proof/etna",
+        json!({"proof_type":"sgx", "job":job}).to_string(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    assert!(
+        response["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("configuration hash")),
+        "{response}"
+    );
+    assert!(engine.plans.lock().expect("plans").is_empty());
+    assert!(runtime.list_tasks().await.expect("tasks").is_empty());
+    assert!(
+        runtime
+            .list_proof_artifacts()
+            .await
+            .expect("artifacts")
+            .is_empty()
+    );
+}
+
+#[test]
+fn independent_etna_startup_accepts_only_protocol_unsettled_limit_bounds() {
+    for (limit, valid) in [
+        (0, false),
+        (1, true),
+        (262_144, true),
+        (262_145, false),
+        (u64::MAX, false),
+    ] {
+        let mut prover = Config::default().prover;
+        let mut profile = operator_profile(0x44);
+        profile.unsettled_limit = limit;
+        prover.etna = Some(profile);
+        let result = prover.validate();
+        assert_eq!(result.is_ok(), valid, "limit={limit}: {result:?}");
+    }
 }

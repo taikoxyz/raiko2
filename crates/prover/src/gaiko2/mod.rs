@@ -1,7 +1,7 @@
 mod etna;
 pub use etna::EncodedEtnaRequest;
 
-use std::{str::FromStr, time::Duration};
+use std::{str::FromStr, sync::Arc, time::Duration};
 
 use alloy_primitives::{Address, B256, Bytes};
 use reqwest::{
@@ -62,6 +62,8 @@ pub struct Gaiko2Prover {
     aggregate_url: Url,
     health_url: Url,
     label: &'static str,
+    etna_submit: Arc<tokio::sync::Mutex<()>>,
+    etna_timeout: Duration,
 }
 
 impl Gaiko2Prover {
@@ -128,6 +130,8 @@ impl Gaiko2Prover {
             aggregate_url,
             health_url,
             label,
+            etna_submit: Arc::default(),
+            etna_timeout: config.timeout(),
         })
     }
 
@@ -298,7 +302,7 @@ impl Gaiko2Prover {
     async fn post_request_with_transport(
         &self,
         url: Url,
-        body: Vec<u8>,
+        body: impl Into<reqwest::Body> + Send,
         retry_transient: bool,
     ) -> RaikoResult<(Raiko2ProofResponse, Raiko2ProofResult)> {
         let transport_error = if retry_transient {

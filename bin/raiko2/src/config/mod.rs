@@ -164,7 +164,7 @@ impl Config {
         self.prover
             .validate()
             .context("Prover configuration error")?;
-        if self.prover.etna.is_some() {
+        if self.prover.enabled_etna().is_some() {
             anyhow::ensure!(
                 resolved_pairs.iter().any(|pair| {
                     pair.network == ETNA_NETWORK

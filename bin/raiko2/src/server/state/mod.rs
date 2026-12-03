@@ -354,13 +354,15 @@ fn build_pipeline_factory(
             sp1_prover: resources.sp1_prover.clone(),
             scheduler_config: scheduler_config.clone(),
         };
-        #[cfg(feature = "etna-host")]
-        if let Some(config) = &config.prover.etna
+        if config.prover.etna.is_some()
             && pair.network == crate::config::ETNA_NETWORK
             && pair.l1_network == crate::config::ETNA_L1_NETWORK
         {
-            let engine = etna::build_engine(&registration, config)?;
-            factory.insert(pair.key.clone(), PipelineKey::EtnaSgx, Arc::new(engine));
+            #[cfg(feature = "etna-host")]
+            if let Some(profile) = config.prover.enabled_etna() {
+                let engine = etna::build_engine(&registration, profile)?;
+                factory.insert(pair.key.clone(), PipelineKey::EtnaSgx, Arc::new(engine));
+            }
             continue;
         }
         register_pair_pipelines(&mut factory, &registration)?;

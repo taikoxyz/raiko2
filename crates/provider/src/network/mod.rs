@@ -48,6 +48,15 @@ impl fmt::Display for L2ProviderKind {
 pub(crate) trait L2Provider: Send + Sync {
     async fn batch_blocks(&self, block_numbers: &[u64]) -> RaikoResult<Vec<RethBlock>>;
 
+    async fn batch_headers(&self, block_numbers: &[u64]) -> RaikoResult<Vec<AlloyRpcHeader>> {
+        self.batch_blocks(block_numbers).await.map(|blocks| {
+            blocks
+                .into_iter()
+                .map(|block| AlloyRpcHeader::new(block.header))
+                .collect()
+        })
+    }
+
     async fn batch_accounts(
         &self,
         block_numbers: &[u64],
@@ -167,6 +176,10 @@ impl L2Provider for RethL2Provider {
         self.rpc.fetch_blocks(block_numbers).await
     }
 
+    async fn batch_headers(&self, block_numbers: &[u64]) -> RaikoResult<Vec<AlloyRpcHeader>> {
+        self.rpc.fetch_headers(block_numbers).await
+    }
+
     async fn batch_accounts(
         &self,
         block_numbers: &[u64],
@@ -218,6 +231,10 @@ impl L2Provider for GethL2Provider {
         self.rpc.fetch_blocks(block_numbers).await
     }
 
+    async fn batch_headers(&self, block_numbers: &[u64]) -> RaikoResult<Vec<AlloyRpcHeader>> {
+        self.rpc.fetch_headers(block_numbers).await
+    }
+
     async fn batch_accounts(
         &self,
         block_numbers: &[u64],
@@ -258,6 +275,10 @@ impl L2Provider for GethL2Provider {
 impl L2Provider for GethLocalWitnessL2Provider {
     async fn batch_blocks(&self, block_numbers: &[u64]) -> RaikoResult<Vec<RethBlock>> {
         self.rpc.fetch_blocks(block_numbers).await
+    }
+
+    async fn batch_headers(&self, block_numbers: &[u64]) -> RaikoResult<Vec<AlloyRpcHeader>> {
+        self.rpc.fetch_headers(block_numbers).await
     }
 
     async fn batch_accounts(
@@ -516,6 +537,18 @@ impl Provider for NetworkProvider {
         self.l2_provider.batch_blocks(block_numbers).await
     }
 
+    async fn batch_l2_headers(&self, block_numbers: &[u64]) -> RaikoResult<Vec<Header>> {
+        self.l2_provider
+            .batch_headers(block_numbers)
+            .await
+            .map(|headers| {
+                headers
+                    .into_iter()
+                    .map(AlloyRpcHeader::into_consensus)
+                    .collect()
+            })
+    }
+
     async fn batch_accounts(
         &self,
         block_numbers: &[u64],
@@ -614,6 +647,56 @@ mod tests {
         ) -> RaikoResult<Vec<ExecutionWitness>> {
             Ok(Vec::new())
         }
+    }
+
+    #[cfg(feature = "etna-host")]
+    #[tokio::test]
+    async fn etna_review_bounded_network_header_and_block_requests_use_distinct_wire_flags()
+    -> anyhow::Result<()> {
+        use httpmock::{Method::POST, MockServer};
+        use serde_json::json;
+
+        let server = MockServer::start();
+        let endpoint = server.url("");
+        let provider = NetworkProvider::new_etna_pair_with_config(
+            &endpoint,
+            &endpoint,
+            &RpcClientConfig::default(),
+            16_384,
+        )?;
+        let parent = Header {
+            number: 42,
+            ..Header::default()
+        };
+        let child = Header {
+            number: 43,
+            parent_hash: parent.hash_slow(),
+            ..Header::default()
+        };
+        let parent_rpc = AlloyRpcHeader::new(parent.clone());
+        let child_rpc: alloy_rpc_types_eth::Block = alloy_rpc_types_eth::Block {
+            header: AlloyRpcHeader::new(child.clone()),
+            ..Default::default()
+        };
+        let ancestor = server.mock(|when, then| {
+            when.method(POST).json_body(json!([{
+                "jsonrpc": "2.0", "id": 0, "method": "eth_getBlockByNumber", "params": ["0x2a", false],
+            }]));
+            then.status(200).json_body(json!([{"jsonrpc":"2.0","id":0,"result":parent_rpc}]));
+        });
+        let covered = server.mock(|when, then| {
+            when.method(POST).json_body(json!([{
+                "jsonrpc": "2.0", "id": 1, "method": "eth_getBlockByNumber", "params": ["0x2b", true],
+            }]));
+            then.status(200).json_body(json!([{"jsonrpc":"2.0","id":1,"result":child_rpc}]));
+        });
+        assert_eq!(provider.batch_l2_headers(&[42]).await?, vec![parent]);
+        let blocks = provider.batch_blocks(&[43]).await?;
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].header, child);
+        ancestor.assert_hits(1);
+        covered.assert_hits(1);
+        Ok(())
     }
 
     #[tokio::test]

@@ -26,6 +26,8 @@ pub struct ProverConfig {
     /// Dedicated Etna profile for the built-in internal devnet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub etna: Option<EtnaProverConfig>,
+    #[serde(skip)]
+    etna_disabled_by_override: bool,
 }
 
 impl ProverConfig {
@@ -66,6 +68,14 @@ impl ProverConfig {
             .filter_map(|proof_type| self.runner(proof_type).map(|runner| (proof_type, runner)))
     }
 
+    pub(crate) const fn enabled_etna(&self) -> Option<&EtnaProverConfig> {
+        if self.etna_disabled_by_override {
+            None
+        } else {
+            self.etna.as_ref()
+        }
+    }
+
     /// Atomically replace enabled proof types using the operational route override.
     pub(crate) fn apply_routes_override(&mut self, routes: &ProverRoutesOverride) {
         self.risc0.enabled = false;
@@ -73,6 +83,7 @@ impl ProverConfig {
         self.native.enabled = false;
         self.sgx.enabled = false;
         self.sgxgeth.enabled = false;
+        self.etna_disabled_by_override = routes.runner(ProofType::Sgx).is_none();
 
         for (proof_type, runner) in routes.iter() {
             match proof_type {
@@ -107,7 +118,7 @@ impl ProverConfig {
     ///
     /// Returns an error if a configured route or prover setting is invalid.
     pub fn validate(&self) -> Result<()> {
-        if self.iter_routes().next().is_none() && self.etna.is_none() {
+        if self.iter_routes().next().is_none() && self.enabled_etna().is_none() {
             bail!("at least one prover must be enabled");
         }
 
@@ -128,7 +139,7 @@ impl ProverConfig {
 
         self.sgx.validate("prover.sgx")?;
         self.sgxgeth.validate("prover.sgxgeth")?;
-        if let Some(etna) = &self.etna {
+        if let Some(etna) = self.enabled_etna() {
             #[cfg(not(feature = "etna-host"))]
             {
                 let _ = etna;
@@ -213,7 +224,6 @@ impl EtnaProverConfig {
         anyhow::ensure!(
             !self.inbox.is_zero()
                 && !self.staking.is_zero()
-                && self.unsettled_limit > 0
                 && !self.sgx_verifier.is_zero()
                 && self.sgx_timeout_ms > 0
                 && self.prepare_timeout_ms > 0
@@ -221,6 +231,7 @@ impl EtnaProverConfig {
                 && self.max_rpc_response_bytes > 0,
             "prover.etna addresses and limits must be nonzero"
         );
+        self.policy().chain.validate()?;
         for (field, endpoint) in [
             ("sgx_url", &self.sgx_url),
             ("comet_rpc", &self.comet_rpc),

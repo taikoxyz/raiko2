@@ -44,6 +44,15 @@ pub type StorageProofTargets = Vec<Vec<(Address, Vec<B256>)>>;
 pub trait Provider: Send + Sync {
     async fn batch_blocks(&self, blocks: &[u64]) -> RaikoResult<Vec<Block>>;
 
+    /// Fetches L2 consensus headers in the requested order.
+    ///
+    /// Providers without a separate header method can use their existing block source.
+    async fn batch_l2_headers(&self, blocks: &[u64]) -> RaikoResult<Vec<Header>> {
+        self.batch_blocks(blocks)
+            .await
+            .map(|blocks| blocks.into_iter().map(|block| block.header).collect())
+    }
+
     async fn batch_accounts(
         &self,
         blocks: &[u64],

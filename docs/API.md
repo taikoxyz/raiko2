@@ -9,7 +9,10 @@ chain 167001 and checks the supported L1 genesis. Configure an Etna SGX backend
 and its concrete child verifier. An Etna-only host should explicitly disable
 the unused `native`, `risc0`, `sp1`, `sgx` and `sgxgeth` lanes under
 `[prover]`. Enabled legacy lanes still undergo their usual readiness checks.
-See the [configuration example](../config.example.toml).
+See the [configuration example](../config.example.toml). An explicit
+`--prover-routes` or `RAIKO2_PROVER_ROUTES` override must include `sgx/remote`
+to enable this route. The override also applies to the legacy SGX lane, which
+uses its own endpoint configuration.
 
 The JSON body has the two fields below.
 
@@ -43,6 +46,11 @@ failures surface in task status. An exact repost reuses the same task identity
 and can reattach a dormant task or retry a failed task. Use GCS runtime storage
 for persistence across server restarts. The proof conditions stay tied to the
 original range, reference and blobs.
+
+Etna workers can collect and validate ranges concurrently. The host sends one
+encoded request at a time to its configured Etna SGX backend. The
+`[prover.etna].sgx_timeout_ms` deadline covers waiting for that slot, submission
+and transient retries. The same encoded request is used for those retries.
 
 ## Etna SGX development endpoint
 

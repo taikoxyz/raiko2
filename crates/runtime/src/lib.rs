@@ -1442,6 +1442,39 @@ impl RuntimeManager {
         .await
     }
 
+    /// Ensures an exact Etna input is present before attaching its worker.
+    pub async fn ensure_active_etna_input_bytes(
+        &self,
+        network_pair: &str,
+        input_ref: &str,
+        owner_incarnation: uuid::Uuid,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let pipeline = PipelineKey::EtnaSgx;
+        let route = pipeline.route();
+        if let Some(artifact) = self
+            .get_proof_artifact(network_pair, pipeline, route, input_ref)
+            .await?
+        {
+            match self
+                .read_proof_artifact_bytes(network_pair, pipeline, route, input_ref)
+                .await
+            {
+                Ok(Some(object))
+                    if object.descriptor() == artifact.descriptor() && object.bytes == bytes =>
+                {
+                    return Ok(());
+                }
+                Ok(_) => {}
+                Err(error) if error.is::<artifact_store::ProofArtifactContentMissing>() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.publish_active_etna_input_bytes(network_pair, input_ref, owner_incarnation, bytes)
+            .await?;
+        Ok(())
+    }
+
     /// Publishes a compact Etna input using the same owned object lifecycle as proof output.
     ///
     /// # Errors

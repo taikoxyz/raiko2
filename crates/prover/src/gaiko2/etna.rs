@@ -3,9 +3,10 @@
 use std::{
     io::{self, Write},
     str::FromStr,
+    time::Duration,
 };
 
-use alloy_primitives::{Address, B256, Signature, U256, aliases::U48};
+use alloy_primitives::{Address, B256, Bytes, Signature, U256, aliases::U48};
 use raiko2_primitives::{Proof, RaikoError, RaikoResult};
 use raiko2_protocol_shasta::libhash::hash_public_input;
 use serde_json::{Map, Value, json};
@@ -20,7 +21,7 @@ const SGX_SUBPROOF_BYTES: usize = 89;
 
 /// Checked wire bytes bound to the response domain used by the Etna SGX sender.
 pub struct EncodedEtnaRequest {
-    body: Vec<u8>,
+    body: Bytes,
     chain_id: u64,
     landing_digest: B256,
     verifier_address: Address,
@@ -60,7 +61,7 @@ impl Gaiko2Prover {
             RaikoError::InvalidRequestConfig(format!("failed to encode Etna request: {err}"))
         })?;
         Ok(EncodedEtnaRequest {
-            body: body.0,
+            body: Bytes::from(body.0),
             chain_id,
             landing_digest: request.payload.expected_statement_hash,
             verifier_address: request.payload.verifier_address,
@@ -71,11 +72,51 @@ impl Gaiko2Prover {
         &self,
         input: EncodedEtnaRequest,
     ) -> RaikoResult<Proof> {
+        let deadline = tokio::time::Instant::now() + self.etna_timeout;
+        let _slot = tokio::time::timeout_at(deadline, self.etna_submit.lock())
+            .await
+            .map_err(|_| {
+                RaikoError::Guest(
+                    "Etna SGX submit deadline elapsed waiting for the backend slot".to_owned(),
+                )
+            })?;
         let url = self.prove_url.join(ETNA_PROVE_PATH).map_err(|err| {
             RaikoError::InvalidRequestConfig(format!("invalid Etna prove URL: {err}"))
         })?;
+        let mut delay = Duration::from_millis(250);
+        // Keep the bytes and the slot for this stage. Retrying at the range-worker level would
+        // repeat the witness reads, full native validation and JSON encoding.
+        loop {
+            let result =
+                tokio::time::timeout_at(deadline, self.submit_etna_once(url.clone(), &input))
+                    .await
+                    .map_err(|_| {
+                        RaikoError::Guest(
+                            "Etna SGX submit deadline elapsed awaiting the backend".to_owned(),
+                        )
+                    })?;
+            if let Err(RaikoError::RPC(error)) = result {
+                tokio::time::timeout_at(deadline, tokio::time::sleep(delay))
+                    .await
+                    .map_err(|_| {
+                        RaikoError::Guest(format!(
+                            "Etna SGX submit deadline elapsed after: {error}"
+                        ))
+                    })?;
+                delay = delay.saturating_mul(2).min(Duration::from_secs(2));
+            } else {
+                return result;
+            }
+        }
+    }
+
+    async fn submit_etna_once(
+        &self,
+        url: url::Url,
+        input: &EncodedEtnaRequest,
+    ) -> RaikoResult<Proof> {
         let (envelope, result) = self
-            .post_request_with_transport(url, input.body, true)
+            .post_request_with_transport(url, input.body.0.clone(), true)
             .await?;
         let instance = validate_etna_sgx_proof(&result)?;
 
@@ -227,6 +268,7 @@ impl Write for EtnaRequestBody {
 }
 #[cfg(test)]
 mod tests {
+    use super::{Duration, ETNA_PROVE_PATH};
     use alloy_consensus::Header;
     use alloy_primitives::{Address, B256, U256, keccak256};
     use alloy_signer::SignerSync;
@@ -690,9 +732,14 @@ mod tests {
             "status": "error",
             "error": { "code": "PROVER_BUSY", "message": "Etna slot occupied" },
         });
+        let input = prover.encode_etna_request(&request, 2).unwrap();
+        let url = prover.prove_url.join(ETNA_PROVE_PATH).unwrap();
         for status in [200, 503] {
             let mut etna = mock_etna(&server, &request, status, response.clone());
-            let error = prover.prove_etna_request(&request, 2).await.unwrap_err();
+            let error = prover
+                .submit_etna_once(url.clone(), &input)
+                .await
+                .unwrap_err();
             etna.assert();
             assert_eq!(matches!(error, RaikoError::RPC(_)), status == 503);
             assert!(
@@ -706,22 +753,132 @@ mod tests {
         fallback.assert_hits(0);
     }
 
+    async fn wait_for_post(mock: &Mock<'_>) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while mock.hits_async().await == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("SGX endpoint received the request");
+    }
+
     #[tokio::test]
-    async fn retries_can_recover_from_non_json_busy_response() {
+    async fn etna_review_retries_busy_inside_one_submission_with_identical_bytes() {
         let server = MockServer::start();
         let prover = prover(&server, ProofType::Sgx);
         let request = request();
-        let mut busy = server.mock(|when, then| {
+        let body = serde_json::to_string(&request).unwrap();
+        let busy = server.mock(|when, then| {
+            when.method(POST).path("/prove/etna").body(body);
+            then.status(503).body("busy");
+        });
+        let (proof, ready) = tokio::join!(prover.prove_etna_request(&request, 2), async {
+            wait_for_post(&busy).await;
+            busy.delete_async().await;
+            mock_etna(&server, &request, 200, ok_response(&request))
+        },);
+        assert!(
+            proof.is_ok(),
+            "one submission must survive SGX busy: {proof:?}"
+        );
+        ready.assert_hits(1);
+    }
+
+    #[tokio::test]
+    async fn etna_review_clones_serialize_submissions_and_cancel_waiters() {
+        let server = MockServer::start();
+        let prover = prover(&server, ProofType::Sgx);
+        let request = request();
+        let response = ok_response(&request);
+        let slow = server.mock(|when, then| {
+            when.method(POST).path("/prove/etna");
+            then.status(200)
+                .json_body(response)
+                .delay(std::time::Duration::from_millis(500));
+        });
+        let first = tokio::spawn({
+            let prover = prover.clone();
+            let request = request.clone();
+            async move { prover.prove_etna_request(&request, 2).await }
+        });
+        wait_for_post(&slow).await;
+        let waiting = tokio::spawn({
+            let prover = prover.clone();
+            let request = request.clone();
+            async move { prover.prove_etna_request(&request, 2).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(
+            slow.hits_async().await,
+            1,
+            "waiting clone posted before the slot was available"
+        );
+        waiting.abort();
+        assert!(waiting.await.unwrap_err().is_cancelled());
+        assert!(first.await.unwrap().is_ok());
+        assert!(prover.prove_etna_request(&request, 2).await.is_ok());
+        slow.assert_hits(2);
+    }
+
+    #[tokio::test]
+    async fn etna_review_queue_wait_uses_the_same_submit_deadline() {
+        let server = MockServer::start();
+        let request = request();
+        let ready = mock_etna(&server, &request, 200, ok_response(&request));
+        let prover = Gaiko2Prover::new_for_proof_type(
+            &Gaiko2Config {
+                base_url: server.url(""),
+                timeout_ms: 120,
+            },
+            ProofType::Sgx,
+        )
+        .unwrap();
+        let slot = prover.etna_submit.lock().await;
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            prover.prove_etna_request(&request, 2),
+        )
+        .await
+        .expect("bounded wait")
+        .unwrap_err();
+        assert!(
+            matches!(&error, RaikoError::Guest(message) if message.contains("waiting for the backend slot")),
+            "{error}"
+        );
+        assert_eq!(ready.hits_async().await, 0);
+        drop(slot);
+        assert!(prover.prove_etna_request(&request, 2).await.is_ok());
+        ready.assert_hits(1);
+    }
+
+    #[tokio::test]
+    async fn etna_review_busy_exhaustion_is_terminal_at_the_prove_stage() {
+        let server = MockServer::start();
+        let request = request();
+        let busy = server.mock(|when, then| {
             when.method(POST).path("/prove/etna");
             then.status(503).body("busy");
         });
-        let error = prover.prove_etna_request(&request, 2).await.unwrap_err();
-        assert!(matches!(error, RaikoError::RPC(_)));
-        busy.assert();
-        busy.delete();
-
-        let ready = mock_etna(&server, &request, 200, ok_response(&request));
-        assert!(prover.prove_etna_request(&request, 2).await.is_ok());
-        ready.assert();
+        let prover = Gaiko2Prover::new_for_proof_type(
+            &Gaiko2Config {
+                base_url: server.url(""),
+                timeout_ms: 700,
+            },
+            ProofType::Sgx,
+        )
+        .unwrap();
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            prover.prove_etna_request(&request, 2),
+        )
+        .await
+        .expect("bounded retry")
+        .unwrap_err();
+        assert!(
+            matches!(&error, RaikoError::Guest(message) if message.contains("submit deadline elapsed")),
+            "{error}"
+        );
+        assert!(busy.hits_async().await >= 2);
     }
 }

@@ -2669,3 +2669,20 @@ client integration or the first live landing.
   native acceptance, genuine SGX signing and on-chain verifier compatibility
   before switching the running service. Preserve the existing instance until
   the replacement path is verified.
+
+
+### 2026-12-03: Main-service review fixes and Unzen regression
+
+- [x] Correct operator route overrides and early deployment-policy admission.
+- [x] Repair exact GCS input content through the existing owned lifecycle and
+  bound serialized SGX retries around the original encoded packet.
+- [x] Fetch ancestor headers without full bodies; independently verify the six
+  fixes and replay the genuine 192-block Unzen fixture against two cached native
+  images. All 790 SDK-free tests passed; production Clippy passed.
+
+The [follow-up plan](2026-12-03-etna-review-followup.md) records the six findings,
+commands, image/source provenance, 14 mutation rejection controls and limits.
+These fixes do not change guest code, dependency pins, images or live services.
+Native compatibility evidence is separate from zkVM cost/performance. Renewed
+external review, artifact provenance CI and normative SSZ/profile reconciliation
+remain required before the main-branch merge decision.

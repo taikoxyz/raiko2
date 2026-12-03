@@ -142,6 +142,8 @@ timeout_ms = 300000
 # Build with etna-host. Supply the deployment addresses from the operator environment.
 # On an Etna-only server, set enabled = false in all five unused legacy
 # prover tables above. Enabled legacy lanes still undergo readiness checks.
+# An explicit prover-routes override excluding sgx/remote disables the Etna
+# route while retaining the Etna fork designation for this RPC pair.
 #
 # [[rpc.pairs]]
 # network = "taiko_dev"
@@ -159,6 +161,7 @@ timeout_ms = 300000
 # beacon_rpc = { env = "ETNA_BEACON_RPC" }
 # max_blocks = 64
 # max_rpc_response_bytes = 67108864
+# Total Etna submit deadline, including the backend slot wait and HTTP retries.
 # sgx_timeout_ms = 600000
 # prepare_timeout_ms = 600000
 # max_fallback_log_blocks = 0

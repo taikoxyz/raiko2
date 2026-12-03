@@ -55,8 +55,9 @@ packaged in `risc0-zkvm` 3.0.5. The assembly preserves its Apache-2.0 copyright 
 
 - `risc0-loop.bin`: 656 bytes; SHA-256 `cc7bdb6579ecf77a6bbaacb886953ac87eb36851609450aec20242395bbe67af`.
 - `risc0-loop.s`: 2236 bytes; SHA-256 `882f89d11cdba9b2add40f445d38d2fb2b0aa4aff564c08ab8a869ca4d2b21a4`.
-- SDK: RISC0 3.0.5; program wrapper `risc0-binfmt` 3.0.4 and
-  `risc0-zkos-v1compat` 2.2.2 (`V1COMPAT_ELF`).
+- Current SDK: RISC0 3.1.0; program wrapper `risc0-binfmt` 3.0.6 and
+  `risc0-zkos-v1compat` 2.2.3 (`V1COMPAT_ELF`). The raw fixture above is unchanged;
+  the launcher constructs its wrapper with the currently pinned SDK packages.
 - Input: `risc0-loop.json`, `{"iterations":0}`; four zero bytes via `write_slice`.
 - Expected exit: `Halted(0)`; expected journal: empty (`0x`).
 

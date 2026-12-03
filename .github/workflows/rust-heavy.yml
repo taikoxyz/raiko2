@@ -73,16 +73,25 @@ jobs:
           git rev-parse HEAD
           git branch --show-current
 
-      # The target ref may predate scripts/ci/fetch-risc0-recursion-zkr.sh, so run this workflow
-      # revision's copy against the target ref's Cargo.lock.
+      # Historical target refs need the retired 4.0.4 download workaround. SDK 3.1
+      # bundles 4.1.0 programs and must not receive any external recursion override.
+      - name: inspect target recursion version
+        id: recursion
+        shell: bash
+        run: |
+          locked="$(awk '$0 == "name = \"risc0-circuit-recursion\"" { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)"
+          echo "version=$locked" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.recursion.outputs.version == '4.0.4'
         with:
+          ref: 80ed73d69db1d6f05a4d93824002367b70ba0a65
           path: .ci-tools
           sparse-checkout: scripts/ci
           persist-credentials: false
 
-      # risc0-circuit-recursion's build script downloads from a retired S3 bucket; see the script.
-      - name: fetch RISC0 recursion programs
+      - name: prepare historical RISC0 recursion programs
+        if: steps.recursion.outputs.version == '4.0.4'
         env:
           CARGO_LOCK: ${{ github.workspace }}/Cargo.lock
         run: .ci-tools/scripts/ci/fetch-risc0-recursion-zkr.sh "$RUNNER_TEMP/risc0/recursion_zkr.zip"
@@ -115,16 +124,25 @@ jobs:
           git rev-parse HEAD
           git branch --show-current
 
-      # The target ref may predate scripts/ci/fetch-risc0-recursion-zkr.sh, so run this workflow
-      # revision's copy against the target ref's Cargo.lock.
+      # Historical target refs need the retired 4.0.4 download workaround. SDK 3.1
+      # bundles 4.1.0 programs and must not receive any external recursion override.
+      - name: inspect target recursion version
+        id: recursion
+        shell: bash
+        run: |
+          locked="$(awk '$0 == "name = \"risc0-circuit-recursion\"" { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)"
+          echo "version=$locked" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.recursion.outputs.version == '4.0.4'
         with:
+          ref: 80ed73d69db1d6f05a4d93824002367b70ba0a65
           path: .ci-tools
           sparse-checkout: scripts/ci
           persist-credentials: false
 
-      # The default local-provers features build risc0-circuit-recursion; see the script.
-      - name: fetch RISC0 recursion programs
+      - name: prepare historical RISC0 recursion programs
+        if: steps.recursion.outputs.version == '4.0.4'
         env:
           CARGO_LOCK: ${{ github.workspace }}/Cargo.lock
         run: .ci-tools/scripts/ci/fetch-risc0-recursion-zkr.sh "$RUNNER_TEMP/risc0/recursion_zkr.zip"
@@ -157,16 +175,25 @@ jobs:
           git rev-parse HEAD
           git branch --show-current
 
-      # The target ref may predate scripts/ci/fetch-risc0-recursion-zkr.sh, so run this workflow
-      # revision's copy against the target ref's Cargo.lock.
+      # Historical target refs need the retired 4.0.4 download workaround. SDK 3.1
+      # bundles 4.1.0 programs and must not receive any external recursion override.
+      - name: inspect target recursion version
+        id: recursion
+        shell: bash
+        run: |
+          locked="$(awk '$0 == "name = \"risc0-circuit-recursion\"" { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)"
+          echo "version=$locked" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.recursion.outputs.version == '4.0.4'
         with:
+          ref: 80ed73d69db1d6f05a4d93824002367b70ba0a65
           path: .ci-tools
           sparse-checkout: scripts/ci
           persist-credentials: false
 
-      # The default local-provers features build risc0-circuit-recursion; see the script.
-      - name: fetch RISC0 recursion programs
+      - name: prepare historical RISC0 recursion programs
+        if: steps.recursion.outputs.version == '4.0.4'
         env:
           CARGO_LOCK: ${{ github.workspace }}/Cargo.lock
         run: .ci-tools/scripts/ci/fetch-risc0-recursion-zkr.sh "$RUNNER_TEMP/risc0/recursion_zkr.zip"

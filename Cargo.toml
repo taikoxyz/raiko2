@@ -84,7 +84,9 @@ etna-core = { git = "https://github.com/taikoxyz/taiko-mono", rev = "4864d39f91f
 taiko-client-protocol = { git = "https://github.com/taikoxyz/taiko-mono", package = "protocol", rev = "06bd6b0ec8a6132a41253a2ba6ebe10b27ad26fd", default-features = false }
 
 # zkVM
-risc0-zkvm = { version = "=3.0.5", features = ["prove"] }
+risc0-binfmt = { version = "=3.0.6" }
+risc0-zkos-v1compat = { version = "=2.2.3" }
+risc0-zkvm = { version = "=3.1.0", features = ["prove"] }
 sp1-sdk = { version = "=6.8.1", features = ["blocking", "network"] }
 
 # Alethia reth

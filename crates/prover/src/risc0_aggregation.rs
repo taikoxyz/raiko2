@@ -5,6 +5,7 @@ use raiko2_primitives::{Proof, RaikoError, RaikoResult};
 use raiko2_primitives_shasta::ShastaRisc0AggregationGuestInput;
 use risc0_zkvm::{
     Digest as ZkvmDigest, InnerReceipt, MaybePruned, Receipt as ZkvmReceipt, VerifierContext,
+    sha::Digestible,
 };
 use serde_json::Value;
 
@@ -236,10 +237,7 @@ fn receipt_image_id(receipt: &ZkvmReceipt) -> RaikoResult<ZkvmDigest> {
         }
     };
 
-    Ok(match claim.pre {
-        MaybePruned::Value(pre_state) => pre_state.merkle_root,
-        MaybePruned::Pruned(image_id) => image_id,
-    })
+    Ok(claim.pre.digest())
 }
 
 fn allow_fake_receipts_for_verification() -> bool {
@@ -276,4 +274,53 @@ fn verify_receipt_against_expected_image_id(
             "receipt image id does not match expected_image_id: {err}"
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InnerReceipt, MaybePruned, ZkvmDigest, ZkvmReceipt, validate_receipt_image_id};
+    use risc0_zkvm::{FakeReceipt, ReceiptClaim, SystemState, sha::Digestible};
+
+    fn pre_state() -> SystemState {
+        SystemState {
+            pc: 0,
+            merkle_root: ZkvmDigest::from([1, 2, 3, 4, 5, 6, 7, 8]),
+        }
+    }
+
+    fn receipt_with_pre(pre: MaybePruned<SystemState>) -> ZkvmReceipt {
+        // Synthetic claims exercise metadata extraction only, not proof verification.
+        let mut claim = ReceiptClaim::ok(ZkvmDigest::ZERO, Vec::<u8>::new());
+        claim.pre = pre;
+        ZkvmReceipt::new(InnerReceipt::Fake(FakeReceipt::new(claim)), vec![])
+    }
+
+    #[test]
+    fn accepts_same_image_id_for_expanded_and_pruned_pre_states() {
+        let image_id = pre_state().digest();
+        let expected = alloy_primitives::hex::encode_prefixed(image_id.as_bytes());
+        for pre in [
+            MaybePruned::Value(pre_state()),
+            MaybePruned::Pruned(image_id),
+        ] {
+            assert_eq!(
+                validate_receipt_image_id(&receipt_with_pre(pre), &expected)
+                    .expect("accept complete program image ID"),
+                image_id
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_memory_merkle_root_as_program_image_id() {
+        let image_id = pre_state().digest();
+        let wrong = alloy_primitives::hex::encode_prefixed(pre_state().merkle_root.as_bytes());
+        assert_ne!(image_id, pre_state().merkle_root);
+        for pre in [
+            MaybePruned::Value(pre_state()),
+            MaybePruned::Pruned(image_id),
+        ] {
+            assert!(validate_receipt_image_id(&receipt_with_pre(pre), &wrong).is_err());
+        }
+    }
 }

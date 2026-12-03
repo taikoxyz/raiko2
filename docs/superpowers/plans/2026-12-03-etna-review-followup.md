@@ -54,7 +54,7 @@ Files: `crates/provider/src/{lib.rs,network/*}`, `crates/pipeline/src/forks/etna
 - [x] Run a genuine post-Unzen supplied fixture through the changed execution graph, with source/image/binary provenance and expected block/state/receipt/difficulty/anchor/fee checks. Compare with the intended baseline where a valid baseline executable exists; state precisely if only a golden/regression comparison is available. Synthetic JSON parser fixtures are not EVM replay evidence.
 - [x] Run focused normal and zk-gas overflow/mismatch regressions without guest/SDK regeneration. Header counters are not measured zkVM costs; Etna QC/SSZ/system-call costs remain later calibration.
 - [x] Independently review all fixes and independently verify important failure paths; fix or evidence-rebut findings and have the originator recheck. Run appropriate cached native regression, formatting, production Clippy, docs and path hygiene checks.
-- [ ] Root inspect final scoped diff, commit and ordinary fast-forward publish to PR305; reply to each original review thread with exact-source tests/evidence and read back actions. Request renewed external review. Do not mark production release or merge ready while relevant unresolved findings, required checks or compatibility assumptions remain.
+- [x] Root inspect final scoped diff, commit and ordinary fast-forward publish to PR305; reply to each original review thread with exact-source tests/evidence and read back actions. Request renewed external review. Do not mark production release or merge ready while relevant unresolved findings, required checks or compatibility assumptions remain.
 
 ## Ledger
 
@@ -141,3 +141,74 @@ verified binaries. zkVM cost calibration remains a follow-up; release provenance
 and normative SSZ/profile reconciliation remain separate merge gates. At the
 starting head, remote xtask CI still failed on stale RISC0 artifact provenance;
 its short-circuit did not verify SP1. This batch does not waive that failure.
+
+
+The six-fix batch was published at `bd2ac4064501d66b1215cd58522ff62c6674c27b`.
+David confirmed all six fixes in round 13; the original inline threads were
+resolved. Source review acceptance does not close the release/spec gates.
+
+## Main synchronization and ready-state request
+
+User request: synchronize main/fix conflicts, then remove Draft. This authorizes
+ready-for-review status; it does not waive failed CI, the existing normative
+SSZ/profile decision, external approval or the final merge checks.
+
+Starting author head: `bd2ac4064501d66b1215cd58522ff62c6674c27b`.
+Incoming main: `c2db759f4613ad488de339ab11677784daa39d69`, with merge base
+`b24d4997364bcdeacdb49fcb82b3b5b85ef62fee`. The two incoming commits are:
+
+- #311, `80ed73d69db1d6f05a4d93824002367b70ba0a65`: gaiko2 provider pin
+  `42f7509980a5d0b1b0fe8971fe96dbb424e13911` for Unzen derivation parity.
+- #313, `c2db759f4613ad488de339ab11677784daa39d69`: RISC0 SDK/guest 3.1.0,
+  binfmt 3.0.6, platform 2.2.3 and circuits 4.1.0, upstream receipt compatibility
+  tests, refreshed main-branch RISC0 artifacts and workflow changes.
+
+The automatic no-commit merge had **zero text conflicts**. This is a main sync,
+not a manual conflict rewrite. Etna pins and the six reviewed fixes remain
+intact. No package identity in the merged locks is absent from both parents;
+the SP1 guest lock is unchanged. All three manifest metadata checks passed
+without changing the locks:
+
+```sh
+cargo metadata --offline --locked --format-version 1 \
+  --filter-platform x86_64-unknown-linux-gnu --manifest-path Cargo.toml
+cargo metadata --offline --locked --format-version 1 \
+  --filter-platform x86_64-unknown-linux-gnu --manifest-path guests/risc0/Cargo.toml
+cargo metadata --offline --locked --format-version 1 \
+  --filter-platform x86_64-unknown-linux-gnu --manifest-path guests/sp1/Cargo.toml
+```
+
+The two RISC0 ELFs, ten SP1 ELF/VK files and both provenance JSON files are
+byte-identical to incoming main. **Inherited artifact bytes are not refreshed
+provenance for the merged Etna dependency graph.** No local guest/ELF, SDK or
+image build was performed. The artifact-provenance CI gate remains required;
+its current failure cannot be bypassed by removing Draft.
+
+Independent source review compared the result with both parents and found no
+material source or semantic merge issue. The independent final merged-tree
+native suite passed all **790 tests** (394 main, 35 engine, 123 pipeline,
+51 prover, 39 provider, 148 runtime), with zero failed/ignored. The implementer
+also ran the same suite, warnings-denied six-package production Clippy and
+formatting successfully. The commands and shared-target limits are the same
+as those recorded above; no guest/SDK backend was enabled.
+
+The independently compiled SDK-free xtask guard binary passed **66 tests**.
+The compilation/test entrypoint, using the same shared target and resource
+limits, was:
+
+```sh
+cargo test --offline --locked --profile dev --manifest-path xtask/Cargo.toml \
+  --no-default-features --features image-release,tee-provider-release
+```
+
+Its first invocation exposed a test-environment interaction: the inherited
+build-only `CARGO_TARGET_DIR` redirects a temporary checkout fixture's default
+target directory. Rerunning that exact binary with build-only environment
+variables removed passed all 66, with no source modification or second target.
+This guard suite is not `build-guest all --check`; merged-tree artifact
+provenance remains a separate CI gate. An existing cached artifact checker
+compiled from a different checkout was not used as evidence for this tree.
+
+Running host/SGX services, registration and chain state are outside this
+synchronization and remain untouched. Removing Draft is explicitly requested;
+external approval and all actual merge gates remain required.

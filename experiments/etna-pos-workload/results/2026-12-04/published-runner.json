@@ -1,0 +1,8 @@
+{
+  "published_runner_source_sha256": "279ffc42c4161cc63e6a3e3e9d9dfec103fa66aac3df78a8a7189c587d3cc16a",
+  "published_runner_binary_sha256": "b18c89d6eb19f89d5a1b4438fdfc4fead6098514bbb86b2d74f635052749e141",
+  "readback_sha256": "62d330cc1a69005690f4e00a8a3a435620b254541a77c4fc3783beb46a92c631",
+  "relation": "mode 2, genuine-2-empty",
+  "comparison": "exact public values and complete SDK report match campaign except sdk_execute_elapsed_ms",
+  "campaign_runner_difference": "Campaign source serialized the identical sdk_execution_report value twice under one map key after the SDK execution timer. Published source removes the duplicate insertion; compiled source/binary identities remain recorded in build-and-runtime.json."
+}

@@ -136,36 +136,59 @@ need a repository home. No concurrent source ownership.
 
 ## Task 2 — Reproducible campaign and controls
 
-- [ ] Retain portable sources/CLI, raw JSON reports and content hashes. Add focused
+- [x] Retain portable sources/CLI, raw JSON reports and content hashes. Add focused
   tests for invalid metrics, wrong/missing journal identity, missing modes,
   mismatched artifacts/config/input and failed runs excluded from summaries.
-- [ ] Run an invalid state-root control and invalid required-QC signature control.
+- [x] Run an invalid state-root control and invalid required-QC signature control.
   Full mode must reject both; lower mode limitations remain explicitly labeled.
-- [ ] Measure available genuine empty and transaction-bearing ranges with the same
+- [x] Measure available genuine empty and transaction-bearing ranges with the same
   fixed policy and ELF. Use one warmup cohort and two measured cohorts per case,
   fixed before the campaign. Report both repeats and their median/range; add a
   further repeat only if measurements reveal instability. Start with two blocks, then the
   transaction-bearing sample; expand to 100 blocks only within measured budgets.
   Keep per-mode worker deadline 180 seconds and driver deadline 205 seconds;
   any extension must be recorded before rerunning and retain resource bounds.
-- [ ] Report median and range across repeats, per-block/relative observed PGU
+- [x] Report median and range across repeats, per-block/relative observed PGU
   deltas, raw setup counters and derived instruction estimates, actual QC/signature
   counts and input size. Terminate/reap an owned timed-out runtime before retrying.
-- [ ] Qualify a derived 3-of-4 terminal-QC variant if the existing canonical codec
+- [x] Qualify a derived 3-of-4 terminal-QC variant if the existing canonical codec
   permits removing one vote without changing the original statement/blocks.
   Require current native full acceptance and unchanged digest, label it derived
   rather than a genuine capture, and keep a 2-of-4 insufficient-quorum negative.
   This varies actual signature count while retaining the original four-member set.
-- [ ] Keep missing larger-committee/transition/per-block-QC scenarios as explicit
+- [x] Keep missing larger-committee/transition/per-block-QC scenarios as explicit
   gaps or separately labeled synthetic sensitivity work; never fabricate captures.
 
 ## Task 3 — Independent verification and publication
 
-- [ ] Independently review the complete actual patch against the approved goal,
+- [x] Independently review the complete actual patch against the approved goal,
   reproduce journal/metric/delta checks and recheck any confirmed fixes.
-- [ ] Independently verify one real SP1 run and representative negative/control
+- [x] Independently verify one real SP1 run and representative negative/control
   cases, result arithmetic and frozen provenance. Distinguish native, VM execute,
   genuine proof, and hardware SGX evidence.
-- [ ] Publish code, reproducible commands and a concise measured report with its
+- [x] Publish code, reproducible commands and a concise measured report with its
   sample limits. Update #322 TODO/status without merging #305 or claiming a
   production Etna ZK backend, full proof timing or comprehensive committee coverage.
+
+## Completed measurement record
+
+The [report](../../research/2026-12-04-etna-pos-workload.md) and
+[raw evidence](../../../experiments/etna-pos-workload/results/2026-12-04/README.md)
+retain 48 fresh VM executions: one excluded warmup and two measured quartets
+for each of four cases. Both measured counter repeats match exactly. All 31
+focused Python tests, owned Rust formatting, shell syntax, checksum and local
+link/path checks passed. Independent source review and separate behavioral/data
+verification found no unresolved material issue after the timeout/status fixes.
+Production artifact checks report both RISC0 and SP1 current without rebuilding.
+
+C−E inclusive PGU increases are 6.9431% (2 empty blocks), 12.8250% (35 blocks,
+99 user transactions), and 13.3906% (100 empty blocks). A derived 3-of-4 QC
+reduces the two-block C−E increment by 70,888 PGU, including codec effects.
+The report preserves setup-control, stable-committee, captured-node provenance,
+large-packet availability and execute-versus-proof limitations. Larger committees,
+transitions and multiple required QCs are explicit unmeasured follow-ups.
+
+This completes the diagnostic experiment, not production Etna ZK integration.
+#322 remains draft until fresh-head CI passes and then needs new external review;
+older-head review/CI do not apply to this publication. #305's upstream merge hold
+is unchanged.

@@ -11,31 +11,45 @@ production programs.
 
 ## Prepare the guest
 
+Set `PYTHON_BIN` to the Python executable from the existing managed environment.
+Set `experiment` to the absolute path of this experiment directory and
+`snapshot` to the disposable source copy.
+
 Start from a disposable copy of the exact checkout. The Python driver derives
 the experimental guest manifest and copies the production SP1 lock into that
-copy. The original guest manifest, lock and registered artifacts remain
-independent of this experiment.
+copy.
 
 ```sh
-python "$experiment/bench.py" derive-workspace "$snapshot"
-cd "$snapshot/experiments/etna-pos-workload"
+"$PYTHON_BIN" "$experiment/bench.py" derive-workspace "$snapshot"
+```
+
+Run these metadata commands in the existing SP1 toolchain image, with the
+disposable copy mounted read-write at `/work` and the cached Cargo volume.
+
+```sh
+cd /work/experiments/etna-pos-workload
 cargo +succinct metadata --offline --format-version 1 \
     --filter-platform riscv64im-succinct-zkvm-elf >/dev/null
 cargo +succinct metadata --offline --locked --format-version 1 \
     --filter-platform riscv64im-succinct-zkvm-elf >/dev/null
-python "$experiment/bench.py" check-lock "$snapshot"
 ```
 
-Here and below, use the existing environment's Python. Run the SP1 commands
-within the existing SP1 toolchain image. Mount the checkout as `/work`, the
-existing SP1 Cargo target as `/target`, and a separate experiment output
-directory as `/output`. Use the locked SP1 6.8.1 compiler setup and offline
-Cargo/sccache volumes from the ordinary guest build. Record the exact image ID,
-compiler version and SHA-256 of the guest, manifests, locks and exported ELF.
-For the bounded first build use two CPU/jobs, a 7 GiB memory limit, an 8-minute
-build deadline and at least 8 GiB free disk.
+On the host, check the resolved scratch lock before building.
 
 ```sh
+"$PYTHON_BIN" "$experiment/bench.py" check-lock "$snapshot"
+```
+
+For the compiler run, mount the disposable copy read-only at `/work`, the
+existing SP1 Cargo target at `/target`, and a separate experiment output
+directory at `/output`. Use the locked SP1 6.8.1 compiler setup and offline
+Cargo/sccache volumes from the ordinary guest build. Record the exact image ID,
+compiler version and SHA-256 of the guest, manifests, locks and exported ELF.
+For a bounded build use two CPUs/jobs, a 7 GiB memory limit, an 8-minute
+deadline and at least 8 GiB free disk.
+
+```sh
+cd /work/experiments/etna-pos-workload
 export CARGO_TARGET_DIR=/target CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 export CARGO_NET_OFFLINE=true
 export CARGO_TARGET_RISCV64IM_SUCCINCT_ZKVM_ELF_RUSTFLAGS='-C passes=lower-atomic -C link-arg=-Ttext=0x00200800 -C panic=abort --cfg getrandom_backend="custom"'
@@ -83,24 +97,53 @@ The preparer and native acceptance are outside the VM measurements.
 
 ```sh
 gzip -dc "$experiment/fixtures/genuine-two-blocks.json.gz" > "$packet"
+max_blocks=100
+"$native_verify" --request "$packet" --max-blocks "$max_blocks" \
+    --l1-chain-id "$l1_chain_id" --inbox "$inbox"
 origin_height=$("$prepare" "$packet")
-python "$experiment/bench.py" measure \
-    --runner "$runner" --elf "$elf" --packet "$packet" --output "$output" \
-    --origin-height "$origin_height" --max-blocks "$max_blocks" \
-    --digest "$expected_digest" --timeout "$vm_timeout_seconds"
+export ETNA_VM_RUNNER="$runner" ETNA_VM_IMAGE="$cpu_runtime_image_id"
+"$PYTHON_BIN" "$experiment/bench.py" measure \
+    --runner "$experiment/run-isolated.sh" --elf "$elf" --packet "$packet" \
+    --output "$output" --origin-height "$origin_height" --max-blocks "$max_blocks" \
+    --digest "$expected_digest" --timeout 205
 ```
 
-Run an offline local executor and one VM at a time. The driver freezes the
-ELF and packet in a new output directory. It writes per-mode logs and raw SDK
-reports. The driver publishes a cohort only after all four modes produce
+Use the fixture manifest's `expected_bare_landing_digest`, `profile.l1_chain_id`
+and `profile.inbox` for `expected_digest`, `l1_chain_id` and `inbox`.
+Set `native_verify` to the built native example and supply new paths for
+`packet` and `output`.
+The [derived fixture manifest](fixtures/derived-three-signatures.manifest.json)
+records the 3-of-4 terminal QC variant and its independent native qualification.
+
+Set `cpu_runtime_image_id` to the existing immutable local Docker image ID,
+including the `sha256:` prefix. The image needs `/usr/bin/timeout` and runtime
+libraries for the cached SDK runner. The wrapper sets two CPUs, 8 GiB of RAM,
+the private 5 GiB shared-memory mount, no network and a read-only root and
+inputs. It defaults to a 180-second worker deadline, with the driver outside
+that bound. On error, confirm the exact container ID recorded in the output
+has stopped before retrying. If a longer deadline is necessary, record why
+before rerunning, set `ETNA_VM_TIMEOUT_SECONDS`, and set the corresponding
+driver deadline at least 25 seconds later.
+
+The driver freezes the ELF and packet in a new private output directory. It writes per-mode logs
+and raw SDK reports. The top-level `gas` field is normalized SDK gas from
+`ExecutionReport::gas()`. Inside `sdk_execution_report`, the SDK serializes
+its internal gas field and carries the opcode and syscall maps from the same
+execution. The driver publishes a cohort after all four modes produce
 the expected journals and positive gas and instruction/syscall metrics.
 When optional SDK profiling maps are present, each phase must appear exactly
 once with positive cycles. The cached SDK used here omits profiling, and
 its empty maps are retained. Output hashes identify the packet, ELF and common
 origin/block-budget settings.
 
-Run the report-gate unit tests with
-`python -B -m unittest discover -s "$experiment/tests"`.
+For each comparison case, run one warmup quartet and two measured quartets
+with distinct output directories and the same input, policy, ELF and runtime.
+Keep the warmup raw reports separate from the measured repeats. Report the
+median and range over the two measured repeats and retain failed runs without
+including them in the reported statistics.
+
+Run the driver and isolation tests with
+`"$PYTHON_BIN" -B -m unittest discover -s "$experiment/tests"`.
 
 ## Interpret the measurements
 
@@ -118,3 +161,10 @@ sample. Actual signature counts describe the verified work.
 
 The measured workloads are VM executions. They do not time proof generation,
 establish mainnet limits, or validate larger committee or transition workloads.
+
+## Measured campaign
+
+See the [report](../../docs/research/2026-12-04-etna-pos-workload.md) and
+[raw evidence](results/2026-12-04/README.md). The complete two-block genuine
+and derived inputs are included; large captured inputs require the separately
+retained packets identified in the report.

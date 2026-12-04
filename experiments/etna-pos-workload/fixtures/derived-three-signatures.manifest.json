@@ -1,0 +1,155 @@
+{
+  "schema": "etna-pos-workload-fixture-v1",
+  "fixture": "derived-three-signatures.json.gz",
+  "encoding": {
+    "compression": "gzip",
+    "compression_level": 9,
+    "mtime": 0,
+    "os_header": 255,
+    "json_bytes": 2014279,
+    "compressed_bytes": 215806,
+    "json_sha256": "90f75b7825f5dd3328339a0603a2bc1ddb8f9886701483dcb97bc6a8d0bf93b2",
+    "compressed_sha256": "b279057861ef3848d7a15f7099b60ade972deaf36719ac20b7dd2db2c69ffd58"
+  },
+  "provenance": {
+    "kind": "derived_valid_terminal_certificate_not_exact_capture",
+    "original_legacy_packet_sha256": "da662f2741fcd093aa32472c77869c0c9b98b371f45d8a38b7465ae151962003",
+    "original_legacy_packet_bytes": 1799554,
+    "typed_same_history_source_sha256": "4ab788575f0c8ab769bb709521ca0e81e3b6be659a4a4d09b879e6d68e508a51",
+    "original_packet_producer_revision_embedded": false,
+    "fresh_live_acquisition": false,
+    "reviewed_protocol_commit": "4864d39f91f0a5711081901e36b7376502bf3dc7",
+    "source_fixture": "genuine-two-blocks.json.gz",
+    "source_fixture_json_sha256": "a3aff03cfa3142c3ca5db3e5cf5d1e5475730dd25b624a116b2f0f7545984e94",
+    "retained_original_signatures": 3,
+    "new_keys_or_signatures_created": false
+  },
+  "request_schema": "raiko2-etna-request-v1",
+  "range": {
+    "parent": 7650,
+    "last": 7652,
+    "blocks": 2,
+    "reference_number": 3852,
+    "reference_hash": "0x77f1a0bd1b0f3044654d6402ac0bfda805b3f814bc199dd4af34d69ccaa6755a",
+    "anchor_numbers": [
+      3534
+    ],
+    "generation": 0,
+    "first_timestamp": 1796135964,
+    "last_timestamp": 1796135971
+  },
+  "profile": {
+    "l1_chain_id": 32382,
+    "l2_chain_id": 167001,
+    "inbox": "0x3b5c873f4b22c96d835d0d15fd6d1b132a068c05",
+    "staking": "0x1670010000000000000000000000000000010003",
+    "unsettled_limit": 3600,
+    "config_hash": "0xad8d63475f4ac3510338eda398d294f5b393e8dfcc369a0268a297603595e41a",
+    "forced_inclusion_enabled": false,
+    "evm_config": "existing internal devnet Etna PoC helper using first-block activation timestamp",
+    "max_blocks_for_comparison": 100
+  },
+  "counts": {
+    "evm_transactions": 0,
+    "evm_gas_used": 0,
+    "comet_original_blocks": 2,
+    "comet_envelopes": 2,
+    "blob_count": 1,
+    "cut_leaves": 1,
+    "consumed_anchors": 1,
+    "ssz_shared_helpers": 21,
+    "explicit_ancestor_headers_per_execution": 256,
+    "committee_members": 4,
+    "member_voting_powers": [
+      1000000000000000,
+      1000000000000000,
+      1000000000000000,
+      1000000000000000
+    ],
+    "committee_changes": 0,
+    "required_qc_heights": [
+      7652
+    ],
+    "required_qc_signature_slots": 4,
+    "required_qc_commit_votes": 3,
+    "required_qc_nil_votes": 0,
+    "required_qc_absent_votes": 1,
+    "required_qc_signature_verifications": 3,
+    "required_signature_bytes": 65,
+    "carried_body_last_commit_slots": 8,
+    "all_carried_body_signatures_separately_crypto_verified": false
+  },
+  "expected_bare_landing_digest": "0x3bc78b32096376fbba5f26725e6a015b0f9d1ba96096eaab316b09017f077f06",
+  "native_qualification": {
+    "raiko2_commit": "98bd1a7ddd34ee28417a178c43371cc0478218e5",
+    "entrypoint": "verify_range_input_acceptance",
+    "example_source": "crates/sgx-runtime/examples/verify_etna_request.rs",
+    "example_source_sha256": "8aa40e2e07b3539eca147792b22af6baf30fe8d9defa77e26432030eaf464808",
+    "native_binary_sha256": "3a42906f428324498e0f1a5ff1f40bce84cc5f59fcf752fd756e11087ca745d8",
+    "operator_max_blocks": 100,
+    "operator_l1_chain_id": 32382,
+    "operator_inbox": "0x3b5c873f4b22c96d835d0d15fd6d1b132a068c05",
+    "status": "native_verified",
+    "expected_digest_matched": true,
+    "no_signing_or_network": true,
+    "not_a_zkvm_measurement": true,
+    "observed_at_commit": "79df533e1fe9ba699ed977eda1463bc3bfb579b6",
+    "production_source_tree_and_lock_unchanged_since_binary_build": true,
+    "actual_commit_power": 3000000000000000,
+    "total_voting_power": 4000000000000000
+  },
+  "public_data_check": {
+    "top_level_fields": [
+      "schema",
+      "payload"
+    ],
+    "sensitive_named_fields": 0,
+    "url_strings": 0,
+    "credentials_included": false
+  },
+  "limits": [
+    "DERIVED valid terminal certificate with three retained original signatures; NOT an exact genuine captured certificate.",
+    "Not a production Etna ZK proof artifact.",
+    "No fresh live canonical-Q or landing-age check.",
+    "All validators are stable; does not establish committee-transition or larger-committee scaling.",
+    "Execution includes existing PoS maintenance systemcalls even with zero user transactions.",
+    "Only terminal required-QC votes are counted as cryptographic signature checks."
+  ],
+  "ancestor_normalization_inherited": {
+    "only_changed": "representation of the two executions[*].ancestor_headers arrays",
+    "canonical_rlp_equality_checks": 512,
+    "sealed_header_keccak_equality_checks": 512,
+    "execution_header_field_count": 21,
+    "all_other_decoded_json_values_identical": true,
+    "original_statement_sha256": "ca444063138ca905df944b4dc67173307e8b2a82c2a343fdf70e8e6c877d6ca2",
+    "normalized_statement_sha256": "ca444063138ca905df944b4dc67173307e8b2a82c2a343fdf70e8e6c877d6ca2",
+    "full_per_element_transform_audit_retained_separately": true
+  },
+  "certificate_derivation": {
+    "only_changed": "one terminal required-QC signature slot; blocks, original body LastCommits, state/header witnesses, blobs, policy, range and bare digest unchanged",
+    "replaced_signature_slots": [
+      3
+    ],
+    "signature_slots_remain": 4,
+    "canonical_absent_flag": 1,
+    "canonical_absent_timestamp_seconds": -62135596800,
+    "canonical_absent_timestamp_nanos": 0,
+    "canonical_absent_address_empty": true,
+    "canonical_absent_signature_empty": true,
+    "canonical_absent_raw_commit_sig_hex": "08011a0b088092b8c398feffffff01",
+    "int64_encoding": "two-complement protobuf int64 varint, not zigzag",
+    "unchanged_other_decoded_json_values": true,
+    "original_slot_raw_commit_sig_sha256": "92d2c35ba283cb2646c555c59df6e2affce6734bb9bb401fb6330095fec579fc",
+    "native_canonical_decode_and_full_verification_passed": true
+  },
+  "two_of_four_negative_control": {
+    "json_sha256": "f9130e82cebb1ca9a5021bf1d086eeaf721cf88c6ae1c824e644303af87564cb",
+    "replaced_signature_slots": [
+      2,
+      3
+    ],
+    "native_exit_code": 1,
+    "failure": "insufficient commit power 2000000000000000/4000000000000000; require strictly more than 2/3",
+    "failure_is_canonical_quorum_not_decode": true
+  }
+}

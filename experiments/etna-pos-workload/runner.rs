@@ -48,6 +48,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "cycles": report.cycle_tracker,
         "invocations": report.invocation_tracker,
         "sdk_execute_elapsed_ms": elapsed_ms,
+        "sdk_execution_report": report,
     });
     fs::write(report_path, serde_json::to_vec_pretty(&result)?)?;
     Ok(())

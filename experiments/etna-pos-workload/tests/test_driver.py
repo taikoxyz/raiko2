@@ -138,5 +138,87 @@ class RunnerDeadlineTests(unittest.TestCase):
             self.assertEqual((output / "mode-0.raw.cleanup").read_text(), "reaped")
 
 
+class IsolatedRunnerTests(unittest.TestCase):
+    def run_wrapper(self, *, running=False, stop_failure=False, image=None, timeout="180"):
+        import json
+        import os
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            docker = root / "docker"
+            docker.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, pathlib, sys\n"
+                "root = pathlib.Path(os.environ['MOCK_DOCKER_ROOT'])\n"
+                "argv = sys.argv[1:]\n"
+                "with (root / 'docker.log').open('a') as log: print(json.dumps(argv), file=log)\n"
+                "if argv[0] == 'run':\n"
+                "    pathlib.Path(argv[argv.index('--cidfile') + 1]).write_text('a' * 64)\n"
+                "    if os.environ['MOCK_DOCKER_RUNNING'] == 'True': (root / 'active').touch()\n"
+                "    sys.exit(124)\n"
+                "if argv[:2] == ['container', 'ls']:\n"
+                "    if (root / 'active').exists(): print('a' * 64)\n"
+                "    sys.exit(0)\n"
+                "if argv[0] == 'stop' and os.environ['MOCK_DOCKER_STOP_FAILURE'] == 'False':\n"
+                "    (root / 'active').unlink()\n"
+                "    sys.exit(0)\n"
+                "sys.exit(1)\n"
+            )
+            docker.chmod(0o755)
+            elf = root / "program.elf"
+            packet = root / "packet.json"
+            elf.touch()
+            packet.touch()
+            env = {
+                "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                "MOCK_DOCKER_ROOT": str(root),
+                "MOCK_DOCKER_RUNNING": str(running),
+                "MOCK_DOCKER_STOP_FAILURE": str(stop_failure),
+                "ETNA_VM_RUNNER": str(docker),
+                "ETNA_VM_IMAGE": image if image is not None else "sha256:" + "b" * 64,
+                "ETNA_VM_TIMEOUT_SECONDS": timeout,
+            }
+            script = Path(__file__).resolve().parents[1] / "run-isolated.sh"
+            result = subprocess.run(
+                [script, elf, packet, "0", "0", "100", root / "report.json"],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=20,
+                check=False,
+            )
+            log = root / "docker.log"
+            calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            return result, calls
+
+    def test_deadline_retains_bounds_and_stops_only_its_owned_vm(self):
+        result, calls = self.run_wrapper(running=True)
+        self.assertEqual(result.returncode, 124, result.stderr)
+        argv = calls[0]
+        for option, value in (
+            ("--network", "none"), ("--pull", "never"), ("--cpus", "2"),
+            ("--shm-size", "5g"), ("--memory", "8g"), ("--memory-swap", "8g"),
+        ):
+            self.assertEqual(argv[argv.index(option) + 1], value)
+        self.assertIn("--read-only", argv)
+        self.assertIn("180s", argv)
+        self.assertEqual([call[0] for call in calls], ["run", "container", "stop", "container"])
+        self.assertEqual(calls[2][-1], "a" * 64)
+
+    def test_stop_failure_is_reported_instead_of_returning_censored_sample(self):
+        result, calls = self.run_wrapper(running=True, stop_failure=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unable to verify shutdown", result.stderr)
+        self.assertEqual(calls[-1][:2], ["container", "ls"])
+
+    def test_unpinned_image_and_excessive_timeout_fail_before_docker(self):
+        for options in ({"image": "cpu:latest"}, {"timeout": "601"}):
+            with self.subTest(**options):
+                result, calls = self.run_wrapper(**options)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -198,7 +198,7 @@ def execute(runner, elf, packet, mode, origin, max_blocks, output, timeout):
 
 def measure(args):
     require_disk_reserve(args.output.parent)
-    args.output.mkdir()
+    args.output.mkdir(mode=0o700)
     if not 0 <= args.origin_height < 2**48 or not 0 < args.max_blocks < 2**64:
         raise ValueError("invalid origin height or block budget")
     digest = bytes.fromhex(args.digest.removeprefix("0x"))

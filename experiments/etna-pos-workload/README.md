@@ -1,0 +1,120 @@
+# Etna SP1 workload experiment
+
+The same experimental ELF receives the same frozen Etna packet in four fresh
+SP1 VMs. Mode E runs execution and its blob, history and anchor checks. Mode C
+adds the existing off-EVM Comet consensus verification. Mode A runs the complete
+acceptance relation, including Q-state and final contextual checks. Mode 3
+performs the shared setup and returns the fixture digest without verification.
+The 49-byte benchmark journal contains `ETNA-WORKLOAD-V1`, mode byte 0/1/2/3
+and the bare landing digest. A mode-3 journal is only evidence of setup. The experiment ELF and journal have independent identities from
+production programs.
+
+## Prepare the guest
+
+Start from a disposable copy of the exact checkout. The Python driver derives
+the experimental guest manifest and copies the production SP1 lock into that
+copy. The original guest manifest, lock and registered artifacts remain
+independent of this experiment.
+
+```sh
+python "$experiment/bench.py" derive-workspace "$snapshot"
+cd "$snapshot/experiments/etna-pos-workload"
+cargo +succinct metadata --offline --format-version 1 \
+    --filter-platform riscv64im-succinct-zkvm-elf >/dev/null
+cargo +succinct metadata --offline --locked --format-version 1 \
+    --filter-platform riscv64im-succinct-zkvm-elf >/dev/null
+python "$experiment/bench.py" check-lock "$snapshot"
+```
+
+Here and below, use the existing environment's Python. Run the SP1 commands
+within the existing SP1 toolchain image. Mount the checkout as `/work`, the
+existing SP1 Cargo target as `/target`, and a separate experiment output
+directory as `/output`. Use the locked SP1 6.8.1 compiler setup and offline
+Cargo/sccache volumes from the ordinary guest build. Record the exact image ID,
+compiler version and SHA-256 of the guest, manifests, locks and exported ELF.
+For the bounded first build use two CPU/jobs, a 7 GiB memory limit, an 8-minute
+build deadline and at least 8 GiB free disk.
+
+```sh
+export CARGO_TARGET_DIR=/target CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+export CARGO_NET_OFFLINE=true
+export CARGO_TARGET_RISCV64IM_SUCCINCT_ZKVM_ELF_RUSTFLAGS='-C passes=lower-atomic -C link-arg=-Ttext=0x00200800 -C panic=abort --cfg getrandom_backend="custom"'
+export CC_riscv64im_succinct_zkvm_elf='riscv64-unknown-elf-gcc -specs=picolibc.specs'
+export CXX_riscv64im_succinct_zkvm_elf='riscv64-unknown-elf-g++ -specs=picolibcpp.specs'
+export AR_riscv64im_succinct_zkvm_elf=riscv64-unknown-elf-ar
+cargo prove build --ignore-rust-version --binaries sp1-etna-workload \
+    --output-directory /output --locked --workspace-directory /work
+```
+
+With sccache enabled use the existing recipe's `sccache` prefix for CC/CXX,
+`SCCACHE_DIR=/sccache` and `SCCACHE_BASEDIRS=/work`. Keep guest compilation and
+execution offline. The cached native executor needs executable temporary space.
+Use a private 5 GiB shared-memory mount for the SDK’s default gas trace ring
+within an 8 GiB runtime memory limit. Permit the runner to write only its
+scratch result and temporary files. Use the actual compiler link output as the only input ELF.
+See [the existing SP1 recipe](../../xtask/build-guest/src/lib.rs).
+
+## Prepare and verify a sample
+
+Decompress the fixture to a fresh file and verify its plaintext SHA-256 against
+[the manifest](fixtures/genuine-two-blocks.manifest.json). Recheck the exact
+native digest with the existing
+[`verify_etna_request` example](../../crates/sgx-runtime/examples/verify_etna_request.rs).
+The same block budget goes to all four modes. `prepare.rs` reads and verifies
+the origin storage witness under the statement's exact Q header and prints the
+origin height supplied to the baseline modes.
+
+For cached builds, compile the two small host Rust files with the checkout's
+Rust version and the existing Cargo dependency directories. Link `runner.rs`
+with the cached SP1 SDK 6.8.1 built with `blocking` and with `serde_json`:
+
+```sh
+rustc --edition 2024 -L "dependency=$sdk_deps" \
+    --extern "sp1_sdk=$sdk_rlib" --extern "serde_json=$sdk_serde_json_rlib" \
+    "$experiment/runner.rs" -o "$runner"
+```
+
+For `prepare.rs`, use `-L dependency` and matching `--extern` rlibs from the
+same SDK-free native verification build graph for `alloy_primitives`,
+`etna_core`, `raiko2_primitives`, `raiko2_protocol`, `raiko2_protocol_etna`,
+`raiko2_stateless`, `serde` and `serde_json`. Keep `prepare.rs` in this
+experiment directory, so it can import the existing wire DTO by source path.
+The preparer and native acceptance are outside the VM measurements.
+
+```sh
+gzip -dc "$experiment/fixtures/genuine-two-blocks.json.gz" > "$packet"
+origin_height=$("$prepare" "$packet")
+python "$experiment/bench.py" measure \
+    --runner "$runner" --elf "$elf" --packet "$packet" --output "$output" \
+    --origin-height "$origin_height" --max-blocks "$max_blocks" \
+    --digest "$expected_digest" --timeout "$vm_timeout_seconds"
+```
+
+Run an offline local executor and one VM at a time. The driver freezes the
+ELF and packet in a new output directory. It writes per-mode logs and raw SDK
+reports. The driver publishes a cohort only after all four modes produce
+the expected journals and positive gas and instruction/syscall metrics.
+When optional SDK profiling maps are present, each phase must appear exactly
+once with positive cycles. The cached SDK used here omits profiling, and
+its empty maps are retained. Output hashes identify the packet, ELF and common
+origin/block-budget settings.
+
+Run the report-gate unit tests with
+`python -B -m unittest discover -s "$experiment/tests"`.
+
+## Interpret the measurements
+
+Inclusive gas and instruction counts include codec and setup work. The setup
+control runs those same steps with the same packet, and its instruction count
+is subtracted from E/C/A for the verification cost estimate. Branch dispatch
+and framing leave a small residual in that estimate. The gas comparison uses
+the normalized SDK gas metric from each entire run. Instruction ratios are
+separate from gas ratios and from tracked phase cycles. C–E includes
+Comet parsing and state authentication as well as votes. A–C includes the
+extra acceptance predicates. Current stable committee samples exercise one
+terminal required QC, while their carried LastCommits also supply hashed
+data and miss bitmaps. Use the actual manifest signature counts with each
+sample. Actual signature counts describe the verified work.
+
+The measured workloads are VM executions. They do not time proof generation,
+establish mainnet limits, or validate larger committee or transition workloads.

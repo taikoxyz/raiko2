@@ -2,6 +2,8 @@
 #![allow(unreachable_pub)]
 #![allow(clippy::redundant_pub_crate)]
 
+#[cfg(feature = "etna-host")]
+pub mod etna;
 pub mod network;
 pub mod on_the_spot_witness;
 pub mod rpc;
@@ -35,8 +37,21 @@ pub type StorageProofTargets = Vec<Vec<(Address, Vec<B256>)>>;
 ///
 /// All methods return a [`RaikoResult`] wrapping the respective data type.
 #[async_trait::async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async-trait adds must_use to already must-use boxed futures"
+)]
 pub trait Provider: Send + Sync {
     async fn batch_blocks(&self, blocks: &[u64]) -> RaikoResult<Vec<Block>>;
+
+    /// Fetches L2 consensus headers in the requested order.
+    ///
+    /// Providers without a separate header method can use their existing block source.
+    async fn batch_l2_headers(&self, blocks: &[u64]) -> RaikoResult<Vec<Header>> {
+        self.batch_blocks(blocks)
+            .await
+            .map(|blocks| blocks.into_iter().map(|block| block.header).collect())
+    }
 
     async fn batch_accounts(
         &self,

@@ -27,6 +27,18 @@ pub struct ProofArtifactKey {
     pub proof_ref: String,
 }
 
+/// The manifest is readable, but its referenced immutable content is missing.
+#[derive(Debug)]
+pub struct ProofArtifactContentMissing;
+
+impl std::fmt::Display for ProofArtifactContentMissing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("proof manifest references missing content")
+    }
+}
+
+impl std::error::Error for ProofArtifactContentMissing {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProofArtifactObject {
     pub proof_uri: String,
@@ -191,6 +203,10 @@ pub trait RuntimeStoreScope: std::fmt::Debug + Send + Sync {
 }
 
 #[async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async-trait adds must_use to already must-use boxed futures"
+)]
 pub trait ProofObjectStore: RuntimeStoreScope {
     async fn put_if_absent(
         &self,
@@ -210,6 +226,10 @@ pub trait ProofObjectStore: RuntimeStoreScope {
 }
 
 #[async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async-trait adds must_use to already must-use boxed futures"
+)]
 pub trait RuntimeStateStore: RuntimeStoreScope {
     async fn load_runtime_state(&self) -> Result<Option<RuntimeStateObject>>;
 

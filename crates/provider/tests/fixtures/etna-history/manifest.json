@@ -1,0 +1,50 @@
+{
+  "chain_id": 32382,
+  "captured_on": "2026-12-02",
+  "source": "public devnet read-only APIs; cold acquisition",
+  "purpose": "independent host history producer fixture; raw state/full target body, no generated proof substitution",
+  "files": [
+    {
+      "file": "001-genesis.json.zlib",
+      "compressed_bytes": 136,
+      "uncompressed_bytes": 170,
+      "raw_sha256": "2396c7a291107e029f827d4686b4da9342b85a2179347d2c89c12ae60b758096",
+      "compressed_sha256": "8c572a46232e813f9632fe0ba54bf14760208e8a478a23bb998fb1c58d142b17"
+    },
+    {
+      "file": "002-spec.json.zlib",
+      "compressed_bytes": 2172,
+      "uncompressed_bytes": 7773,
+      "raw_sha256": "5ae4c3594c26832b71b2de635aeaa645c0703dd664b5205d6318874d3122b434",
+      "compressed_sha256": "cdb268493f303067de5def362754805b53be2ad601173526da224c3a0b8c605f"
+    },
+    {
+      "file": "004-reference-header.json.zlib",
+      "compressed_bytes": 426,
+      "uncompressed_bytes": 664,
+      "raw_sha256": "294cd3d6ad5792079ef142f0e8696db7f4ac02f7c7fa28c60fccce15d7e36193",
+      "compressed_sha256": "d0b7a42cf7f3ee9c55404dc63893deeb46acdb0d3fffb3e14497b8e8c5dbfa3c"
+    },
+    {
+      "file": "005-reference-state.json.zlib",
+      "compressed_bytes": 342950,
+      "uncompressed_bytes": 6164820,
+      "raw_sha256": "2282c6093ad5b3c844ca71df91adb705d29cb2c00de72c7040f2e8c8c174d593",
+      "compressed_sha256": "0f879405e9ba12141c7c321d7546a38f9a5de73a9843fa5069673d3e5ce36ef4"
+    },
+    {
+      "file": "007-beacon-3534.json.zlib",
+      "compressed_bytes": 1564,
+      "uncompressed_bytes": 3507,
+      "raw_sha256": "4fd6492598b4d2c3512a337631054aff1282e4059c0fd898cd5746e06af06322",
+      "compressed_sha256": "1765e5214108dd232119e1a7104a9cd8e7138979d84a94170fb4fd8994ade675"
+    },
+    {
+      "file": "009-beacon-3851.json.zlib",
+      "compressed_bytes": 1568,
+      "uncompressed_bytes": 3508,
+      "raw_sha256": "c2df673cfc1923db51f72e5bfcefc08f1e1daacdae9dcc6efd6b907588279894",
+      "compressed_sha256": "b9ae5ae36b3c086436b86077ee36a923577360d3a585971b709cd8ff0b9905d7"
+    }
+  ]
+}

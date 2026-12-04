@@ -12,6 +12,7 @@ anyhow.workspace = true
 raiko2-primitives = { workspace = true, default-features = false }
 raiko2-primitives-shasta.workspace = true
 raiko2-protocol.workspace = true
+raiko2-protocol-etna.workspace = true
 raiko2-protocol-shasta.workspace = true
 raiko2-guest-common.workspace = true
 raiko2-guests.workspace = true
@@ -24,6 +25,7 @@ alethia-reth-consensus.workspace = true
 alethia-reth-primitives.workspace = true
 
 alloy-consensus.workspace = true
+alloy-eips.workspace = true
 alloy-primitives.workspace = true
 alloy-rlp.workspace = true
 alloy-rpc-types-eth.workspace = true
@@ -40,14 +42,19 @@ sha2.workspace = true
 tokio.workspace = true
 url.workspace = true
 
+# Optional Etna host resource collection
+etna-core = { workspace = true, optional = true }
+tendermint = { version = "0.40", default-features = false, optional = true }
+
 [dev-dependencies]
 alethia-reth-chainspec.workspace = true
-alloy-eips.workspace = true
+raiko2-primitives = { workspace = true, default-features = false, features = ["kzg-host"] }
 alloy-hardforks.workspace = true
 alloy-trie.workspace = true
 alloy-primitives.workspace = true
 risc0-ethereum-trie.workspace = true
 
 [features]
+etna-host = ["dep:etna-core", "dep:tendermint", "raiko2-provider/etna-host", "raiko2-primitives/kzg-host"]
 default = ["chain-spec-json"]
 chain-spec-json = ["raiko2-primitives/chain-spec-json", "raiko2-provider/chain-spec-json"]

@@ -31,5 +31,6 @@ reth-ethereum-primitives.workspace = true
 raiko2-primitives-shasta.workspace = true
 
 [features]
+etna-host = ["raiko2-pipeline/etna-host", "raiko2-prover/etna-host"]
 default = ["local-provers"]
 local-provers = ["raiko2-prover/risc0", "raiko2-prover/sp1"]

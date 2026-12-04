@@ -105,7 +105,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable @ 2026-03-27
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.99.0"
           components: rustfmt
 
       - name: fmt
@@ -128,7 +128,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable @ 2026-03-27
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.99.0"
           components: clippy
 
       - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
@@ -144,11 +144,12 @@ jobs:
       # workflow.
       - name: clippy
         run: >
-          cargo clippy
+          cargo clippy --locked
           -p raiko2-primitives
           -p raiko2-primitives-shasta
           -p raiko2-protocol
           -p raiko2-protocol-shasta
+          -p raiko2-protocol-etna
           -p raiko2-guest-common
           -p raiko2-guests
           -p raiko2-provider
@@ -160,8 +161,14 @@ jobs:
           --
           -D warnings
 
+      - name: clippy Etna integration tests
+        run: cargo clippy --locked -p raiko2-protocol-etna --all-targets -- -D warnings
+
       - name: clippy engine core
-        run: cargo clippy -p raiko2-engine --no-default-features -- -D warnings
+        run: cargo clippy --locked -p raiko2-engine --no-default-features -- -D warnings
+
+      - name: clippy SGX runtime
+        run: cargo clippy --locked -p raiko2-sgx-runtime --all-targets -- -D warnings
 
   rust-test-foundation:
     needs: changes
@@ -180,7 +187,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable @ 2026-03-27
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.99.0"
 
       - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
 
@@ -193,19 +200,20 @@ jobs:
       # Split test lanes by dependency weight to stay under runner disk limits.
       - name: test foundation
         run: >
-          cargo test
+          cargo test --locked
           -p raiko2-primitives
           -p raiko2-primitives-shasta
           -p raiko2-protocol
           -p raiko2-protocol-shasta
+          -p raiko2-protocol-etna
           -p raiko2-guest-common
           -p raiko2-stateless
 
       - name: test stateless MPT metrics
-        run: cargo test -p raiko2-stateless --features mpt-metrics --lib
+        run: cargo test --locked -p raiko2-stateless --features mpt-metrics --lib
 
       - name: test protocol shasta net feature
-        run: cargo test -p raiko2-protocol-shasta --features net --test net_feature
+        run: cargo test --locked -p raiko2-protocol-shasta --features net --test net_feature
 
   rust-test-pipeline:
     needs: changes
@@ -224,7 +232,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable @ 2026-03-27
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.99.0"
 
       - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
 
@@ -261,7 +269,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable @ 2026-03-27
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.99.0"
 
       - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
 
@@ -283,6 +291,56 @@ jobs:
       - name: test engine core
         run: cargo test -p raiko2-engine --no-default-features
 
+      # The SGX service disables prover defaults, so this exercises the complete
+      # native Etna HTTP/signature path without RISC0/SP1 SDK artifact downloads.
+      - name: test SGX runtime
+        run: cargo test --locked -p raiko2-sgx-runtime --all-targets
+
+      - name: export genuine Etna request fixture
+        env:
+          RAIKO2_ETNA_TEST_REQUEST_OUTPUT: ${{ runner.temp }}/etna-request.json
+        run: |
+          set -o pipefail
+          cargo test --locked -p raiko2-guest-common \
+            etna::tests::execution::consensus::owned::acceptance::native_acceptance_verifies_genuine_ranges_and_exports_sgx_request \
+            -- --exact --nocapture 2>&1 | tee "${RUNNER_TEMP}/etna-export.log"
+          # An exact filter that matches zero tests must fail this evidence gate.
+          grep -E '^test result: ok\. 1 passed; 0 failed;' "${RUNNER_TEMP}/etna-export.log"
+
+      - name: verify generated Etna request through SGX HTTP
+        env:
+          RAIKO2_ETNA_TEST_REQUEST_OUTPUT: ${{ runner.temp }}/etna-request.json
+        run: |
+          set -o pipefail
+          cargo test --locked -p raiko2-sgx-runtime \
+            etna::generated_fixture_independent_tests::independent_generated_etna_request_verifies_and_signs_through_native_http \
+            -- --ignored --exact --nocapture 2>&1 | tee "${RUNNER_TEMP}/etna-http.log"
+          # An exact filter that matches zero tests must fail this evidence gate.
+          grep -E '^test result: ok\. 1 passed; 0 failed;' "${RUNNER_TEMP}/etna-http.log"
+
+      - name: verify deciding-anchor regression kills H-plus-one mutant
+        run: |
+          set -o pipefail
+          etna_consensus_source="crates/guest-common/src/etna/consensus.rs"
+          etna_original="${RUNNER_TEMP}/etna-consensus-before-mutation.rs"
+          etna_anchor_test="etna::tests::execution::consensus::owned::anchor_change::owned_consensus_uses_h_anchor_when_h_plus_one_changes_authenticated_governance"
+          cp "${etna_consensus_source}" "${etna_original}"
+          trap 'cp "${etna_original}" "${etna_consensus_source}"' EXIT
+          cargo test --locked -p raiko2-guest-common "${etna_anchor_test}" -- --exact --nocapture 2>&1 | tee "${RUNNER_TEMP}/etna-anchor-original.log"
+          grep -E '^test result: ok\. 1 passed; 0 failed;' "${RUNNER_TEMP}/etna-anchor-original.log"
+          git apply crates/guest-common/tests/fixtures/etna-deciding-anchor-h-plus-one.patch
+          set +e
+          cargo test --locked -p raiko2-guest-common "${etna_anchor_test}" -- --exact --nocapture 2>&1 | tee "${RUNNER_TEMP}/etna-anchor-mutant.log"
+          etna_mutant_status=${PIPESTATUS[0]}
+          set -e
+          test "${etna_mutant_status}" -ne 0
+          # Compilation errors and zero matching tests are not a killed behavioral mutant.
+          grep -E '^test result: FAILED\. 0 passed; 1 failed;' "${RUNNER_TEMP}/etna-anchor-mutant.log"
+          grep -F 'next validator hash mismatch at height 2' "${RUNNER_TEMP}/etna-anchor-mutant.log"
+          cp "${etna_original}" "${etna_consensus_source}"
+          trap - EXIT
+          git diff --exit-code -- "${etna_consensus_source}"
+
   # Keep prover and guest-launcher unit tests in the PR gate.
   rust-test-prover:
     needs: changes
@@ -302,7 +360,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable @ 2026-03-27
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.99.0"
 
       # prost-build in the prover dependency tree shells out to protoc, which the hosted
       # runner image does not ship.
@@ -349,7 +407,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable @ 2026-03-27
         with:
-          toolchain: "1.95.0"
+          toolchain: "1.99.0"
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -374,7 +432,11 @@ jobs:
         run: cargo clean -p sp1-core-executor-runner
 
       - name: test xtask build guest
-        run: cargo test -p xtask-build-guest --features digests
+        run: |
+          # Earlier Cargo/cache setup must not repair a committed pin drift before the guard.
+          git diff --exit-code -- Cargo.lock guests/risc0/Cargo.lock guests/sp1/Cargo.lock
+          cargo test --locked -p xtask-build-guest --features digests
+          git diff --exit-code -- Cargo.lock guests/risc0/Cargo.lock guests/sp1/Cargo.lock
 
       - name: verify guest artifact provenance
         run: cargo run -p xtask-build-guest --bin xtask-build-guest -- all --check

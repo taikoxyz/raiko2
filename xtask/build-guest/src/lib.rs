@@ -183,7 +183,7 @@ fn verify_release_backend(
             Ok(())
         }
         provenance::GuestProvenanceStatus::Stale(reason) => bail!(
-            "Guest artifacts for `{backend_key}` are stale: {reason}. Run `just build-guest {backend_key}` or dispatch `sync-guest-elf`."
+            "Guest artifacts for `{backend_key}` are stale: {reason}. Run `just build-guest {backend_key}`."
         ),
     }
 }
@@ -1266,6 +1266,7 @@ mod tests {
     use super::*;
     use anyhow::ensure;
     use clap::Parser;
+    use std::collections::BTreeMap;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -1335,220 +1336,916 @@ mod tests {
         }
     }
 
+    const ALETHIA_RETH_REPO: &str = "https://github.com/taikoxyz/alethia-reth";
+    const TAIKO_MONO_REPO: &str = "https://github.com/taikoxyz/taiko-mono";
+    const OP_RETH_REPO: &str = "https://github.com/ethereum-optimism/reth";
+    const OP_RETH_TAG: &str = "op-v2.7.0-1";
+    const OP_RETH_SHA: &str = "ed91041f36b973eda3521ff90b3a25165087c133";
+    type GitRevs<'a> = BTreeMap<(&'static str, &'a str), &'a str>;
+
     #[test]
-    fn workspace_and_guest_share_alethia_and_protocol_revs() {
-        let root = repo_root();
-        let workspace = parse_git_revs(&root.join("Cargo.toml")).unwrap();
-        let guest_common = parse_git_revs(&root.join("crates/guest-common/Cargo.toml")).unwrap();
-        let risc0_lock = parse_lock_git_rev_sets(&root.join("guests/risc0/Cargo.lock")).unwrap();
-        let sp1_lock = parse_lock_git_rev_sets(&root.join("guests/sp1/Cargo.lock")).unwrap();
-
-        let workspace_alethia = workspace
-            .get("alethia-reth")
-            .expect("workspace Cargo.toml must pin alethia-reth");
-        let workspace_protocol = workspace
-            .get("taiko-mono")
-            .expect("workspace Cargo.toml must pin taiko-mono protocol");
-
-        assert_eq!(
-            guest_common.get("alethia-reth"),
-            Some(workspace_alethia),
-            "guest-common alethia-reth rev must match workspace"
-        );
-        assert!(
-            risc0_lock
-                .get("alethia-reth")
-                .is_some_and(|revs| revs.contains(workspace_alethia)),
-            "guests/risc0 lock must include workspace alethia-reth rev {workspace_alethia}"
-        );
-        assert!(
-            sp1_lock
-                .get("alethia-reth")
-                .is_some_and(|revs| revs.contains(workspace_alethia)),
-            "guests/sp1 lock must include workspace alethia-reth rev {workspace_alethia}"
-        );
-        assert!(
-            risc0_lock
-                .get("taiko-mono")
-                .is_some_and(|revs| revs.contains(workspace_protocol)),
-            "guests/risc0 lock must include workspace taiko-mono rev {workspace_protocol}"
-        );
-        assert!(
-            sp1_lock
-                .get("taiko-mono")
-                .is_some_and(|revs| revs.contains(workspace_protocol)),
-            "guests/sp1 lock must include workspace taiko-mono rev {workspace_protocol}"
-        );
+    fn workspace_and_guest_share_git_revs() {
+        check_repository_git_pins(&repo_root()).unwrap();
     }
 
-    fn parse_git_revs(manifest_path: &Path) -> Result<std::collections::BTreeMap<String, String>> {
-        let contents = fs::read_to_string(manifest_path)?;
-        let mut revs = std::collections::BTreeMap::new();
-        for line in contents.lines() {
-            let Some(repo) = git_repo_name_from_line(line) else {
-                continue;
-            };
-            if let Some(rev) = line
-                .split("rev = \"")
-                .nth(1)
-                .and_then(|rest| rest.split('"').next())
-            {
-                insert_unique_rev(
-                    &mut revs,
-                    repo,
-                    rev.to_string(),
-                    &format!("manifest {}", manifest_path.display()),
-                )?;
+    fn check_repository_git_pins(root: &Path) -> Result<()> {
+        let workspace = read_dependency_manifest(&root.join("Cargo.toml"))?;
+        let guest = read_dependency_manifest(&root.join("crates/guest-common/Cargo.toml"))?;
+        let xtask = read_dependency_manifest(&root.join("xtask/Cargo.toml"))?;
+        let workspace_deps = workspace["workspace"]["dependencies"]
+            .as_table()
+            .context("missing workspace dependency table")?;
+        let guest_revs = checked_guest_manifest_revs(&workspace, &guest)?;
+        let workspace_revs = parse_git_revs(std::iter::once(workspace_deps), Some(workspace_deps))?;
+        let xtask_revs = checked_xtask_manifest_revs(&workspace_revs, &xtask, workspace_deps)?;
+        check_op_reth_manifest(
+            std::iter::once(workspace_deps).chain(dependency_tables(&workspace, true)),
+            workspace_deps,
+        )?;
+        for manifest in [&guest, &xtask] {
+            check_op_reth_manifest(dependency_tables(manifest, true), workspace_deps)?;
+        }
+        for relative in [
+            "Cargo.lock",
+            "guests/risc0/Cargo.lock",
+            "guests/sp1/Cargo.lock",
+        ] {
+            let lock_path = root.join(relative);
+            let contents = fs::read_to_string(&lock_path)
+                .with_context(|| format!("read required lock {}", lock_path.display()))?;
+            check_guest_lock_revs(&contents, &guest_revs)
+                .with_context(|| format!("check git pins in {}", lock_path.display()))?;
+            check_op_reth_lock(&contents)
+                .with_context(|| format!("check OP-reth pins in {}", lock_path.display()))?;
+            if relative == "Cargo.lock" {
+                check_owner_lock_revs(&contents, "xtask", &xtask_revs)?;
             }
         }
-        Ok(revs)
-    }
-
-    fn parse_lock_git_revs(lock_path: &Path) -> Result<std::collections::BTreeMap<String, String>> {
-        let contents = fs::read_to_string(lock_path)?;
-        let mut revs = std::collections::BTreeMap::new();
-        for line in contents.lines() {
-            let Some(source) = line.strip_prefix("source = \"git+") else {
-                continue;
-            };
-            let source = source.trim_end_matches('"');
-            let Some(repo) = git_repo_name_from_source(source) else {
-                continue;
-            };
-            if let Some(rev) = source
-                .split("rev=")
-                .nth(1)
-                .and_then(|rest| rest.split(['#', '&']).next().map(str::to_owned))
-            {
-                insert_unique_rev(
-                    &mut revs,
-                    repo,
-                    rev,
-                    &format!("lockfile {}", lock_path.display()),
-                )?;
-            }
-        }
-        Ok(revs)
-    }
-
-    fn parse_lock_git_rev_sets(
-        lock_path: &Path,
-    ) -> Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>> {
-        let contents = fs::read_to_string(lock_path)?;
-        let mut revs = std::collections::BTreeMap::new();
-        for line in contents.lines() {
-            let Some(source) = line.strip_prefix("source = \"git+") else {
-                continue;
-            };
-            let source = source.trim_end_matches('"');
-            let Some(repo) = git_repo_name_from_source(source) else {
-                continue;
-            };
-            if let Some(rev) = source
-                .split("rev=")
-                .nth(1)
-                .and_then(|rest| rest.split(['#', '&']).next().map(str::to_owned))
-            {
-                revs.entry(repo)
-                    .or_insert_with(std::collections::BTreeSet::new)
-                    .insert(rev);
-            }
-        }
-        Ok(revs)
-    }
-
-    fn insert_unique_rev(
-        revs: &mut std::collections::BTreeMap<String, String>,
-        repo: String,
-        rev: String,
-        source: &str,
-    ) -> Result<()> {
-        if let Some(existing) = revs.get(&repo) {
-            ensure!(
-                existing == &rev,
-                "inconsistent git rev pins for {repo} in {source}: {existing} vs {rev}"
-            );
-            return Ok(());
-        }
-        revs.insert(repo, rev);
         Ok(())
     }
 
-    #[test]
-    fn parse_git_revs_rejects_conflicting_pins_for_same_repo() {
-        let temp = temp_test_dir();
-        let manifest = temp.join("Cargo.toml");
+    fn checked_xtask_manifest_revs<'a>(
+        workspace_revs: &GitRevs<'a>,
+        xtask: &'a toml::Table,
+        workspace_deps: &'a toml::Table,
+    ) -> Result<GitRevs<'a>> {
+        let pins = parse_git_revs(dependency_tables(xtask, true), Some(workspace_deps))?;
+        let expected = alethia_rev(workspace_revs).context("workspace must pin alethia-reth")?;
+        ensure!(
+            alethia_rev(&pins) == Some(expected),
+            "xtask alethia-reth pin must match workspace {expected}"
+        );
+        for (&(repo, package), &rev) in &pins {
+            if repo == TAIKO_MONO_REPO {
+                ensure!(
+                    workspace_revs.get(&(repo, package)) == Some(&rev),
+                    "xtask {package} pin must match workspace"
+                );
+            }
+        }
+        Ok(pins)
+    }
+
+    fn check_op_reth_manifest<'a>(
+        tables: impl IntoIterator<Item = &'a toml::Table>,
+        workspace: &'a toml::Table,
+    ) -> Result<()> {
+        for (alias, value) in tables.into_iter().flatten() {
+            let Some(mut dep) = value.as_table() else {
+                continue;
+            };
+            if dep.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                let inherited = workspace
+                    .get(alias)
+                    .with_context(|| format!("missing inherited dependency {alias}"))?;
+                let Some(inherited) = inherited.as_table() else {
+                    continue;
+                };
+                dep = inherited;
+            }
+            if dep
+                .get("git")
+                .and_then(toml::Value::as_str)
+                .map(|repo| repo.trim_end_matches(".git"))
+                != Some(OP_RETH_REPO)
+            {
+                continue;
+            }
+            ensure!(
+                dep.get("tag").and_then(toml::Value::as_str) == Some(OP_RETH_TAG)
+                    && !dep.contains_key("rev")
+                    && !dep.contains_key("branch"),
+                "OP-reth dependency {alias} must select reviewed tag {OP_RETH_TAG}"
+            );
+        }
+        Ok(())
+    }
+
+    fn check_op_reth_lock(contents: &str) -> Result<()> {
+        let lock: GuestLock = toml::from_str(contents)?;
+        let mut count = 0;
+        for package in &lock.package {
+            let Some(source) = package.source.as_deref() else {
+                continue;
+            };
+            let Some(id) = lock_source_id(source).strip_prefix("git+") else {
+                continue;
+            };
+            let (repo, selector) = id.split_once('?').unwrap_or((id, ""));
+            if repo.trim_end_matches(".git") != OP_RETH_REPO {
+                continue;
+            }
+            count += 1;
+            ensure!(
+                selector == format!("tag={OP_RETH_TAG}"),
+                "OP-reth {} must lock tag {OP_RETH_TAG}",
+                package.name
+            );
+            ensure!(
+                source
+                    .split_once('#')
+                    .is_some_and(|(_, sha)| sha.eq_ignore_ascii_case(OP_RETH_SHA)),
+                "OP-reth {} must lock precise commit {OP_RETH_SHA}",
+                package.name
+            );
+        }
+        ensure!(count > 0, "lock is missing required OP-reth packages");
+        Ok(())
+    }
+
+    fn read_dependency_manifest(path: &Path) -> Result<toml::Table> {
+        let contents = fs::read_to_string(path)?;
+        toml::from_str(&contents).with_context(|| format!("parse manifest {}", path.display()))
+    }
+
+    fn checked_guest_manifest_revs<'a>(
+        workspace: &'a toml::Table,
+        guest: &'a toml::Table,
+    ) -> Result<GitRevs<'a>> {
+        let workspace_deps = workspace
+            .get("workspace")
+            .and_then(|workspace| workspace.get("dependencies"))
+            .and_then(toml::Value::as_table)
+            .context("missing workspace dependencies")?;
+        let workspace_revs = parse_git_revs(
+            std::iter::once(workspace_deps).chain(dependency_tables(workspace, true)),
+            Some(workspace_deps),
+        )?;
+        let all_guest_revs = parse_git_revs(dependency_tables(guest, true), Some(workspace_deps))?;
+        check_manifest_revs(&workspace_revs, &all_guest_revs)?;
+
+        // The production guest workspaces do not lock dependency-package dev-dependencies.
+        let locked_guest_revs =
+            parse_git_revs(dependency_tables(guest, false), Some(workspace_deps))?;
+        check_manifest_revs(&workspace_revs, &locked_guest_revs)?;
+        Ok(locked_guest_revs)
+    }
+
+    fn dependency_tables(
+        manifest: &toml::Table,
+        include_dev: bool,
+    ) -> impl Iterator<Item = &toml::Table> {
+        let target_tables = manifest
+            .get("target")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flat_map(toml::Table::values)
+            .filter_map(toml::Value::as_table);
+
+        std::iter::once(manifest)
+            .chain(target_tables)
+            .flat_map(move |section| {
+                ["dependencies", "build-dependencies", "dev-dependencies"]
+                    .into_iter()
+                    .filter(move |kind| include_dev || *kind != "dev-dependencies")
+                    .filter_map(move |kind| section.get(kind).and_then(toml::Value::as_table))
+            })
+    }
+
+    fn parse_git_revs<'a>(
+        dependencies: impl IntoIterator<Item = &'a toml::Table>,
+        workspace: Option<&'a toml::Table>,
+    ) -> Result<GitRevs<'a>> {
+        let mut pins = BTreeMap::new();
+        let mut alethia_rev = None;
+        for (alias, value) in dependencies.into_iter().flatten() {
+            let Some(mut dependency) = value.as_table() else {
+                continue;
+            };
+            if dependency.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                let inherited = workspace
+                    .and_then(|deps| deps.get(alias))
+                    .with_context(|| format!("missing workspace dependency {alias}"))?;
+                let Some(inherited) = inherited.as_table() else {
+                    continue;
+                };
+                dependency = inherited;
+            }
+
+            let package = dependency
+                .get("package")
+                .and_then(toml::Value::as_str)
+                .unwrap_or(alias);
+            let repo = match dependency
+                .get("git")
+                .and_then(toml::Value::as_str)
+                .map(|url| url.trim_end_matches(".git"))
+            {
+                Some(ALETHIA_RETH_REPO) => ALETHIA_RETH_REPO,
+                Some(TAIKO_MONO_REPO) => TAIKO_MONO_REPO,
+                _ => continue,
+            };
+            let rev = dependency
+                .get("rev")
+                .and_then(toml::Value::as_str)
+                .filter(|rev| !rev.is_empty())
+                .with_context(|| format!("Git dependency {alias} from {repo} must pin a rev"))?;
+
+            // Alethia's crates share a release. Taiko-mono packages can use separate pins.
+            let previous = pins.insert((repo, package), rev);
+            let previous = if repo == ALETHIA_RETH_REPO {
+                alethia_rev.replace(rev)
+            } else {
+                previous
+            };
+            if let Some(previous) = previous {
+                ensure!(
+                    previous == rev,
+                    "inconsistent git rev pins for {repo} ({package}): {previous} vs {rev}"
+                );
+            }
+        }
+        Ok(pins)
+    }
+
+    fn check_manifest_revs(workspace: &GitRevs<'_>, guest: &GitRevs<'_>) -> Result<()> {
+        let workspace_alethia =
+            alethia_rev(workspace).context("workspace must pin alethia-reth")?;
+        let guest_alethia = alethia_rev(guest).context("guest-common must pin alethia-reth")?;
+        ensure!(
+            guest_alethia == workspace_alethia,
+            "guest-common alethia-reth rev {guest_alethia} must match workspace {workspace_alethia}"
+        );
+
+        let protocol = (TAIKO_MONO_REPO, "protocol");
+        workspace
+            .get(&protocol)
+            .context("workspace must pin protocol")?;
+        guest
+            .get(&protocol)
+            .context("guest-common must pin protocol")?;
+
+        for (&(repo, package), &guest_rev) in guest {
+            if repo == TAIKO_MONO_REPO {
+                let workspace_rev = workspace
+                    .get(&(repo, package))
+                    .with_context(|| format!("workspace must pin {package} from {repo}"))?;
+                ensure!(
+                    guest_rev == *workspace_rev,
+                    "guest-common {package} rev {guest_rev} must match workspace {workspace_rev}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn alethia_rev<'a>(pins: &GitRevs<'a>) -> Option<&'a str> {
+        pins.iter()
+            .find_map(|(&(repo, _), &rev)| (repo == ALETHIA_RETH_REPO).then_some(rev))
+    }
+
+    #[derive(Deserialize)]
+    struct GuestLock {
+        package: Vec<LockedPackage>,
+    }
+
+    #[derive(Deserialize)]
+    struct LockedPackage {
+        name: String,
+        version: String,
+        source: Option<String>,
+        #[serde(default)]
+        dependencies: Vec<String>,
+    }
+
+    fn check_guest_lock_revs(contents: &str, expected: &GitRevs<'_>) -> Result<()> {
+        check_owner_lock_revs(contents, "raiko2-guest-common", expected)
+    }
+
+    fn check_owner_lock_revs(contents: &str, owner: &str, expected: &GitRevs<'_>) -> Result<()> {
+        let lock: GuestLock = toml::from_str(contents)?;
+        let mut guest_entries = lock
+            .package
+            .iter()
+            .filter(|package| package.name == owner && package.source.is_none());
+        let guest = guest_entries
+            .next()
+            .with_context(|| format!("missing local {owner} package"))?;
+        ensure!(
+            guest_entries.next().is_none(),
+            "ambiguous local {owner} package"
+        );
+
+        for (&(expected_repo, name), &expected_rev) in expected {
+            let package = resolve_lock_dependency(&lock, guest, name)?;
+            let source = package.source.as_deref().unwrap_or_default();
+            ensure!(
+                git_source_rev(source) == Some((expected_repo, expected_rev)),
+                "{owner} dependency {name} must resolve to {expected_repo} rev {expected_rev}; found {source:?}"
+            );
+            // Cargo records the requested revision in the query and checks out the commit in the fragment.
+            // A full SHA pin specifies both; a symbolic revision only specifies the query.
+            if expected_rev.len() == 40 && expected_rev.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                let resolved = source.split_once('#').map(|(_, commit)| commit);
+                ensure!(
+                    resolved.is_some_and(|commit| commit.eq_ignore_ascii_case(expected_rev)),
+                    "{owner} dependency {name} must lock commit {expected_rev}; found {resolved:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_lock_dependency<'a>(
+        lock: &'a GuestLock,
+        guest: &LockedPackage,
+        name: &str,
+    ) -> Result<&'a LockedPackage> {
+        let mut edges = guest.dependencies.iter().filter_map(|edge| {
+            // Cargo includes the version and then the source when needed to disambiguate the name.
+            let mut fields = edge.splitn(3, ' ');
+            (fields.next() == Some(name)).then(|| (fields.next(), fields.next()))
+        });
+        let (version, source) = edges
+            .next()
+            .with_context(|| format!("missing raiko2-guest-common dependency {name}"))?;
+        ensure!(
+            edges.next().is_none(),
+            "ambiguous raiko2-guest-common dependency {name}"
+        );
+        let source = source
+            .map(|source| {
+                source
+                    .strip_prefix('(')
+                    .and_then(|source| source.strip_suffix(')'))
+                    .with_context(|| {
+                        format!("invalid source for locked dependency {name}: {source}")
+                    })
+            })
+            .transpose()?;
+
+        let mut matches = lock.package.iter().filter(|package| {
+            package.name == name
+                && version.is_none_or(|version| package.version == version)
+                && source.is_none_or(|source| {
+                    package
+                        .source
+                        .as_deref()
+                        .is_some_and(|value| lock_source_id(value) == source)
+                })
+        });
+        let package = matches.next().with_context(|| {
+            format!("missing locked package for raiko2-guest-common dependency {name}")
+        })?;
+        ensure!(
+            matches.next().is_none(),
+            "ambiguous locked package for raiko2-guest-common dependency {name}"
+        );
+        Ok(package)
+    }
+
+    fn lock_source_id(source: &str) -> &str {
+        source.split_once('#').map_or(source, |(id, _)| id)
+    }
+
+    fn git_source_rev(source: &str) -> Option<(&str, &str)> {
+        let (repo, query) = lock_source_id(source)
+            .strip_prefix("git+")?
+            .split_once('?')?;
+        let rev = query
+            .split('&')
+            .find_map(|field| field.strip_prefix("rev="))?;
+        Some((repo.trim_end_matches(".git"), rev))
+    }
+
+    struct PinFixture(PathBuf);
+
+    impl Drop for PinFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn pin_fixture() -> PinFixture {
+        const REV: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let fixture = PinFixture(
+            std::env::temp_dir().join(format!("etna-pin-guard-{}-{stamp}", std::process::id())),
+        );
+        for path in ["crates/guest-common", "xtask", "guests/risc0", "guests/sp1"] {
+            fs::create_dir_all(fixture.0.join(path)).unwrap();
+        }
+        let workspace = format!(
+            "{}\nreth-ethereum-primitives = {{ git = \"{OP_RETH_REPO}\", tag = \"{OP_RETH_TAG}\" }}\n",
+            TEST_WORKSPACE_PINS.replace("alethia-rev", REV)
+        );
+        fs::write(fixture.0.join("Cargo.toml"), workspace).unwrap();
         fs::write(
-            &manifest,
+            fixture.0.join("crates/guest-common/Cargo.toml"),
+            format!("{TEST_GUEST_PINS}\nreth-ethereum-primitives.workspace = true\n"),
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("xtask/Cargo.toml"),
+            format!(
+                r#"
+[dependencies]
+alethia-reth-evm = {{ git = "{ALETHIA_RETH_REPO}", rev = "{REV}" }}
+reth-ethereum-primitives.workspace = true
+"#
+            ),
+        )
+        .unwrap();
+        let lock = format!(
             r#"
-alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
-alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+[[package]]
+name = "raiko2-guest-common"
+version = "0.1.0"
+dependencies = ["alethia-reth-block", "protocol", "reth-ethereum-primitives"]
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = ["alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev={REV})", "reth-ethereum-primitives"]
+[[package]]
+name = "alethia-reth-block"
+version = "1.0.0"
+source = "git+{ALETHIA_RETH_REPO}?rev={REV}#{REV}"
+[[package]]
+name = "alethia-reth-evm"
+version = "1.0.0"
+source = "git+{ALETHIA_RETH_REPO}?rev={REV}#{REV}"
+[[package]]
+name = "alethia-reth-evm"
+version = "1.0.0"
+source = "git+{ALETHIA_RETH_REPO}?rev=older#0000"
+[[package]]
+name = "protocol"
+version = "1.0.0"
+source = "git+{TAIKO_MONO_REPO}?rev=protocol-rev#0000"
+dependencies = ["alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev=older)"]
+[[package]]
+name = "reth-ethereum-primitives"
+version = "1.0.0"
+source = "git+{OP_RETH_REPO}?tag={OP_RETH_TAG}#{OP_RETH_SHA}"
+"#
+        );
+        for path in [
+            "Cargo.lock",
+            "guests/risc0/Cargo.lock",
+            "guests/sp1/Cargo.lock",
+        ] {
+            fs::write(fixture.0.join(path), &lock).unwrap();
+        }
+        fixture
+    }
+
+    #[test]
+    fn pin_guard_checks_root_and_both_guest_op_tag_fragments() {
+        let fixture = pin_fixture();
+        check_repository_git_pins(&fixture.0).unwrap();
+        for path in [
+            "Cargo.lock",
+            "guests/risc0/Cargo.lock",
+            "guests/sp1/Cargo.lock",
+        ] {
+            let path = fixture.0.join(path);
+            let original = fs::read_to_string(&path).unwrap();
+            fs::write(
+                &path,
+                original.replace(OP_RETH_SHA, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            )
+            .unwrap();
+            assert!(
+                check_repository_git_pins(&fixture.0).is_err(),
+                "{} was not checked",
+                path.display()
+            );
+            fs::write(path, original).unwrap();
+        }
+        fs::remove_file(fixture.0.join("Cargo.lock")).unwrap();
+        assert!(
+            check_repository_git_pins(&fixture.0)
+                .unwrap_err()
+                .to_string()
+                .contains("Cargo.lock")
+        );
+    }
+
+    #[test]
+    fn pin_guard_rejects_wrong_op_selectors_missing_and_mixed_packages() {
+        let fixture = pin_fixture();
+        let original = fs::read_to_string(fixture.0.join("Cargo.lock")).unwrap();
+        for contents in [
+            original.replace(OP_RETH_TAG, "other-tag"),
+            original.replace(&format!("#{OP_RETH_SHA}"), ""),
+            original.replace(&format!("?tag={OP_RETH_TAG}"), ""),
+            original.replace(OP_RETH_REPO, "https://example.invalid/other-reth"),
+            format!(
+                "{original}\n[[package]]\nname = \"reth-no-selector\"\nversion = \"1.0.0\"\nsource = \"git+{OP_RETH_REPO}#{OP_RETH_SHA}\"\n"
+            ),
+            format!(
+                "{original}\n[[package]]\nname = \"reth-other\"\nversion = \"1.0.0\"\nsource = \"git+{OP_RETH_REPO}?tag={OP_RETH_TAG}#bad\"\n"
+            ),
+        ] {
+            assert!(check_op_reth_lock(&contents).is_err());
+        }
+        assert!(check_op_reth_lock("package = []").is_err());
+    }
+
+    #[test]
+    fn pin_guard_checks_op_manifest_inheritance_and_conflicting_selectors() {
+        let fixture = pin_fixture();
+        let path = fixture.0.join("Cargo.toml");
+        let original = fs::read_to_string(&path).unwrap();
+        for replacement in [
+            "tag = \"other-tag\"",
+            "rev = \"some-rev\"",
+            "tag = \"op-v2.7.0-1\", branch = \"main\"",
+        ] {
+            fs::write(
+                &path,
+                original.replace("tag = \"op-v2.7.0-1\"", replacement),
+            )
+            .unwrap();
+            assert!(check_repository_git_pins(&fixture.0).is_err());
+        }
+        fs::write(&path, original).unwrap();
+        let target = fixture.0.join("xtask/Cargo.toml");
+        let original = fs::read_to_string(&target).unwrap();
+        fs::write(target, format!("{original}\n[target.'cfg(unix)'.build-dependencies]\nreth-alias = {{ package = \"reth-ethereum-primitives\", git = \"{OP_RETH_REPO}\", tag = \"wrong\" }}\n")).unwrap();
+        assert!(check_repository_git_pins(&fixture.0).is_err());
+    }
+
+    #[test]
+    fn pin_guard_accepts_inherited_registry_string_dependencies() {
+        let fixture = pin_fixture();
+        for (path, declaration) in [
+            ("Cargo.toml", "registry-dependency = \"1\""),
+            (
+                "crates/guest-common/Cargo.toml",
+                "registry-dependency.workspace = true",
+            ),
+        ] {
+            let path = fixture.0.join(path);
+            let original = fs::read_to_string(&path).unwrap();
+            fs::write(path, format!("{original}\n{declaration}\n")).unwrap();
+        }
+        check_repository_git_pins(&fixture.0).unwrap();
+    }
+
+    #[test]
+    fn pin_guard_checks_xtask_manifest_and_root_direct_edge() {
+        let fixture = pin_fixture();
+        let path = fixture.0.join("xtask/Cargo.toml");
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            original.replace(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            ),
+        )
+        .unwrap();
+        assert!(check_repository_git_pins(&fixture.0).is_err());
+        fs::write(path, original).unwrap();
+        let path = fixture.0.join("Cargo.lock");
+        let original = fs::read_to_string(&path).unwrap();
+        let wrong_edge = original.replace(
+            "?rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)",
+            "?rev=older)",
+        );
+        fs::write(&path, wrong_edge).unwrap();
+        assert!(check_repository_git_pins(&fixture.0).is_err());
+        fs::write(
+            &path,
+            original.replace("name = \"xtask\"", "name = \"unused-owner\""),
+        )
+        .unwrap();
+        assert!(check_repository_git_pins(&fixture.0).is_err());
+    }
+
+    #[test]
+    fn pin_guard_checks_xtask_precise_fragment_despite_valid_transitive_copy() {
+        let fixture = pin_fixture();
+        let contents = fs::read_to_string(fixture.0.join("Cargo.lock")).unwrap();
+        let pins = BTreeMap::from([(
+            (ALETHIA_RETH_REPO, "alethia-reth-evm"),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )]);
+        check_owner_lock_revs(&contents, "xtask", &pins).unwrap();
+        let mut table: toml::Table = toml::from_str(&contents).unwrap();
+        for package in table.get_mut("package").unwrap().as_array_mut().unwrap() {
+            if package["name"].as_str() == Some("alethia-reth-evm")
+                && package["source"]
+                    .as_str()
+                    .unwrap()
+                    .contains("?rev=aaaaaaaa")
+            {
+                package.as_table_mut().unwrap().insert("source".into(), toml::Value::String(format!("git+{ALETHIA_RETH_REPO}?rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")));
+            }
+        }
+        assert!(check_owner_lock_revs(&toml::to_string(&table).unwrap(), "xtask", &pins).is_err());
+    }
+
+    const TEST_WORKSPACE_PINS: &str = r#"
+[workspace.dependencies]
+alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "alethia-rev" }
+upstream-protocol = { git = "https://github.com/taikoxyz/taiko-mono", package = "protocol", rev = "protocol-rev" }
+upstream-etna = { git = "https://github.com/taikoxyz/taiko-mono", package = "etna-core", rev = "etna-rev" }
+"#;
+    const TEST_GUEST_PINS: &str = r#"
+[dependencies]
+alethia-reth-block.workspace = true
+upstream-protocol.workspace = true
+"#;
+
+    fn assert_alethia_pin_drift_rejected(group: &str) {
+        let workspace = toml::from_str::<toml::Table>(TEST_WORKSPACE_PINS).unwrap();
+        let guest = toml::from_str::<toml::Table>(&format!(
+            r#"{TEST_GUEST_PINS}
+
+[{group}]
+alethia-reth-evm = {{ git = "https://github.com/taikoxyz/alethia-reth", rev = "wrong-alethia-rev" }}
+"#
+        ))
+        .unwrap();
+        let err = checked_guest_manifest_revs(&workspace, &guest)
+            .expect_err("dependency group must contribute its Git pins");
+        assert!(
+            err.to_string().contains("wrong-alethia-rev"),
+            "unexpected error for {group}: {err}"
+        );
+    }
+
+    #[test]
+    fn pin_guard_rejects_drift_in_guest_target_dependencies() {
+        assert_alethia_pin_drift_rejected(r#"target.'cfg(target_os = "zkvm")'.dependencies"#);
+    }
+
+    #[test]
+    fn pin_guard_rejects_drift_in_guest_target_build_dependencies() {
+        assert_alethia_pin_drift_rejected(r#"target.'cfg(target_os = "zkvm")'.build-dependencies"#);
+    }
+
+    #[test]
+    fn pin_guard_rejects_drift_in_other_guest_dependency_groups() {
+        for group in [
+            "build-dependencies",
+            "dev-dependencies",
+            r#"target.'cfg(target_os = "zkvm")'.dev-dependencies"#,
+        ] {
+            assert_alethia_pin_drift_rejected(group);
+        }
+    }
+
+    #[test]
+    fn pin_guard_rejects_guest_etna_core_rev_mismatch() {
+        let workspace = toml::from_str::<toml::Table>(TEST_WORKSPACE_PINS).unwrap();
+        let guest = toml::from_str::<toml::Table>(&format!(
+            r#"{TEST_GUEST_PINS}
+guest-etna = {{ git = "https://github.com/taikoxyz/taiko-mono", package = "etna-core", rev = "wrong-etna-rev" }}
+"#
+        ))
+        .unwrap();
+        let err = checked_guest_manifest_revs(&workspace, &guest)
+            .expect_err("the guest Etna package must match the workspace pin");
+        assert!(err.to_string().contains("wrong-etna-rev"), "{err}");
+    }
+
+    #[test]
+    fn pin_guard_rejects_git_dependency_without_rev() {
+        let workspace = toml::from_str::<toml::Table>(TEST_WORKSPACE_PINS).unwrap();
+        let guest = toml::from_str::<toml::Table>(&format!(
+            r#"{TEST_GUEST_PINS}
+guest-etna = {{ git = "https://github.com/taikoxyz/taiko-mono", package = "etna-core" }}
+"#
+        ))
+        .unwrap();
+        let err = checked_guest_manifest_revs(&workspace, &guest)
+            .expect_err("the guest Etna package must declare its revision");
+        assert!(err.to_string().contains("must pin a rev"), "{err}");
+    }
+
+    #[test]
+    fn pin_guard_checks_inherited_target_package() {
+        let workspace = toml::from_str::<toml::Table>(TEST_WORKSPACE_PINS).unwrap();
+        let guest = toml::from_str::<toml::Table>(&format!(
+            r#"{TEST_GUEST_PINS}
+[target.'cfg(target_os = "zkvm")'.build-dependencies]
+upstream-etna.workspace = true
+"#
+        ))
+        .unwrap();
+        let guest_revs = checked_guest_manifest_revs(&workspace, &guest).unwrap();
+        assert_eq!(
+            guest_revs.get(&(TAIKO_MONO_REPO, "etna-core")),
+            Some(&"etna-rev")
+        );
+    }
+
+    #[test]
+    fn parse_git_revs_accepts_independent_taiko_mono_packages() {
+        let workspace = toml::from_str::<toml::Table>(
+            r#"
+etna-core = { git = "https://github.com/taikoxyz/taiko-mono", rev = "etna-rev" }
+
+[taiko-client-protocol]
+package = "protocol"
+git = "https://github.com/taikoxyz/taiko-mono"
+rev = "protocol-rev"
 "#,
         )
         .unwrap();
-        let err = parse_git_revs(&manifest).unwrap_err();
+        let guest =
+            toml::from_str::<toml::Table>("taiko-client-protocol.workspace = true").unwrap();
+
+        let protocol = ((TAIKO_MONO_REPO, "protocol"), "protocol-rev");
+        assert_eq!(
+            parse_git_revs([&workspace], None).unwrap(),
+            BTreeMap::from([protocol, ((TAIKO_MONO_REPO, "etna-core"), "etna-rev")])
+        );
+        assert_eq!(
+            parse_git_revs([&guest], Some(&workspace)).unwrap(),
+            BTreeMap::from([protocol])
+        );
+    }
+
+    #[test]
+    fn parse_git_revs_rejects_conflicting_protocol_aliases() {
+        let deps = toml::from_str::<toml::Table>(
+            r#"
+protocol = { git = "https://github.com/taikoxyz/taiko-mono", rev = "protocol-rev" }
+
+[taiko-client-protocol]
+package = "protocol"
+git = "https://github.com/taikoxyz/taiko-mono"
+rev = "other-rev"
+"#,
+        )
+        .unwrap();
+
+        let err = parse_git_revs([&deps], None).unwrap_err();
         assert!(
-            err.to_string()
-                .contains("inconsistent git rev pins for alethia-reth"),
+            err.to_string().contains("protocol-rev vs other-rev"),
             "unexpected error: {err}"
         );
-        let _ = fs::remove_dir_all(temp);
     }
 
     #[test]
-    fn parse_lock_git_revs_rejects_conflicting_pins_for_same_repo() {
-        let temp = temp_test_dir();
-        let lock = temp.join("Cargo.lock");
-        fs::write(
-            &lock,
+    fn parse_git_revs_rejects_missing_protocol_rev() {
+        let deps = toml::from_str::<toml::Table>(
             r#"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+taiko-client-protocol = { git = "https://github.com/taikoxyz/taiko-mono", package = "protocol" }
 "#,
         )
         .unwrap();
-        let err = parse_lock_git_revs(&lock).unwrap_err();
+        let guest =
+            toml::from_str::<toml::Table>("taiko-client-protocol.workspace = true").unwrap();
+
+        for (deps, workspace) in [(&deps, None), (&guest, Some(&deps))] {
+            let err = parse_git_revs([deps], workspace).unwrap_err();
+            assert!(
+                err.to_string().contains("must pin a rev"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_git_revs_rejects_conflicting_alethia_pins() {
+        let deps = toml::from_str::<toml::Table>(
+            r#"
+alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "alethia-rev" }
+alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "other-rev" }
+"#,
+        )
+        .unwrap();
+        let err = parse_git_revs([&deps], None).unwrap_err();
         assert!(
-            err.to_string()
-                .contains("inconsistent git rev pins for alethia-reth"),
+            err.to_string().contains("inconsistent git rev pins"),
             "unexpected error: {err}"
         );
-        let _ = fs::remove_dir_all(temp);
     }
 
     #[test]
-    fn parse_lock_git_rev_sets_accepts_transitive_pins_for_same_repo() {
-        let temp = temp_test_dir();
-        let lock = temp.join("Cargo.lock");
-        fs::write(
-            &lock,
+    fn check_manifest_revs_requires_matching_direct_protocol_pins() {
+        let alethia = (ALETHIA_RETH_REPO, "alethia-reth-block");
+        let protocol = (TAIKO_MONO_REPO, "protocol");
+        let workspace = BTreeMap::from([(alethia, "alethia-rev"), (protocol, "protocol-rev")]);
+        for guest in [
+            BTreeMap::from([(alethia, "alethia-rev")]),
+            BTreeMap::from([(alethia, "alethia-rev"), (protocol, "other-rev")]),
+        ] {
+            let err = check_manifest_revs(&workspace, &guest).unwrap_err();
+            assert!(
+                err.to_string().contains("protocol"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_guest_lock_revs_requires_protocol_package_at_expected_rev() {
+        let expected = BTreeMap::from([((TAIKO_MONO_REPO, "protocol"), "protocol-rev")]);
+        let lock = r#"
+[[package]]
+name = "raiko2-guest-common"
+version = "0.1.0"
+dependencies = ["protocol"]
+
+[[package]]
+name = "etna-core"
+version = "1.0.0"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=protocol-rev#0000"
+"#;
+        let wrong_protocol = format!(
+            "{lock}\n{}",
             r#"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+[[package]]
+name = "protocol"
+version = "1.0.0"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=other-rev#1111"
 "#,
-        )
-        .unwrap();
-
-        let revs = parse_lock_git_rev_sets(&lock).unwrap();
-        let alethia_revs = revs.get("alethia-reth").unwrap();
-        assert_eq!(alethia_revs.len(), 2);
-        assert!(alethia_revs.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
-        assert!(alethia_revs.contains("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
-        let _ = fs::remove_dir_all(temp);
+        );
+        for contents in [lock, &wrong_protocol] {
+            let err = check_guest_lock_revs(contents, &expected).unwrap_err();
+            assert!(
+                err.to_string().contains("protocol"),
+                "unexpected error: {err}"
+            );
+        }
     }
 
-    fn git_repo_name_from_line(line: &str) -> Option<String> {
-        let marker = "git = \"https://github.com/taikoxyz/";
-        let rest = line.split(marker).nth(1)?;
-        let name = rest.split('"').next()?;
-        Some(name.trim_end_matches(".git").to_string())
+    #[test]
+    fn check_guest_lock_revs_checks_direct_pins_with_transitive_copies() {
+        let expected =
+            BTreeMap::from([((ALETHIA_RETH_REPO, "alethia-reth-chainspec"), "alethia-rev")]);
+        let lock = r#"
+[[package]]
+name = "raiko2-guest-common"
+version = "0.1.0"
+dependencies = [
+    "alethia-reth-chainspec 1.0.0 (git+https://github.com/taikoxyz/alethia-reth?rev=alethia-rev)",
+]
+
+[[package]]
+name = "alethia-reth-chainspec"
+version = "1.0.0"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=alethia-rev#0000"
+
+[[package]]
+name = "alethia-reth-chainspec"
+version = "1.0.0"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=other-rev#1111"
+"#;
+        check_guest_lock_revs(lock, &expected).unwrap();
+        let wrong_edge = lock.replacen("?rev=alethia-rev)", "?rev=other-rev)", 1);
+        let err = check_guest_lock_revs(&wrong_edge, &expected).unwrap_err();
+        assert!(
+            err.to_string().contains("other-rev"),
+            "unexpected error: {err}"
+        );
     }
 
-    fn git_repo_name_from_source(source: &str) -> Option<String> {
-        let marker = "https://github.com/taikoxyz/";
-        let rest = source.split(marker).nth(1)?;
-        let name = rest.split(['?', '#']).next()?;
-        Some(name.trim_end_matches(".git").to_string())
+    #[test]
+    fn check_guest_lock_revs_checks_precise_commit_for_full_sha_pin() {
+        let rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let expected = BTreeMap::from([((TAIKO_MONO_REPO, "protocol"), rev)]);
+        let lock = |fragment: &str| {
+            format!(
+                r#"
+[[package]]
+name = "raiko2-guest-common"
+version = "0.1.0"
+dependencies = ["protocol"]
+
+[[package]]
+name = "protocol"
+version = "1.0.0"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev={rev}{fragment}"
+"#
+            )
+        };
+
+        check_guest_lock_revs(&lock(&format!("#{rev}")), &expected).unwrap();
+        for fragment in ["#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", ""] {
+            let err = check_guest_lock_revs(&lock(fragment), &expected).unwrap_err();
+            assert!(err.to_string().contains("must lock commit"), "{err}");
+        }
     }
 
     #[test]

@@ -246,7 +246,7 @@ mod tests {
         let key_path = root.0.join("priv.key");
         let contents = [7; 32];
         fs::write(&key_path, contents).expect("write deterministic test bytes");
-        fs::set_permissions(&key_path, fs::Permissions::from_mode(0)).expect("deny read access");
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o0)).expect("deny read access");
         let result = load_private_key_at(&root.0);
         fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).expect("restore access");
         // A privileged test runner may bypass DAC permissions; ordinary callers must fail.

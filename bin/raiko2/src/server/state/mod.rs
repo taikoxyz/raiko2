@@ -1,6 +1,8 @@
 //! Application state for the HTTP server.
 
 mod engine;
+#[cfg(feature = "etna-host")]
+mod etna;
 mod factory;
 mod runtime_observer;
 mod setup;
@@ -352,6 +354,17 @@ fn build_pipeline_factory(
             sp1_prover: resources.sp1_prover.clone(),
             scheduler_config: scheduler_config.clone(),
         };
+        if config.prover.etna.is_some()
+            && pair.network == crate::config::ETNA_NETWORK
+            && pair.l1_network == crate::config::ETNA_L1_NETWORK
+        {
+            #[cfg(feature = "etna-host")]
+            if let Some(profile) = config.prover.enabled_etna() {
+                let engine = etna::build_engine(&registration, profile)?;
+                factory.insert(pair.key.clone(), PipelineKey::EtnaSgx, Arc::new(engine));
+            }
+            continue;
+        }
         register_pair_pipelines(&mut factory, &registration)?;
     }
     Ok(factory)

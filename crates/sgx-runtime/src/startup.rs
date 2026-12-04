@@ -11,6 +11,7 @@ pub(crate) struct StartupSummary {
     listen: String,
     fork: String,
     instance_id: u32,
+    etna_max_blocks: usize,
     config_dir: String,
     secret_dir: String,
 }
@@ -24,6 +25,7 @@ pub(crate) fn build_startup_summary(
         listen: service_config.listen_addr.clone(),
         fork: service_config.fork.clone(),
         instance_id: service_config.instance_id,
+        etna_max_blocks: service_config.etna_max_blocks,
         config_dir: global_opts.config_dir.display().to_string(),
         secret_dir: global_opts.secret_dir.display().to_string(),
     }
@@ -36,6 +38,7 @@ pub(crate) fn log_startup_summary(global_opts: &GlobalOpts, service_config: &Ser
         listen = %summary.listen,
         fork = %summary.fork,
         instance_id = summary.instance_id,
+        etna_max_blocks = summary.etna_max_blocks,
         config_dir = %summary.config_dir,
         secret_dir = %summary.secret_dir,
         "starting raiko2 sgx provider"
@@ -76,6 +79,7 @@ mod tests {
             listen_addr: "0.0.0.0:8080".to_string(),
             fork: "shasta".to_string(),
             instance_id: 14,
+            etna_max_blocks: 100,
         }
     }
 
@@ -87,6 +91,7 @@ mod tests {
         assert_eq!(summary["listen"], "0.0.0.0:8080");
         assert_eq!(summary["fork"], "shasta");
         assert_eq!(summary["instance_id"], 14);
+        assert_eq!(summary["etna_max_blocks"], 100);
         assert_eq!(summary["config_dir"], "/var/lib/raiko2/sgx/config");
         assert_eq!(summary["secret_dir"], "/var/lib/raiko2/sgx/secrets");
     }

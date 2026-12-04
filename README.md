@@ -12,9 +12,18 @@ asynchronous proposal-side proof requests. Every Taiko network runs the Unzen fo
 supports proposal validation and proving only for Unzen and later. Both proposal timestamps and every
 witness block timestamp must meet the input chain's built-in Unzen activation.
 
+The main service accepts compact Etna range jobs at `POST /v4/proof/etna`
+when the internal devnet profile is enabled. Preflight acquires Comet, L1,
+beacon and execution resources for the caller's exact range. Native acceptance
+runs before the request goes to the configured Etna SGX backend. Poll the
+existing `GET /v4/tasks/{id}` endpoint for the proof. The
+[Etna client handoff](docs/etna-client-handoff.md) describes the request and
+proof conversion. The [API](docs/API.md#etna-range-tasks) and
+[configuration example](config.example.toml) show how to enable the route.
+
 ## At a Glance
 
-- Typed v4 proposal-side proof endpoint
+- Typed v4 proposal and Etna range proof endpoints
 - Canonical routes: `native/local`, `risc0/local`, `sp1/local`, `sp1/network`
 - Default binaries include RISC Zero local proving and SP1 proving
 - Optional remote SGX routes for configured external prover providers
@@ -213,6 +222,14 @@ databases are handled externally. The application has no migration or cleanup pa
   implementation such as `gaiko2` over the same remote protocol.
 - `docker/docker-compose.sgx.regression.yml` starts both SGX remote services and can optionally
   add a dockerized `raiko2` for regression work.
+
+For the standalone Etna SGX endpoint, the operator sets the range admission limit
+with `raiko2-sgx-prover serve --fork etna --etna-max-blocks 100`, or sets
+`RAIKO2_SGX_ETNA_MAX_BLOCKS=100` in that service's environment. The default is 64;
+CLI overrides env. Only positive block counts are accepted for Etna; other forks
+ignore the Etna environment setting. This setting does not
+change protocol validity checks, request formats, or the independent byte/node
+budgets. See [Etna integration](docs/etna-client-integration.md).
 
 The dedicated `raiko2-sgx-prover` runtime stores its Tee signing key only at
 `/var/lib/raiko2/sgx/secrets/priv.key`, inside the manifest's encrypted mount. Tee mode rejects a

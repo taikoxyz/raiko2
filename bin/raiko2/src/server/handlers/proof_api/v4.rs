@@ -68,6 +68,12 @@ pub(crate) async fn request_proposal_proof(
     }))
 }
 
+#[cfg(feature = "etna-host")]
+#[path = "v4/etna.rs"]
+mod etna;
+#[cfg(feature = "etna-host")]
+pub(crate) use etna::request_etna_proof;
+
 pub(crate) async fn get_task(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -729,6 +735,30 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "etna-host")]
+    #[tokio::test]
+    async fn etna_main_service_rejects_malformed_compact_json() {
+        use tower::ServiceExt;
+
+        let runtime = Arc::new(
+            RuntimeManager::new(test_runtime_root("etna-invalid-json")).expect("runtime manager"),
+        );
+        let state = AppState::from_parts(
+            Arc::new(Config::default()),
+            Arc::new(StaticPipelineFactory::default()),
+            runtime,
+        );
+        let request = Request::post("/v4/proof/etna")
+            .header("content-type", "application/json")
+            .body(Body::from("{"))
+            .expect("request");
+        let response = crate::server::app::build_router(state)
+            .oneshot(request)
+            .await
+            .expect("dispatch request");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
     #[test]
     fn native_request_uses_local_native_pipeline() {
         let runtime = Arc::new(
@@ -799,6 +829,7 @@ mod tests {
                 .expect("request fingerprint");
         submission.public_task_id = fingerprint.public_task_id();
         let metadata = TaskMetadata {
+            etna: None,
             network_pair: submission.pair.key.clone(),
             network: submission.pair.network.clone(),
             l1_network: submission.pair.l1_network.clone(),
@@ -1133,6 +1164,7 @@ mod tests {
         let data = TaskData {
             task_id: "task_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 .to_string(),
+            etna: None,
             route: "shasta/sp1".to_string(),
             prover_type: None,
             execution_mode: None,

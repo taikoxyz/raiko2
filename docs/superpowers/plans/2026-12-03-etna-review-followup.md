@@ -469,12 +469,12 @@ guest fingerprints and artifacts unchanged.
 - [x] Read the real failed `rust-test-xtask` job at that exact head. The
   fixture-server step fails to link eight `risc0_circuit_*_cpu_*` symbols with
   `RISC0_SKIP_BUILD_KERNELS=1`.
-- [ ] Extract the existing Etna-pair routing decision into a small pure helper
+- [x] Extract the existing Etna-pair routing decision into a small pure helper
   used by the production factory; avoid duplicate test-only selection rules.
-- [ ] Retain the native override regression without calling production
+- [x] Retain the native override regression without calling production
   `AppState::new` from the bin test. A designated Etna pair with Etna disabled
   must still not fall through into an Unzen pipeline.
-- [ ] Validate file-only Etna, override, missing config, wrong pair and legacy
+- [x] Validate file-only Etna, override, missing config, wrong pair and legacy
   boundaries, including feature gating; independently review and verify.
 - [ ] Publish the child PR and require the actual fixture-server CI step to
   link and execute successfully before calling the link failure resolved.
@@ -489,3 +489,72 @@ open and unmerged into main until the upstream Alethia Etna changes merge;
 subsequent mainline repinning and its artifact checks remain separate work.
 The remaining ordered host TODOs stay in the SGX host follow-up plan. This
 repair does not implement those queued optimizations or the staged ZK/FI work.
+
+### R17 implementation and local checks
+
+The real factory now consumes `pair_pipeline_selection` directly. Its three
+outcomes preserve the old behavior: legacy routing, a designated Etna pair
+with its prover disabled (reserved; no Unzen fallback), and active Etna SGX
+with the original profile. The retained
+`etna_review_native_override_disables_the_remote_lane` test is synchronous
+and checks this production decision rather than constructing `AppState`.
+It also checks each individual pair mismatch and missing Etna configuration.
+No new test exclusion, workflow change or kernel build was introduced.
+
+The final independent seven-package SDK-free run passed **871 tests,
+0 failures, 1 existing ignored generated-fixture test**. Counts are 395 main,
+35 engine, 123 pipeline, 64 prover, 39 provider, 148 runtime and 67 SGX runtime.
+This rerun covers the final selector and the test-fixture correction below;
+it supersedes the initial pre-correction implementation run.
+
+```sh
+cargo test --offline --locked --profile dev \
+  -p raiko2 -p raiko2-engine -p raiko2-pipeline -p raiko2-prover \
+  -p raiko2-provider -p raiko2-runtime -p raiko2-sgx-runtime \
+  --no-default-features --features etna-host,chain-spec-json \
+  --lib --bins --no-fail-fast
+```
+
+The cached fixture-server check with omitted RISC0 kernels also passed:
+
+```sh
+cargo check --offline --locked --profile dev -p raiko2 \
+  --no-default-features --features etna-host,fixture-server \
+  --bin raiko2 --tests
+```
+
+This is type checking, not default-feature executable linkage. The old
+failure is evidenced by the actual exact-parent CI run
+[47252982152](https://github.com/taikoxyz/raiko2/actions/runs/47252982152).
+Full local SDK codegen/link would require uncached SDK libraries; it is not
+performed to preserve disk/cache scope. The child PR's real fixture-server
+CI link and runtime tests remain the final unresolved verification gate.
+
+Additional no-Etna compatibility checks passed:
+
+```sh
+cargo check --offline --locked --profile dev -p raiko2 \
+  --no-default-features --bin raiko2 --tests
+cargo clippy --offline --locked --profile dev -p raiko2 \
+  --no-default-features --bin raiko2 -- -D warnings
+```
+
+The initial helper attempted to import a feature-gated config type, caught as
+E0432 in the no-Etna check. The final helper avoids that import and represents
+the disabled Etna reservation explicitly; the active variant and factory arm
+share the `etna-host` gate. Both feature configurations now type-check.
+
+Independent parallel regression also caught an inherited test-fixture race:
+the unavailable-backend test released its temporary TCP port before probing,
+so another parallel mock could reuse it. The observed failure was an unexpected
+redirect response; no individual peer was recorded. The initial full run was
+870 passed / 1 failed / 1 ignored, and isolated success alone was not accepted
+as a fix. The test now retains the listener until the probe finishes and closes
+accepted connections without HTTP responses, then aborts and joins the task.
+All original transport-error and userinfo/endpoint redaction assertions remain.
+The final parallel rerun above passed. Production transport is unchanged.
+
+Independent complete-diff review found no remaining material source issue.
+Formatting and diff checks passed. No new target, SDK/guest codegen, dependency
+pin, lockfile, image, registration or live-service operation is included.
+#322 remains a draft pending the actual linked fixture-server CI gate.

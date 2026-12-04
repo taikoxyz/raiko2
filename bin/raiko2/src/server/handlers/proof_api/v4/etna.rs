@@ -261,6 +261,7 @@ fn registration_for_job(
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::server::state::{PairPipelineSelection, pair_pipeline_selection};
     use serde_json::json;
 
     fn test_config() -> Config {
@@ -290,36 +291,55 @@ mod tests {
         config
     }
 
-    #[tokio::test]
-    async fn etna_review_native_override_disables_the_remote_lane() -> anyhow::Result<()> {
+    #[test]
+    fn etna_review_native_override_disables_the_remote_lane() -> anyhow::Result<()> {
         let mut config = test_config();
         let pair = config.rpc.resolve_pair(ETNA_NETWORK, ETNA_L1_NETWORK)?;
-        let file_config = AppState::new(config.clone()).await?;
-        let file_enabled = file_config
-            .pipelines
-            .get(&pair.key, PipelineKey::EtnaSgx)
-            .is_some();
-        file_config.shutdown().await;
-        assert!(file_enabled, "the file-only Etna route must be served");
+        assert!(config.prover.enabled_etna().is_some());
+        assert!(
+            matches!(
+                pair_pipeline_selection(&config, &pair),
+                PairPipelineSelection::Etna(PipelineKey::EtnaSgx)
+            ),
+            "the file-only Etna route must be served"
+        );
 
         config
             .prover
             .apply_routes_override(&"native/local".parse().unwrap());
-        let overridden = AppState::new(config).await?;
-        let etna_enabled = overridden
-            .pipelines
-            .get(&pair.key, PipelineKey::EtnaSgx)
-            .is_some();
-        let legacy_enabled = overridden
-            .pipelines
-            .get(&pair.key, PipelineKey::ShastaNative)
-            .is_some();
-        overridden.shutdown().await;
+        assert!(config.prover.is_enabled(ProofType::Native));
+        assert!(config.prover.enabled_etna().is_none());
         assert!(
-            !etna_enabled,
-            "native-only override left the Etna SGX route enabled"
+            matches!(
+                pair_pipeline_selection(&config, &pair),
+                PairPipelineSelection::ReservedEtna
+            ),
+            "the disabled Etna pair must remain reserved"
         );
-        assert!(!legacy_enabled, "trusted Etna pair became an Unzen pair");
+
+        for (l2, l1) in [
+            (ETNA_NETWORK, "ethereum"),
+            ("taiko_mainnet", ETNA_L1_NETWORK),
+        ] {
+            let mut other = config.rpc.pairs[0].clone();
+            other.network = l2.to_owned();
+            other.l1_network = l1.to_owned();
+            config.rpc.pairs.push(other);
+            let other = config.rpc.resolve_pair(l2, l1)?;
+            assert!(
+                matches!(
+                    pair_pipeline_selection(&config, &other),
+                    PairPipelineSelection::Legacy
+                ),
+                "{l2}/{l1} must retain legacy routing"
+            );
+        }
+
+        config.prover.etna = None;
+        assert!(matches!(
+            pair_pipeline_selection(&config, &pair),
+            PairPipelineSelection::Legacy
+        ));
         Ok(())
     }
 

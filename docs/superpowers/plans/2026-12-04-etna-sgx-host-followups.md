@@ -175,7 +175,7 @@ The three completed host changes above remain the first completed batch.
 Status:
 
 - [x] 1: SGX-runtime all-targets Clippy fix verified; included in this update.
-- [ ] 2: Inherited fixture-server link fix verified in the new child PR.
+- [ ] 2: Fixture-link source fix implemented in #322; actual linked CI pending.
 - [ ] 3: Disabled-route early rejection.
 - [ ] 4: Retry/deadline budget audit and justified fix, if needed.
 - [ ] 5: Packet memory/capacity accounting.
@@ -183,15 +183,15 @@ Status:
 - [ ] 7: Diagnostic cleanup.
 
 #320 merged into #305 at `acac2d949258c34ba454298e991034e21204ab95`.
-The next queue item now uses child branch `codex/etna-fixture-followups`, based
+The next queue item uses #322, child branch `codex/etna-fixture-followups`, based
 on that exact parent head. The user requested a new stacked PR for continuing
 the queue. Changes stay on the child; #305 is its base, not the destination main.
 
 The parent remains unmerged into main and its current Etna pin stays fixed.
 Etna ZK, FI, alternative ancestry modes, upstream pin integration, new SGX
 measurement/registration and production hardening are separate staged work;
-this queue does not add them to the host follow-up scope. Items 3–7 are ordered follow-ups, not
-claims that the currently reviewed three-task batch already implements them.
+this queue does not add them to the host follow-up scope. Items 3–7 are ordered
+follow-ups, not claims that the currently reviewed three-task batch already implements them.
 
 ## Validation of the first priority item
 

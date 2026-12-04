@@ -1,5 +1,16 @@
 # Raiko2 Etna Integration Plan and Progress
 
+## Current per-block QC correction (2026-12-04)
+
+The author requires cryptographic validation of every actual embedded QC plus
+terminal coverage; endpoint-only/fewer-QC notes below are historical where they
+conflict. See the [active correction plan](2026-12-04-etna-per-block-qc.md).
+Existing block bodies provide the certificates, including the incoming parent
+QC except at the explicit generation start. No extra client API or EVM/trie
+implementation is planned. The previous workload results do not measure this
+stronger predicate.
+
+
 ## Current ancestry scope (2026-12-03)
 
 The author retains the [SSZ-only SGX PoC profile](../../etna-client-integration.md#l1-ancestry-profile)

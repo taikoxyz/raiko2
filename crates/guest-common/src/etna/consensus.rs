@@ -11,7 +11,10 @@ use etna_core::{
         codec::{decode_canonical_block, decode_canonical_commit},
         native::{Block as CometBlock, Commit, CommitSig},
         validators::Validators,
-        verify::{block_parts, header_hash, verify_body_at_origin, CertifiedBlockRef},
+        verify::{
+            block_parts, header_hash, verify_body_at_origin, verify_native_commit,
+            CertifiedBlockRef,
+        },
     },
     extra_data::ExtraData,
     fallback::FallbackKeys,
@@ -110,7 +113,8 @@ struct Governance<'a> {
 ///
 /// # Errors
 /// Rejects any DA, SSZ, range, strict-EVM, origin/config/storage proof, signer commitment,
-/// LastCommit/miss bitmap, exact required-certificate coverage or native certificate failure.
+/// LastCommit/miss bitmap, embedded predecessor certificate, exact standalone
+/// required-certificate coverage or native certificate failure.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_blob_range_statement_consensus(
     source: &InputDataSource,
@@ -304,6 +308,14 @@ pub fn verify_blob_range_statement_consensus(
         };
         schedule.push(next);
     }
+    verify_embedded_commits(
+        blocks,
+        &decoded,
+        consensus.original_blocks,
+        &schedule,
+        parent,
+        context,
+    )?;
     let headers: Vec<_> = blocks
         .iter()
         .map(|block| block.comet_header.clone())
@@ -351,6 +363,53 @@ pub fn verify_blob_range_statement_consensus(
         &context.domain,
     )?;
     Ok(digest)
+}
+
+/// Verify the actual predecessor certificate committed by every supplied body.
+/// Covered predecessors additionally bind their full part-set to the canonical
+/// original body. The excluded parent has no body witness; its authenticated
+/// header and active set still bind the incoming QC's hash, signatures and power.
+fn verify_embedded_commits(
+    blocks: &[RangeBlock<'_, TransactionSigned>],
+    decoded: &[CometBlock],
+    originals: &[Vec<u8>],
+    schedule: &[Validators],
+    parent: Option<ParentConsensusWitness<'_>>,
+    context: &RangeProjectionContext,
+) -> Result<()> {
+    let chain_id = etna_core::domain::chain_id(&context.domain)?;
+    for (index, body) in decoded.iter().enumerate() {
+        if index == 0 && context.parent_height == context.origin_height {
+            // Body authentication enforces the generation's explicit no-parent case.
+            ensure!(
+                body.last_commit.is_none(),
+                "Etna origin first block has LastCommit"
+            );
+            continue;
+        }
+        let commit = body
+            .last_commit
+            .as_ref()
+            .context("missing Etna embedded QC")?;
+        let (header, active) = if index == 0 {
+            let parent = parent.context("missing Etna parent consensus bootstrap")?;
+            (parent.header, parent.active)
+        } else {
+            let (raw, _) = decode_canonical_block(&originals[index - 1])?;
+            ensure!(
+                commit.block_id.part_set_header == block_parts(&raw)?,
+                "Etna embedded QC original predecessor part-set mismatch"
+            );
+            (blocks[index - 1].comet_header, &schedule[index - 1])
+        };
+        verify_native_commit(commit, header, active, &chain_id).with_context(|| {
+            format!(
+                "Etna embedded QC at predecessor height {}",
+                header.height.value()
+            )
+        })?;
+    }
+    Ok(())
 }
 
 fn authenticate_parent<'a>(

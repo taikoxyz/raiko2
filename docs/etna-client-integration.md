@@ -440,6 +440,14 @@ composer returns the existing `Raiko2EtnaRequest`; native/guest acceptance
 remains authoritative. The concrete verifier must be the SGX child, not the
 Inbox's outer compose-verifier getter.
 
+The 2026-12-04 per-block QC correction uses those original bodies to verify
+each actual embedded LastCommit against its predecessor and authenticated
+committee, plus the terminal standalone QC. The first incoming parent QC is
+also checked when present; generation start retains its explicit exception.
+This needs no new client API. Existing services/images do not gain the stronger
+predicate until rebuilt and deliberately deployed. See the
+[correction plan](superpowers/plans/2026-12-04-etna-per-block-qc.md).
+
 The collector fetches the original native blocks and required certificates,
 archived parent current/next validator sets, Q's generation/origin/config,
 covered-anchor context and distinct parent-only committee context. It derives

@@ -2,8 +2,7 @@
 
 The published 2026-12-04 campaign is historical endpoint/change-point QC data
 from `ede73d56fc3037bf62ee067b4a279e1b065a2043`. Reproduce those exact numbers
-from that source revision. Current source is being strengthened to verify every
-actual embedded QC; building from it requires a new ELF identity and a separate
+from that source revision. Current source verifies every actual embedded QC; building from it requires a new ELF identity and a separate
 campaign. Old counters cannot be assigned to the stronger relation. See the
 [correction plan](../../docs/superpowers/plans/2026-12-04-etna-per-block-qc.md).
 
@@ -176,3 +175,12 @@ See the [report](../../docs/research/2026-12-04-etna-pos-workload.md) and
 [raw evidence](results/2026-12-04/README.md). The complete two-block genuine
 and derived inputs are included; large captured inputs require the separately
 retained packets identified in the report.
+
+## Per-block QC rerun
+
+The [2026-12-05 report](../../docs/research/2026-12-05-etna-per-block-qc-workload.md)
+and [raw evidence](results/2026-12-05-per-block-qc-sp1/README.md) measure the
+stronger relation using a new ELF at source df283618. The diagnostic source,
+manifest derivation, SDK and isolation commands above are reused. Actual
+signatures now include embedded LastCommits plus the standalone terminal QC.
+RISC0 is deferred. These measurements do not update production guest artifacts.

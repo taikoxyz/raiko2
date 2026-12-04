@@ -6,6 +6,7 @@
 > [correction plan](../superpowers/plans/2026-12-04-etna-per-block-qc.md).
 > These immutable results do not establish the cost or completeness of that
 > stronger predicate. Its cost must be remeasured with a newly identified ELF.
+> The [2026-12-05 rerun](2026-12-05-etna-per-block-qc-workload.md) now records that stronger relation separately.
 
 
 On the available genuine Etna captures, adding off-EVM Comet verification to

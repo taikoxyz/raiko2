@@ -197,3 +197,34 @@ generated-fixture test. No genuine enclave/image rollout or stronger-relation
 zkVM workload measurement is implied. An initial command used an unavailable
 `etna-host` feature on sgx-runtime and exited before compiling; the corrected
 feature-free command above passed. No feature or dependency was added to fix it.
+
+## Task 3 — SP1 workload after per-block QC (2026-12-05)
+
+The author requested new workload measurements and explicitly deferred RISC0.
+Reuse the existing four-mode diagnostic, fixed packets and primary SP1 target;
+production artifact refresh and rollout remain separate. David's source-review
+request for #323 was recorded while the PR stayed draft. CI prover failure was
+an external HTTP503 dependency download; xtask failure was the documented stale
+RISC0 source fingerprint. No failed check is waived here.
+
+- [x] Freeze source df283618, the stronger common verifier, diagnostic inputs,
+  compiler/SDK/runtime and one new experimental ELF; verify locked identities.
+- [x] Run one excluded warmup plus two measured E/C/A/D quartets for each prior
+  case (2empty,35/99tx,100empty,derivedterminal3of4), fixed before execution.
+  Preserve original worker/driver budgets and at least8GiB free disk.
+- [x] Independently audit all raw journals/counts/maps, hashes, warmup exclusion,
+  actual embedded+standalone signature counts and ratio arithmetic. Check one
+  independent positive replay and existing invalid-root/terminal-QC controls on
+  the new ELF after releasing the exclusive VM lane.
+- [x] Publish raw measurements/provenance and a new report, keeping old gas data
+  historical. Distinguish within-ELF increments from cross-ELF compiler effects,
+  PGU from adjusted instruction estimates and VM execute from proof generation.
+- [ ] Publish the measurement update and track fresh-head readiness. Keep draft
+  and existing artifact/deployment holds; no RISC0 work or live changes.
+
+The [new measured report](../../research/2026-12-05-etna-per-block-qc-workload.md)
+and [raw evidence](../../../experiments/etna-pos-workload/results/2026-12-05-per-block-qc-sp1/README.md)
+record the separate stronger-relation campaign. RISC0 work remains deferred by
+the author; neither the benchmark ELF nor these results waive production
+artifact, SGX image or external review gates. Review was requested from David
+while #323 remained draft, with the exact df283618 head read back.

@@ -165,7 +165,7 @@ The three completed host changes above remain the first completed batch.
 | Order | Priority | Task | Completion criterion / dependency |
 | --- | --- | --- | --- |
 | 1 | P0 | Fix the SGX runtime test module's `doc_markdown` CI failure. | Format `MethodRouter` as code and pass the actual SGX-runtime all-targets Clippy lane. No behavioral change. |
-| 2 | P0 | Repair the inherited fixture-server link failure on #305, then synchronize #320. | Preserve coverage of the native override and remote-lane decision without unnecessarily linking local RISC0 kernels into the SDK-light fixture test. Reproduce and pass the affected lane; do not merely remove the regression. Separate base-branch task, not a new #320 runtime feature. |
+| 2 | P0 | Repair the inherited fixture-server link failure in the new stacked follow-up based on #305. | Preserve coverage of the native override and remote-lane decision without unnecessarily linking local RISC0 kernels into the SDK-light fixture test. Reproduce and pass the affected lane; do not merely remove the regression. A narrow CI/test dependency fix in the new child PR; do not modify or merge the parent as part of it. |
 | 3 | P1 | Reject requests before body parsing when Etna is unconfigured. | Confirm route/middleware order and test that the disabled route does not parse a large or malformed Etna body; retain the enabled route's existing limits and API behavior. |
 | 4 | P1 | Audit nested RPC retries and queue/prove timeout budgets. | First demonstrate actual retry multiplication or deadline consumption. State the latency policy before changing it; retain one absolute submission deadline and avoid an unnecessary new configuration surface. |
 | 5 | P2 | Improve packet capacity and preflight memory accounting. | Measure retained/peak buffers and serialized-byte limits, then remove demonstrated waste without weakening admission or resource limits. Existing correctness checks remain mandatory. |
@@ -175,17 +175,22 @@ The three completed host changes above remain the first completed batch.
 Status:
 
 - [x] 1: SGX-runtime all-targets Clippy fix verified; included in this update.
-- [ ] 2: Parent fixture-server link fix verified and synchronized.
+- [ ] 2: Inherited fixture-server link fix verified in the new child PR.
 - [ ] 3: Disabled-route early rejection.
 - [ ] 4: Retry/deadline budget audit and justified fix, if needed.
 - [ ] 5: Packet memory/capacity accounting.
 - [ ] 6: Ancestor-window deduplication.
 - [ ] 7: Diagnostic cleanup.
 
+#320 merged into #305 at `acac2d949258c34ba454298e991034e21204ab95`.
+The next queue item now uses child branch `codex/etna-fixture-followups`, based
+on that exact parent head. The user requested a new stacked PR for continuing
+the queue. Changes stay on the child; #305 is its base, not the destination main.
+
 The parent remains unmerged into main and its current Etna pin stays fixed.
 Etna ZK, FI, alternative ancestry modes, upstream pin integration, new SGX
 measurement/registration and production hardening are separate staged work;
-this queue does not pull them into #320. Items 3–7 are ordered follow-ups, not
+this queue does not add them to the host follow-up scope. Items 3–7 are ordered follow-ups, not
 claims that the currently reviewed three-task batch already implements them.
 
 ## Validation of the first priority item

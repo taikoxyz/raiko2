@@ -460,3 +460,32 @@ in 8.09 s afterward. `fixture-server` itself enables local prover dependencies;
 this was a compile check, not a linked test run or a new guest/proof build.
 Formatting and canonical `all --check` passed; the helper-only change leaves
 guest fingerprints and artifacts unchanged.
+
+
+## R17 fixture-server linkage follow-up (2026-12-04)
+
+- [x] Confirm current #305 head `acac2d949258c34ba454298e991034e21204ab95`
+  already includes merged #320's three host changes and comment lint fix.
+- [x] Read the real failed `rust-test-xtask` job at that exact head. The
+  fixture-server step fails to link eight `risc0_circuit_*_cpu_*` symbols with
+  `RISC0_SKIP_BUILD_KERNELS=1`.
+- [ ] Extract the existing Etna-pair routing decision into a small pure helper
+  used by the production factory; avoid duplicate test-only selection rules.
+- [ ] Retain the native override regression without calling production
+  `AppState::new` from the bin test. A designated Etna pair with Etna disabled
+  must still not fall through into an Unzen pipeline.
+- [ ] Validate file-only Etna, override, missing config, wrong pair and legacy
+  boundaries, including feature gating; independently review and verify.
+- [ ] Publish the child PR and require the actual fixture-server CI step to
+  link and execute successfully before calling the link failure resolved.
+
+The cause is link reachability from a test to the production local-prover
+builder, not actual RISC0 proving at runtime. Do not build the omitted CPU
+kernels, drop/cfg-disable the regression, change dependency pins, or refresh
+guest/image artifacts to work around this test dependency.
+
+Use `codex/etna-fixture-followups` stacked on #305's author branch. #305 stays
+open and unmerged into main until the upstream Alethia Etna changes merge;
+subsequent mainline repinning and its artifact checks remain separate work.
+The remaining ordered host TODOs stay in the SGX host follow-up plan. This
+repair does not implement those queued optimizations or the staged ZK/FI work.

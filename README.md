@@ -306,6 +306,19 @@ checksums, then replay the cached GuestInput with the candidate software. See
 Gaiko request adapter. Consumers own assertions and backend selection; online regression may use
 fresh chain data.
 
+The proposal launcher also accepts an exact canonical GuestInput bincode file:
+
+```sh
+cargo run --release -p guest-launcher -- --stage proposal --proof-type sp1 \
+  --mode execute --sp1-prover local --input-bincode input.bin --json-out measurement.json
+```
+
+Choose either `--input` for JSON or `--input-bincode` for canonical bincode.
+Bincode input is bounded to 512 MiB, rejects trailing or noncanonical bytes, and
+preserves proof-carry data without the JSON loader's default backfill. Its report
+records the canonical input SHA-256 and byte length. Set external memory and time
+limits for local SP1 execution; CPU execute reports workload, not GPU proof time.
+
 ## Repository Map
 
 - `bin/raiko2`: HTTP server and CLI

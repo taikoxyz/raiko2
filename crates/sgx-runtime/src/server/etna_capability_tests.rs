@@ -1,4 +1,4 @@
-//! Non-proving capability checks against the actual fork-scoped MethodRouter.
+//! Non-proving capability checks against the actual fork-scoped `MethodRouter`.
 use super::*;
 use crate::etna::independent_tests::NoSignProvider;
 use axum::{

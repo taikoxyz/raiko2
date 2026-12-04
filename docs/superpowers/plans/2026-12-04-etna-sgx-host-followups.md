@@ -103,7 +103,7 @@ exercise its actual route/gate behavior.
   wrong-fork failure paths. Maintain one compiler owner and no live operations.
 - [x] Run appropriate focused/full SDK-free tests, relevant warnings-denied
   Clippy, formatting, diff/path hygiene and unchanged guest-provenance checks.
-- [ ] Publish and read back the stacked PR, with actual evidence and limits;
+- [x] Publish and read back the stacked PR, with actual evidence and limits;
   keep #305's upstream pin hold and release conditions explicit.
 
 
@@ -155,18 +155,52 @@ from the base. Full test-target Clippy is therefore not claimed as passing;
 that unrelated file was not changed to broaden this batch. Guest fingerprints
 remain current; no guest, SDK/image or proof build was performed here.
 
-## Other TODOs outside this batch
+## Prioritized follow-up queue (2026-12-04)
 
-These remain future work rather than unfinished parts of the three changes:
+Process one item at a time. Confirm the current source and review feedback,
+record focused validation, and request review before advancing. A confirmed
+correctness regression takes precedence over the optimization items below.
+The three completed host changes above remain the first completed batch.
 
-- [ ] Reconsider nested RPC retry depth and separate queue-wait/prove budgets
-  with explicit latency policy; preserve current absolute submit deadline here.
-- [ ] Improve packet capacity/preflight budget accounting and ancestor-window
-  deduplication without silently changing the witness wire format.
-- [ ] Reject Etna bodies before parsing when the route is unconfigured.
-- [ ] Revisit the diagnostic example's duplicate validation and optional local
-  SGX-signature checking as separate small improvements.
+| Order | Priority | Task | Completion criterion / dependency |
+| --- | --- | --- | --- |
+| 1 | P0 | Fix the SGX runtime test module's `doc_markdown` CI failure. | Format `MethodRouter` as code and pass the actual SGX-runtime all-targets Clippy lane. No behavioral change. |
+| 2 | P0 | Repair the inherited fixture-server link failure on #305, then synchronize #320. | Preserve coverage of the native override and remote-lane decision without unnecessarily linking local RISC0 kernels into the SDK-light fixture test. Reproduce and pass the affected lane; do not merely remove the regression. Separate base-branch task, not a new #320 runtime feature. |
+| 3 | P1 | Reject requests before body parsing when Etna is unconfigured. | Confirm route/middleware order and test that the disabled route does not parse a large or malformed Etna body; retain the enabled route's existing limits and API behavior. |
+| 4 | P1 | Audit nested RPC retries and queue/prove timeout budgets. | First demonstrate actual retry multiplication or deadline consumption. State the latency policy before changing it; retain one absolute submission deadline and avoid an unnecessary new configuration surface. |
+| 5 | P2 | Improve packet capacity and preflight memory accounting. | Measure retained/peak buffers and serialized-byte limits, then remove demonstrated waste without weakening admission or resource limits. Existing correctness checks remain mandatory. |
+| 6 | P2 | Deduplicate ancestor-window work. | Identify actual repeated fetch/validation work, retain all anchor/Q linkage checks and keep the witness wire format stable. Reuse item 5 measurements where applicable. |
+| 7 | P3 | Simplify diagnostic duplicate validation and consider local signature checking. | Keep diagnostics distinct from production acceptance. Add local signature checking only if it closes a demonstrated diagnostic gap rather than duplicating the verifier path. |
 
-FI, alternative ancestry modes and Etna ZK entrypoints retain the parent plan's
-explicit staging. Upstream Alethia integration, production SGX measurement and
-registration/cutover are outside this host-only stacked PR.
+Status:
+
+- [x] 1: SGX-runtime all-targets Clippy fix verified; included in this update.
+- [ ] 2: Parent fixture-server link fix verified and synchronized.
+- [ ] 3: Disabled-route early rejection.
+- [ ] 4: Retry/deadline budget audit and justified fix, if needed.
+- [ ] 5: Packet memory/capacity accounting.
+- [ ] 6: Ancestor-window deduplication.
+- [ ] 7: Diagnostic cleanup.
+
+The parent remains unmerged into main and its current Etna pin stays fixed.
+Etna ZK, FI, alternative ancestry modes, upstream pin integration, new SGX
+measurement/registration and production hardening are separate staged work;
+this queue does not pull them into #320. Items 3–7 are ordered follow-ups, not
+claims that the currently reviewed three-task batch already implements them.
+
+## Validation of the first priority item
+
+The review's `doc_markdown` finding was confirmed against the CI command and
+fixed by adding backticks to the test module's `MethodRouter` documentation.
+Focused self-review confirmed this changes only a comment. The exact
+SGX-runtime all-targets lane passed locally (offline, locked, existing shared
+target, two jobs, no guest rebuild):
+
+```sh
+cargo clippy --offline --locked -p raiko2-sgx-runtime --all-targets -- -D warnings
+```
+
+The inherited #305 fixture-server link failure is still pending; this lint
+result does not establish that the whole PR CI is green. The separate
+RISC0-disabled prover integration-test lint limitation recorded above also
+remains distinct from the now-passing SGX-runtime lane.

@@ -476,7 +476,7 @@ guest fingerprints and artifacts unchanged.
   must still not fall through into an Unzen pipeline.
 - [x] Validate file-only Etna, override, missing config, wrong pair and legacy
   boundaries, including feature gating; independently review and verify.
-- [ ] Publish the child PR and require the actual fixture-server CI step to
+- [x] Publish the child PR and require the actual fixture-server CI step to
   link and execute successfully before calling the link failure resolved.
 
 The cause is link reachability from a test to the production local-prover
@@ -527,8 +527,10 @@ This is type checking, not default-feature executable linkage. The old
 failure is evidenced by the actual exact-parent CI run
 [47252982152](https://github.com/taikoxyz/raiko2/actions/runs/47252982152).
 Full local SDK codegen/link would require uncached SDK libraries; it is not
-performed to preserve disk/cache scope. The child PR's real fixture-server
-CI link and runtime tests remain the final unresolved verification gate.
+performed to preserve disk/cache scope. At that local checkpoint the child
+PR's real fixture-server CI link and runtime tests still required verification;
+the later CI result
+below closes this gate for the recorded head.
 
 Additional no-Etna compatibility checks passed:
 
@@ -557,4 +559,19 @@ The final parallel rerun above passed. Production transport is unchanged.
 Independent complete-diff review found no remaining material source issue.
 Formatting and diff checks passed. No new target, SDK/guest codegen, dependency
 pin, lockfile, image, registration or live-service operation is included.
-#322 remains a draft pending the actual linked fixture-server CI gate.
+#322 initially remained a draft pending the linked fixture-server CI gate;
+the recorded run below subsequently passed.
+
+
+### R17 CI closure
+
+At head `be43fc813f2dc12c1e01df5365b870282c906a05`, all required PR CI
+passed. The real `rust-test-xtask` fixture-server step linked and ran
+**479 passed, 0 failed**, verified from the
+[actual job log](https://github.com/taikoxyz/raiko2/actions/runs/47270685590/job/144832537538).
+The external reviewer independently reproduced the same no-kernel command
+and 479 passing tests, found no issue, and verified that a disabled-pair
+legacy-fallback mutant fails the retained regression. This closes the R17
+fixture-link TODO at that exact head. Later source changes require their own
+checks and do not inherit this CI result automatically. #305's upstream
+Alethia/main merge hold remains in force.

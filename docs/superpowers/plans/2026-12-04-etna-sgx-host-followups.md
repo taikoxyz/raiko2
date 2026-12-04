@@ -175,8 +175,8 @@ The three completed host changes above remain the first completed batch.
 Status:
 
 - [x] 1: SGX-runtime all-targets Clippy fix verified; included in this update.
-- [ ] 2: Fixture-link source fix implemented in #322; actual linked CI pending.
-- [ ] 3: Disabled-route early rejection.
+- [x] 2: Fixture-link fix verified at `be43fc81`: actual CI linked and ran 479 tests.
+- [x] 3: Disabled-route early rejection implemented and independently verified in #322.
 - [ ] 4: Retry/deadline budget audit and justified fix, if needed.
 - [ ] 5: Packet memory/capacity accounting.
 - [ ] 6: Ancestor-window deduplication.
@@ -205,7 +205,91 @@ target, two jobs, no guest rebuild):
 cargo clippy --offline --locked -p raiko2-sgx-runtime --all-targets -- -D warnings
 ```
 
-The inherited #305 fixture-server link failure is still pending; this lint
-result does not establish that the whole PR CI is green. The separate
+The later #322 fixture-link CI closure is recorded in the parent follow-up
+plan; this earlier lint result alone did not establish it. The separate
 RISC0-disabled prover integration-test lint limitation recorded above also
 remains distinct from the now-passing SGX-runtime lane.
+
+
+## Task 3 — Reject disabled Etna before body extraction
+
+This next task stays on #322, based on #305. Keep the existing route and
+`prover.submit` ACL/rate-limit check. Immediately after authorization, require
+`enabled_etna()` before applying the Etna body limit or polling/deserializing
+its JSON. Reuse the current HTTP 400 `unsupported_proof_type` error. An explicit
+native-only override counts as disabled. Enabled Etna retains its current
+2 MiB limit, schema, proof-type, network/profile and durable admission checks.
+
+- [x] Reproduce disabled-route JSON/body consumption before the fix.
+- [x] Move only the config guard; no new config, route or parser framework.
+- [x] Verify absent config and route override reject malformed, over-limit and
+  pending bodies without consuming them; retain authorization/rate-limit order.
+- [x] Keep enabled-route negative tests on an enabled profile, checking their
+  actual error codes rather than accepting any generic 400 response.
+- [x] Independently review and verify focused HTTP behavior and SDK-free
+  regressions. Publish the recorded update for a fresh external review.
+
+No guest, dependency, backend, resource budget, image or live-service change.
+The remaining retry/budget, packet memory, ancestor deduplication and diagnostic
+items remain queued after this task.
+
+
+### Task 3 validation checkpoint
+
+The production change only moves the existing enablement guard after the
+unchanged ACL/rate check and before limit application/JSON extraction. The
+prior head `be43fc81` is this task's comparison base. No production factory,
+engine, parser, config shape or proof logic changed.
+
+Actual focused RED: both direct-handler tests failed with the old ordering.
+Malformed disabled input returned `invalid_request`, oversized disabled input
+returned 413 `request_too_large`, and a stalled body left the handler pending.
+After the guard move both regressions passed, including a single-poll check
+that the disabled handler completes without waiting on request body trailers.
+
+Independent actual-router tests additionally verified zero consumed body
+frames for absent config and a native-only override, including a stale retained
+engine. Missing/incorrect ACL keys return 401, forbidden keys 403, an authorized
+disabled request 400 `unsupported_proof_type`, and the next request 429 under
+the existing per-key limit. None registers or attaches a task or writes a proof
+artifact. The enabled malformed-body control does consume its frame and returns
+`invalid_request`. Two pre-existing schema tests now use an enabled profile
+and check specific errors, preventing disabled-route 400s from masking parser
+coverage. Existing valid admission, 2 MiB cap and legacy controls also passed.
+
+Final independent SDK-free seven-package suite: **875 passed, 0 failed,
+1 existing ignored generated-fixture test** (399 main, 35 engine, 123 pipeline,
+64 prover, 39 provider, 148 runtime, 67 SGX runtime). Same shared target,
+two build jobs, incremental disabled, 16 MiB Rust stack, offline/locked/dev:
+
+```sh
+cargo test --offline --locked --profile dev \
+  -p raiko2 -p raiko2-engine -p raiko2-pipeline -p raiko2-prover \
+  -p raiko2-provider -p raiko2-runtime -p raiko2-sgx-runtime \
+  --no-default-features --features etna-host,chain-spec-json \
+  --lib --bins --no-fail-fast
+```
+
+Seven-package production Clippy with warnings denied, formatting and diff
+checks passed. Independent source review found no material issue. The API
+reference records the intentional disabled-request error precedence;
+README and config examples retain their existing applicable enablement rules.
+The earlier 479-test fixture CI result applies to `be43fc81`; this new source
+update requires fresh CI and external review. #305's merge hold is unchanged.
+
+
+Additional test-lint limit: a main-bin `--tests` Clippy run with warnings
+denied reported 60 diagnostics. Eight introduced emptiness assertions in the
+new/strengthened independent cases were corrected to equivalent typed-empty
+comparisons. The re-run still reports **52 existing diagnostics**, each mapped
+to an unchanged source line at `be43fc81` (including similar-name, underscore
+binding, lock-across-await, long-test and emptiness-assertion lints). No unrelated
+cleanup or lint suppression was added. This broader test-target command is
+**not passing**, distinct from the passing production Clippy and behavioral
+suite:
+
+```sh
+cargo clippy --offline --locked --profile dev -p raiko2 \
+  --no-default-features --features etna-host --bin raiko2 --tests \
+  -- -D warnings
+```

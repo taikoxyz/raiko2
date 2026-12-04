@@ -41,7 +41,13 @@ pub(crate) async fn request_etna_proof(
     )
     .map_err(Error::from_api_error)?;
 
-    // Override the shared 1 MiB extractor limit only for this authenticated request.
+    let config = state
+        .config
+        .prover
+        .enabled_etna()
+        .ok_or_else(|| Error::unsupported_proof_type("Etna SGX is not enabled"))?;
+
+    // Override the shared 1 MiB extractor limit for an enabled, authorized request.
     // Six original blobs need slightly over 1.5 MiB in hex JSON.
     DefaultBodyLimit::max(RAIKO2_ETNA_MAX_COMPACT_BYTES).apply(&mut req);
     let Json(submission) = Json::<EtnaSubmission>::from_request(req, &state)
@@ -60,11 +66,6 @@ pub(crate) async fn request_etna_proof(
     if submission.proof_type != wire::ProofType::Sgx {
         return Err(Error::unsupported_proof_type("Etna supports only SGX"));
     }
-    let config = state
-        .config
-        .prover
-        .enabled_etna()
-        .ok_or_else(|| Error::unsupported_proof_type("Etna SGX is not enabled"))?;
     let request = checked_job(&submission.job, config)?;
     let pair = state
         .config
@@ -261,8 +262,19 @@ fn registration_for_job(
 mod tests {
     use super::*;
     use crate::config::Config;
-    use crate::server::state::{PairPipelineSelection, pair_pipeline_selection};
+    use crate::server::state::{
+        PairPipelineSelection, StaticPipelineFactory, pair_pipeline_selection,
+    };
+    use http_body_util::BodyExt;
+    use raiko2_runtime::RuntimeManager;
     use serde_json::json;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::Poll,
+    };
 
     fn test_config() -> Config {
         let mut config = Config::default();
@@ -289,6 +301,82 @@ mod tests {
             .unwrap(),
         );
         config
+    }
+
+    fn submit_test_body(
+        config: Config,
+        body: Body,
+    ) -> impl std::future::Future<Output = Result<Json<ApiData<TaskData>>, Error>> {
+        let runtime = RuntimeManager::new_memory(
+            "etna-handler-tests".into(),
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .expect("memory runtime");
+        let state = AppState::from_parts(
+            Arc::new(config),
+            Arc::new(StaticPipelineFactory::default()),
+            Arc::new(runtime),
+        );
+        let request = Request::builder()
+            .header("content-type", "application/json")
+            .body(body)
+            .expect("JSON request");
+        request_etna_proof(State(state), request.headers().clone(), request)
+    }
+
+    fn tracked_body(body: Body) -> (Body, Arc<AtomicBool>) {
+        let read = Arc::new(AtomicBool::new(false));
+        let observe = Arc::clone(&read);
+        let body = Body::new(body.map_frame(move |frame| {
+            observe.store(true, Ordering::Relaxed);
+            frame
+        }));
+        (body, read)
+    }
+
+    #[tokio::test]
+    async fn etna_early_rejection_skips_malformed_and_oversized_disabled_bodies() {
+        let mut override_disabled = test_config();
+        override_disabled
+            .prover
+            .apply_routes_override(&"native/local".parse().unwrap());
+
+        let mut admission = Vec::new();
+        for (config, body) in [
+            (Config::default(), Body::from("{")),
+            (
+                override_disabled,
+                Body::from(vec![b' '; RAIKO2_ETNA_MAX_COMPACT_BYTES + 1]),
+            ),
+        ] {
+            let (body, read) = tracked_body(body);
+            let error = submit_test_body(config, body)
+                .await
+                .err()
+                .expect("disabled Etna must reject the request");
+            admission.push((error.status, error.code, read.load(Ordering::Relaxed)));
+        }
+        assert_eq!(
+            admission,
+            [(StatusCode::BAD_REQUEST, "unsupported_proof_type", false); 2]
+        );
+    }
+
+    #[tokio::test]
+    async fn etna_early_rejection_completes_without_polling_a_stalled_body() {
+        let pending_body = Body::new(Body::from("{").with_trailers(std::future::pending()));
+        let (body, read) = tracked_body(pending_body);
+        let mut call = std::pin::pin!(submit_test_body(Config::default(), body));
+        let result = std::future::poll_fn(|context| {
+            Poll::Ready(std::future::Future::poll(call.as_mut(), context))
+        })
+        .await;
+        let Poll::Ready(Err(error)) = result else {
+            panic!("disabled Etna waited for a stalled request body");
+        };
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        assert_eq!(error.code, "unsupported_proof_type");
+        assert!(!read.load(Ordering::Relaxed));
     }
 
     #[test]

@@ -326,7 +326,11 @@ impl Gaiko2Prover {
             })?;
         let status = response.status();
         let retryable_status = retry_transient
-            && (status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS);
+            && (status.is_server_error()
+                || matches!(
+                    status,
+                    reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS
+                ));
         let body = response.bytes().await.map_err(|err| {
             transport_error(format!("{} read failed: {}", self.label, err.without_url()))
         })?;

@@ -1,5 +1,13 @@
 # Etna Comet verification workload, 2026-12-04
 
+> Historical measurement of the endpoint/change-point QC relation at
+> `ede73d56fc3037bf62ee067b4a279e1b065a2043`. The author subsequently required
+> actual per-block QC verification; see the
+> [correction plan](../superpowers/plans/2026-12-04-etna-per-block-qc.md).
+> These immutable results do not establish the cost or completeness of that
+> stronger predicate. Its cost must be remeasured with a newly identified ELF.
+
+
 On the available genuine Etna captures, adding off-EVM Comet verification to
 execution increased inclusive SP1 proverGas by **6.94% on 2 empty blocks,
 12.82% on 35 blocks with 99 user transactions, and 13.39% on 100 empty blocks**.

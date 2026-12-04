@@ -56,6 +56,15 @@ fn parameters() -> ConsensusParameters {
 }
 
 fn signed_commit(header: &tendermint::block::Header, id: Id, set: &Validators) -> Commit {
+    signed_commit_round(header, id, set, 1)
+}
+
+fn signed_commit_round(
+    header: &tendermint::block::Header,
+    id: Id,
+    set: &Validators,
+    round: u8,
+) -> Commit {
     let signatures = set
         .validators()
         .iter()
@@ -64,7 +73,7 @@ fn signed_commit(header: &tendermint::block::Header, id: Id, set: &Validators) -
             let vote = Vote {
                 vote_type: Type::Precommit,
                 height: header.height,
-                round: 1u8.into(),
+                round: round.into(),
                 block_id: Some(id),
                 timestamp: Some(header.time),
                 validator_address: validator.address,
@@ -98,7 +107,7 @@ fn signed_commit(header: &tendermint::block::Header, id: Id, set: &Validators) -
         .collect();
     Commit {
         height: header.height,
-        round: 1u8.into(),
+        round: round.into(),
         block_id: id,
         signatures,
     }
@@ -572,10 +581,16 @@ fn native_consensus_rejects_missing_extra_forged_and_exact_two_thirds_qcs() {
 }
 
 #[test]
-fn native_consensus_authenticates_missing_flags_seats_and_every_inherited_anchor() {
+fn native_consensus_rejects_underquorum_missing_flags_and_authenticates_inherited_anchors() {
     let fixture = Fixture::new(3, Candidate::Valid, U256::from(1), true);
-    assert!(fixture.verify().is_ok());
-    assert!(fixture.verify_from(1).is_ok());
+    // Matching miss flags do not turn two of three equal-power votes into a QC.
+    for result in [fixture.verify(), fixture.verify_from(1)] {
+        let error = result.expect_err("missing vote leaves insufficient Commit power");
+        assert!(
+            format!("{error:#}").contains("insufficient commit power"),
+            "{error:#}"
+        );
+    }
     let mut corrupted = Fixture::new(3, Candidate::Valid, U256::from(1), true);
     let mut raw = RawBlock::decode(corrupted.originals[1].as_slice()).unwrap();
     raw.last_commit.as_mut().unwrap().signatures[0].block_id_flag = 2;
@@ -656,31 +671,59 @@ fn independent_validly_signed_wrong_body_part_set_is_rejected_by_composer() {
 // Rebuild only the terminal Comet body/header/QC after modifying its embedded LastCommit.
 // EL blocks, EVM execution, MPT resources and envelope data remain genuine and unchanged.
 fn independent_reseal_terminal(fixture: &mut Fixture) {
-    assert_eq!(fixture.originals.len(), 2);
+    let last = fixture.originals.len() - 1;
+    independent_reseal_suffix(fixture, last);
+}
+
+// Retain a deliberately altered LastCommit at `start`, then correctly sign the
+// whole successor suffix so outer ancestry and endpoint checks remain valid.
+fn independent_reseal_suffix(fixture: &mut Fixture, start: usize) {
     let range = &mut fixture.execution.authenticated.range;
-    let block = &mut range.blocks[1];
-    block.comet.header.last_commit_hash =
-        Some(commit_hash(block.comet.last_commit.as_ref().unwrap()));
-    let raw = RawBlock {
-        header: Some(block.comet.header.clone().into()),
-        data: Some(Data {
-            txs: block.comet.data.clone(),
-        }),
-        evidence: Some(EvidenceList { evidence: vec![] }),
-        last_commit: block.comet.last_commit.clone().map(RawCommit::from),
-    };
-    let id = Id {
-        hash: header_hash(&block.comet.header),
-        part_set_header: block_parts(&raw).unwrap(),
-    };
-    let terminal = signed_commit(&block.comet.header, id, &fixture.sets[1]);
-    range.context.last_comet_hash = B256::from_slice(id.hash.as_bytes());
-    fixture.originals[1] = raw.encode_to_vec();
-    fixture.commits = vec![RawCommit::from(terminal).encode_to_vec()];
+    for index in start..range.blocks.len() {
+        let block = &mut range.blocks[index];
+        if index > start {
+            block.comet.last_commit = Some(fixture.all_commits[index - 1].clone());
+        }
+        block.comet.header.last_block_id =
+            block.comet.last_commit.as_ref().map(|last| last.block_id);
+        block.comet.header.last_commit_hash = Some(
+            block
+                .comet
+                .last_commit
+                .as_ref()
+                .map_or_else(|| data_hash(&[]), commit_hash),
+        );
+        let raw = RawBlock {
+            header: Some(block.comet.header.clone().into()),
+            data: Some(Data {
+                txs: block.comet.data.clone(),
+            }),
+            evidence: Some(EvidenceList { evidence: vec![] }),
+            last_commit: block.comet.last_commit.clone().map(RawCommit::from),
+        };
+        let id = Id {
+            hash: header_hash(&block.comet.header),
+            part_set_header: block_parts(&raw).unwrap(),
+        };
+        fixture.all_commits[index] = signed_commit(&block.comet.header, id, &fixture.sets[index]);
+        fixture.originals[index] = raw.encode_to_vec();
+    }
+    range.context.last_comet_hash =
+        B256::from_slice(header_hash(&range.blocks.last().unwrap().comet.header).as_bytes());
+    fixture.commits = fixture
+        .all_commits
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            *index + 1 == range.blocks.len()
+                || fixture.sets[*index].hash() != fixture.sets[*index + 1].hash()
+        })
+        .map(|(_, commit)| RawCommit::from(commit.clone()).encode_to_vec())
+        .collect();
 }
 
 #[test]
-fn independent_embedded_commit_flags_use_hash_authentication_without_signature_verification() {
+fn independent_embedded_commit_signatures_are_verified_after_terminal_reseal() {
     let mut fixture = Fixture::new(2, Candidate::Valid, U256::from(1), false);
     let last = fixture.execution.authenticated.range.blocks[1]
         .comet
@@ -692,10 +735,10 @@ fn independent_embedded_commit_flags_use_hash_authentication_without_signature_v
     };
     *signature = Some(vec![0; 65].try_into().unwrap());
     independent_reseal_terminal(&mut fixture);
-    assert!(
-        fixture.verify().is_ok(),
-        "LastCommit uses committed flags, while terminal QC is independently valid"
-    );
+    let error = fixture
+        .verify()
+        .expect_err("invalid embedded signature must reject");
+    assert!(format!("{error:#}").contains("signature"), "{error:#}");
 
     let mut changed_flag = Fixture::new(2, Candidate::Valid, U256::from(1), false);
     changed_flag.execution.authenticated.range.blocks[1]
@@ -708,6 +751,96 @@ fn independent_embedded_commit_flags_use_hash_authentication_without_signature_v
     let error = changed_flag.verify().unwrap_err();
     assert!(format!("{error:#}").contains("miss bitmap"), "{error:#}");
 }
+
+#[test]
+fn embedded_exact_two_thirds_rejects_despite_a_valid_terminal_qc() {
+    // The fixture executes the matching miss bitmap and retains two genuine votes
+    // out of three equal-power members, so only certificate quorum is unsatisfied.
+    let fixture = Fixture::new(2, Candidate::SameAsFallback, U256::from(1), true);
+    let error = fixture
+        .verify()
+        .expect_err("exactly two-thirds embedded QC must reject");
+    assert!(
+        format!("{error:#}").contains("insufficient commit power"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn embedded_signed_wrong_part_set_rejects_despite_a_valid_terminal_qc() {
+    let mut fixture = Fixture::new(2, Candidate::SameAsFallback, U256::from(1), false);
+    let mut id = fixture.all_commits[0].block_id;
+    id.part_set_header = tendermint::block::parts::Header::new(
+        id.part_set_header.total,
+        tendermint::Hash::Sha256([0xaa; 32]),
+    )
+    .unwrap();
+    let header = &fixture.execution.authenticated.range.blocks[0].comet.header;
+    let wrong = signed_commit(header, id, &fixture.sets[0]);
+    etna_core::comet::verify::verify_native_commit(
+        &wrong,
+        header,
+        &fixture.sets[0],
+        header.chain_id.as_str(),
+    )
+    .unwrap();
+    let block = &mut fixture.execution.authenticated.range.blocks[1];
+    block.comet.header.last_block_id = Some(id);
+    block.comet.last_commit = Some(wrong);
+    independent_reseal_terminal(&mut fixture);
+    let error = fixture
+        .verify()
+        .expect_err("signed wrong predecessor part-set must reject");
+    assert!(format!("{error:#}").contains("part-set"), "{error:#}");
+}
+
+#[test]
+fn deeper_embedded_qc_rejects_even_with_valid_detached_change_certificate() {
+    for candidate in [Candidate::SameAsFallback, Candidate::Valid] {
+        let mut fixture = Fixture::new(4, candidate, U256::from(1), false);
+        fixture.verify().unwrap();
+        let last = fixture.execution.authenticated.range.blocks[2]
+            .comet
+            .last_commit
+            .as_mut()
+            .unwrap();
+        let CommitSig::BlockIdFlagCommit { signature, .. } = &mut last.signatures[0] else {
+            panic!()
+        };
+        *signature = Some(vec![0; 65].try_into().unwrap());
+        independent_reseal_suffix(&mut fixture, 2);
+        let error = fixture
+            .verify()
+            .expect_err("every actual middle QC must verify");
+        assert!(format!("{error:#}").contains("signature"), "{error:#}");
+    }
+}
+
+#[test]
+fn embedded_and_detached_change_qcs_may_use_different_valid_rounds() {
+    let mut fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
+    let header = &fixture.execution.authenticated.range.blocks[1].comet.header;
+    let id = fixture.all_commits[1].block_id;
+    let alternate = signed_commit_round(header, id, &fixture.sets[1], 2);
+    fixture.execution.authenticated.range.blocks[2]
+        .comet
+        .last_commit = Some(alternate);
+    independent_reseal_suffix(&mut fixture, 2);
+    assert_eq!(fixture.all_commits[1].round.value(), 1);
+    assert_eq!(
+        fixture.execution.authenticated.range.blocks[2]
+            .comet
+            .last_commit
+            .as_ref()
+            .unwrap()
+            .round
+            .value(),
+        2
+    );
+    fixture.verify().unwrap();
+}
+
+mod per_block_independent;
 
 #[test]
 fn native_consensus_rejects_authenticated_l1_storage_contradictions() {

@@ -1,5 +1,13 @@
 # Etna SP1 workload experiment
 
+The published 2026-12-04 campaign is historical endpoint/change-point QC data
+from `ede73d56fc3037bf62ee067b4a279e1b065a2043`. Reproduce those exact numbers
+from that source revision. Current source is being strengthened to verify every
+actual embedded QC; building from it requires a new ELF identity and a separate
+campaign. Old counters cannot be assigned to the stronger relation. See the
+[correction plan](../../docs/superpowers/plans/2026-12-04-etna-per-block-qc.md).
+
+
 The same experimental ELF receives the same frozen Etna packet in four fresh
 SP1 VMs. Mode E runs execution and its blob, history and anchor checks. Mode C
 adds the existing off-EVM Comet consensus verification. Mode A runs the complete

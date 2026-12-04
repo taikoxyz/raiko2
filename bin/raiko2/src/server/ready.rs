@@ -248,9 +248,9 @@ async fn check_accelerator_health(config: &Config) -> Result<()> {
             ProofType::Sgx,
         )?;
         prover
-            .health_check()
+            .etna_capability_check()
             .await
-            .context("Etna SGX backend is not responsive")?;
+            .context("Etna SGX backend capability check failed")?;
     }
     #[cfg(feature = "cuda")]
     check_local_cuda_devices(config)
@@ -545,6 +545,36 @@ mod tests {
         config
             .prover
             .apply_routes_override(&routes.parse().expect("valid prover routes"));
+    }
+
+    #[tokio::test]
+    async fn etna_followup_readiness_rejects_a_healthy_shasta_only_backend() {
+        use axum::{Router, routing::get};
+        use serde_json::json;
+
+        let router = Router::new().route("/health", get(|| async { "ok" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut config = Config::default();
+        config.prover.etna = Some(
+            serde_json::from_value(json!({
+                "inbox": "0x2222222222222222222222222222222222222222",
+                "staking": "0x3333333333333333333333333333333333333333",
+                "unsettled_limit": 64,
+                "sgx_verifier": "0x4444444444444444444444444444444444444444",
+                "sgx_url": base_url,
+                "comet_rpc": "http://127.0.0.1:1",
+                "beacon_rpc": "http://127.0.0.1:1"
+            }))
+            .unwrap(),
+        );
+        let result = super::check_accelerator_health(&config).await;
+        server.abort();
+        assert!(
+            result.is_err(),
+            "generic health cannot establish Etna capability"
+        );
     }
 
     fn failed_check(message: &str) -> ReadyCheck {

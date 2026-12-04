@@ -55,7 +55,13 @@ original range, reference and blobs.
 Etna workers can collect and validate ranges concurrently. The host sends one
 encoded request at a time to its configured Etna SGX backend. The
 `[prover.etna].sgx_timeout_ms` deadline covers waiting for that slot, submission
-and transient retries. The same encoded request is used for those retries.
+and transient retries. HTTP 408 upload timeouts, rate limits and transient
+server errors retry the same encoded request within that deadline.
+
+Etna readiness checks the configured backend's existing proof-route capability
+without submitting a proof. The probe accepts the route's idle method response
+or its canonical busy response, and rejects a healthy Shasta-only backend. It
+works with the existing SGX image; the legacy backend health checks are unchanged.
 
 ## Etna SGX development endpoint
 

@@ -1,5 +1,8 @@
 //! Axum server for the dedicated SGX prover.
 
+#[cfg(test)]
+mod etna_capability_tests;
+
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};

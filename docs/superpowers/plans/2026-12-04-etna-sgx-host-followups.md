@@ -53,12 +53,12 @@ threads for HTTP 408, synchronous KZG/serialization, and fork readiness.
 Ownership: implementer for `crates/prover/src/gaiko2/{mod.rs,etna.rs}` and its
 focused implementation tests.
 
-- [ ] Reproduce HTTP 408/BODY_TIMEOUT being terminal despite remaining submit
+- [x] Reproduce HTTP 408/BODY_TIMEOUT being terminal despite remaining submit
   time; cover structured and non-JSON transient responses where relevant.
-- [ ] Add REQUEST_TIMEOUT only to the existing Etna retry classification.
-- [ ] Verify 408-to-success reuses exact bytes and persistent 408 exhausts the
+- [x] Add REQUEST_TIMEOUT only to the existing Etna retry classification.
+- [x] Verify 408-to-success reuses exact bytes and persistent 408 exhausts the
   existing absolute deadline without re-running native/preflight work.
-- [ ] Retain terminal invalid-proof/domain behavior and legacy transport tests.
+- [x] Retain terminal invalid-proof/domain behavior and legacy transport tests.
 
 ## Task 2 — Offload bounded pure CPU preflight work
 
@@ -66,16 +66,16 @@ Ownership: implementer for
 `crates/prover/src/remote_prover/etna_host.rs`, the existing preparation helper
 and minimal related test seams only.
 
-- [ ] Identify the actual synchronous KZG and packet-counting serialization
+- [x] Identify the actual synchronous KZG and packet-counting serialization
   calls and reproduce async scheduling/timeout obstruction with meaningful
   deterministic controls.
-- [ ] Offload both operations with bounded blocking work. Acquire capacity
+- [x] Offload both operations with bounded blocking work. Acquire capacity
   before spawning and retain its permit inside the closure until completion,
   including caller cancellation. Reuse existing infrastructure where its
   dependency direction allows; do not replace Engine's current guards.
-- [ ] Preserve the owned original request/result across the thread boundary;
+- [x] Preserve the owned original request/result across the thread boundary;
   keep all byte/count/cryptographic checks and existing error classifications.
-- [ ] Verify a responsive async runtime, bounded queued/running CPU work,
+- [x] Verify a responsive async runtime, bounded queued/running CPU work,
   cancellation before/after spawn, eventual permit release and unchanged
   accepted/rejected preparation results. No performance claim from these tests.
 
@@ -85,23 +85,88 @@ Ownership: implementer for Gaiko2 readiness transport and
 `bin/raiko2/src/server/ready.rs`; SGX server test-only changes if needed to
 exercise its actual route/gate behavior.
 
-- [ ] Reproduce a healthy Shasta backend passing Etna readiness.
-- [ ] Add an Etna-only, non-proving capability probe using the existing route;
+- [x] Reproduce a healthy Shasta backend passing Etna readiness.
+- [x] Add an Etna-only, non-proving capability probe using the existing route;
   require the expected idle 405/Allow response or bounded canonical busy
   response. Generic health behavior remains valid for legacy backends.
-- [ ] Verify wrong fork, missing route, malformed busy responses, unavailable
+- [x] Verify wrong fork, missing route, malformed busy responses, unavailable
   service and healthy idle/busy Etna. Include the actual occupied MethodRouter
   fallback regression, not just a mocked 405 response.
-- [ ] Preserve request URL redaction, response bounds and timeouts. No new
+- [x] Preserve request URL redaction, response bounds and timeouts. No new
   enclave endpoint, key read or image/registration migration.
 
 ## Final gates
 
-- [ ] Independently review the complete diff against the stacked base and fix
+- [x] Independently review the complete diff against the stacked base and fix
   or evidence-rebut material findings; have their originator recheck.
-- [ ] Independently verify the important retry, cancellation, capacity and
+- [x] Independently verify the important retry, cancellation, capacity and
   wrong-fork failure paths. Maintain one compiler owner and no live operations.
-- [ ] Run appropriate focused/full SDK-free tests, relevant warnings-denied
+- [x] Run appropriate focused/full SDK-free tests, relevant warnings-denied
   Clippy, formatting, diff/path hygiene and unchanged guest-provenance checks.
 - [ ] Publish and read back the stacked PR, with actual evidence and limits;
   keep #305's upstream pin hold and release conditions explicit.
+
+
+## Completed three-task checkpoint
+
+All three product changes are implemented. The implementation tests observed
+semantic RED cases for 408 handling, synchronous CPU execution and wrong-fork
+readiness before the fixes. A subsequent review found a Basic-auth corner case:
+Reqwest moves URL userinfo to the Authorization header, so capability redirect
+checks now compare against the built request's effective URL. The deterministic
+regression confirms Basic auth and rejection of responses from a redirected
+target.
+
+The readiness check uses one bodyless GET, a five-second total deadline and a
+4 KiB streamed-response bound. It recognizes idle 405/Allow: POST and the
+existing canonical busy envelope. The existing MethodRouter can produce that
+busy response for GET too. There is no new SGX health field or runtime API.
+Legacy health probing and legacy transport retry behavior remain unchanged.
+
+KZG and actual packet-counting serialization use a process-wide two-slot CPU
+gate. Capacity is acquired before spawn and stays inside the blocking closure,
+including when a caller drops while queued or running. The packet is returned
+by ownership after counting, without allocating a second encoded copy. Existing
+Engine validation/encoding guards are unchanged.
+
+Independent final seven-package suite: **871 passed, 0 failed, 1 pre-existing
+ignored generated-fixture test**. Counts: main 395, engine 35, pipeline 123,
+prover 64, provider 39, runtime 148 and SGX runtime 67. All seven independently
+added route/chunked-response/deadline/CPU controls passed, alongside the ten
+focused implementation regressions. The ignored fixture requires separately
+generated genuine data; it was not silently treated as a pass.
+
+Command, with the existing shared target, two jobs, incremental compilation
+disabled and a 16 MiB Rust thread stack:
+
+```sh
+cargo test --offline --locked --profile dev \
+  -p raiko2 -p raiko2-engine -p raiko2-pipeline -p raiko2-prover \
+  -p raiko2-provider -p raiko2-runtime -p raiko2-sgx-runtime \
+  --no-default-features --features etna-host,chain-spec-json \
+  --lib --bins --no-fail-fast
+```
+
+The final seven-package production Clippy passed with warnings denied, as did
+formatting, diff and unchanged-provenance checks. A broader `--lib --tests`
+Clippy attempt hit the pre-existing `missing_docs` lint in the RISC0-disabled
+integration crate `crates/prover/tests/aggregation_adapter_risc0.rs:1`, unchanged
+from the base. Full test-target Clippy is therefore not claimed as passing;
+that unrelated file was not changed to broaden this batch. Guest fingerprints
+remain current; no guest, SDK/image or proof build was performed here.
+
+## Other TODOs outside this batch
+
+These remain future work rather than unfinished parts of the three changes:
+
+- [ ] Reconsider nested RPC retry depth and separate queue-wait/prove budgets
+  with explicit latency policy; preserve current absolute submit deadline here.
+- [ ] Improve packet capacity/preflight budget accounting and ancestor-window
+  deduplication without silently changing the witness wire format.
+- [ ] Reject Etna bodies before parsing when the route is unconfigured.
+- [ ] Revisit the diagnostic example's duplicate validation and optional local
+  SGX-signature checking as separate small improvements.
+
+FI, alternative ancestry modes and Etna ZK entrypoints retain the parent plan's
+explicit staging. Upstream Alethia integration, production SGX measurement and
+registration/cutover are outside this host-only stacked PR.

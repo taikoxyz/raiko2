@@ -1,3 +1,4 @@
+mod input;
 mod sdk_smoke;
 
 use std::collections::BTreeMap;
@@ -36,6 +37,9 @@ struct Args {
     /// Path to the input JSON file.
     #[arg(long)]
     input: Option<PathBuf>,
+    /// Canonical Shasta GuestInput bincode for a single proposal (maximum 512 MiB).
+    #[arg(long, conflicts_with_all = ["input", "input_list", "aggregate"])]
+    input_bincode: Option<PathBuf>,
     /// JSON file containing a list of lab input paths.
     #[arg(long)]
     input_list: Option<PathBuf>,
@@ -168,6 +172,8 @@ struct BenchReport {
     mode: &'static str,
     proof_mode: &'static str,
     input: String,
+    #[serde(flatten)]
+    canonical_input: Option<input::CanonicalInputIdentity>,
     public_values: String,
     wall_time_ms: u64,
     primary_workload_metric: Option<BenchCountEntry>,
@@ -202,6 +208,7 @@ impl BenchReport {
             mode,
             proof_mode,
             input,
+            canonical_input: None,
             public_values: String::new(),
             wall_time_ms: 0,
             primary_workload_metric: None,
@@ -340,6 +347,9 @@ impl Args {
     }
 
     fn validate_standard_guest_artifacts(&self) -> Result<()> {
+        if self.input_bincode.is_some() && self.stage != Stage::Proposal {
+            bail!("--input-bincode is supported only for the proposal stage");
+        }
         if self.stage != Stage::Proposal || self.proof_type != ProofType::Sp1 {
             return Ok(());
         }
@@ -530,13 +540,13 @@ async fn main() -> Result<()> {
 
     let matches = Args::command().get_matches();
     let args = Args::from_arg_matches(&matches)?;
+    args.validate_standard_guest_artifacts()?;
     if args.stage == Stage::SdkSmoke {
         sdk_smoke::validate(&args, &matches)?;
         return tokio::task::spawn_blocking(move || sdk_smoke::run(args))
             .await
             .context("join SDK smoke task")?;
     }
-    args.validate_standard_guest_artifacts()?;
 
     if matches!(args.stage, Stage::OpcodeLab | Stage::RevmOpcodeLab) {
         return run_opcode_lab(args).await;
@@ -813,7 +823,12 @@ async fn run_precompile_lab_batch(args: Args) -> Result<()> {
 }
 
 async fn run_proposal(args: Args) -> Result<()> {
-    let input_path = args.input.clone().context("missing --input")?;
+    let input_path = args
+        .input
+        .as_ref()
+        .or(args.input_bincode.as_ref())
+        .context("missing --input or --input-bincode")?
+        .clone();
     let proof_mode = args.effective_proof_mode();
     let mut report = BenchReport::new(
         "proposal",
@@ -822,7 +837,13 @@ async fn run_proposal(args: Args) -> Result<()> {
         input_path.display().to_string(),
     );
     record_memory_snapshot(&mut report, "proposal:start");
-    let input = read_input(&input_path, args.proof_type)?;
+    let input = if args.input_bincode.is_some() {
+        let (input, identity) = input::read_canonical(&input_path)?;
+        report.canonical_input = Some(identity);
+        input
+    } else {
+        read_input(&input_path, args.proof_type)?
+    };
     record_memory_snapshot(&mut report, "proposal:after_read_input");
 
     match args.proof_type {
@@ -1644,6 +1665,123 @@ mod tests {
                 .expect("time")
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn accepts_canonical_input_bincode_for_a_proposal() {
+        assert!(
+            Args::try_parse_from(["guest-launcher", "--input-bincode", "proposal.bin"]).is_ok()
+        );
+    }
+
+    #[test]
+    fn bincode_only_accepts_single_proposals() {
+        for other in ["--input", "--input-list", "--aggregate"] {
+            let error =
+                Args::try_parse_from(["guest-launcher", "--input-bincode", "a", other, "b"])
+                    .err()
+                    .expect("conflicting inputs");
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+        for stage in [
+            "opcode-lab",
+            "revm-opcode-lab",
+            "precompile-lab",
+            "sdk-smoke",
+        ] {
+            let args =
+                Args::try_parse_from(["guest-launcher", "--stage", stage, "--input-bincode", "a"])
+                    .unwrap();
+            assert!(
+                args.validate_standard_guest_artifacts()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("--input-bincode")
+            );
+        }
+    }
+
+    #[test]
+    fn bincode_keeps_default_carry_and_reports_the_exact_payload() {
+        let mut input = sample_guest_input();
+        input.proof_carry_data = Default::default();
+        let bytes = bincode::serialize(&input).unwrap();
+        let path = temp_input_path("binary-carry");
+        fs::write(&path, &bytes).unwrap();
+        let mut report = BenchReport::new("proposal", "execute", "compressed", String::new());
+        let empty = serde_json::to_value(&report).unwrap();
+        for key in [
+            "input_format",
+            "canonical_input_sha256",
+            "canonical_input_bytes",
+        ] {
+            assert!(empty.get(key).is_none());
+        }
+        let (parsed, identity) = super::input::read_canonical(&path).unwrap();
+        report.canonical_input = Some(identity);
+        fs::remove_file(path).unwrap();
+        assert_eq!(parsed.proof_carry_data, Default::default());
+        assert_eq!(bincode::serialize(&parsed).unwrap(), bytes);
+        let row = serde_json::to_value(&report).unwrap();
+        assert_eq!(row["input_format"], "bincode");
+        assert_eq!(row["canonical_input_bytes"], bytes.len());
+        assert_eq!(row["canonical_input_sha256"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn bincode_binds_the_known_proposal_41455_digest() {
+        let semantic = include_str!(
+            "../../../tests/fixtures/shasta_guest_input_taiko_mainnet_proposal_41455_l2_12556056_12556247.json"
+        );
+        let input: GuestInput = serde_json::from_str(semantic).unwrap();
+        let path = temp_input_path("binary-41455");
+        fs::write(&path, bincode::serialize(&input).unwrap()).unwrap();
+        let mut report = BenchReport::new("proposal", "execute", "compressed", String::new());
+        let (_, identity) = super::input::read_canonical(&path).unwrap();
+        report.canonical_input = Some(identity);
+        fs::remove_file(path).unwrap();
+        let row = serde_json::to_value(&report).unwrap();
+        assert_eq!(row["canonical_input_bytes"], 4_916_804);
+        assert_eq!(
+            row["canonical_input_sha256"],
+            "10e26ee7c6c05eecf23e3c19c58e9c0c4269a877de83df1f1b70a33f06008506"
+        );
+    }
+
+    #[test]
+    fn bincode_rejects_malformed_trailing_noncanonical_and_oversized_inputs() {
+        let mut input = sample_guest_input();
+        let path = temp_input_path("binary-invalid");
+        let mut trailing = bincode::serialize(&input).unwrap();
+        trailing.push(0);
+        for invalid in [&[0xff; 8][..], trailing.as_slice()] {
+            fs::write(&path, invalid).unwrap();
+            assert!(super::input::read_canonical(&path).is_err());
+        }
+
+        // A historical per-block header list decodes, but the current serializer pools it.
+        input.witnesses[0].witness.headers.push(Default::default());
+        let unpooled = bincode::serialize(&(
+            &input.witnesses,
+            &input.taiko,
+            &input.proposal_ancestor_headers,
+            &input.proposal_state_nodes,
+            &input.proof_carry_data,
+        ))
+        .unwrap();
+        let decoded: GuestInput = bincode::deserialize(&unpooled).unwrap();
+        assert_ne!(bincode::serialize(&decoded).unwrap(), unpooled);
+        fs::write(&path, unpooled).unwrap();
+        let err = super::input::read_canonical(&path).unwrap_err();
+        assert!(format!("{err:#}").contains("noncanonical"));
+
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(512 * 1024 * 1024 + 1)
+            .unwrap();
+        let err = super::input::read_canonical(&path).unwrap_err();
+        assert!(err.to_string().contains("512 MiB"));
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

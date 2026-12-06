@@ -1,0 +1,63 @@
+{
+  "task_one_checkpoint_commit": "79df533e1fe9ba699ed977eda1463bc3bfb579b6",
+  "guest_base_commit": "98bd1a7ddd34ee28417a178c43371cc0478218e5",
+  "image_sha256": {
+    "sp1_guest_toolchain": "cb4fa5d694142b6926e46f11bae06095f7f41b06c3968f343eff90917c286ecc",
+    "cpu_runner_runtime": "c4e45135e6b8bfd5762a4f56427843b423505d9254fedf628dda945889c76462"
+  },
+  "elf_sha256": "a8b3cdbb6600475c9cbf7ce3d0c94c746eecf719299afb12041a1630462ac4ce",
+  "guest_source_sha256": "c744f0a771fdcd106cd7cbde38064035d6b343402ff4bf4bf0137b7963211198",
+  "guest_rustc": "1.96.0-dev (succinct)",
+  "host_rustc": "1.99.0 b940084d7eb6a299eb4bfeb8e34901bc051e7ac4",
+  "diagnostic_manifest_sha256": "d6997a109c4bab4ea0fddf2ff9448076bcd3cdab140f84757b31e7dfcb6b0210",
+  "diagnostic_lock_sha256": "54ddab424b7c19a413ce8a63dfca58bd9c6a1ed98991ac9d3bf696cad0712b16",
+  "matching_locked_package_identities": 561,
+  "host_source_sha256": {
+    "runner.rs": "8e7bfbf0b3ff987dd274537b888360696d9a5ac2f4c5e4b426671bd562daa017",
+    "prepare.rs": "ba72133f6cc082b784756caaaf6deeee27cf9e2f965e354ba0e8f614e3b88569",
+    "bench.py": "3a2ebd0cf1047a6da78133e1e49eef61596f6e985d4b99a36c5c2c31d107f42c",
+    "run-isolated.sh": "268edad2cc89c37ebc614ac5b37ee4bd902d37cf0b20815c6e1f29e2992225e0"
+  },
+  "host_binary_sha256": {
+    "campaign-prepare": "b404c72fd71b14cc73d8a18a71e052d44e2dab9fa7150bde05e05711c8de2bfc",
+    "campaign-runner": "badb2a09e4f03b8aa59b0d264fbf177e7ee4d0b79995ce5cab929322ae246190"
+  },
+  "runner_serialization_note": "Compiled runner inserted the identical SDK ExecutionReport twice under one JSON map key; serialization emits one key. No change to guest execution. Compiled runner held fixed for all cohorts.",
+  "native_example_sha256": "3a42906f428324498e0f1a5ff1f40bce84cc5f59fcf752fd756e11087ca745d8",
+  "warmup_count_per_case": 1,
+  "measured_count_per_case": 2,
+  "max_blocks": 100,
+  "runtime": {
+    "network": "none",
+    "read_only": true,
+    "cpu_threads": 2,
+    "memory_bytes": 8589934592,
+    "swap_growth_bytes": 0,
+    "shared_memory_capacity_bytes": 5368709120,
+    "pids_limit": 256,
+    "tmpfs_exec_bytes": 536870912,
+    "worker_deadline_seconds": 180,
+    "driver_deadline_seconds": 205,
+    "env": {
+      "HOME": "/tmp",
+      "RAYON_NUM_THREADS": "2",
+      "TOKIO_WORKER_THREADS": "2",
+      "RUST_LOG": "info"
+    }
+  },
+  "sp1_sdk": {
+    "version": "6.8.1",
+    "cache_rlib_sha256": "e9f5498bf24e9cebd0f0b4efae84fad90e9c2c9153e3c1cba75869e2516f747d",
+    "features": [
+      "blocking",
+      "default",
+      "network"
+    ],
+    "calculate_gas": true,
+    "profiling": false,
+    "gas_trace_chunk_threshold": 134217728,
+    "gas_trace_chunk_slots": 2,
+    "gas_trace_chunk_threshold_unit": "memory entries",
+    "gas_trace_options_source": "cached SDK 6.8.1 defaults, no env override"
+  }
+}

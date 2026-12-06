@@ -95,10 +95,24 @@ async fn post(app: Router, path: &str, body: String, key: Option<&str>) -> (Stat
 
 #[tokio::test]
 async fn independent_etna_rejects_unzen_shape_without_registering_task() {
-    let (app, runtime) = empty_service(false);
+    let runtime = memory_runtime();
+    let engine = Arc::new(CapturingEngine::default());
+    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
     let (status, response) = post(app, "/v4/proof/etna", proposal().to_string(), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
-    assert!(runtime.list_tasks().await.expect("tasks").is_empty());
+    assert_eq!(
+        response["error"], "invalid_request",
+        "enabled schema: {response}"
+    );
+    assert!(engine.plans.lock().expect("plans").is_empty());
+    assert_eq!(
+        runtime.list_tasks().await.expect("tasks"),
+        [] as [raiko2_runtime::RuntimeTaskRecord; 0]
+    );
+    assert_eq!(
+        runtime.list_proof_artifacts().await.expect("artifacts"),
+        [] as [raiko2_runtime::ProofArtifactRecord; 0]
+    );
 }
 
 #[tokio::test]
@@ -151,12 +165,29 @@ async fn independent_etna_rejects_request_selected_profile_and_fork_label() {
         ("l1_rpc", json!("http://127.0.0.1:1")),
         ("sgx_url", json!("http://127.0.0.1:1")),
     ] {
-        let (app, runtime) = empty_service(false);
+        let runtime = memory_runtime();
+        let engine = Arc::new(CapturingEngine::default());
+        let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
         let mut request = json!({"proof_type":"sgx", "job":compact_job()});
         request[field] = value;
         let (status, response) = post(app, "/v4/proof/etna", request.to_string(), None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {response}");
-        assert!(runtime.list_tasks().await.expect("tasks").is_empty());
+        assert_eq!(response["error"], "invalid_request", "{response}");
+        assert!(
+            response["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(field)),
+            "{response}"
+        );
+        assert!(engine.plans.lock().expect("plans").is_empty());
+        assert_eq!(
+            runtime.list_tasks().await.expect("tasks"),
+            [] as [raiko2_runtime::RuntimeTaskRecord; 0]
+        );
+        assert_eq!(
+            runtime.list_proof_artifacts().await.expect("artifacts"),
+            [] as [raiko2_runtime::ProofArtifactRecord; 0]
+        );
     }
 }
 
@@ -942,4 +973,148 @@ fn independent_etna_startup_accepts_only_protocol_unsettled_limit_bounds() {
         let result = prover.validate();
         assert_eq!(result.is_ok(), valid, "limit={limit}: {result:?}");
     }
+}
+
+/// First data frame is observable, then optional trailers can remain pending forever.
+fn guarded_body(stalled: bool, forbid_poll: bool) -> (Body, Arc<std::sync::atomic::AtomicUsize>) {
+    use http_body_util::BodyExt as _;
+    let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = Arc::clone(&polls);
+    let body = Body::from("{").map_frame(move |frame| {
+        observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            !forbid_poll,
+            "disabled/ACL rejection consumed a request body"
+        );
+        frame
+    });
+    let body = if stalled {
+        Body::new(body.with_trailers(std::future::pending()))
+    } else {
+        Body::new(body)
+    };
+    (body, polls)
+}
+
+async fn post_guarded_body(app: Router, body: Body, key: Option<&str>) -> (StatusCode, Value) {
+    let mut request = Request::post("/v4/proof/etna").header("content-type", "application/json");
+    if let Some(key) = key {
+        request = request.header("x-api-key", key);
+    }
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        app.oneshot(request.body(body).expect("request")),
+    )
+    .await
+    .expect("guard must answer without waiting for the stalled request body")
+    .expect("dispatch");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("response");
+    (
+        status,
+        serde_json::from_slice(&bytes).expect("API error envelope"),
+    )
+}
+
+#[tokio::test]
+async fn independent_disabled_etna_router_keeps_acl_and_rate_limit_before_body_and_guard() {
+    for native_override in [false, true] {
+        let mut config = Config::default();
+        if native_override {
+            config.prover.etna = Some(operator_profile(0x44));
+            config
+                .prover
+                .apply_routes_override(&"native/local".parse().expect("native override"));
+        }
+        assert!(config.prover.enabled_etna().is_none());
+        config.server.acl.keys = vec![
+            ServerAclKey {
+                id: "submit-test-key".to_owned(),
+                key: "test-only-submit-key".to_owned(),
+                allow: vec![ServerAclFeature::ProverSubmit],
+                rate_limit_per_minute: Some(1),
+            },
+            ServerAclKey {
+                id: "clear-test-key".to_owned(),
+                key: "test-only-clear-key".to_owned(),
+                allow: vec![ServerAclFeature::ProverClear],
+                rate_limit_per_minute: Some(1),
+            },
+        ];
+        let runtime = memory_runtime();
+        let engine = Arc::new(CapturingEngine::default());
+        let mut factory = StaticPipelineFactory::default();
+        // A stale retained engine cannot bypass a disabled operator profile.
+        factory.insert(
+            "taiko_dev/taiko_dev_l1",
+            raiko2_pipeline::PipelineKey::EtnaSgx,
+            engine.clone(),
+        );
+        let app = app::build_router(AppState::from_parts(
+            Arc::new(config),
+            Arc::new(factory),
+            Arc::clone(&runtime),
+        ));
+        for (key, expected, error) in [
+            (None, StatusCode::UNAUTHORIZED, "unauthorized"),
+            (
+                Some("incorrect-test-key"),
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+            ),
+            (
+                Some("test-only-clear-key"),
+                StatusCode::FORBIDDEN,
+                "forbidden",
+            ),
+            (
+                Some("test-only-submit-key"),
+                StatusCode::BAD_REQUEST,
+                "unsupported_proof_type",
+            ),
+            (
+                Some("test-only-submit-key"),
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+            ),
+        ] {
+            let (body, polls) = guarded_body(true, true);
+            let (status, response) = post_guarded_body(app.clone(), body, key).await;
+            assert_eq!(status, expected, "override={native_override}: {response}");
+            assert_eq!(response["error"], error, "{response}");
+            assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        }
+        assert!(engine.plans.lock().expect("plans").is_empty());
+        assert_eq!(
+            runtime.list_tasks().await.expect("tasks"),
+            [] as [raiko2_runtime::RuntimeTaskRecord; 0]
+        );
+        assert_eq!(
+            runtime.list_proof_artifacts().await.expect("artifacts"),
+            [] as [raiko2_runtime::ProofArtifactRecord; 0]
+        );
+    }
+}
+
+#[tokio::test]
+async fn independent_enabled_etna_router_still_polls_and_rejects_malformed_body() {
+    let runtime = memory_runtime();
+    let engine = Arc::new(CapturingEngine::default());
+    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+    let (body, polls) = guarded_body(false, false);
+    let (status, response) = post_guarded_body(app, body, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    assert_eq!(response["error"], "invalid_request", "{response}");
+    assert!(polls.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    assert!(engine.plans.lock().expect("plans").is_empty());
+    assert_eq!(
+        runtime.list_tasks().await.expect("tasks"),
+        [] as [raiko2_runtime::RuntimeTaskRecord; 0]
+    );
+    assert_eq!(
+        runtime.list_proof_artifacts().await.expect("artifacts"),
+        [] as [raiko2_runtime::ProofArtifactRecord; 0]
+    );
 }

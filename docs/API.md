@@ -26,10 +26,13 @@ The JSON body has the two fields below.
 | `proof_type` | `"sgx"` |
 | `job` | Compact [EtnaHostRequest](etna-client-handoff.md#compact-job-json) using schema `raiko2-etna-host-request-v1` |
 
-The route checks the same `prover.submit` ACL as proposal submission before
-decoding the body and caps that body at 2 MiB. Unknown fields, unsupported proof
-types and jobs for another network or Inbox are rejected at admission. The
-`/v4/proof/proposal` route retains its existing 1 MiB limit and proposal schema.
+The route checks the same `prover.submit` ACL and rate limit as proposal
+submission first. If Etna SGX is not configured or a routes override disables
+it, the route returns HTTP 400 `unsupported_proof_type` without reading or
+decoding the body. When enabled, the body is capped at 2 MiB. Unknown fields,
+unsupported proof types and jobs for another network or Inbox are rejected
+at admission. The `/v4/proof/proposal` route retains its existing 1 MiB limit
+and proposal schema.
 A deployment serving both forks should configure the Unzen pair first for the
 v4 proposal route, which uses the first configured pair.
 

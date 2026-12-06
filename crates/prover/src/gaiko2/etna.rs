@@ -973,7 +973,13 @@ mod tests {
     async fn etna_followup_capability_unavailable_error_omits_the_backend_url() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        drop(listener);
+        // Own the port until the probe finishes, including any reconnect attempts.
+        let backend = tokio::spawn(async move {
+            loop {
+                let (connection, _) = listener.accept().await.unwrap();
+                drop(connection);
+            }
+        });
         let base_url = format!("http://probe-user:probe-password@{address}");
         let prover = Gaiko2Prover::new_for_proof_type(
             &Gaiko2Config {
@@ -983,11 +989,10 @@ mod tests {
             ProofType::Sgx,
         )
         .unwrap();
-        let error = prover
-            .etna_capability_check()
-            .await
-            .unwrap_err()
-            .to_string();
+        let outcome = prover.etna_capability_check().await;
+        backend.abort();
+        assert!(backend.await.unwrap_err().is_cancelled());
+        let error = outcome.unwrap_err().to_string();
         assert!(error.contains("capability probe failed"), "{error}");
         assert!(!error.contains("probe-user"), "{error}");
         assert!(!error.contains("probe-password"), "{error}");

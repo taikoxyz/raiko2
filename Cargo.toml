@@ -90,16 +90,16 @@ risc0-zkvm = { version = "=3.1.0", features = ["prove"] }
 sp1-sdk = { version = "=6.8.1", features = ["blocking", "network"] }
 
 # Alethia reth
-alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "9ecf843d9f753127a703c39786b040b753c40edd", default-features = false, features = [
+alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "91ab570a28abc2f4ca8df3d3528ea56b176332de", default-features = false, features = [
     "prover",
     "serde",
 ] }
-alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "9ecf843d9f753127a703c39786b040b753c40edd", default-features = false }
-alethia-reth-consensus = { git = "https://github.com/taikoxyz/alethia-reth", rev = "9ecf843d9f753127a703c39786b040b753c40edd", default-features = false, features = [
+alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "91ab570a28abc2f4ca8df3d3528ea56b176332de", default-features = false }
+alethia-reth-consensus = { git = "https://github.com/taikoxyz/alethia-reth", rev = "91ab570a28abc2f4ca8df3d3528ea56b176332de", default-features = false, features = [
     "full",
 ] }
-alethia-reth-evm = { git = "https://github.com/taikoxyz/alethia-reth", rev = "9ecf843d9f753127a703c39786b040b753c40edd", default-features = false }
-alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "9ecf843d9f753127a703c39786b040b753c40edd", default-features = false }
+alethia-reth-evm = { git = "https://github.com/taikoxyz/alethia-reth", rev = "91ab570a28abc2f4ca8df3d3528ea56b176332de", default-features = false }
+alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "91ab570a28abc2f4ca8df3d3528ea56b176332de", default-features = false }
 
 # Reth (aligned with alethia-reth's OP-reth v2.7 compatibility surface)
 reth-ethereum-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false, features = [

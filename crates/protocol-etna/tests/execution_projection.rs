@@ -507,6 +507,18 @@ fn committed_headers_still_require_expected_context() {
 }
 
 #[test]
+fn projects_zero_generation_and_anchor() {
+    let mut fixture = Fixture::new(&[]);
+    fixture.context.domain.generation = 0;
+    fixture.comet_header.chain_id = chain_id(&fixture.context.domain).unwrap().parse().unwrap();
+    fixture.execution_header.extra_data =
+        hex!("6400000000000000000000000000000000000000000000000000000000").into();
+    fixture.seal_execution(&[]);
+
+    assert_eq!(fixture.verify(&[]).unwrap().anchor_number(), 0);
+}
+
+#[test]
 fn uint48_limits_apply_without_truncation() {
     let max = (1 << 48) - 1;
     let mut fixture = Fixture::new(&[]);

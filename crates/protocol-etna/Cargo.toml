@@ -10,7 +10,6 @@ description = "Etna consensus input verification for Raiko V2"
 workspace = true
 
 [dependencies]
-alethia-reth-primitives.workspace = true
 alloy-consensus.workspace = true
 alloy-eips.workspace = true
 alloy-primitives.workspace = true

@@ -6,7 +6,6 @@
 //! to the matched header and transactions decoded from the returned payloads,
 //! and strictly decode and authenticate the witness items.
 
-use alethia_reth_primitives::EtnaExtraData;
 use alloc::vec::Vec;
 use alloy_consensus::Header as ExecutionHeader;
 use alloy_eips::eip2718::Encodable2718;
@@ -18,6 +17,7 @@ use etna_core::{
         verify::{data_hash, header_hash},
     },
     domain::{DeploymentDomain, DomainError, chain_id},
+    extra_data::{BASEFEE_SHARING_PCTG, ExtraData},
     params::UINT48_MAX,
 };
 use tendermint::Hash;
@@ -298,13 +298,13 @@ pub(crate) fn decode_anchor_number(
     extra_data: &[u8],
     generation: u64,
 ) -> Result<u64, ProjectionError> {
-    let fields = EtnaExtraData::decode(extra_data).ok_or(ProjectionError::ExtraData)?;
-    if fields.generation() != generation {
+    let fields = ExtraData::decode(extra_data).map_err(|_| ProjectionError::ExtraData)?;
+    if fields.basefee_sharing_pctg != BASEFEE_SHARING_PCTG || fields.generation != generation {
         return Err(ProjectionError::ExtraData);
     }
     // Every bitmap bit remains committed by the header/envelope/DA equality.
     // Committee and missed-signature semantics require independent authority.
-    Ok(fields.anchor_block_number())
+    Ok(fields.anchor)
 }
 
 fn verify_execution_block<'a, T: Encodable2718>(

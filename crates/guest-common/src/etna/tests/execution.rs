@@ -403,6 +403,123 @@ impl ExecutingRange {
 }
 
 #[test]
+fn native_etna_normalizes_overlapping_ancestors_once_per_range() {
+    let fixture = ExecutingRange::new(2, true);
+    let range = &fixture.authenticated.range;
+    let leaves = range.cut_leaves();
+    let statement = range.statement(&fixture.authenticated.hashes, &leaves);
+    let expected_digest = statement.try_digest().unwrap();
+
+    // Each invocation hashes the initial genesis header. The second window can reuse that
+    // header and the verified first block's header without hashing either a second time.
+    for _ in 0..2 {
+        let (result, hashes) = verify_with_ancestor_hash_count(&fixture);
+        assert_eq!(result.unwrap(), expected_digest);
+        assert_eq!(hashes, 1, "ancestor normalization hash calls per range");
+    }
+}
+
+#[test]
+fn native_etna_ignores_forged_ancestor_metadata_on_cache_misses_and_hits() {
+    let mut fixture = ExecutingRange::new(2, false);
+    let expected_digest = fixture.verify().unwrap();
+    for witness in &mut fixture.witnesses {
+        for header in &mut witness.headers {
+            header.number = u64::MAX;
+            header.timestamp = u64::MAX;
+            header.parent_hash = B256::repeat_byte(0xfc);
+            header.hash = B256::repeat_byte(0xfd);
+        }
+    }
+
+    let (result, hashes) = verify_with_ancestor_hash_count(&fixture);
+    assert_eq!(result.unwrap(), expected_digest);
+    assert_eq!(hashes, 1, "only full headers identify cache entries");
+}
+
+#[test]
+fn native_etna_rehashes_a_changed_nonparent_ancestor_at_the_same_height() {
+    let mut fixture = ExecutingRange::new(2, false);
+    let ancestor = &mut fixture.witnesses[1].headers[0];
+    let original = ancestor.full_header().unwrap().clone();
+    let mutations = [
+        Header {
+            state_root: B256::repeat_byte(0xf1),
+            ..original.clone()
+        },
+        Header {
+            timestamp: original.timestamp - 1,
+            ..original.clone()
+        },
+        Header {
+            extra_data: Bytes::from_static(&[0xf2]),
+            ..original
+        },
+    ];
+    for changed in mutations {
+        // Keep every supplied metadata field, including the hash that would validate this chain.
+        fixture.witnesses[1].headers[0].header = Some(changed);
+        let (result, hashes) = verify_with_ancestor_hash_count(&fixture);
+        let error = result.unwrap_err();
+        assert!(
+            error.to_string().contains("strict Etna execution"),
+            "{error:#}"
+        );
+        assert_eq!(hashes, 2, "the substituted full header must be rehashed");
+    }
+}
+
+fn verify_with_ancestor_hash_count(fixture: &ExecutingRange) -> (anyhow::Result<B256>, usize) {
+    use crate::etna::execution::ANCESTOR_HEADER_HASHES;
+
+    ANCESTOR_HEADER_HASHES.set(0);
+    let result = fixture.verify();
+    (result, ANCESTOR_HEADER_HASHES.get())
+}
+
+#[test]
+fn native_etna_rejects_invalid_later_ancestor_windows() {
+    use raiko2_stateless::StatelessValidationError;
+
+    let mut fixture = ExecutingRange::new(2, false);
+    let ancestors = fixture.witnesses[1].headers.clone();
+    let [genesis, parent] = ancestors.as_slice() else {
+        panic!("expected genesis and one verified block");
+    };
+    for (window, expected_error) in [
+        (vec![], "witness parent"),
+        (vec![parent.clone(), genesis.clone()], "witness parent"),
+        (
+            vec![genesis.clone().into_compact(), parent.clone()],
+            "requires full ancestor headers",
+        ),
+    ] {
+        fixture.witnesses[1].headers = window;
+        let error = fixture.verify().unwrap_err();
+        assert!(error.to_string().contains(expected_error), "{error:#}");
+    }
+    fixture.witnesses[1].headers = vec![parent.clone()];
+    let error = fixture.verify().unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref(),
+            Some(StatelessValidationError::MissingAncestorHeader)
+        ),
+        "{error:#}"
+    );
+
+    fixture.witnesses[1].headers = vec![genesis.clone(), genesis.clone(), parent.clone()];
+    let error = fixture.verify().unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref(),
+            Some(StatelessValidationError::InvalidAncestorChain)
+        ),
+        "{error:#}"
+    );
+}
+
+#[test]
 fn native_etna_executes_authenticated_empty_and_full_two_block_ranges() {
     for count in [1, 2] {
         for with_transactions in [false, true] {

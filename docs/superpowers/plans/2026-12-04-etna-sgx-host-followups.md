@@ -179,19 +179,19 @@ Status:
 - [x] 3: Disabled-route early rejection implemented and independently verified in #322.
 - [ ] 4: Retry/deadline budget audit and justified fix, if needed.
 - [ ] 5: Packet memory/capacity accounting.
-- [ ] 6: Ancestor-window deduplication.
+- [x] 6: Range-local ancestor normalization reuse implemented in this follow-up for #325.
+  Independent replay, 494 tests plus explicit software SGX HTTP, canonical guest refresh
+  and real Unzen VM compatibility passed. See the
+  [implementation plan](2026-12-06-etna-ancestor-window-dedup.md).
 - [ ] 7: Diagnostic cleanup.
 
-#320 merged into #305 at `acac2d949258c34ba454298e991034e21204ab95`.
-The next queue item uses #322, child branch `codex/etna-fixture-followups`, based
-on that exact parent head. The user requested a new stacked PR for continuing
-the queue. Changes stay on the child; #305 is its base, not the destination main.
-
-The parent remains unmerged into main and its current Etna pin stays fixed.
-Etna ZK, FI, alternative ancestry modes, upstream pin integration, new SGX
-measurement/registration and production hardening are separate staged work;
-this queue does not add them to the host follow-up scope. Items 3–7 are ordered
-follow-ups, not claims that the currently reviewed three-task batch already implements them.
+#320, #322 and #323 are now included in #305's main merge
+`837df75b624cf97129bb775d9778f46a2a052f5a`. Further PRs use main as their
+base. The current consolidated worklist is #324; item 6 is tracked in #325.
+Historical stacking and validation checkpoints below retain their original
+source revisions. Items 4, 5 and 7 remain queued. Etna ZK, FI, alternative
+ancestry, new SGX measurement/registration and configuration tightening remain
+separately staged capabilities or release work.
 
 ## Validation of the first priority item
 

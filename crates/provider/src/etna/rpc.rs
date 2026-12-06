@@ -1,0 +1,240 @@
+//! Typed and response-bounded JSON-RPC reads for the Etna resource sources.
+
+use std::{
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use alloy::{
+    rpc::client::RpcClient,
+    transports::{
+        BoxTransport, TransportError, TransportErrorKind, TransportFut, utils::guess_local_url,
+    },
+};
+use alloy_json_rpc::{RequestPacket, ResponsePacket};
+
+use raiko2_primitives::{RaikoError, RaikoResult};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::json;
+use tower::Service;
+use url::Url;
+
+use crate::rpc::{RpcClientConfig, configure_rpc_transport};
+
+#[cfg(test)]
+use crate::rpc::RpcRetryConfig;
+
+#[derive(Clone)]
+pub(super) struct ReadRpc {
+    client: reqwest::Client,
+    endpoint: Url,
+    max_response_bytes: usize,
+}
+
+#[derive(Deserialize)]
+struct Response<T> {
+    jsonrpc: String,
+    id: u64,
+    result: Option<T>,
+    error: Option<RemoteError>,
+}
+
+#[derive(Deserialize)]
+struct RemoteError {
+    code: i64,
+}
+
+impl ReadRpc {
+    pub(super) fn new(
+        endpoint: Url,
+        timeout: Duration,
+        max_response_bytes: usize,
+    ) -> RaikoResult<Self> {
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || endpoint.host_str().is_none()
+            || timeout.is_zero()
+            || max_response_bytes == 0
+        {
+            return Err(RaikoError::Configuration(
+                "Etna RPC requires an HTTP(S) endpoint, timeout and response limit".to_owned(),
+            ));
+        }
+        let client = reqwest::Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|err| RaikoError::Configuration(format!("Etna RPC client: {err}")))?;
+        Ok(Self {
+            client,
+            endpoint,
+            max_response_bytes,
+        })
+    }
+
+    pub(super) async fn request<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+    ) -> RaikoResult<T> {
+        let error = |detail| RaikoError::rpc_with_context(method, detail);
+        let response = self
+            .post(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+            .send()
+            .await
+            .map_err(|err| error(err.without_url().to_string()))?;
+        if !response.status().is_success() {
+            return Err(error(format!("HTTP status {}", response.status())));
+        }
+        let bytes = self.read_body(method, response).await?;
+        let response: Response<T> = serde_json::from_slice(&bytes).map_err(|err| {
+            // Avoid reflecting arbitrary provider strings or URL credentials.
+            error(format!(
+                "invalid response JSON ({:?}, line {}, column {})",
+                err.classify(),
+                err.line(),
+                err.column()
+            ))
+        })?;
+        if response.jsonrpc != "2.0" || response.id != 1 {
+            return Err(error("response JSON-RPC version or ID mismatch".to_owned()));
+        }
+        if let Some(remote) = response.error {
+            return Err(error(format!("JSON-RPC error {}", remote.code)));
+        }
+        response
+            .result
+            .ok_or_else(|| error("result unavailable".to_owned()))
+    }
+    fn post(&self, payload: &impl Serialize) -> reqwest::RequestBuilder {
+        self.client.post(self.endpoint.clone()).json(payload)
+    }
+
+    async fn read_body(
+        &self,
+        method: &str,
+        mut response: reqwest::Response,
+    ) -> RaikoResult<Vec<u8>> {
+        let error = |detail| RaikoError::rpc_with_context(method, detail);
+        let too_large = || {
+            error(format!(
+                "response exceeds {} bytes",
+                self.max_response_bytes
+            ))
+        };
+        if response
+            .content_length()
+            .is_some_and(|len| len > self.max_response_bytes as u64)
+        {
+            return Err(too_large());
+        }
+
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|err| error(err.without_url().to_string()))?
+        {
+            if chunk.len() > self.max_response_bytes - bytes.len() {
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+}
+
+/// Build a response-bounded Alloy client only for the Etna host path.
+pub(crate) fn build_bounded_rpc_client(
+    rpc_url: &str,
+    config: &RpcClientConfig,
+    max_response_bytes: usize,
+) -> RaikoResult<RpcClient> {
+    let url = Url::parse(rpc_url)
+        .map_err(|error| RaikoError::Configuration(format!("invalid Etna RPC URL: {error}")))?;
+    let is_local = guess_local_url(url.as_str());
+    let rpc = ReadRpc::new(
+        url,
+        Duration::from_millis(config.timeout_ms),
+        max_response_bytes,
+    )?;
+    Ok(configure_rpc_transport(
+        BoxTransport::new(BoundedAlloyHttp(rpc)),
+        is_local,
+        config,
+    ))
+}
+
+#[derive(Clone)]
+struct BoundedAlloyHttp(ReadRpc);
+
+impl Service<RequestPacket> for BoundedAlloyHttp {
+    type Response = ResponsePacket;
+    type Error = TransportError;
+    type Future = TransportFut<'static>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: RequestPacket) -> Self::Future {
+        let rpc = self.0.clone();
+        Box::pin(async move {
+            let response = rpc
+                .post(&request)
+                .headers(request.headers())
+                .send()
+                .await
+                .map_err(|error| TransportErrorKind::custom(error.without_url()))?;
+            let status = response.status();
+            if !status.is_success() {
+                // Keep the retry layer's HTTP status classification without logging the body.
+                return Err(TransportErrorKind::http_error(
+                    status.as_u16(),
+                    String::new(),
+                ));
+            }
+            let bytes = rpc
+                .read_body("Etna Alloy RPC", response)
+                .await
+                .map_err(TransportErrorKind::custom)?;
+            serde_json::from_slice(&bytes).map_err(|error| {
+                TransportErrorKind::custom(std::io::Error::other(format!(
+                    "Etna Alloy RPC invalid response JSON ({:?}, line {}, column {})",
+                    error.classify(),
+                    error.line(),
+                    error.column(),
+                )))
+            })
+        })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use httpmock::{Method::POST, MockServer};
+
+    #[tokio::test]
+    async fn caps_l2_response_before_json_decoding() {
+        let server = MockServer::start_async().await;
+        let _request = server.mock(|when, then| {
+            when.method(POST).path("/");
+            then.status(200).body("invalid JSON".repeat(100));
+        });
+        let config = RpcClientConfig {
+            retry: RpcRetryConfig {
+                max_attempts: 0,
+                ..RpcRetryConfig::default()
+            },
+            ..RpcClientConfig::default()
+        };
+        let client = build_bounded_rpc_client(&server.base_url(), &config, 128).unwrap();
+        let error = client
+            .request::<_, String>("eth_chainId", ())
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("response exceeds 128 bytes"),
+            "{error}"
+        );
+    }
+}

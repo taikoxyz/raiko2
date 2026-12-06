@@ -528,6 +528,7 @@
             prover_config: ProverTaskConfig::default(),
         };
         let consumer_metadata = TaskMetadata {
+            etna: None,
             network_pair: network_pair.into(),
             network: "taiko_dev".into(),
             l1_network: "ethereum".into(),

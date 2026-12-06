@@ -1,0 +1,39 @@
+{
+  "mode": 2,
+  "returncode": 0,
+  "report": {
+    "cycles": {},
+    "exit_code": 0,
+    "gas": 148089324,
+    "instructions": 141016093,
+    "invocations": {},
+    "public_values": "45544e412d574f524b4c4f41442d5631023bc78b32096376fbba5f26725e6a015b0f9d1ba96096eaab316b09017f077f06",
+    "sdk_execute_elapsed_ms": 5512,
+    "syscalls": 221683,
+    "touched_memory_addresses": 0
+  },
+  "packet_sha256": "a3aff03cfa3142c3ca5db3e5cf5d1e5475730dd25b624a116b2f0f7545984e94",
+  "elf_sha256": "a8b3cdbb6600475c9cbf7ce3d0c94c746eecf719299afb12041a1630462ac4ce",
+  "wall_seconds": 6.235857339575887,
+  "valid_cost_sample": true,
+  "runtime_readback": {
+    "container": {
+      "memory": 8589934592,
+      "memory_swap": 8589934592,
+      "nano_cpus": 2000000000,
+      "shm_size": 5368709120,
+      "read_only_root": true,
+      "network": "none",
+      "cap_drop": [
+        "ALL"
+      ],
+      "tmpfs": {
+        "/tmp": "rw,nosuid,nodev,exec,size=512m"
+      }
+    },
+    "public_gas_environment": {
+      "threshold": "unset",
+      "slots": "unset"
+    }
+  }
+}

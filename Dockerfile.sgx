@@ -4,12 +4,12 @@
 # commit reproduces the release MRENCLAVE. Changing any pin changes MRENCLAVE. See
 # docs/operations.md#sgx-image-pins.
 
-FROM rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS builder
+FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS builder
 
 ARG DEBIAN_SNAPSHOT=20261201T000000Z
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV RUSTUP_TOOLCHAIN=1.95.0-x86_64-unknown-linux-gnu
+ENV RUSTUP_TOOLCHAIN=1.99.0-x86_64-unknown-linux-gnu
 
 RUN sed -i \
         -e "s#^URIs: http://deb.debian.org/debian-security\$#URIs: https://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}#" \
@@ -35,7 +35,7 @@ COPY bin ./bin
 COPY config ./config
 COPY xtask ./xtask
 
-RUN cargo +1.95.0 build --release -p raiko2-sgx-prover
+RUN cargo +1.99.0 build --release -p raiko2-sgx-prover
 
 FROM gramineproject/gramine:1.8-jammy@sha256:6053b8032160b23e1fbeafe15c4c3309eb61a533459028ce34f42de754d285ea AS runtime
 

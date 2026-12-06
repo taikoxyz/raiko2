@@ -3042,7 +3042,9 @@ mod tests {
             .0
         {
             EngineTaskKey::Proposal { pipeline, request } => (pipeline, request),
-            EngineTaskKey::Aggregate { .. } => unreachable!("expected proposal task id"),
+            EngineTaskKey::Aggregate { .. } | EngineTaskKey::Etna { .. } => {
+                unreachable!("expected proposal task id")
+            }
         };
         let (network, l1_network) = network_pair
             .split_once('/')
@@ -3053,6 +3055,7 @@ mod tests {
             .map(|range| (range.start..=range.end).collect())
             .unwrap_or_default();
         TaskMetadata {
+            etna: None,
             network_pair: network_pair.to_string(),
             network: network.to_string(),
             l1_network: l1_network.to_string(),

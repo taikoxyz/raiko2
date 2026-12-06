@@ -1,4 +1,7 @@
-use std::{str::FromStr, time::Duration};
+mod etna;
+pub use etna::EncodedEtnaRequest;
+
+use std::{str::FromStr, sync::Arc, time::Duration};
 
 use alloy_primitives::{Address, B256, Bytes};
 use reqwest::{
@@ -59,6 +62,8 @@ pub struct Gaiko2Prover {
     aggregate_url: Url,
     health_url: Url,
     label: &'static str,
+    etna_submit: Arc<tokio::sync::Mutex<()>>,
+    etna_timeout: Duration,
 }
 
 impl Gaiko2Prover {
@@ -125,6 +130,8 @@ impl Gaiko2Prover {
             aggregate_url,
             health_url,
             label,
+            etna_submit: Arc::default(),
+            etna_timeout: config.timeout(),
         })
     }
 
@@ -289,6 +296,20 @@ impl Gaiko2Prover {
         url: Url,
         body: Vec<u8>,
     ) -> RaikoResult<(Raiko2ProofResponse, Raiko2ProofResult)> {
+        self.post_request_with_transport(url, body, false).await
+    }
+
+    async fn post_request_with_transport(
+        &self,
+        url: Url,
+        body: impl Into<reqwest::Body> + Send,
+        retry_transient: bool,
+    ) -> RaikoResult<(Raiko2ProofResponse, Raiko2ProofResult)> {
+        let transport_error = if retry_transient {
+            RaikoError::RPC
+        } else {
+            RaikoError::Guest
+        };
         let response = self
             .client
             .post(url)
@@ -296,12 +317,34 @@ impl Gaiko2Prover {
             .body(body)
             .send()
             .await
-            .map_err(|err| RaikoError::Guest(format!("{} request failed: {err}", self.label)))?;
+            .map_err(|err| {
+                transport_error(format!(
+                    "{} request failed: {}",
+                    self.label,
+                    err.without_url()
+                ))
+            })?;
         let status = response.status();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|err| RaikoError::Guest(format!("{} read failed: {err}", self.label)))?;
+        let retryable_status = retry_transient
+            && (status.is_server_error()
+                || matches!(
+                    status,
+                    reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS
+                ));
+        let body = response.bytes().await.map_err(|err| {
+            transport_error(format!("{} read failed: {}", self.label, err.without_url()))
+        })?;
+        if retryable_status {
+            let detail = serde_json::from_slice::<Raiko2ProofResponse>(&body)
+                .ok()
+                .filter(|envelope| envelope.schema == RAIKO2_PROOF_RESPONSE_SCHEMA)
+                .and_then(|envelope| envelope.error)
+                .map_or_else(
+                    || format!("request returned HTTP {status}"),
+                    |error| format!("{}: {}", error.code, error.message),
+                );
+            return Err(transport_error(format!("{} {detail}", self.label)));
+        }
         let envelope: Raiko2ProofResponse = serde_json::from_slice(&body).map_err(|err| {
             RaikoError::Guest(format!(
                 "{} response decode failed (status {status}): {err}",

@@ -718,6 +718,119 @@ async fn same_hash_publication_repairs_missing_content_through_gcs_seam() -> Res
 }
 
 #[tokio::test]
+async fn etna_review_exact_repost_repairs_content_behind_current_manifest() -> Result<()> {
+    use crate::{RuntimeManager, TaskRegistration};
+    use alloy_primitives::{B256, Bytes};
+    use raiko2_pipeline::forks::etna::{ETNA_INPUT_REF_PREFIX, EtnaHostRequest};
+    use serde_json::json;
+
+    let transport = Arc::new(FakeGcsTransport::default());
+    let store = Arc::new(store(Arc::clone(&transport))?);
+    let runtime = RuntimeManager::with_store(store.clone());
+    runtime.initialize().await?;
+    let pipeline_key = PipelineKey::EtnaSgx;
+    let key = ProofArtifactKey {
+        network_pair: "taiko_dev/taiko_dev_l1".to_owned(),
+        pipeline_key,
+        route: pipeline_key.route(),
+        proof_ref: format!("{ETNA_INPUT_REF_PREFIX}{}", "11".repeat(32)),
+    };
+    let hash = B256::repeat_byte(0x22);
+    let mut job: EtnaHostRequest = serde_json::from_value(json!({
+        "schema": "raiko2-etna-host-request-v1",
+        "statement": {
+            "l1_chain_id": "0x7e7e",
+            "l2_chain_id": "0x28c59",
+            "inbox": "0x3333333333333333333333333333333333333333",
+            "generation": "0x0",
+            "parent_hash": hash,
+            "parent_comet_hash": hash,
+            "config_hash": hash,
+            "input": {
+                "parent_height": "0x1",
+                "last_height": "0x2",
+                "last_block_hash": hash,
+                "last_comet_hash": hash,
+                "last_state_root": hash,
+                "l1_reference_block_number": "0x3",
+                "forced_inclusion_head": "0x0",
+            },
+            "l1_reference_block_hash": hash,
+            "blob_hashes": [hash],
+            "forced_inclusion_head_before": "0x0",
+            "cut_leaves": [],
+        },
+        "original_blobs": [Bytes::from(vec![0; 131_072])],
+        "expected_statement_hash": hash,
+    }))?;
+    job.expected_statement_hash = job.statement.as_statement().try_digest()?;
+    let bytes = serde_json::to_vec(&job)?;
+    let root = runtime
+        .register_task(TaskRegistration {
+            task_id: "etna-review-root".to_owned(),
+            pipeline_key,
+            route: key.route,
+            task_kind: "etna_range".to_owned(),
+            network_pair: key.network_pair.clone(),
+            artifact_refs: vec![key.proof_ref.clone()],
+            metadata: json!({ "network_pair": key.network_pair }),
+            request_fingerprint: "etna-review-fingerprint".to_owned(),
+        })
+        .await?;
+
+    let submit = || {
+        runtime.ensure_active_etna_input_bytes(
+            &key.network_pair,
+            &key.proof_ref,
+            root.incarnation_id,
+            &bytes,
+        )
+    };
+    submit().await?;
+    let first = store.get(&key).await?.expect("first immutable input");
+    let content = store.content_name(&key, &first.content_hash);
+    transport.remove(&content)?;
+    assert_eq!(store.get_descriptor(&key).await?, Some(first.descriptor()));
+    submit().await?;
+    let repaired = store.get(&key).await?.expect("reposted immutable input");
+    assert_eq!(repaired.bytes, bytes);
+    assert_eq!(repaired.descriptor(), first.descriptor());
+
+    transport.remove(&content)?;
+    assert!(matches!(
+        transport.create(&content, b"corrupted").await?,
+        GcsCreateResult::Created(_)
+    ));
+    let error = submit()
+        .await
+        .expect_err("corrupted immutable bytes must not be replaced");
+    assert!(error.to_string().contains("hash mismatch"), "{error}");
+    assert_eq!(
+        transport
+            .read(&content)
+            .await?
+            .expect("corrupt object preserved")
+            .bytes,
+        b"corrupted"
+    );
+
+    transport.remove(&content)?;
+    runtime
+        .cancel_task_if_current(&root.lifetime(), None)
+        .await?;
+    let error = submit()
+        .await
+        .expect_err("cancelled owner must not repair inputs");
+    assert!(
+        error.to_string().contains("requires a durable task owner"),
+        "{error}"
+    );
+    assert!(!transport.contains(&content)?);
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn missing_manifest_rejects_corrupt_preexisting_content() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;

@@ -1433,6 +1433,96 @@ impl RuntimeManager {
         owner_incarnation: uuid::Uuid,
         bytes: &[u8],
     ) -> Result<ProofArtifactPutResult> {
+        self.publish_owned_canonical_artifact(
+            &Self::artifact_key(network_pair, pipeline_key, route, proof_ref),
+            owner_incarnation,
+            bytes,
+            publication::CanonicalArtifactPayload::Proof,
+        )
+        .await
+    }
+
+    /// Ensures an exact Etna input is present before attaching its worker.
+    pub async fn ensure_active_etna_input_bytes(
+        &self,
+        network_pair: &str,
+        input_ref: &str,
+        owner_incarnation: uuid::Uuid,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let pipeline = PipelineKey::EtnaSgx;
+        let route = pipeline.route();
+        if let Some(artifact) = self
+            .get_proof_artifact(network_pair, pipeline, route, input_ref)
+            .await?
+        {
+            match self
+                .read_proof_artifact_bytes(network_pair, pipeline, route, input_ref)
+                .await
+            {
+                Ok(Some(object))
+                    if object.descriptor() == artifact.descriptor() && object.bytes == bytes =>
+                {
+                    return Ok(());
+                }
+                Ok(_) => {}
+                Err(error) if error.is::<artifact_store::ProofArtifactContentMissing>() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.publish_active_etna_input_bytes(network_pair, input_ref, owner_incarnation, bytes)
+            .await?;
+        Ok(())
+    }
+
+    /// Publishes a compact Etna input using the same owned object lifecycle as proof output.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an invalid input reference, malformed compact JSON, a stale owner or an
+    /// unavailable object store.
+    pub async fn publish_active_etna_input_bytes(
+        &self,
+        network_pair: &str,
+        input_ref: &str,
+        owner_incarnation: uuid::Uuid,
+        bytes: &[u8],
+    ) -> Result<ProofArtifactPutResult> {
+        use raiko2_pipeline::forks::etna::ETNA_INPUT_REF_PREFIX;
+        anyhow::ensure!(
+            input_ref
+                .strip_prefix(ETNA_INPUT_REF_PREFIX)
+                .is_some_and(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                }),
+            "invalid Etna input object reference"
+        );
+        let payload = publication::CanonicalArtifactPayload::EtnaInput;
+        payload.validate(bytes)?;
+        let pipeline = PipelineKey::EtnaSgx;
+        self.publish_owned_canonical_artifact(
+            &Self::artifact_key(network_pair, pipeline, pipeline.route(), input_ref),
+            owner_incarnation,
+            bytes,
+            payload,
+        )
+        .await
+    }
+
+    async fn publish_owned_canonical_artifact(
+        &self,
+        key: &ProofArtifactKey,
+        owner_incarnation: uuid::Uuid,
+        bytes: &[u8],
+        payload: publication::CanonicalArtifactPayload,
+    ) -> Result<ProofArtifactPutResult> {
+        let ProofArtifactKey {
+            network_pair,
+            pipeline_key,
+            route,
+            proof_ref,
+        } = key;
+        let (pipeline_key, route) = (*pipeline_key, *route);
         anyhow::ensure!(
             self.has_active_artifact_owner(
                 network_pair,
@@ -1456,9 +1546,7 @@ impl RuntimeManager {
             .await?,
             "active proof artifact owner changed before checkpoint"
         );
-        let publication = self
-            .commit_proof_artifact_publication(network_pair, pipeline_key, route, proof_ref, bytes)
-            .await?;
+        let publication = self.commit_canonical_artifact(key, bytes, payload).await?;
         if matches!(publication, ProofArtifactPutResult::Conflict(_)) {
             self.release_pending_proof_publication_owner(
                 network_pair,
@@ -1489,8 +1577,8 @@ impl RuntimeManager {
             return Ok(publication);
         }
         let registration = ProofArtifactRegistration {
-            network_pair: network_pair.to_string(),
-            proof_ref: proof_ref.to_string(),
+            network_pair: network_pair.clone(),
+            proof_ref: proof_ref.clone(),
             pipeline_key,
             route,
             proof_uri: artifact.proof_uri.clone(),

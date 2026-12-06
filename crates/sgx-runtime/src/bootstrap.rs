@@ -250,7 +250,7 @@ mod tests {
     fn registered_instance_ids_roundtrip() {
         let dir = temp_dir("registered");
         let want: RegisteredInstanceIds = BTreeMap::from([
-            ("shasta".to_string(), 3131899904),
+            ("shasta".to_string(), 3_131_899_904),
             ("pacaya".to_string(), 7),
         ]);
 
@@ -326,7 +326,7 @@ mod tests {
             ..GlobalOpts::default()
         };
         let metadata = bootstrap(&options).expect("native bootstrap without filesystem access");
-        assert!(metadata.quote.is_empty());
+        assert_eq!(metadata.quote, "");
         crate::check(&options).expect("native check without filesystem access");
     }
 }

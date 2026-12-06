@@ -1,6 +1,8 @@
 //! Application state for the HTTP server.
 
 mod engine;
+#[cfg(feature = "etna-host")]
+mod etna;
 mod factory;
 mod runtime_observer;
 mod setup;
@@ -12,7 +14,8 @@ pub(crate) use runtime_observer::RuntimeObserver;
 pub use types::{EngineStatusView, ProofStatus};
 
 use crate::config::{
-    Config, GuestSystem, PreflightCacheMode, ResolvedNetworkPair, RunnerKind, RuntimeStoreBackend,
+    Config, ETNA_L1_NETWORK, ETNA_NETWORK, GuestSystem, PreflightCacheMode, ResolvedNetworkPair,
+    RunnerKind, RuntimeStoreBackend,
 };
 use anyhow::{Context, Result};
 use raiko2_engine::{Engine, EngineObserver};
@@ -326,6 +329,32 @@ impl PipelineResources {
     }
 }
 
+pub(crate) enum PairPipelineSelection {
+    Legacy,
+    // A designated Etna pair stays reserved even when an override disables its prover.
+    ReservedEtna,
+    #[cfg(feature = "etna-host")]
+    Etna(PipelineKey),
+}
+
+pub(crate) fn pair_pipeline_selection(
+    config: &Config,
+    pair: &ResolvedNetworkPair,
+) -> PairPipelineSelection {
+    if config.prover.etna.is_some()
+        && pair.network == ETNA_NETWORK
+        && pair.l1_network == ETNA_L1_NETWORK
+    {
+        #[cfg(feature = "etna-host")]
+        if config.prover.enabled_etna().is_some() {
+            return PairPipelineSelection::Etna(PipelineKey::EtnaSgx);
+        }
+        PairPipelineSelection::ReservedEtna
+    } else {
+        PairPipelineSelection::Legacy
+    }
+}
+
 fn build_pipeline_factory(
     config: &Config,
     pairs: &[ResolvedNetworkPair],
@@ -352,7 +381,19 @@ fn build_pipeline_factory(
             sp1_prover: resources.sp1_prover.clone(),
             scheduler_config: scheduler_config.clone(),
         };
-        register_pair_pipelines(&mut factory, &registration)?;
+        match pair_pipeline_selection(config, pair) {
+            PairPipelineSelection::Legacy => register_pair_pipelines(&mut factory, &registration)?,
+            PairPipelineSelection::ReservedEtna => {}
+            #[cfg(feature = "etna-host")]
+            PairPipelineSelection::Etna(key) => {
+                let profile = config
+                    .prover
+                    .enabled_etna()
+                    .expect("Etna pipeline selection requires its enabled profile");
+                let engine = etna::build_engine(&registration, profile)?;
+                factory.insert(pair.key.clone(), key, Arc::new(engine));
+            }
+        }
     }
     Ok(factory)
 }

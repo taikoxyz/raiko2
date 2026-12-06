@@ -41,8 +41,21 @@ impl fmt::Display for L2ProviderKind {
 }
 
 #[async_trait::async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async-trait adds must_use to already must-use boxed futures"
+)]
 pub(crate) trait L2Provider: Send + Sync {
     async fn batch_blocks(&self, block_numbers: &[u64]) -> RaikoResult<Vec<RethBlock>>;
+
+    async fn batch_headers(&self, block_numbers: &[u64]) -> RaikoResult<Vec<AlloyRpcHeader>> {
+        self.batch_blocks(block_numbers).await.map(|blocks| {
+            blocks
+                .into_iter()
+                .map(|block| AlloyRpcHeader::new(block.header))
+                .collect()
+        })
+    }
 
     async fn batch_accounts(
         &self,
@@ -100,16 +113,27 @@ impl RpcL2Provider {
     ) -> RaikoResult<Self> {
         let l2_client = build_rpc_client(l2_rpc_url, config)?;
         let l2_witness_client = build_rpc_client(l2_witness_rpc_url.unwrap_or(l2_rpc_url), config)?;
-        let l2_witness_provider = ProviderBuilder::new()
-            .connect_client(l2_witness_client.clone())
-            .erased();
+        Ok(Self::from_clients(
+            l2_client,
+            l2_witness_client,
+            l2_chain_spec,
+        ))
+    }
 
-        Ok(Self {
-            client: l2_client,
-            witness_client: l2_witness_client,
-            witness_provider: l2_witness_provider,
-            chain_spec: l2_chain_spec,
-        })
+    fn from_clients(
+        client: RpcClient,
+        witness_client: RpcClient,
+        chain_spec: Option<ChainSpec>,
+    ) -> Self {
+        let witness_provider = ProviderBuilder::new()
+            .connect_client(witness_client.clone())
+            .erased();
+        Self {
+            client,
+            witness_client,
+            witness_provider,
+            chain_spec,
+        }
     }
 }
 
@@ -150,6 +174,10 @@ impl GethLocalWitnessL2Provider {
 impl L2Provider for RethL2Provider {
     async fn batch_blocks(&self, block_numbers: &[u64]) -> RaikoResult<Vec<RethBlock>> {
         self.rpc.fetch_blocks(block_numbers).await
+    }
+
+    async fn batch_headers(&self, block_numbers: &[u64]) -> RaikoResult<Vec<AlloyRpcHeader>> {
+        self.rpc.fetch_headers(block_numbers).await
     }
 
     async fn batch_accounts(
@@ -203,6 +231,10 @@ impl L2Provider for GethL2Provider {
         self.rpc.fetch_blocks(block_numbers).await
     }
 
+    async fn batch_headers(&self, block_numbers: &[u64]) -> RaikoResult<Vec<AlloyRpcHeader>> {
+        self.rpc.fetch_headers(block_numbers).await
+    }
+
     async fn batch_accounts(
         &self,
         block_numbers: &[u64],
@@ -243,6 +275,10 @@ impl L2Provider for GethL2Provider {
 impl L2Provider for GethLocalWitnessL2Provider {
     async fn batch_blocks(&self, block_numbers: &[u64]) -> RaikoResult<Vec<RethBlock>> {
         self.rpc.fetch_blocks(block_numbers).await
+    }
+
+    async fn batch_headers(&self, block_numbers: &[u64]) -> RaikoResult<Vec<AlloyRpcHeader>> {
+        self.rpc.fetch_headers(block_numbers).await
     }
 
     async fn batch_accounts(
@@ -331,6 +367,57 @@ impl NetworkProvider {
         Self::new_pair_with_chain_specs_and_config(l1_rpc_url, l2_rpc_url, None, None, None, config)
     }
 
+    /// Construct the execution provider for Etna with a cap on each L1/L2 RPC response.
+    ///
+    /// # Errors
+    /// Returns an error for invalid endpoints, timeout or response limit.
+    #[cfg(feature = "etna-host")]
+    pub fn new_etna_pair_with_config(
+        l1_rpc_url: &str,
+        l2_rpc_url: &str,
+        config: &RpcClientConfig,
+        max_response_bytes: usize,
+    ) -> RaikoResult<Self> {
+        Self::new_etna_pair_with_witness_rpc(
+            l1_rpc_url,
+            l2_rpc_url,
+            l2_rpc_url,
+            config,
+            max_response_bytes,
+        )
+    }
+
+    /// Builds a bounded Etna execution pair with a separately configured witness endpoint.
+    ///
+    /// # Errors
+    /// Returns an error if an operator URL or RPC resource limit is invalid.
+    #[cfg(feature = "etna-host")]
+    pub fn new_etna_pair_with_witness_rpc(
+        l1_rpc_url: &str,
+        l2_rpc_url: &str,
+        l2_witness_rpc_url: &str,
+        config: &RpcClientConfig,
+        max_response_bytes: usize,
+    ) -> RaikoResult<Self> {
+        use crate::etna::build_bounded_rpc_client;
+
+        let l1_client = build_bounded_rpc_client(l1_rpc_url, config, max_response_bytes)?;
+        let l2_client = build_bounded_rpc_client(l2_rpc_url, config, max_response_bytes)?;
+        let witness_client = if l2_witness_rpc_url == l2_rpc_url {
+            l2_client.clone()
+        } else {
+            build_bounded_rpc_client(l2_witness_rpc_url, config, max_response_bytes)?
+        };
+        let l2_rpc = RpcL2Provider::from_clients(l2_client, witness_client, None);
+        Self::from_clients(
+            l1_client,
+            Arc::new(RethL2Provider::new(l2_rpc)),
+            None,
+            None,
+            config,
+        )
+    }
+
     /// # Errors
     ///
     /// Returns an error if either RPC URL is invalid or a client cannot be constructed.
@@ -366,9 +453,6 @@ impl NetworkProvider {
         config: &RpcClientConfig,
     ) -> RaikoResult<Self> {
         let l1_client = build_rpc_client(l1_rpc_url, config)?;
-        let l1_provider = ProviderBuilder::new()
-            .connect_client(l1_client.clone())
-            .erased();
         let l2_rpc = RpcL2Provider::new(
             l2_rpc_url,
             l2_chain_spec.clone(),
@@ -380,6 +464,19 @@ impl NetworkProvider {
             L2ProviderKind::Geth => Arc::new(GethL2Provider::new(l2_rpc)),
             L2ProviderKind::GethLocalWitness => Arc::new(GethLocalWitnessL2Provider::new(l2_rpc)),
         };
+        Self::from_clients(l1_client, l2_provider, l1_chain_spec, l2_chain_spec, config)
+    }
+
+    fn from_clients(
+        l1_client: RpcClient,
+        l2_provider: Arc<dyn L2Provider>,
+        l1_chain_spec: Option<ChainSpec>,
+        l2_chain_spec: Option<ChainSpec>,
+        config: &RpcClientConfig,
+    ) -> RaikoResult<Self> {
+        let l1_provider = ProviderBuilder::new()
+            .connect_client(l1_client.clone())
+            .erased();
         let mut http_client_builder = reqwest::Client::builder();
         if config.timeout_ms > 0 {
             http_client_builder =
@@ -438,6 +535,18 @@ pub async fn fetch_l2_headers(
 impl Provider for NetworkProvider {
     async fn batch_blocks(&self, block_numbers: &[u64]) -> RaikoResult<Vec<RethBlock>> {
         self.l2_provider.batch_blocks(block_numbers).await
+    }
+
+    async fn batch_l2_headers(&self, block_numbers: &[u64]) -> RaikoResult<Vec<Header>> {
+        self.l2_provider
+            .batch_headers(block_numbers)
+            .await
+            .map(|headers| {
+                headers
+                    .into_iter()
+                    .map(AlloyRpcHeader::into_consensus)
+                    .collect()
+            })
     }
 
     async fn batch_accounts(
@@ -538,6 +647,56 @@ mod tests {
         ) -> RaikoResult<Vec<ExecutionWitness>> {
             Ok(Vec::new())
         }
+    }
+
+    #[cfg(feature = "etna-host")]
+    #[tokio::test]
+    async fn etna_review_bounded_network_header_and_block_requests_use_distinct_wire_flags()
+    -> anyhow::Result<()> {
+        use httpmock::{Method::POST, MockServer};
+        use serde_json::json;
+
+        let server = MockServer::start();
+        let endpoint = server.url("");
+        let provider = NetworkProvider::new_etna_pair_with_config(
+            &endpoint,
+            &endpoint,
+            &RpcClientConfig::default(),
+            16_384,
+        )?;
+        let parent = Header {
+            number: 42,
+            ..Header::default()
+        };
+        let child = Header {
+            number: 43,
+            parent_hash: parent.hash_slow(),
+            ..Header::default()
+        };
+        let parent_rpc = AlloyRpcHeader::new(parent.clone());
+        let child_rpc: alloy_rpc_types_eth::Block = alloy_rpc_types_eth::Block {
+            header: AlloyRpcHeader::new(child.clone()),
+            ..Default::default()
+        };
+        let ancestor = server.mock(|when, then| {
+            when.method(POST).json_body(json!([{
+                "jsonrpc": "2.0", "id": 0, "method": "eth_getBlockByNumber", "params": ["0x2a", false],
+            }]));
+            then.status(200).json_body(json!([{"jsonrpc":"2.0","id":0,"result":parent_rpc}]));
+        });
+        let covered = server.mock(|when, then| {
+            when.method(POST).json_body(json!([{
+                "jsonrpc": "2.0", "id": 1, "method": "eth_getBlockByNumber", "params": ["0x2b", true],
+            }]));
+            then.status(200).json_body(json!([{"jsonrpc":"2.0","id":1,"result":child_rpc}]));
+        });
+        assert_eq!(provider.batch_l2_headers(&[42]).await?, vec![parent]);
+        let blocks = provider.batch_blocks(&[43]).await?;
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].header, child);
+        ancestor.assert_hits(1);
+        covered.assert_hits(1);
+        Ok(())
     }
 
     #[tokio::test]

@@ -80,6 +80,10 @@ struct ProofTaskLogContext {
 
 fn proof_task_log_context(id: &EngineTaskId) -> ProofTaskLogContext {
     match &id.0 {
+        EngineTaskKey::Etna { .. } => ProofTaskLogContext {
+            aggregate: false,
+            proposal_ids: Vec::new(),
+        },
         EngineTaskKey::Proposal { request, .. } => ProofTaskLogContext {
             aggregate: false,
             proposal_ids: vec![request.proposal_id],
@@ -162,6 +166,9 @@ impl RuntimeObserver {
 
     fn root_task_ref(id: &EngineTaskId) -> String {
         match &id.0 {
+            EngineTaskKey::Etna { request } => {
+                crate::server::task_metadata::etna_proof_ref(request)
+            }
             EngineTaskKey::Proposal {
                 pipeline, request, ..
             } => proposal_task_ref(*pipeline, request),
@@ -268,6 +275,13 @@ impl RuntimeObserver {
     fn stage_name(task: &EngineTask) -> &'static str {
         match task.publication_source() {
             EngineTask::Proposal { .. } => "proposal",
+            EngineTask::Etna { stage, .. } => match stage {
+                Some(ProposalStage::Preflight) => "preflight",
+                Some(ProposalStage::Validation) => "validation",
+                Some(ProposalStage::Encode) => "encode",
+                Some(ProposalStage::Prove) => "prove",
+                None => "etna_range",
+            },
             EngineTask::Preflight { .. } => "preflight",
             EngineTask::Validate { .. } => "validation",
             EngineTask::Encode { .. } => "encode",
@@ -476,7 +490,9 @@ impl RuntimeObserver {
 
     const fn expected_proof_payload(id: &EngineTaskId) -> ProofArtifactPayload {
         match id.0 {
-            EngineTaskKey::Proposal { .. } => ProofArtifactPayload::Proposal,
+            EngineTaskKey::Proposal { .. } | EngineTaskKey::Etna { .. } => {
+                ProofArtifactPayload::Proposal
+            }
             EngineTaskKey::Aggregate { .. } => ProofArtifactPayload::Final,
         }
     }
@@ -524,6 +540,7 @@ impl RuntimeObserver {
 
     fn proposal_stage_from_task(task: &EngineTask) -> Option<ProposalStage> {
         match task.publication_source() {
+            EngineTask::Etna { stage, .. } => *stage,
             EngineTask::Preflight { .. } => Some(ProposalStage::Preflight),
             EngineTask::Validate { .. } => Some(ProposalStage::Validation),
             EngineTask::Encode { .. } => Some(ProposalStage::Encode),
@@ -546,7 +563,7 @@ impl RuntimeObserver {
             "encode" => Self::timing_key_for_stage(id, ProposalStage::Encode),
             "prove" => Self::timing_key_for_stage(id, ProposalStage::Prove),
             _ => match &id.0 {
-                EngineTaskKey::Proposal { .. } => {
+                EngineTaskKey::Proposal { .. } | EngineTaskKey::Etna { .. } => {
                     Self::timing_key_for_stage(id, ProposalStage::Prove)
                 }
                 EngineTaskKey::Aggregate { pipeline, request } => {
@@ -559,7 +576,7 @@ impl RuntimeObserver {
     fn timing_key_for_task(id: &EngineTaskId, task: &EngineTask) -> String {
         Self::proposal_stage_from_task(task).map_or_else(
             || match &id.0 {
-                EngineTaskKey::Proposal { .. } => {
+                EngineTaskKey::Proposal { .. } | EngineTaskKey::Etna { .. } => {
                     Self::timing_key_for_stage(id, ProposalStage::Prove)
                 }
                 EngineTaskKey::Aggregate { pipeline, request } => {
@@ -674,7 +691,7 @@ impl RuntimeObserver {
 
     async fn observe_cancelled_stage_metrics(&self, id: &EngineTaskId) {
         let stages = match &id.0 {
-            EngineTaskKey::Proposal { .. } => [
+            EngineTaskKey::Proposal { .. } | EngineTaskKey::Etna { .. } => [
                 (ProposalStage::Preflight, "preflight"),
                 (ProposalStage::Validation, "validation"),
                 (ProposalStage::Encode, "encode"),
@@ -1279,7 +1296,7 @@ impl RuntimeObserver {
         pipeline_key: raiko2_pipeline::PipelineKey,
     ) -> bool {
         match &id.0 {
-            EngineTaskKey::Aggregate { .. } => true,
+            EngineTaskKey::Aggregate { .. } | EngineTaskKey::Etna { .. } => true,
             EngineTaskKey::Proposal { .. }
                 if !metadata.aggregate_requested && metadata.aggregate_task_id.is_none() =>
             {
@@ -1302,6 +1319,67 @@ impl RuntimeObserver {
 
 #[async_trait]
 impl EngineObserver for RuntimeObserver {
+    #[cfg(feature = "etna-host")]
+    async fn load_etna_input(
+        &self,
+        id: &EngineTaskId,
+        execution_permit: &TaskExecutionPermit,
+    ) -> std::result::Result<alloy_primitives::Bytes, EngineObserverError> {
+        let EngineTaskKey::Etna { request } = &id.0 else {
+            return Err(EngineObserverError::ProofInvalidated(
+                "Etna input requested for a different pipeline".to_owned(),
+            ));
+        };
+        let owners = Self::execution_owners(execution_permit)?;
+        if self
+            .current_owner_incarnations(id, owners, false)
+            .await?
+            .is_empty()
+        {
+            return Err(EngineObserverError::ProofInvalidated(
+                "Etna input has no active root".to_owned(),
+            ));
+        }
+        let read = |error: anyhow::Error| EngineObserverError::RuntimeSync(error.to_string());
+        let missing = || {
+            EngineObserverError::ProofInvalidated(
+                "Etna input object missing or invalidated".to_owned(),
+            )
+        };
+        let input_ref = request.input_ref();
+        let artifact = self
+            .runtime
+            .get_proof_artifact(
+                &self.network_pair,
+                id.0.pipeline_key(),
+                self.route,
+                &input_ref,
+            )
+            .await
+            .map_err(read)?
+            .ok_or_else(missing)?;
+        let object = self
+            .runtime
+            .read_proof_artifact_bytes(
+                &self.network_pair,
+                id.0.pipeline_key(),
+                self.route,
+                &input_ref,
+            )
+            .await
+            .map_err(read)?
+            .ok_or_else(missing)?;
+        if object.descriptor() != artifact.descriptor()
+            || self
+                .current_owner_incarnations(id, owners, false)
+                .await?
+                .is_empty()
+        {
+            return Err(missing());
+        }
+        Ok(object.bytes.into())
+    }
+
     async fn acquire_task_execution_permit(
         &self,
         id: &EngineTaskId,
@@ -1320,6 +1398,7 @@ impl EngineObserver for RuntimeObserver {
                 EngineTask::ProveProposal { .. }
                     | EngineTask::Aggregate { .. }
                     | EngineTask::PublishProof { .. }
+                    | EngineTask::Etna { .. }
             ) {
                 let invalidated = self
                     .runtime
@@ -1464,10 +1543,7 @@ impl EngineObserver for RuntimeObserver {
         id: &EngineTaskId,
         _task: &EngineTask,
     ) -> std::result::Result<Option<raiko2_primitives::Proof>, String> {
-        let pipeline_key = match id.0 {
-            EngineTaskKey::Proposal { pipeline, .. }
-            | EngineTaskKey::Aggregate { pipeline, .. } => pipeline,
-        };
+        let pipeline_key = id.0.pipeline_key();
         let proof_ref = Self::root_task_ref(id);
         let material = crate::server::proof_artifact::load_proof_artifact_material(
             &self.runtime,
@@ -1623,6 +1699,7 @@ impl EngineObserver for RuntimeObserver {
                                     EngineTask::Preflight { .. }
                                     | EngineTask::Validate { .. }
                                     | EngineTask::Encode { .. }
+                                    | EngineTask::Etna { .. }
                                     | EngineTask::Proposal { .. }
                                     | EngineTask::PublishProof { .. } => unreachable!(),
                                 }
@@ -1833,7 +1910,8 @@ impl EngineObserver for RuntimeObserver {
             EngineTask::Preflight { .. }
             | EngineTask::Validate { .. }
             | EngineTask::Encode { .. }
-            | EngineTask::Proposal { .. } => return Ok(None),
+            | EngineTask::Proposal { .. }
+            | EngineTask::Etna { .. } => return Ok(None),
             EngineTask::PublishProof { .. } => {
                 unreachable!()
             }
@@ -1863,6 +1941,7 @@ impl EngineObserver for RuntimeObserver {
                 | EngineTask::Validate { .. }
                 | EngineTask::Encode { .. }
                 | EngineTask::Proposal { .. }
+                | EngineTask::Etna { .. }
                 | EngineTask::PublishProof { .. } => unreachable!(),
             };
             let Some(runtime) = runtime.filter(|runtime| runtime.has_remote_submission_progress())
@@ -2545,6 +2624,7 @@ mod tests {
                 network_pair: network_pair.to_string(),
                 artifact_refs: vec![task_ref.clone()],
                 metadata: serde_json::to_value(TaskMetadata {
+                    etna: None,
                     network_pair: network_pair.to_string(),
                     network: network.to_string(),
                     l1_network: l1_network.to_string(),
@@ -2591,6 +2671,7 @@ mod tests {
         };
         let aggregate_ref = aggregate_task_ref(pipeline, &aggregate_request);
         let metadata = TaskMetadata {
+            etna: None,
             network_pair: "taiko_dev/ethereum".to_string(),
             network: "taiko_dev".to_string(),
             l1_network: "ethereum".to_string(),
@@ -2719,6 +2800,7 @@ mod tests {
             prover_config: ProverTaskConfig::default(),
         };
         let aggregate_metadata = TaskMetadata {
+            etna: None,
             network_pair: "taiko_dev/ethereum".to_string(),
             network: "taiko_dev".to_string(),
             l1_network: "ethereum".to_string(),
@@ -3157,6 +3239,7 @@ mod tests {
         )
         .await?;
         let metadata = TaskMetadata {
+            etna: None,
             network_pair: network_pair.to_string(),
             network: "taiko_dev".to_string(),
             l1_network: "ethereum".to_string(),
@@ -3696,6 +3779,7 @@ mod tests {
                 network_pair: "taiko_dev/ethereum".into(),
                 artifact_refs: vec![first_ref.clone(), second_ref.clone()],
                 metadata: serde_json::to_value(TaskMetadata {
+                    etna: None,
                     network_pair: "taiko_dev/ethereum".to_string(),
                     network: "taiko_dev".to_string(),
                     l1_network: "ethereum".to_string(),
@@ -3836,6 +3920,7 @@ mod tests {
                 network_pair: "taiko_dev/ethereum".into(),
                 artifact_refs: vec![task_ref.clone()],
                 metadata: serde_json::to_value(TaskMetadata {
+                    etna: None,
                     network_pair: "taiko_dev/ethereum".to_string(),
                     network: "taiko_dev".to_string(),
                     l1_network: "ethereum".to_string(),
@@ -4518,6 +4603,7 @@ mod tests {
                 network_pair: "taiko_dev/ethereum".into(),
                 artifact_refs: vec![task_ref.clone(), other_task_ref.clone()],
                 metadata: serde_json::to_value(TaskMetadata {
+                    etna: None,
                     network_pair: "taiko_dev/ethereum".to_string(),
                     network: "taiko_dev".to_string(),
                     l1_network: "ethereum".to_string(),
@@ -4645,6 +4731,7 @@ mod tests {
                     "aggregate-input-43".to_string(),
                 ],
                 metadata: serde_json::to_value(TaskMetadata {
+                    etna: None,
                     network_pair: "taiko_dev/ethereum".to_string(),
                     network: "taiko_dev".to_string(),
                     l1_network: "ethereum".to_string(),
@@ -4745,6 +4832,7 @@ mod tests {
         let proposal_ref = proposal_task_ref(PipelineKey::ShastaNative, &proposal_request());
         let preflight_ref = stage_task_ref(&proposal_task_id);
         let mut metadata = TaskMetadata {
+            etna: None,
             network_pair: "telemetry_restart/ethereum".to_string(),
             network: "telemetry_restart".to_string(),
             l1_network: "ethereum".to_string(),

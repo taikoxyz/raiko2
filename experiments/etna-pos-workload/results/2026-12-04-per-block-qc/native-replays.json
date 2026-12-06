@@ -1,0 +1,107 @@
+{
+  "evidence_kind": "native acceptance compatibility, not ZK workload or SGX hardware evidence",
+  "base_commit": "ede73d56fc3037bf62ee067b4a279e1b065a2043",
+  "native_binary_sha256": "922aa287b09c12bcb584f20c6d4f391d0bbe82c1191dea3302928fed0d23bacc",
+  "source_sha256": {
+    "crates/guest-common/src/etna/consensus.rs": "d94669c2d58f5aef323eb56cf84632f8fb9b321e8fffbab5a9552336b5d5fea1",
+    "crates/sgx-runtime/examples/verify_etna_request.rs": "8aa40e2e07b3539eca147792b22af6baf30fe8d9defa77e26432030eaf464808"
+  },
+  "cases": {
+    "genuine-2-empty": {
+      "packet_sha256": "a3aff03cfa3142c3ca5db3e5cf5d1e5475730dd25b624a116b2f0f7545984e94",
+      "verified_qc_calls": 3,
+      "non_absent_signatures_verified": 12,
+      "count_basis": "actual embedded LastCommits (including excluded parent p) plus one terminal standalone QC; no signing-set change in these captures",
+      "result": {
+        "Q": {
+          "hash": "0x77f1a0bd1b0f3044654d6402ac0bfda805b3f814bc199dd4af34d69ccaa6755a",
+          "number": "0xf0c"
+        },
+        "block_count": 2,
+        "digest": "0x3bc78b32096376fbba5f26725e6a015b0f9d1ba96096eaab316b09017f077f06",
+        "h": "0x1de4",
+        "inbox": "0x3b5c873f4b22c96d835d0d15fd6d1b132a068c05",
+        "l1_chain_id": 32382,
+        "l2_chain_id": 167001,
+        "max_blocks": 100,
+        "max_request_bytes": 67108864,
+        "p": "0x1de2",
+        "request_bytes": 2014593,
+        "status": "native_verified",
+        "verifier_address": "0x044c2e53e9edddd1353a9d923fa39c1fa821e88e"
+      }
+    },
+    "genuine-35-user-tx": {
+      "packet_sha256": "e9b6dbd58b3c8a858690e62b9018cfed0c5f31dc50d7418d174a7120d8411b64",
+      "verified_qc_calls": 36,
+      "non_absent_signatures_verified": 144,
+      "count_basis": "actual embedded LastCommits (including excluded parent p) plus one terminal standalone QC; no signing-set change in these captures",
+      "result": {
+        "Q": {
+          "hash": "0x339b0c764961b7cdce677b3d6ffebd94f79b9e2d796f3153326b3801e1b365cf",
+          "number": "0x296a"
+        },
+        "block_count": 35,
+        "digest": "0x458eee62c3693ab3697a5c2f8d20fcc50858c72368e7263553b444203fbe0a86",
+        "h": "0x578a",
+        "inbox": "0x3b5c873f4b22c96d835d0d15fd6d1b132a068c05",
+        "l1_chain_id": 32382,
+        "l2_chain_id": 167001,
+        "max_blocks": 100,
+        "max_request_bytes": 67108864,
+        "p": "0x5767",
+        "request_bytes": 21108405,
+        "status": "native_verified",
+        "verifier_address": "0x3fccb9707677c88b0229a3aa8a639f6791408989"
+      }
+    },
+    "genuine-100-empty": {
+      "packet_sha256": "4ab788575f0c8ab769bb709521ca0e81e3b6be659a4a4d09b879e6d68e508a51",
+      "verified_qc_calls": 101,
+      "non_absent_signatures_verified": 404,
+      "count_basis": "actual embedded LastCommits (including excluded parent p) plus one terminal standalone QC; no signing-set change in these captures",
+      "result": {
+        "Q": {
+          "hash": "0x77f1a0bd1b0f3044654d6402ac0bfda805b3f814bc199dd4af34d69ccaa6755a",
+          "number": "0xf0c"
+        },
+        "block_count": 100,
+        "digest": "0x9f3654c09e1b649de27075be6cb155cb885d1b57430ad7b58db06d5d7250a7b6",
+        "h": "0x1e46",
+        "inbox": "0x3b5c873f4b22c96d835d0d15fd6d1b132a068c05",
+        "l1_chain_id": 32382,
+        "l2_chain_id": 167001,
+        "max_blocks": 100,
+        "max_request_bytes": 67108864,
+        "p": "0x1de2",
+        "request_bytes": 52935547,
+        "status": "native_verified",
+        "verifier_address": "0x044c2e53e9edddd1353a9d923fa39c1fa821e88e"
+      }
+    },
+    "derived-2-qc-3-of-4": {
+      "packet_sha256": "90f75b7825f5dd3328339a0603a2bc1ddb8f9886701483dcb97bc6a8d0bf93b2",
+      "verified_qc_calls": 3,
+      "non_absent_signatures_verified": 11,
+      "count_basis": "actual embedded LastCommits (including excluded parent p) plus one terminal standalone QC; no signing-set change in these captures",
+      "result": {
+        "Q": {
+          "hash": "0x77f1a0bd1b0f3044654d6402ac0bfda805b3f814bc199dd4af34d69ccaa6755a",
+          "number": "0xf0c"
+        },
+        "block_count": 2,
+        "digest": "0x3bc78b32096376fbba5f26725e6a015b0f9d1ba96096eaab316b09017f077f06",
+        "h": "0x1de4",
+        "inbox": "0x3b5c873f4b22c96d835d0d15fd6d1b132a068c05",
+        "l1_chain_id": 32382,
+        "l2_chain_id": 167001,
+        "max_blocks": 100,
+        "max_request_bytes": 67108864,
+        "p": "0x1de2",
+        "request_bytes": 2014279,
+        "status": "native_verified",
+        "verifier_address": "0x044c2e53e9edddd1353a9d923fa39c1fa821e88e"
+      }
+    }
+  }
+}

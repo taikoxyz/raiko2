@@ -239,6 +239,19 @@ async fn check_accelerator_health(config: &Config) -> Result<()> {
             .await
             .with_context(|| format!("{proof_type} accelerator backend is not responsive"))?;
     }
+    if let Some(etna) = config.prover.enabled_etna() {
+        let prover = Gaiko2Prover::new_for_proof_type(
+            &Gaiko2Config {
+                base_url: etna.sgx_url.to_string(),
+                timeout_ms: etna.sgx_timeout_ms,
+            },
+            ProofType::Sgx,
+        )?;
+        prover
+            .etna_capability_check()
+            .await
+            .context("Etna SGX backend capability check failed")?;
+    }
     #[cfg(feature = "cuda")]
     check_local_cuda_devices(config)
         .await
@@ -532,6 +545,36 @@ mod tests {
         config
             .prover
             .apply_routes_override(&routes.parse().expect("valid prover routes"));
+    }
+
+    #[tokio::test]
+    async fn etna_followup_readiness_rejects_a_healthy_shasta_only_backend() {
+        use axum::{Router, routing::get};
+        use serde_json::json;
+
+        let router = Router::new().route("/health", get(|| async { "ok" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut config = Config::default();
+        config.prover.etna = Some(
+            serde_json::from_value(json!({
+                "inbox": "0x2222222222222222222222222222222222222222",
+                "staking": "0x3333333333333333333333333333333333333333",
+                "unsettled_limit": 64,
+                "sgx_verifier": "0x4444444444444444444444444444444444444444",
+                "sgx_url": base_url,
+                "comet_rpc": "http://127.0.0.1:1",
+                "beacon_rpc": "http://127.0.0.1:1"
+            }))
+            .unwrap(),
+        );
+        let result = super::check_accelerator_health(&config).await;
+        server.abort();
+        assert!(
+            result.is_err(),
+            "generic health cannot establish Etna capability"
+        );
     }
 
     fn failed_check(message: &str) -> ReadyCheck {

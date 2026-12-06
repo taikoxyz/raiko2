@@ -298,7 +298,7 @@ fn fixture_external_aggregate_proof() -> Proof {
 
 async fn drive_engine_to_idle<S>(engine: &Engine<S>)
 where
-    S: raiko2_pipeline::PipelineSpec,
+    S: raiko2_pipeline::PipelineSpec + 'static,
     S::Prover: raiko2_prover::Prover<S::Backend, GuestInput = S::GuestInput>,
     S::Backend: raiko2_pipeline::ProverBackend,
     S::Provider: raiko2_provider::Provider,
@@ -1779,6 +1779,7 @@ async fn e2e_duplicate_shasta_post_recovers_registered_task_without_engine_child
     };
     let proposal_ref = proposal_task_ref(PipelineKey::ShastaRisc0, &proposal_request);
     let metadata = TaskMetadata {
+        etna: None,
         network_pair: "taiko_dev/ethereum".to_string(),
         network: "taiko_dev".to_string(),
         l1_network: "ethereum".to_string(),
@@ -3723,6 +3724,7 @@ async fn e2e_task_status_falls_back_to_runtime_metadata_without_mutating_runtime
     };
     let proposal_ref = proposal_task_ref(PipelineKey::ShastaSp1, &proposal_request);
     let mut metadata = TaskMetadata {
+        etna: None,
         network_pair: "taiko_dev/ethereum".to_string(),
         network: "taiko_dev".to_string(),
         l1_network: "ethereum".to_string(),
@@ -3900,6 +3902,7 @@ async fn e2e_completed_task_recovers_root_proof_from_artifact_store() {
     };
     let proof_ref = proposal_task_ref(PipelineKey::ShastaRisc0, &proposal_request);
     let metadata = TaskMetadata {
+        etna: None,
         network_pair: "taiko_dev/ethereum".to_string(),
         network: "taiko_dev".to_string(),
         l1_network: "ethereum".to_string(),

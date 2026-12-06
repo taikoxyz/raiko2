@@ -27,6 +27,8 @@
 //! let gaiko2_prover = Gaiko2Prover::new(Default::default());
 //! ```
 
+#[cfg(feature = "etna-host")]
+pub mod etna;
 pub mod gaiko2;
 pub mod native;
 mod pending_recovery;
@@ -221,6 +223,10 @@ pub(crate) async fn acquire_submission_checkpoint_permit(
 }
 
 #[async_trait::async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async-trait adds must_use to already must-use boxed futures"
+)]
 pub trait ProverProgressObserver: Send + Sync {
     async fn acquire_submission_checkpoint_permit(
         &self,
@@ -482,7 +488,7 @@ pub(crate) fn shasta_image_id_words_from_uuid(raw: &str) -> Result<[u32; 8], Str
         }
 
         let mut words = [0u32; 8];
-        for (index, chunk) in bytes.chunks_exact(4).enumerate() {
+        for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let mut word = [0u8; 4];
             word.copy_from_slice(chunk);
             words[index] = u32::from_le_bytes(word);
@@ -525,6 +531,11 @@ pub fn validate_external_aggregate_proof_metadata(
 ) -> Result<(), RaikoError> {
     for (index, proof) in proofs.iter().enumerate() {
         match pipeline_key {
+            raiko2_pipeline::PipelineKey::EtnaSgx => {
+                return Err(RaikoError::InvalidRequestConfig(
+                    "Etna aggregation is unsupported".to_owned(),
+                ));
+            }
             raiko2_pipeline::PipelineKey::ShastaNative => {
                 if proof.input.is_none() || proof.extra_data.is_none() {
                     return Err(RaikoError::InvalidRequestConfig(format!(
@@ -585,6 +596,10 @@ fn require_external_aggregate_proof_carry(
 
 /// Common prover trait for all proving backends.
 #[async_trait::async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async-trait adds must_use to already must-use boxed futures"
+)]
 pub trait Prover<B>: Send + Sync
 where
     B: ProverBackend,
@@ -595,6 +610,28 @@ where
     ///
     /// Returns an error if the input cannot be encoded.
     fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes>;
+
+    /// Encode a validated Etna request for the SGX backend.
+    ///
+    /// # Errors
+    /// Returns an error for an unsupported prover or invalid request bytes.
+    #[cfg(feature = "etna-host")]
+    fn encode_etna(&self, _input: &Self::GuestInput) -> RaikoResult<gaiko2::EncodedEtnaRequest> {
+        Err(RaikoError::InvalidRequestConfig(
+            "Etna requires an Etna prover".to_owned(),
+        ))
+    }
+
+    /// Submit Etna request bytes already bound to the SGX signature domain.
+    ///
+    /// # Errors
+    /// Returns an error for an unsupported prover, failed submission or invalid response.
+    #[cfg(feature = "etna-host")]
+    async fn prove_etna_encoded(&self, _input: gaiko2::EncodedEtnaRequest) -> RaikoResult<Proof> {
+        Err(RaikoError::InvalidRequestConfig(
+            "Etna requires an Etna prover".to_owned(),
+        ))
+    }
 
     /// Generate a proof for the given input.
     async fn prove_encoded(

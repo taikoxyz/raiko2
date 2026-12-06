@@ -42,12 +42,25 @@ alethia-reth-block.workspace = true
 alethia-reth-chainspec.workspace = true
 alethia-reth-primitives.workspace = true
 
+# Optional Etna host resource collectors
+etna-core = { workspace = true, optional = true }
+prost = { version = "0.13", optional = true }
+raiko2-protocol-etna = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+tendermint = { version = "0.40", default-features = false, optional = true }
+tendermint-proto = { version = "0.40", optional = true }
+url = { workspace = true, optional = true }
+
 [dev-dependencies]
+flate2.workspace = true
+httpmock = "0.7"
 clap.workspace = true
 raiko2-primitives-shasta.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [features]
+etna-host = ["dep:etna-core", "dep:prost", "dep:raiko2-protocol-etna", "dep:serde_json", "dep:sha2", "dep:tendermint", "dep:tendermint-proto", "dep:url"]
 default = ["chain-spec-json"]
 chain-spec-json = ["raiko2-primitives/chain-spec-json"]

@@ -12,3 +12,10 @@ paths = ['''^experiments/opcode-gas/derivations/[0-9a-f]{24}/rows\.jsonl$''']
 # Match only this field, so other secrets on the same JSONL row remain detectable.
 regexTarget = "match"
 regexes = ['''^access_list_sha256"\s*:\s*"[0-9a-f]{64}"$''']
+
+[[rules.allowlists]]
+description = "Frozen Etna workload source checksum for dump_preflight_accesses.rs"
+condition = "AND"
+paths = ['''^experiments/etna-pos-workload/results/2026-12-05-per-block-qc-sp1/source-inputs\.json$''']
+regexTarget = "secret"
+regexes = ['''^ad9812d2a7b410749e221f7a9905fb096524993829e73e4a33f713aca8e2df24$''']

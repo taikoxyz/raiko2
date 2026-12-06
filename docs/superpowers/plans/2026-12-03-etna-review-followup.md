@@ -688,3 +688,88 @@ claimed. The two SP1 key encodings above remain distinct identities.
   apply to the frozen experiment ELF and source checkpoint recorded there.
   The campaign exercised one required terminal QC per sample and measured SP1
   VM execution. The mainline repin has no new workload measurements.
+
+## Combined fixture and per-block QC integration (2026-12-06)
+
+PR #322 was squash-merged into this author branch at
+`8966ae5ea96c97625bfc352b12bfecd5e5af7848`. Source checkpoint
+`63b3563344a1a3acacdeff047e58a36273951175` also incorporates #323 and reconciles
+that actual base. Its source tree equals the tested `4602cfbb` tree.
+The canonical Alethia mainline pin, decoder checks and Unzen header fixture
+from the earlier December 6 update remain unchanged.
+
+The acceptance relation now verifies every actual embedded predecessor QC,
+including the incoming QC for a non-origin starting parent. It binds the
+predecessor header, authenticated active committee, deployment domain and
+strictly greater than two-thirds Commit voting power. Covered predecessor
+part-sets are recomputed from their original canonical bodies. The explicit
+origin-first exception and standalone terminal/change certificates remain.
+No witness schema, ABI, EVM/trie implementation or caller API changes are added.
+
+### Combined-source verification
+
+Independent source review passed for both integration stages. Independent
+release-mode, offline, locked tests of protocol-etna, guest-common, stateless
+and SGX runtime on the combined source passed 488 tests. The separately enabled
+100-block generated software SGX HTTP test also passed. Freshly built native
+replay accepted the genuine 2-, 35- and 100-block packets and the derived
+3-of-4 sample with their expected digests. The derived 2-of-4 sample, seven
+retained semantic mutations, wrong Inbox and over-budget controls all reject.
+The 35-block packet contains 99 user transactions; the other two genuine
+packets contain no user transactions. These are local validation results,
+not a fresh hardware deployment or live landing.
+
+The source controls also reject resealed invalid intermediate signatures,
+wrong-domain signatures, exactly two-thirds voting power, signed wrong
+part-set hash/count, and invalid incoming parent signatures. A detached valid
+QC cannot replace an invalid actual embedded QC. All 31 experiment driver
+tests pass; both historical campaigns retain matching evidence checksums.
+Their measured workloads apply only to their frozen source and experiment ELF,
+not to a new performance run of this combined mainline-pinned source.
+
+### Canonical existing-guest refresh
+
+The pre-refresh provenance check rejected the changed source fingerprint.
+The unchanged canonical builder then rebuilt the existing SP1 and RISC0
+Unzen inventories from a frozen tracked-source snapshot of `4602cfbb`, whose
+complete tree matches `63b35633`. Existing offline toolchains, shared backend
+targets and compiler caches were reused, with an 8 GiB disk reserve. SP1 took
+85.78 s and RISC0 took 50.65 s; these are build times, not proof latency.
+Both `all --check` statuses are current and all twelve artifact SHA-256 values
+match the generated manifests. No Etna zkVM entrypoint/backend was introduced.
+
+| Backend | Combined source fingerprint |
+| --- | --- |
+| SP1 | `94839542d9c262804f0503f1b428145a3b1aa2ee24023b0a784893c2e7f54f82` |
+| RISC0 | `d27bc00a518689fb93f0b3d0cd809d62cff46b947551139d9f9b5af25ebc98da` |
+
+| Program | Identity | Value |
+| --- | --- | --- |
+| RISC0 proposal | Image ID | `90cc3c862755b26ba7529f62d2fe75c91182e42e0f7e00f5a9c4e8a9b35ced96` |
+| RISC0 aggregation | Image ID | `fcaaaa2f159ee663d5eb5ff8ec565b6c9cd8ed2978b8f57924ba0d58cb30037a` |
+| SP1 proposal | `vk_bn254` | `0x00588c2c404915218097aaf5da4ad261fdf02dd95249a35ddbdd7bb09bf58f9a` |
+| SP1 proposal | `vk_hash_bytes` | `0x2c4616201245486012f55ebb24ad261f6f816eca49268d7737baf7611bf58f9a` |
+| SP1 aggregation | `vk_bn254` | `0x005053e4635eaf5d5df63ca5c6ccbebb55bd60e017cb5545c14b7443efbabb59` |
+| SP1 aggregation | `vk_hash_bytes` | `0x2829f23157abd7573ec794b86ccbebb52deb07005f2d55170296e8876fbabb59` |
+
+The current SP1 proposal ELF SHA-256 is
+`b724a8cedc88d6bf014ebe79a275ffd8429d81bdb87ae7dfbc1d9eb6363561d6`.
+Real SDK 6.8.1 CPU execution over the maintained 192-block mainnet Unzen
+fixture took 6.423 s and returned exactly
+`0x459cc28be1f717d59ccfa76de0fe610032429932637f264f5d808fe89bf02941`.
+The unchanged carry independently derives that journal and transition
+`0x667e2b1fda60c84aba24ec0fc5303730bbe856f52de4c05d240429e3007be35d`.
+A one-bit first-block state-root mutation returned no journal in 2.015 s.
+The SDK's default zero status is not an acceptance signal; the mandatory exact
+journal check rejects that result. Profiling was disabled. No full ZK proof,
+RISC0 VM execution, gas measurement or hardware SGX refresh is claimed.
+
+### Merge and release boundaries
+
+Final exact-head CI and code-owner approval still gate the main merge. The
+fixture routing fix is now integrated; its actual linked CI result must be
+read at the final head. A single historical benchmark source checksum received
+an exact-path AND exact-digest exception to the existing CI rule; default rules
+and other values/paths are unchanged. No scanner was invoked locally.
+Image measurement, registration, cutover, FI, Etna ZK integration and other
+recorded follow-ups remain separate from source merge readiness.

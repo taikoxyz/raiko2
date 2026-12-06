@@ -161,7 +161,11 @@ Generation, deployment and rule/program policy mismatches reject.
 Required QC coverage is derived from the actual complete range relation. Splitting
 work into children neither drops required QCs nor invents new consensus rules at
 artificial child boundaries. Raiko2 verifies supplied certificates; it never
-collects votes or signs Comet proposals.
+collects votes or signs Comet proposals. The 2026-12-04 author requirement adds
+cryptographic verification of every actual embedded LastCommit, including the
+incoming parent QC when present, plus the terminal standalone QC. Existing
+canonical bodies carry these inputs; fewer standalone certificates cannot
+replace their verification. See the [active correction plan](../plans/2026-12-04-etna-per-block-qc.md).
 
 The final lander-selected Q must authenticate **every** used anchor and required
 reference context. Verify each a_i -> Q through SSZ (or exact direct-Q equality),

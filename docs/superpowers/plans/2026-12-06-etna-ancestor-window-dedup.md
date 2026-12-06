@@ -57,6 +57,71 @@ with warnings denied, as did workspace formatting and the diff check.
 
 **Interfaces:** use the exact committed source tree from Task 1. Reuse cached unchanged canonical builder with explicit source root and existing offline backend toolchains/cache volumes. Root owns source snapshot, canonical export and GitHub publication; tester/reviewer independently qualify the actual complete diff and behavior.
 
-- [ ] Independently review Task 1 and verify native/SGX semantics, call-count evidence and genuine 2/35/100-block plus rejection-control digests. Fix demonstrated in-scope findings and have raiser recheck.
-- [ ] Demonstrate stale provenance before canonical rebuild, then regenerate both existing Unzen inventories using the shared caches. Check all hashes/identities and real fresh SP1 Unzen positive/negative execution as before. No full SDK/kernel rebuild or Etna zkVM guest target.
+- [x] Independently review Task 1 and verify native/SGX semantics, call-count evidence and genuine 2/35/100-block plus rejection-control digests. Fix demonstrated in-scope findings and have raiser recheck.
+- [x] Demonstrate stale provenance before canonical rebuild, then regenerate both existing Unzen inventories using the shared caches. Check all hashes/identities and real fresh SP1 Unzen positive/negative execution as before. No full SDK/kernel rebuild or Etna zkVM guest target.
 - [ ] Record exact validation and limitations, complete whole-branch independent review, check path hygiene and baseline/main drift, and publish a scoped PR against main closing #325. Link it from #324 and read back all GitHub mutations. Request external review; no merge is requested in this task.
+
+
+## Validation record
+
+Source checkpoint: `fcf41be3d9625b5a968bf9b2a8b329c2e7039b2b`.
+Independent source/spec and code-quality review found no material finding.
+The source/API, dependency pins, witness formats, stateless/EVM/trie and Unzen
+execution paths remain unchanged outside the private Etna normalization path.
+
+- RED reached the expected two-block statement digest and then failed with
+  three normalization hashes where one was expected. GREEN returns the same
+  digest with one hash. Three consecutive 256-header windows normalize with
+  256, 0 and 0 hash calls. These count the actual canonical-header constructor;
+  deserialization and explicit parent-link hashes remain separate work.
+- `cargo test --release --offline --locked -j2 --no-default-features` for
+  protocol-etna, guest-common, stateless and SGX runtime passed 325 library
+  tests. Independent `--all-targets` passed 494, with the single fixture-gated
+  HTTP test subsequently enabled and passed separately. Production Clippy with
+  warnings denied, formatting and complete-diff whitespace checks passed.
+- The explicit 100-block software SGX HTTP test produced a byte-identical
+  request to baseline: 21,969,545 bytes, SHA-256
+  `e71207e9cc657457e792a73bea00a518d5c007b1d36294479abf1a25f6d8620b`.
+- The freshly built native example matched baseline exit status, stdout and
+  stderr on 14 original genuine/policy/DA/Q cases plus 14 independently
+  authored window cases. Genuine 2/35/100-block and derived 3-of-4 digests
+  remain unchanged. The 35-block input contains 99 user transactions.
+  Valid two-header suffixes, shortening/re-expansion, 257-header windows and
+  forged cached metadata remain accepted. Singleton, compact, empty,
+  parent-root mutation, gap/order/duplicate and changed same-height full
+  headers preserve their original specific rejection. The malformed oldest
+  header of a 257-entry window is still validated and rejected.
+- Existing Unzen SP1 and RISC0 artifacts were canonically rebuilt from a frozen
+  tracked-source snapshot of the source checkpoint using the unchanged
+  `xtask_build_guest::run` library with an explicit root. Existing offline
+  toolchain images, backend targets and Cargo/compiler caches were reused;
+  no SDK/kernel or toolchain-image rebuild was performed. SP1 took 88.03 s and
+  RISC0 44.61 s. An 8 GiB disk reserve was maintained. Both `all --check`
+  statuses are current and all twelve artifact hashes match their manifests.
+- The fresh SP1 proposal ELF, SHA-256
+  `e7e3c3d2c02aef2ff84a6a43244412d6d4493be5c33437fb32dc42d48f95109f`,
+  executed the maintained 192-block mainnet Unzen fixture with SDK 6.8.1 CPU
+  execution in 5.230 s. Its journal is independently recomputed from the carry:
+  `0x459cc28be1f717d59ccfa76de0fe610032429932637f264f5d808fe89bf02941`.
+  A first-block one-bit state-root mutation returned an empty journal in 1.360 s.
+  The SDK default status zero is not acceptance; the exact journal is mandatory.
+
+| Backend | Current source fingerprint |
+| --- | --- |
+| SP1 | `eec8407b557a400aa5a67fc44c952fdfc15e48c6482037b11b4f013e9ed477a6` |
+| RISC0 | `08b2d78dbab0b005aa1049af025502146e7f2c617a9d453bab8d3f0af893ea39` |
+
+| Existing program | Identity | Value |
+| --- | --- | --- |
+| RISC0 proposal | Image ID | `974c06db112c46dcf364365bb7ce9f9392ccfb552c7a069c9063b0c7c4aa4af4` |
+| RISC0 aggregation | Image ID | `fcaaaa2f159ee663d5eb5ff8ec565b6c9cd8ed2978b8f57924ba0d58cb30037a` |
+| SP1 proposal | `vk_bn254` | `0x00760384598d28f119bb114c1703ed12691fb4b95da4593d820ca1ac71912c79` |
+| SP1 proposal | `vk_hash_bytes` | `0x3b01c22c634a3c4637622982703ed12648fda5ca769164f60419435871912c79` |
+| SP1 aggregation | `vk_bn254` | `0x005053e4635eaf5d5df63ca5c6ccbebb55bd60e017cb5545c14b7443efbabb59` |
+| SP1 aggregation | `vk_hash_bytes` | `0x2829f23157abd7573ec794b86ccbebb52deb07005f2d55170296e8876fbabb59` |
+
+No packet-size, total zkVM cost, proof-generation throughput, RISC0 VM replay,
+new Etna zkVM entrypoint, hardware attestation, deployment or registration
+result is claimed. Artifact identities are release inputs; source merge does
+not perform a runtime cutover. PR publication and final external review are
+tracked in #325, with the remaining queue consolidated in #324.

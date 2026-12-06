@@ -1294,9 +1294,14 @@ mod tests {
         let parent_header = shanghai_header(0, 100, alloy_primitives::B256::ZERO);
         let parent_hash = parent_header.hash_slow();
 
-        let mut header = shanghai_header(1, 200, parent_hash);
-        header.transactions_root = alloy_primitives::B256::ZERO;
-        header.base_fee_per_gas = Some(25_000_000);
+        let header = Header {
+            transactions_root: alloy_primitives::B256::ZERO,
+            base_fee_per_gas: Some(25_000_000),
+            blob_gas_used: Some(0),
+            excess_blob_gas: Some(0),
+            requests_hash: Some(alloy_eips::eip7685::EMPTY_REQUESTS_HASH),
+            ..shanghai_header(1, 200, parent_hash)
+        };
 
         let body = empty_shanghai_body();
         let block = Block { header, body };

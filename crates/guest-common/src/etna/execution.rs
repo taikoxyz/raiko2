@@ -8,6 +8,9 @@ use alloy_eips_execution::eip2718::{Decodable2718, Encodable2718};
 use alloy_primitives::{B256, U256};
 use anyhow::{ensure, Context, Result};
 use raiko2_primitives::{ExecutionWitness, WitnessHeader, WitnessStateNode};
+use raiko2_primitives_shasta::{
+    roll_proposal_ancestor_headers_in_place, ANCESTOR_HEADER_WINDOW_LIMIT,
+};
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
     projection::ExecutionProjection,
@@ -107,6 +110,60 @@ fn decode_committed_transactions(
         .collect()
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static ANCESTOR_HEADER_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn canonicalize_ancestor_header(header: &Header) -> WitnessHeader {
+    #[cfg(test)]
+    ANCESTOR_HEADER_HASHES.with(|count| count.set(count.get() + 1));
+
+    WitnessHeader::from_header(header.clone())
+}
+
+/// Canonical headers retained from the previous successful replay step.
+#[derive(Default)]
+struct AncestorWindow {
+    headers: Vec<WitnessHeader>,
+}
+
+impl AncestorWindow {
+    fn normalize(&self, supplied: &[WitnessHeader]) -> Result<Vec<WitnessHeader>> {
+        let first_number = self.headers.first().map(|header| header.number);
+        supplied
+            .iter()
+            .map(|witness_header| {
+                let full = witness_header
+                    .full_header()
+                    .context("Etna execution requires full ancestor headers")?;
+                // The number only locates a candidate. Reuse requires equality with the full
+                // canonical header, and no supplied metadata participates.
+                let cached = first_number
+                    .and_then(|first| full.number.checked_sub(first))
+                    .and_then(|offset| usize::try_from(offset).ok())
+                    .and_then(|offset| self.headers.get(offset))
+                    .filter(|candidate| candidate.full_header() == Some(full));
+                Ok(cached
+                    .cloned()
+                    .unwrap_or_else(|| canonicalize_ancestor_header(full)))
+            })
+            .collect()
+    }
+
+    fn advance(
+        &mut self,
+        mut ancestors: Vec<WitnessHeader>,
+        verified_header: &Header,
+        verified_hash: B256,
+    ) {
+        roll_proposal_ancestor_headers_in_place(&mut ancestors, verified_header, verified_hash);
+        // The supplied window can be larger than the retained EVM history.
+        ancestors.shrink_to(ANCESTOR_HEADER_WINDOW_LIMIT);
+        self.headers = ancestors;
+    }
+}
+
 fn replay_projected_blocks(
     blocks: &[RangeBlock<'_, TransactionSigned>],
     projected: &[ExecutionProjection<'_>],
@@ -125,6 +182,7 @@ fn replay_projected_blocks(
     );
     let chain_spec = config.chain_spec();
     let mut parent = parent_execution_header;
+    let mut ancestor_window = AncestorWindow::default();
     for ((block, projection), resource) in blocks.iter().zip(projected).zip(execution_witnesses) {
         let header = block.execution_header;
         ensure!(
@@ -132,19 +190,7 @@ fn replay_projected_blocks(
             "Etna is not active in the trusted execution schedule at height {}",
             header.number
         );
-        // Rebuild every cached hash/number/timestamp from the actual full header. In particular,
-        // an untrusted metadata hash cannot make an arbitrary parent state root authoritative.
-        let ancestors = resource
-            .ancestor_headers
-            .iter()
-            .map(|witness_header| {
-                witness_header
-                    .full_header()
-                    .cloned()
-                    .map(WitnessHeader::from_header)
-                    .context("Etna execution requires full ancestor headers")
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let ancestors = ancestor_window.normalize(resource.ancestor_headers)?;
         ensure!(
             ancestors.last().and_then(WitnessHeader::full_header) == Some(parent),
             "Etna witness parent differs from the authenticated execution parent at height {}",
@@ -180,7 +226,74 @@ fn replay_projected_blocks(
             verified_hash == projection.execution_hash(),
             "Etna verified execution hash differs from the committed projection"
         );
+        ancestor_window.advance(ancestors, header, verified_hash);
         parent = header;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn canonical_chain(count: u64) -> Vec<WitnessHeader> {
+        let mut parent_hash = B256::ZERO;
+        (0..count)
+            .map(|number| {
+                let header = WitnessHeader::from_header(Header {
+                    number,
+                    parent_hash,
+                    ..Default::default()
+                });
+                parent_hash = header.hash;
+                header
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rolling_full_windows_compute_only_the_initial_256_ancestor_hashes() {
+        let headers = canonical_chain(259);
+        let mut cache = AncestorWindow::default();
+        for (index, current) in headers.iter().enumerate().skip(256) {
+            ANCESTOR_HEADER_HASHES.set(0);
+            let supplied = &headers[index - 256..index];
+            let normalized = cache.normalize(supplied).unwrap();
+            assert_eq!(normalized, supplied);
+            assert_eq!(
+                ANCESTOR_HEADER_HASHES.get(),
+                if index == 256 { 256 } else { 0 }
+            );
+            cache.advance(normalized, current.full_header().unwrap(), current.hash);
+            assert_eq!(cache.headers, headers[index - 255..=index]);
+        }
+    }
+
+    #[test]
+    fn normalization_preserves_oversized_short_and_reexpanded_windows() {
+        let headers = canonical_chain(260);
+        let mut cache = AncestorWindow::default();
+        let oversized = &headers[..257];
+        let normalized = cache.normalize(oversized).unwrap();
+        assert_eq!(normalized, oversized);
+        cache.advance(
+            normalized,
+            headers[257].full_header().unwrap(),
+            headers[257].hash,
+        );
+        assert_eq!(cache.headers, headers[2..=257]);
+        assert!(cache.headers.capacity() <= 256);
+
+        let suffix = &headers[256..258];
+        let normalized = cache.normalize(suffix).unwrap();
+        assert_eq!(normalized, suffix);
+        cache.advance(
+            normalized,
+            headers[258].full_header().unwrap(),
+            headers[258].hash,
+        );
+
+        let expanded = &headers[3..259];
+        assert_eq!(cache.normalize(expanded).unwrap(), expanded);
+    }
 }

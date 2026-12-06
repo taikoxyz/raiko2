@@ -179,7 +179,9 @@ Status:
 - [x] 3: Disabled-route early rejection implemented and independently verified in #322.
 - [ ] 4: Retry/deadline budget audit and justified fix, if needed.
 - [ ] 5: Packet memory/capacity accounting.
-- [ ] 6: Ancestor-window deduplication.
+- [ ] 6: Range-local ancestor normalization reuse implemented and qualified by native unit
+  tests. Independent replay and guest artifact refresh are tracked in #325 and the
+  [implementation plan](2026-12-06-etna-ancestor-window-dedup.md).
 - [ ] 7: Diagnostic cleanup.
 
 #320 merged into #305 at `acac2d949258c34ba454298e991034e21204ab95`.

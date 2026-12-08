@@ -487,6 +487,30 @@ the prover binary, so `mr_enclave` changes whenever an apt package in the runtim
 - the Intel SGX packages through `SGX_PSW_VERSION` and `SGX_DCAP_VERSION`, because Intel's apt
   repository has no snapshots
 
+The builder endpoint defaults to `https://snapshot.debian.org`. If that endpoint is
+unavailable from a build network, use the alternate snapshot frontend below. Run from the
+repository root after preparing `docker/.env.sgx` and the existing local signing key as described
+above. This command requires `jq`; it resolves the actual Compose signing-key secret, so relative
+paths and environment overrides use the same file for hashing and signing.
+
+```bash
+(
+  set -euo pipefail
+  sgx_signer_path="$(docker compose --env-file docker/.env.sgx \
+    -f docker/docker-compose.sgx.yml config --format json \
+    | jq -er '.secrets.gramine_enclave_key.file')"
+  sgx_signer_sha256="$(sha256sum < "$sgx_signer_path" | cut -d ' ' -f 1)"
+  docker compose --env-file docker/.env.sgx -f docker/docker-compose.sgx.yml build \
+    --build-arg DEBIAN_SNAPSHOT_BASE_URL=https://snapshot-cloudflare.debian.org \
+    --build-arg "GRAMINE_ENCLAVE_KEY_SHA256=$sgx_signer_sha256" \
+    raiko2-sgx
+)
+```
+
+`DEBIAN_SNAPSHOT_BASE_URL` changes the download endpoint only. Keep `DEBIAN_SNAPSHOT`
+fixed and retain APT signature verification; the endpoint must serve the same Debian and
+Debian-security snapshot archives. Record the selected endpoint with the image build inputs.
+
 An apt preference blocks any Intel package that the install step does not request at an explicit
 version, so a new Intel dependency fails the build instead of resolving to the latest release.
 

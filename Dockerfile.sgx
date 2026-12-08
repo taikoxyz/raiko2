@@ -7,13 +7,14 @@
 FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS builder
 
 ARG DEBIAN_SNAPSHOT=20261201T000000Z
+ARG DEBIAN_SNAPSHOT_BASE_URL=https://snapshot.debian.org
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV RUSTUP_TOOLCHAIN=1.99.0-x86_64-unknown-linux-gnu
 
 RUN sed -i \
-        -e "s#^URIs: http://deb.debian.org/debian-security\$#URIs: https://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}#" \
-        -e "s#^URIs: http://deb.debian.org/debian\$#URIs: https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}#" \
+        -e "s#^URIs: http://deb.debian.org/debian-security\$#URIs: ${DEBIAN_SNAPSHOT_BASE_URL}/archive/debian-security/${DEBIAN_SNAPSHOT}#" \
+        -e "s#^URIs: http://deb.debian.org/debian\$#URIs: ${DEBIAN_SNAPSHOT_BASE_URL}/archive/debian/${DEBIAN_SNAPSHOT}#" \
         /etc/apt/sources.list.d/debian.sources && \
     ! grep -q 'deb.debian.org' /etc/apt/sources.list.d/debian.sources && \
     apt-get -o Acquire::Check-Valid-Until=false update && \

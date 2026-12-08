@@ -487,6 +487,16 @@ the prover binary, so `mr_enclave` changes whenever an apt package in the runtim
 - the Intel SGX packages through `SGX_PSW_VERSION` and `SGX_DCAP_VERSION`, because Intel's apt
   repository has no snapshots
 
+The builder endpoint defaults to `https://snapshot.debian.org`. If that endpoint is
+unavailable from a build network, add
+`--build-arg DEBIAN_SNAPSHOT_BASE_URL=https://snapshot-cloudflare.debian.org` to the
+existing SGX image build invocation. Retain its signing-key secret and required
+`GRAMINE_ENCLAVE_KEY_SHA256` argument.
+
+`DEBIAN_SNAPSHOT_BASE_URL` changes the download endpoint only. Keep `DEBIAN_SNAPSHOT`
+fixed and retain APT signature verification; the endpoint must serve the same Debian and
+Debian-security snapshot archives. Record the selected endpoint with the image build inputs.
+
 An apt preference blocks any Intel package that the install step does not request at an explicit
 version, so a new Intel dependency fails the build instead of resolving to the latest release.
 

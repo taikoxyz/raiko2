@@ -1033,8 +1033,9 @@ mod tests {
             );
         }
         for pinned_source in [
-            "https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}",
-            "https://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}",
+            "ARG DEBIAN_SNAPSHOT_BASE_URL=https://snapshot.debian.org",
+            "${DEBIAN_SNAPSHOT_BASE_URL}/archive/debian/${DEBIAN_SNAPSHOT}",
+            "${DEBIAN_SNAPSHOT_BASE_URL}/archive/debian-security/${DEBIAN_SNAPSHOT}",
             "https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/",
             r"Pin: origin download.01.org\nPin-Priority: -1",
         ] {

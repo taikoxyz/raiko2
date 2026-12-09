@@ -26,6 +26,8 @@ sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 url = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 alloy-consensus = { version = "=2.5.0", features = ["serde", "serde-bincode-compat"] }
 alloy-primitives = { version = "=1.6.1", features = ["serde"] }
 alloy-evm = "=0.39.0"

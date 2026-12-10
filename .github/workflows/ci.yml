@@ -54,6 +54,7 @@ jobs:
               # pins), so a Dockerfile-only change must still run them.
               - 'Dockerfile*'
               - 'test.json'
+              - 'derivation-vectors.ref'
               - 'justfile'
             guest_artifacts:
               - 'crates/guests/elf/**'
@@ -208,6 +209,30 @@ jobs:
           -p raiko2-protocol-etna
           -p raiko2-guest-common
           -p raiko2-stateless
+
+      - name: Read derivation corpus revision
+        id: corpus
+        run: |
+          ref=$(cat derivation-vectors.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Check out shared derivation vectors
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: taikoxyz/taiko-mono
+          ref: ${{ steps.corpus.outputs.ref }}
+          path: taiko-mono
+          sparse-checkout: testdata/derivation_vectors
+          persist-credentials: false
+
+      - name: Test guest derivation against shared vectors
+        env:
+          TAIKO_DERIVATION_VECTORS_DIR: ${{ github.workspace }}/taiko-mono/testdata/derivation_vectors
+        run: |
+          set -o pipefail
+          cargo test --locked -p raiko2-guest-common --test derivation_vectors -- --include-ignored --skip seeded_vectors_match_guest_proposal_path | tee "$RUNNER_TEMP/derivation.log"
+          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/derivation.log"
 
       - name: test stateless MPT metrics
         run: cargo test --locked -p raiko2-stateless --features mpt-metrics --lib

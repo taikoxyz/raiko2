@@ -358,3 +358,7 @@ at your option.
 
 Some files are derived from third-party projects and may include their own copyright and license
 notices; those file-level terms apply.
+
+Replay a post-Unzen, Inbox-shaped nightly corpus with
+`TAIKO_DERIVATION_FUZZ_CORPUS=/absolute/path/to/expected.json cargo test --locked -p raiko2-guest-common --test derivation_vectors -- --ignored --exact seeded_vectors_match_guest_proposal_path`.
+Every generated plan must pass the native guest proposal entrypoint.

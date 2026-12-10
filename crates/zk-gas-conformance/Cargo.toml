@@ -1,0 +1,48 @@
+[package]
+name = "raiko2-zk-gas-conformance"
+description = "Test-only zk gas conformance against taiko-mono's Lean-checked vectors"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# A standalone workspace, like the guests: the root Cargo.toml is an input of the production
+# guest provenance fingerprint, so this test-only crate stays out of it. tests/locks.rs keeps
+# Cargo.lock a subset of the root Cargo.lock, so every dependency is the one raiko2 ships.
+[workspace]
+
+# The root workspace's lints.
+[lints.rust]
+unsafe_code = "warn"
+unreachable_pub = "warn"
+missing_docs = "warn"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+redundant_pub_crate = "warn"
+missing_const_for_fn = "warn"
+
+[features]
+default = []
+# alethia-reth's test-only trace hooks: the production meter reports each charge to a sink.
+trace = ["alethia-reth-evm/zk-gas-trace"]
+# Host-side RISC Zero executor for the width guest (execute only, never proves).
+risc0 = ["trace", "dep:risc0-binfmt", "dep:risc0-zkos-v1compat", "dep:risc0-zkvm"]
+
+# Specs copied from the root [workspace.dependencies].
+[dependencies]
+alethia-reth-evm = { git = "https://github.com/taikoxyz/alethia-reth", rev = "91ab570a28abc2f4ca8df3d3528ea56b176332de", default-features = false }
+alloy-evm = { version = "0.39.0", default-features = false }
+alloy-primitives = { version = "1.5.0", default-features = false, features = ["serde"] }
+reth-revm = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false, features = ["portable"] }
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc", "raw_value"] }
+risc0-binfmt = { version = "=3.0.6", optional = true }
+risc0-zkos-v1compat = { version = "=2.2.3", optional = true }
+risc0-zkvm = { version = "=3.1.0", features = ["prove"], optional = true }
+
+[[test]]
+name = "width_rows"
+required-features = ["trace"]

@@ -24,7 +24,10 @@ use reth_evm_ethereum::EthEvmConfig;
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::report::{envelope, public_hex, publish};
+use crate::{
+    capture_diagnostic::{MAX_DIAGNOSTIC_BYTES, Recorder, Session},
+    report::{envelope, public_hex, publish},
+};
 
 #[derive(Parser)]
 #[command(about = "Capture an Ethereum Mainnet payload and its authenticated execution witness")]
@@ -39,6 +42,9 @@ pub struct CaptureArgs {
     output_bincode: PathBuf,
     #[arg(long)]
     report: PathBuf,
+    /// Optional fixed-stage/error sidecar; no endpoint or provider error transcript.
+    #[arg(long)]
+    diagnostic_out: Option<PathBuf>,
     #[arg(long, default_value_t = 1800, value_parser = clap::value_parser!(u64).range(1..))]
     timeout_secs: u64,
 }
@@ -202,7 +208,10 @@ fn witness_error(error: anyhow::Error) -> anyhow::Error {
     anyhow!("Ethereum execution witness acquisition failed")
 }
 
-async fn capture(args: &CaptureArgs) -> Result<(Vec<u8>, EthereumBlockResult)> {
+async fn capture(
+    args: &CaptureArgs,
+    diagnostic: Option<&Recorder>,
+) -> Result<(Vec<u8>, EthereumBlockResult)> {
     let endpoint = std::env::var(&args.rpc_url_env)
         .map_err(|_| anyhow!("RPC URL environment variable unavailable"))?;
     let url = Url::parse(&endpoint).context("invalid RPC URL")?;
@@ -252,7 +261,12 @@ async fn capture(args: &CaptureArgs) -> Result<(Vec<u8>, EthereumBlockResult)> {
         BlockNumberOrTag::Number(number),
     )
     .await
-    .map_err(witness_error)?;
+    .map_err(|error| {
+        if let Some(diagnostic) = diagnostic {
+            diagnostic.record_error(&error);
+        }
+        witness_error(error)
+    })?;
     verify_height(&provider, number, hash).await?;
     // The provider's bytecode cache is a hash map. Freeze its order for repeat captures.
     witness.codes.sort_unstable();
@@ -284,15 +298,13 @@ async fn capture(args: &CaptureArgs) -> Result<(Vec<u8>, EthereumBlockResult)> {
     .context("Ethereum witness validation worker failed")?
 }
 
-pub async fn run(args: CaptureArgs) -> Result<()> {
-    ensure!(
-        destination(&args.output_bincode)? != destination(&args.report)?,
-        "capture destinations must differ"
-    );
-    let (bytes, result) =
-        tokio::time::timeout(Duration::from_secs(args.timeout_secs), capture(&args))
-            .await
-            .context("Ethereum capture timed out")??;
+async fn run_capture(args: &CaptureArgs, diagnostic: Option<&Recorder>) -> Result<()> {
+    let (bytes, result) = tokio::time::timeout(
+        Duration::from_secs(args.timeout_secs),
+        capture(args, diagnostic),
+    )
+    .await
+    .context("Ethereum capture timed out")??;
     let mut report = envelope(
         "ethereum-block-capture",
         &zkgas::sha256_hex(&bytes),
@@ -305,6 +317,60 @@ pub async fn run(args: CaptureArgs) -> Result<()> {
     publish(&args.report, &report)
 }
 
+fn finish_diagnostic(
+    path: &Path,
+    args: &CaptureArgs,
+    recorder: &Recorder,
+    result: Result<()>,
+) -> Result<()> {
+    if let Err(error) = &result {
+        recorder.record_error(error);
+    }
+    let snapshot = recorder.snapshot(
+        args.block_number,
+        &args.expected_block_hash.to_string(),
+        result.is_ok(),
+    );
+    let write_result = (|| {
+        let mut bytes = serde_json::to_vec_pretty(&snapshot)?;
+        bytes.push(b'\n');
+        ensure!(
+            bytes.len() <= MAX_DIAGNOSTIC_BYTES,
+            "capture diagnostic size limit exceeded"
+        );
+        zkgas::write_new_file(path, &bytes, MAX_DIAGNOSTIC_BYTES as u64)
+    })();
+    match (result, write_result) {
+        (result, Ok(())) => result,
+        (Err(error), Err(_)) => {
+            // `run_capture` already uses the ordinary sanitized Display surface.
+            // Keep that visible without printing its potentially private cause chain.
+            let visible = format!("{error}; capture diagnostic publication also failed");
+            Err(error.context(visible))
+        }
+        (Ok(()), Err(_)) => Err(anyhow!("capture diagnostic publication failed")),
+    }
+}
+
+pub async fn run(args: CaptureArgs) -> Result<()> {
+    let input = destination(&args.output_bincode)?;
+    let report = destination(&args.report)?;
+    ensure!(input != report, "capture destinations must differ");
+    let Some(path) = &args.diagnostic_out else {
+        return run_capture(&args, None).await;
+    };
+    let path = destination(path)?;
+    ensure!(
+        path != input && path != report,
+        "capture diagnostic destination must differ"
+    );
+    let session = Session::start()?;
+    let result = session
+        .observe(run_capture(&args, Some(&session.recorder)))
+        .await;
+    finish_diagnostic(&path, &args, &session.recorder, result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +379,95 @@ mod tests {
         net::TcpListener,
         thread,
     };
+
+    fn diagnostic_args(dir: &Path, diagnostic_out: Option<PathBuf>) -> CaptureArgs {
+        CaptureArgs {
+            block_number: 1,
+            expected_block_hash: B256::ZERO,
+            rpc_url_env: "ETH_CAPTURE_TEST_MISSING_ENDPOINT".into(),
+            output_bincode: dir.join("input.bin"),
+            report: dir.join("report.json"),
+            diagnostic_out,
+            timeout_secs: 1,
+        }
+    }
+
+    #[test]
+    fn default_cli_keeps_diagnostics_disabled() {
+        let args = CaptureArgs::try_parse_from([
+            "capture",
+            "--block-number",
+            "1",
+            "--expected-block-hash",
+            &B256::ZERO.to_string(),
+            "--output-bincode",
+            "input.bin",
+            "--report",
+            "report.json",
+        ])
+        .unwrap();
+        assert!(args.diagnostic_out.is_none());
+    }
+
+    #[tokio::test]
+    async fn existing_or_aliased_diagnostic_destination_fails_before_rpc() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("diagnostic.json");
+        std::fs::write(&path, b"retained").unwrap();
+        assert!(
+            run(diagnostic_args(dir.path(), Some(path.clone())))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"retained");
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        for name in ["input.bin", "report.json"] {
+            let alias = dir.path().join("sub").join("..").join(name);
+            let error = run(diagnostic_args(dir.path(), Some(alias)))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("destination must differ"));
+        }
+        assert!(!dir.path().join("input.bin").exists());
+        assert!(!dir.path().join("report.json").exists());
+    }
+
+    #[tokio::test]
+    async fn requested_diagnostic_preserves_capture_failure_without_publishing_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("diagnostic.json");
+        let error = run(diagnostic_args(dir.path(), Some(path.clone())))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "RPC URL environment variable unavailable"
+        );
+        let report: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(report["status"], "failed");
+        assert_eq!(report["error"]["category"], "unclassified");
+        assert!(!dir.path().join("input.bin").exists());
+        assert!(!dir.path().join("report.json").exists());
+    }
+
+    #[test]
+    fn late_diagnostic_collision_never_overwrites_or_discards_primary_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("diagnostic.json");
+        std::fs::write(&path, b"retained").unwrap();
+        let args = diagnostic_args(dir.path(), Some(path.clone()));
+        let error = finish_diagnostic(
+            &path,
+            &args,
+            &Recorder::default(),
+            Err(anyhow!("primary-failure")),
+        )
+        .unwrap_err();
+        assert!(error.chain().any(|e| e.to_string() == "primary-failure"));
+        assert!(error.to_string().contains("primary-failure"));
+        assert!(error.to_string().contains("diagnostic publication"));
+        assert_eq!(std::fs::read(path).unwrap(), b"retained");
+    }
 
     #[test]
     fn only_state_queries_encode_their_exact_block_hash_as_a_canonical_eip1898_object() {

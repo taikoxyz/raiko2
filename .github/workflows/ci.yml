@@ -231,7 +231,7 @@ jobs:
           TAIKO_DERIVATION_VECTORS_DIR: ${{ github.workspace }}/taiko-mono/testdata/derivation_vectors
         run: |
           set -o pipefail
-          cargo test --locked -p raiko2-guest-common --test derivation_vectors -- --include-ignored | tee "$RUNNER_TEMP/derivation.log"
+          cargo test --locked -p raiko2-guest-common --test derivation_vectors -- --include-ignored --skip seeded_vectors_match_guest_proposal_path | tee "$RUNNER_TEMP/derivation.log"
           grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/derivation.log"
 
       - name: test stateless MPT metrics

@@ -275,10 +275,21 @@ From a raiko2 checkout with that taiko-mono revision available locally, run:
 
 ```bash
 TAIKO_DERIVATION_VECTORS_DIR=/path/to/taiko-mono/testdata/derivation_vectors \
-  cargo test --locked -p raiko2-guest-common --test derivation_vectors -- --include-ignored
+  cargo test --locked -p raiko2-guest-common --test derivation_vectors -- --include-ignored \
+    --skip seeded_vectors_match_guest_proposal_path
 ```
 
 The test runs the native guest proposal checks with synthetic witnesses and a block execution stub.
+
+To replay a post-Unzen, Inbox-shaped nightly corpus, use its Lean-generated `expected.json`:
+
+```bash
+TAIKO_DERIVATION_FUZZ_CORPUS=/absolute/path/to/expected.json \
+  cargo test --locked -p raiko2-guest-common --test derivation_vectors -- --ignored --exact \
+    seeded_vectors_match_guest_proposal_path
+```
+
+Every generated plan must pass the native guest proposal entrypoint.
 
 ## Remote Prover Conformance
 

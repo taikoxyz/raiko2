@@ -170,7 +170,11 @@ fn corpus(file: &str, count: usize) -> Result<Vec<Value>> {
         .with_context(|| {
             format!("set {VECTORS_DIR_ENV} to taiko-mono's testdata/derivation_vectors")
         })?;
-    let path = dir.join(file);
+    read_corpus(dir.join(file), Some(count))
+}
+
+fn read_corpus(path: PathBuf, count: Option<usize>) -> Result<Vec<Value>> {
+    let file = path.display();
     let contents = std::fs::read_to_string(&path)
         .with_context(|| format!("read derivation corpus {}", path.display()))?;
     let corpus: Value = serde_json::from_str(&contents)?;
@@ -178,11 +182,14 @@ fn corpus(file: &str, count: usize) -> Result<Vec<Value>> {
     let cases = corpus["cases"]
         .as_array()
         .context("cases must be an array")?;
-    ensure!(
-        cases.len() == count,
-        "{file}: {} cases, expected {count}",
-        cases.len()
-    );
+    ensure!(!cases.is_empty(), "{file}: missing cases");
+    if let Some(count) = count {
+        ensure!(
+            cases.len() == count,
+            "{file}: {} cases, expected {count}",
+            cases.len()
+        );
+    }
     let mut names = HashSet::new();
     for case in cases {
         let name = text(case, "name")?;
@@ -956,5 +963,16 @@ fn mutated_expectations_are_rejected() -> Result<()> {
             input.name
         );
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs TAIKO_DERIVATION_FUZZ_CORPUS"]
+fn seeded_vectors_match_guest_proposal_path() -> Result<()> {
+    let path = std::env::var_os("TAIKO_DERIVATION_FUZZ_CORPUS")
+        .context("set TAIKO_DERIVATION_FUZZ_CORPUS to the emitted expected.json")?;
+    let cases = read_corpus(path.into(), None)?;
+    let scopes = check_corpus(&cases)?;
+    assert_scopes(&scopes, &[(ProverScope::Accepted, cases.len())]);
     Ok(())
 }

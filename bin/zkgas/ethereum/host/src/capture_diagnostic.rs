@@ -247,22 +247,191 @@ impl Drop for Session {
     }
 }
 
+fn transport_detail(rpc: &TransportError) -> Value {
+    if let Some(response) = rpc.as_error_resp() {
+        return json!({"category":"rpc","jsonrpc_code":response.code,"context_hint":null});
+    }
+    if let TransportError::Transport(kind) = rpc {
+        if let Some(http) = kind.as_http_error() {
+            return json!({"category":"http","http_status":http.status,"context_hint":null});
+        }
+        if matches!(kind, TransportErrorKind::Custom(reason) if reason.to_string()=="RPC response byte limit exceeded")
+        {
+            return json!({"category":"response_size_limit","context_hint":null});
+        }
+    }
+    json!({"category":"transport","context_hint":null})
+}
+
+fn nested_transport(
+    mut error: &(dyn std::error::Error + 'static),
+    method: Option<&'static str>,
+) -> Option<Value> {
+    // The block/EVM wrappers omit source(); callers unwrap those explicitly.
+    // Bound the remaining ordinary source chain, including unknown external errors.
+    for _ in 0..8 {
+        if let Some(rpc) = error.downcast_ref::<TransportError>() {
+            let mut value = transport_detail(rpc);
+            value["method"] = json!(method);
+            return Some(value);
+        }
+        error = error.source()?;
+    }
+    None
+}
+
+fn provider_method(text: &str) -> Option<&'static str> {
+    // This is the immediate private ProviderDb error's fixed Display contract,
+    // not a scan of arbitrary provider messages or the transport error payload.
+    [
+        "eth_getProof",
+        "eth_getCode",
+        "eth_getStorageAt",
+        "eth_getBlockByHash",
+        "eth_getBlockByNumber",
+        "eth_getBalance",
+        "eth_getTransactionCount",
+    ]
+    .into_iter()
+    .find(|method| text == format!("{method} failed"))
+}
+
+fn transaction_detail(error: &reth_revm::context_interface::result::InvalidTransaction) -> Value {
+    use reth_revm::context_interface::result::InvalidTransaction as Tx;
+    match error {
+        Tx::NonceTooHigh { tx, state } => {
+            json!({"variant":"nonce_too_high","tx_nonce":tx,"state_nonce":state})
+        }
+        Tx::NonceTooLow { tx, state } => {
+            json!({"variant":"nonce_too_low","tx_nonce":tx,"state_nonce":state})
+        }
+        Tx::TxGasLimitGreaterThanCap { gas_limit, cap } => {
+            json!({"variant":"gas_limit_cap","gas_limit":gas_limit,"cap":cap})
+        }
+        Tx::CallGasCostMoreThanGasLimit {
+            initial_gas,
+            gas_limit,
+        } => json!({"variant":"initial_gas","initial_gas":initial_gas,"gas_limit":gas_limit}),
+        Tx::GasFloorMoreThanGasLimit {
+            gas_floor,
+            gas_limit,
+        } => json!({"variant":"gas_floor","gas_floor":gas_floor,"gas_limit":gas_limit}),
+        Tx::LackOfFundForMaxFee { .. } => json!({"variant":"insufficient_funds"}),
+        Tx::InvalidChainId => json!({"variant":"invalid_chain_id"}),
+        Tx::MissingChainId => json!({"variant":"missing_chain_id"}),
+        Tx::CallerGasLimitMoreThanBlock => json!({"variant":"gas_limit_exceeds_block"}),
+        Tx::GasPriceLessThanBasefee => json!({"variant":"gas_price_below_base_fee"}),
+        Tx::PriorityFeeGreaterThanMaxFee => json!({"variant":"priority_fee_exceeds_max"}),
+        Tx::RejectCallerWithCode => json!({"variant":"caller_has_code"}),
+        _ => json!({"variant":"other"}),
+    }
+}
+
+fn evm_detail(error: &(dyn std::error::Error + 'static)) -> Value {
+    use raiko2_provider::on_the_spot_witness::db::DbError;
+    use reth_revm::{
+        context_interface::result::{EVMError, InvalidHeader, InvalidTransaction},
+        database_interface::bal::EvmDatabaseError,
+    };
+    type CaptureEvmError = EVMError<EvmDatabaseError<DbError>, InvalidTransaction>;
+    let Some(error) = error.downcast_ref::<CaptureEvmError>() else {
+        return json!({"evm_kind":"unknown","rpc":nested_transport(error,None)});
+    };
+    match error {
+        EVMError::Transaction(error) => {
+            json!({"evm_kind":"transaction","transaction":transaction_detail(error)})
+        }
+        EVMError::Header(error) => json!({"evm_kind":"header","variant":match error {
+            InvalidHeader::PrevrandaoNotSet => "missing_prevrandao",
+            InvalidHeader::ExcessBlobGasNotSet => "missing_excess_blob_gas",
+        }}),
+        EVMError::Database(error) => {
+            let (kind, rpc) = match error {
+                EvmDatabaseError::Bal(_) => ("block_access_list", None),
+                EvmDatabaseError::Database(DbError::Provider(error)) => {
+                    let method = provider_method(&error.to_string());
+                    ("provider", nested_transport(error, method))
+                }
+                EvmDatabaseError::Database(DbError::Other(error)) => {
+                    ("other", nested_transport(error.as_ref(), None))
+                }
+            };
+            json!({"evm_kind":"database","database_kind":kind,"rpc":rpc})
+        }
+        EVMError::Custom(_) | EVMError::CustomAny(_) => json!({"evm_kind":"custom"}),
+    }
+}
+
+fn block_detail(error: &reth_evm::block::BlockExecutionError) -> Value {
+    use reth_evm::execute::{
+        BlockExecutionError as Block, BlockValidationError as Validation,
+        InternalBlockExecutionError as Internal,
+    };
+    match error {
+        Block::Internal(Internal::EVM { hash, error }) => json!({
+            "kind":"internal","variant":"evm","transaction_hash":hash,
+            "cause":evm_detail(error.as_ref()),
+        }),
+        Block::Internal(Internal::Other(error)) => json!({
+            "kind":"internal","variant":"other","rpc":nested_transport(error.as_ref(),None),
+        }),
+        Block::Validation(error) => {
+            let mut detail = match error {
+                Validation::InvalidTx { hash, error } => json!({
+                    "variant":"invalid_transaction","transaction_hash":hash,
+                    "transaction":error.as_invalid_tx_err().map(transaction_detail),
+                }),
+                Validation::EVM { hash, error } => json!({
+                    "variant":"evm","transaction_hash":hash,"cause":evm_detail(error.as_ref()),
+                }),
+                Validation::TransactionGasLimitMoreThanAvailableBlockGas {
+                    transaction_gas_limit,
+                    block_available_gas,
+                } => json!({
+                    "variant":"transaction_gas_limit","transaction_gas_limit":transaction_gas_limit,
+                    "block_available_gas":block_available_gas,
+                }),
+                Validation::IncrementBalanceFailed => json!({"variant":"increment_balance"}),
+                Validation::MissingParentBeaconBlockRoot => {
+                    json!({"variant":"missing_parent_beacon_root"})
+                }
+                Validation::CancunGenesisParentBeaconBlockRootNotZero { .. } => {
+                    json!({"variant":"nonzero_genesis_beacon_root"})
+                }
+                Validation::BeaconRootContractCall { .. } => {
+                    json!({"variant":"beacon_root_contract_call"})
+                }
+                Validation::BlockHashContractCall { .. } => {
+                    json!({"variant":"block_hash_contract_call"})
+                }
+                Validation::WithdrawalRequestsContractCall { .. } => {
+                    json!({"variant":"withdrawal_requests_contract_call"})
+                }
+                Validation::ConsolidationRequestsContractCall { .. } => {
+                    json!({"variant":"consolidation_requests_contract_call"})
+                }
+                Validation::BuilderDepositRequestsContractCall { .. } => {
+                    json!({"variant":"builder_deposit_requests_contract_call"})
+                }
+                Validation::BuilderExitRequestsContractCall { .. } => {
+                    json!({"variant":"builder_exit_requests_contract_call"})
+                }
+                Validation::DepositRequestDecode(_) => json!({"variant":"deposit_request_decode"}),
+                Validation::BlockGasExceeded => json!({"variant":"block_gas_exceeded"}),
+                Validation::Other(error) => {
+                    json!({"variant":"other","rpc":nested_transport(error.as_ref(),None)})
+                }
+            };
+            detail["kind"] = json!("validation");
+            detail
+        }
+    }
+}
+
 fn classify(error: &Error) -> Value {
     for cause in error.chain() {
         if let Some(rpc) = cause.downcast_ref::<TransportError>() {
-            if let Some(response) = rpc.as_error_resp() {
-                return json!({"category":"rpc","jsonrpc_code":response.code,"context_hint":null});
-            }
-            if let TransportError::Transport(kind) = rpc {
-                if let Some(http) = kind.as_http_error() {
-                    return json!({"category":"http","http_status":http.status,"context_hint":null});
-                }
-                if matches!(kind, TransportErrorKind::Custom(reason) if reason.to_string()=="RPC response byte limit exceeded")
-                {
-                    return json!({"category":"response_size_limit","context_hint":null});
-                }
-            }
-            return json!({"category":"transport","context_hint":null});
+            return transport_detail(rpc);
         }
         if let Some(join) = cause.downcast_ref::<tokio::task::JoinError>() {
             return json!({"category":"execution_worker","cancelled":join.is_cancelled(),"panicked":join.is_panic(),"context_hint":null});
@@ -274,10 +443,10 @@ fn classify(error: &Error) -> Value {
             return json!({"category":"timeout","context_hint":null});
         }
     }
-    let category = if error.chain().any(|e| {
-        e.downcast_ref::<reth_evm::block::BlockExecutionError>()
-            .is_some()
-    }) {
+    let block = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<reth_evm::block::BlockExecutionError>());
+    let category = if block.is_some() {
         "block_execution"
     } else {
         "unclassified"
@@ -306,7 +475,11 @@ fn classify(error: &Error) -> Value {
             .iter()
             .find_map(|(needle, label)| text.contains(needle).then_some(*label))
     });
-    json!({"category":category,"context_hint":context})
+    let mut report = json!({"category":category,"context_hint":context});
+    if let Some(block) = block {
+        report["block_detail"] = block_detail(block);
+    }
+    report
 }
 
 #[cfg(test)]
@@ -375,6 +548,69 @@ mod tests {
         let report = classify(&anyhow!("https://endpoint-sentinel credential-sentinel"));
         assert_eq!(report["category"], "unclassified");
         assert!(!report.to_string().contains("sentinel"));
+    }
+
+    #[test]
+    fn block_gas_validation_exposes_only_its_variant_and_numbers() {
+        let error = Error::new(reth_evm::block::BlockExecutionError::Validation(
+            reth_evm::execute::BlockValidationError::TransactionGasLimitMoreThanAvailableBlockGas {
+                transaction_gas_limit: 101,
+                block_available_gas: 100,
+            },
+        ));
+        let report = classify(&error);
+        assert_eq!(report["block_detail"]["kind"], "validation");
+        assert_eq!(report["block_detail"]["variant"], "transaction_gas_limit");
+        assert_eq!(report["block_detail"]["transaction_gas_limit"], 101);
+        assert_eq!(report["block_detail"]["block_available_gas"], 100);
+    }
+
+    #[test]
+    fn boxed_evm_database_error_retains_the_static_rpc_method_and_code() {
+        use raiko2_provider::on_the_spot_witness::db::DbError;
+        use reth_revm::{
+            context_interface::result::{EVMError, InvalidTransaction},
+            database_interface::bal::EvmDatabaseError,
+        };
+        let payload: alloy_json_rpc::ErrorPayload = serde_json::from_value(json!({
+            "code": -32602, "message": "service detail omitted", "data": "response detail omitted"
+        }))
+        .unwrap();
+        let database = DbError::Other(Error::new(TransportError::err_resp(payload)));
+        let evm: EVMError<EvmDatabaseError<DbError>, InvalidTransaction> =
+            EVMError::Database(EvmDatabaseError::Database(database));
+        let error = Error::new(reth_evm::block::BlockExecutionError::Internal(
+            reth_evm::execute::InternalBlockExecutionError::EVM {
+                hash: alloy_primitives::B256::ZERO,
+                error: Box::new(evm),
+            },
+        ));
+        assert!(
+            !error
+                .chain()
+                .any(|cause| cause.downcast_ref::<TransportError>().is_some())
+        );
+        let report = classify(&error);
+        let detail = &report["block_detail"];
+        assert_eq!(detail["kind"], "internal");
+        assert_eq!(detail["cause"]["evm_kind"], "database");
+        assert_eq!(detail["cause"]["rpc"]["jsonrpc_code"], -32602);
+        assert!(!report.to_string().contains("detail omitted"));
+    }
+
+    #[test]
+    fn system_call_error_retains_its_variant_without_its_message() {
+        let error = Error::new(reth_evm::block::BlockExecutionError::Validation(
+            reth_evm::execute::BlockValidationError::BlockHashContractCall {
+                message: "service detail omitted".into(),
+            },
+        ));
+        let report = classify(&error);
+        assert_eq!(
+            report["block_detail"]["variant"],
+            "block_hash_contract_call"
+        );
+        assert!(!report.to_string().contains("detail omitted"));
     }
 
     #[test]

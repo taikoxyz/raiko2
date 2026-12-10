@@ -268,6 +268,18 @@ The daemon-free configuration regression is:
 python -m unittest discover -s docker/tests -p 'test_*.py'
 ```
 
+## Shasta derivation vectors
+
+The guest conformance test uses the taiko-mono revision in [derivation-vectors.ref](derivation-vectors.ref).
+From a raiko2 checkout with that taiko-mono revision available locally, run:
+
+```bash
+TAIKO_DERIVATION_VECTORS_DIR=/path/to/taiko-mono/testdata/derivation_vectors \
+  cargo test --locked -p raiko2-guest-common --test derivation_vectors -- --include-ignored
+```
+
+The test runs the native guest proposal checks with synthetic witnesses and a block execution stub.
+
 ## Remote Prover Conformance
 
 The `shasta` spelling in this section's route, schema, and fixture names is a frozen identifier kept

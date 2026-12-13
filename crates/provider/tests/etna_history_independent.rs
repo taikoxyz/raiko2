@@ -1,480 +1,284 @@
-//! Independent public-API history-provider regressions. All HTTP responses are local fixtures.
+//! Offline acquisition through the public execution RPC adapter and native verifier.
 #![cfg(feature = "etna-host")]
 
-use std::{io::Read, time::Duration};
+use std::time::Duration;
 
-use alloy_primitives::B256;
-use flate2::read::ZlibDecoder;
-use httpmock::{Method::GET, MockServer};
-use raiko2_protocol_etna::l1_history::L1HistoryLimits;
-use raiko2_provider::etna::history::{
-    BeaconHistoryProvider, EtnaHistoryRequest, EtnaHistorySource,
+use alloy::{consensus::Header, rlp::encode};
+use alloy_primitives::{B256, Bytes, U64, U256, keccak256};
+use etna_core::l1_header::L1HeaderView;
+use httpmock::{Method::POST, Mock, MockServer};
+use raiko2_primitives::RaikoError;
+use raiko2_protocol_etna::{
+    input::AnchoredL1Blocks,
+    l1_history::{
+        HISTORY_ADDRESS, HISTORY_CODE_HASH, HISTORY_WINDOW, HistoryProof, L1HistoryLimits,
+    },
 };
-use serde_json::Value;
-use sha2::{Digest, Sha256};
+use raiko2_provider::etna::{
+    EtnaL1Provider,
+    history::{EtnaHistoryRequest, collect_history},
+};
+use serde_json::{Value, json};
 
-const MAX_FIXTURE_BYTES: u64 = 8 * 1024 * 1024;
-const DEFAULT_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-
-fn decode(data: &[u8]) -> Value {
-    let mut raw = Vec::new();
-    ZlibDecoder::new(data)
-        .take(MAX_FIXTURE_BYTES + 1)
-        .read_to_end(&mut raw)
-        .expect("public zlib fixture");
-    assert!(raw.len() as u64 <= MAX_FIXTURE_BYTES);
-    serde_json::from_slice(&raw).expect("public beacon response JSON")
+fn provider(server: &MockServer) -> EtnaL1Provider {
+    EtnaL1Provider::new(
+        server.base_url().parse().unwrap(),
+        Duration::from_secs(5),
+        128 * 1024,
+        0,
+    )
+    .unwrap()
 }
 
-fn genesis() -> Value {
-    decode(include_bytes!(
-        "fixtures/etna-history/001-genesis.json.zlib"
-    ))
-}
-fn spec() -> Value {
-    decode(include_bytes!("fixtures/etna-history/002-spec.json.zlib"))
-}
-fn reference() -> Value {
-    decode(include_bytes!(
-        "fixtures/etna-history/004-reference-header.json.zlib"
-    ))
-}
-fn state() -> Value {
-    decode(include_bytes!(
-        "fixtures/etna-history/005-reference-state.json.zlib"
-    ))
-}
-fn block() -> Value {
-    decode(include_bytes!(
-        "fixtures/etna-history/007-beacon-3534.json.zlib"
-    ))
-}
-fn expected() -> Value {
-    serde_json::from_str(include_str!("fixtures/etna-history/expected.json")).unwrap()
-}
-fn request() -> EtnaHistoryRequest {
-    request_from_json(include_str!("fixtures/etna-history/request.json"))
-}
-fn request_from_json(raw: &str) -> EtnaHistoryRequest {
-    let v: Value = serde_json::from_str(raw).unwrap();
+fn request(reference: &[u8], anchors: Vec<Vec<u8>>) -> EtnaHistoryRequest {
+    let q = L1HeaderView::from_raw(reference).unwrap();
     EtnaHistoryRequest {
-        l1_chain_id: v["l1_chain_id"].as_u64().unwrap(),
-        reference_number: v["reference_number"].as_u64().unwrap(),
-        reference_hash: v["reference_hash"].as_str().unwrap().parse().unwrap(),
-        reference_header: serde_json::from_value(v["reference_header"].clone()).unwrap(),
-        anchor_headers: serde_json::from_value(v["anchor_headers"].clone()).unwrap(),
+        l1_chain_id: 1,
+        reference_number: q.number(),
+        reference_hash: q.hash(),
+        reference_header: reference.to_vec(),
+        anchor_headers: anchors,
         limits: L1HistoryLimits {
-            max_headers: 65,
-            max_proof_nodes: 65_536,
+            max_headers: 3,
+            max_proof_nodes: 256,
         },
     }
 }
 
-fn provider(server: &MockServer, limit: usize) -> BeaconHistoryProvider {
-    BeaconHistoryProvider::new(
-        server.base_url().parse().unwrap(),
-        Duration::from_secs(5),
-        limit,
-    )
-    .expect("local trusted test configuration")
+fn history_params(source: &[u8], target: &[u8]) -> Value {
+    let number = L1HeaderView::from_raw(target).unwrap().number();
+    let key = B256::from(U256::from(number % HISTORY_WINDOW));
+    json!([HISTORY_ADDRESS, [key], {"blockHash": keccak256(source), "requireCanonical": true}])
 }
 
-/// Independently compute the five-field beacon-header root to choose the target endpoint.
-fn pair(a: [u8; 32], b: [u8; 32]) -> [u8; 32] {
-    Sha256::new()
-        .chain_update(a)
-        .chain_update(b)
-        .finalize()
-        .into()
-}
-fn root(v: &Value) -> [u8; 32] {
-    v.as_str().unwrap().parse::<B256>().unwrap().into()
-}
-fn header_root(h: &Value) -> B256 {
-    let mut slot = [0; 32];
-    slot[..8].copy_from_slice(&h["slot"].as_u64().unwrap().to_le_bytes());
-    let mut proposer = [0; 32];
-    proposer[..8].copy_from_slice(&h["proposer_index"].as_u64().unwrap().to_le_bytes());
-    let left = pair(
-        pair(slot, proposer),
-        pair(root(&h["parent_root"]), root(&h["state_root"])),
-    );
-    let right = pair(pair(root(&h["body_root"]), [0; 32]), pair([0; 32], [0; 32]));
-    B256::from(pair(left, right))
-}
-
-async fn install(server: &MockServer, reference_body: Value, state_body: Value, block_body: Value) {
-    let original = reference();
-    let reference_path = format!(
-        "/eth/v1/beacon/headers/{}",
-        original["data"]["root"].as_str().unwrap()
-    );
-    let state_path = format!(
-        "/eth/v2/debug/beacon/states/{}",
-        original["data"]["header"]["message"]["state_root"]
-            .as_str()
-            .unwrap()
-    );
-    let block_path = format!(
-        "/eth/v2/beacon/blocks/{:#x}",
-        header_root(&expected()["anchors"][0]["beacon_header"])
-    );
-    for (path, body) in [
-        ("/eth/v1/beacon/genesis".to_owned(), genesis()),
-        ("/eth/v1/config/spec".to_owned(), spec()),
-        (reference_path, reference_body),
-        (state_path, state_body),
-        (block_path, block_body),
-    ] {
-        server
-            .mock_async(move |when, then| {
-                when.method(GET).path(path);
-                then.status(200)
-                    .header("Content-Type", "application/json")
-                    .json_body(body);
-            })
-            .await;
-    }
-}
-
-#[test]
-fn public_fixtures_match_recorded_hashes_and_lengths() {
-    let manifest: Value =
-        serde_json::from_str(include_str!("fixtures/etna-history/manifest.json")).unwrap();
-    for entry in manifest["files"].as_array().unwrap() {
-        let data: &[u8] = match entry["file"].as_str().unwrap() {
-            "001-genesis.json.zlib" => {
-                include_bytes!("fixtures/etna-history/001-genesis.json.zlib")
-            }
-            "002-spec.json.zlib" => include_bytes!("fixtures/etna-history/002-spec.json.zlib"),
-            "004-reference-header.json.zlib" => {
-                include_bytes!("fixtures/etna-history/004-reference-header.json.zlib")
-            }
-            "005-reference-state.json.zlib" => {
-                include_bytes!("fixtures/etna-history/005-reference-state.json.zlib")
-            }
-            "007-beacon-3534.json.zlib" => {
-                include_bytes!("fixtures/etna-history/007-beacon-3534.json.zlib")
-            }
-            "009-beacon-3851.json.zlib" => {
-                include_bytes!("fixtures/etna-history/009-beacon-3851.json.zlib")
-            }
-            other => panic!("unexpected fixture {other}"),
-        };
-        assert_eq!(
-            data.len() as u64,
-            entry["compressed_bytes"].as_u64().unwrap()
-        );
-        assert_eq!(
-            format!("{:x}", Sha256::digest(data)),
-            entry["compressed_sha256"].as_str().unwrap()
-        );
-        let mut raw = Vec::new();
-        ZlibDecoder::new(data)
-            .take(MAX_FIXTURE_BYTES + 1)
-            .read_to_end(&mut raw)
-            .unwrap();
-        assert_eq!(
-            raw.len() as u64,
-            entry["uncompressed_bytes"].as_u64().unwrap()
-        );
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&raw)),
-            entry["raw_sha256"].as_str().unwrap()
-        );
-    }
-}
-
-#[tokio::test]
-async fn actual_public_state_builds_exact_independent_witness() {
-    let server = MockServer::start_async().await;
-    install(&server, reference(), state(), block()).await;
-    let result = provider(&server, DEFAULT_RESPONSE_BYTES)
-        .anchored_blocks(&request())
-        .await
-        .unwrap();
-    let actual = serde_json::to_value(result).unwrap();
-    assert_eq!(
-        actual,
-        expected(),
-        "independently fixed roots, helpers and payload branches"
-    );
-    assert_eq!(
-        actual["beacon"]["state_helpers"].as_array().unwrap().len(),
-        21
-    );
-    assert_eq!(
-        actual["anchors"][0]["payload_siblings"]
-            .as_array()
-            .unwrap()
-            .len(),
-        9
-    );
-}
-
-#[tokio::test]
-async fn recent_anchor_and_direct_q_share_only_the_required_beacon_opening() {
-    let server = MockServer::start_async().await;
-    install(&server, reference(), state(), block()).await;
-    let mut req = request();
-    req.anchor_headers.push(req.reference_header.clone());
-    let result = provider(&server, DEFAULT_RESPONSE_BYTES)
-        .anchored_blocks(&req)
-        .await
-        .unwrap();
-    let mut wanted = expected();
-    wanted["anchors"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!({
-            "raw_header": req.reference_header,
-            "beacon_header": null,
-            "payload_siblings": []
+fn proof_mock<'a>(
+    server: &'a MockServer,
+    source: &[u8],
+    target: &[u8],
+    proof: &HistoryProof,
+    code_hash: B256,
+) -> Mock<'a> {
+    let params = history_params(source, target);
+    server.mock(|when, then| {
+        when.method(POST).path("/").json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "eth_getProof", "params": params,
         }));
-    assert_eq!(serde_json::to_value(result).unwrap(), wanted);
-}
-
-#[tokio::test]
-async fn two_actual_pre_q_anchors_include_the_reference_beacon_slot() {
-    let server = MockServer::start_async().await;
-    install(&server, reference(), state(), block()).await;
-    let path = format!(
-        "/eth/v2/beacon/blocks/{}",
-        reference()["data"]["root"].as_str().unwrap()
-    );
-    let full_reference_block = decode(include_bytes!(
-        "fixtures/etna-history/009-beacon-3851.json.zlib"
-    ));
-    let reference_block = server
-        .mock_async(move |when, then| {
-            when.method(GET).path(path);
-            then.status(200)
-                .header("Content-Type", "application/json")
-                .json_body(full_reference_block);
-        })
-        .await;
-    let req = request_from_json(include_str!("fixtures/etna-history/request-two-preq.json"));
-    let result = provider(&server, DEFAULT_RESPONSE_BYTES)
-        .anchored_blocks(&req)
-        .await
-        .unwrap();
-    let wanted: Value =
-        serde_json::from_str(include_str!("fixtures/etna-history/expected-two-preq.json")).unwrap();
-    assert_eq!(serde_json::to_value(result).unwrap(), wanted);
-    assert_eq!(
-        wanted["anchors"][1]["beacon_header"],
-        wanted["beacon"]["reference"]
-    );
-    assert_eq!(
-        wanted["beacon"]["state_helpers"].as_array().unwrap().len(),
-        21
-    );
-    reference_block.assert_hits_async(1).await;
-}
-
-#[tokio::test]
-async fn direct_q_opens_without_any_network_access() {
-    let server = MockServer::start_async().await;
-    let any = server
-        .mock_async(|when, then| {
-            when.any_request();
-            then.status(500);
-        })
-        .await;
-    let mut req = request();
-    req.anchor_headers = vec![req.reference_header.clone()];
-    let result = provider(&server, DEFAULT_RESPONSE_BYTES)
-        .anchored_blocks(&req)
-        .await
-        .unwrap();
-    assert_eq!(result.anchors.len(), 1);
-    assert_eq!(result.anchors[0].raw_header, req.reference_header);
-    assert!(result.anchors[0].beacon_header.is_none());
-    assert!(result.anchors[0].payload_siblings.is_empty());
-    assert!(result.beacon.is_none());
-    any.assert_hits_async(0).await;
-}
-
-#[tokio::test]
-async fn invalid_job_identity_and_budgets_reject_before_io() {
-    let server = MockServer::start_async().await;
-    let any = server
-        .mock_async(|when, then| {
-            when.any_request();
-            then.status(500);
-        })
-        .await;
-    let mut cases = Vec::new();
-    let mut r = request();
-    r.reference_hash = B256::ZERO;
-    cases.push(r);
-    let mut r = request();
-    r.reference_number += 1;
-    cases.push(r);
-    let mut r = request();
-    r.anchor_headers.clear();
-    cases.push(r);
-    let mut r = request();
-    r.anchor_headers.push(r.anchor_headers[0].clone());
-    cases.push(r);
-    let mut r = request();
-    r.anchor_headers.insert(0, r.reference_header.clone());
-    cases.push(r);
-    let mut r = request();
-    r.limits.max_headers = 1;
-    cases.push(r);
-    let mut r = request();
-    r.anchor_headers[0] = vec![0; 4097];
-    cases.push(r);
-    for r in cases {
-        assert!(
-            provider(&server, DEFAULT_RESPONSE_BYTES)
-                .anchored_blocks(&r)
-                .await
-                .is_err()
-        );
-    }
-    any.assert_hits_async(0).await;
-}
-
-#[tokio::test]
-async fn wrong_reference_header_body_rejects() {
-    let server = MockServer::start_async().await;
-    let mut r = reference();
-    r["data"]["header"]["message"]["parent_root"] = Value::String(format!("{:#x}", B256::ZERO));
-    install(&server, r, state(), block()).await;
-    assert!(
-        provider(&server, DEFAULT_RESPONSE_BYTES)
-            .anchored_blocks(&request())
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn state_identity_fork_and_unknown_fields_reject() {
-    for case in ["slot", "genesis_time", "fork", "unknown"] {
-        let server = MockServer::start_async().await;
-        let mut s = state();
-        match case {
-            "slot" => s["data"]["slot"] = Value::String("1".into()),
-            "genesis_time" => s["data"]["genesis_time"] = Value::String("1794749112".into()),
-            "fork" => s["data"]["fork"]["current_version"] = Value::String("0x20000094".into()),
-            "unknown" => s["data"]["unreviewed_field"] = Value::from(1),
-            _ => unreachable!(),
-        }
-        install(&server, reference(), s, block()).await;
-        assert!(
-            provider(&server, DEFAULT_RESPONSE_BYTES)
-                .anchored_blocks(&request())
-                .await
-                .is_err(),
-            "case {case}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn malformed_state_uint_list_and_boolean_reject() {
-    for case in ["uint_overflow", "short_vector", "boolean"] {
-        let server = MockServer::start_async().await;
-        let mut s = state();
-        match case {
-            "uint_overflow" => {
-                s["data"]["deposit_balance_to_consume"] =
-                    Value::String("18446744073709551616".into())
+        then.status(200).json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "result": {
+                "address": HISTORY_ADDRESS, "balance": proof.balance, "nonce": U64::from(proof.nonce),
+                "codeHash": code_hash, "storageHash": proof.storage_root, "accountProof": proof.account_proof,
+                "storageProof": [{
+                    "key": params[1][0], "value": U256::from_be_bytes(keccak256(target).0),
+                    "proof": proof.storage_proof,
+                }],
             }
-            "short_vector" => {
-                s["data"]["block_roots"].as_array_mut().unwrap().pop();
-            }
-            "boolean" => s["data"]["validators"][0]["slashed"] = Value::String("false".into()),
-            _ => unreachable!(),
-        }
-        install(&server, reference(), s, block()).await;
-        assert!(
-            provider(&server, DEFAULT_RESPONSE_BYTES)
-                .anchored_blocks(&request())
-                .await
-                .is_err(),
-            "case {case}"
-        );
-    }
+        }));
+    })
+}
+
+fn header_mock<'a>(server: &'a MockServer, raw: &[u8]) -> Mock<'a> {
+    server.mock(|when, then| {
+        when.method(POST).path("/").json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "debug_getRawHeader", "params": [keccak256(raw)],
+        }));
+        then.status(200).json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "result": Bytes::copy_from_slice(raw),
+        }));
+    })
+}
+
+fn mainnet() -> AnchoredL1Blocks {
+    serde_json::from_str(include_str!(
+        "../../protocol-etna/tests/fixtures/l1-history/mainnet-el.json"
+    ))
+    .unwrap()
 }
 
 #[tokio::test]
-async fn wrong_target_block_slot_or_payload_rejects() {
-    for case in ["slot", "payload", "version"] {
-        let server = MockServer::start_async().await;
-        let mut b = block();
-        match case {
-            "slot" => b["data"]["message"]["slot"] = Value::String("1".into()),
-            "payload" => {
-                b["data"]["message"]["body"]["execution_payload"]["block_hash"] =
-                    Value::String(format!("{:#x}", B256::ZERO))
-            }
-            "version" => b["version"] = Value::String("gloas".into()),
-            _ => unreachable!(),
-        }
-        install(&server, reference(), state(), b).await;
-        assert!(
-            provider(&server, DEFAULT_RESPONSE_BYTES)
-                .anchored_blocks(&request())
-                .await
-                .is_err(),
-            "case {case}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn http_failures_and_response_size_fail_closed() {
-    let absent = MockServer::start_async().await;
-    assert!(
-        provider(&absent, DEFAULT_RESPONSE_BYTES)
-            .anchored_blocks(&request())
-            .await
-            .is_err()
-    );
+async fn reproduces_two_mainnet_windows_with_hash_pinned_reads() {
     let server = MockServer::start_async().await;
-    install(&server, reference(), state(), block()).await;
-    assert!(
-        provider(&server, 4096)
-            .anchored_blocks(&request())
-            .await
-            .is_err()
+    let expected = mainnet();
+    let q = &expected.reference_header;
+    let anchor = &expected.anchors[0];
+    let mid = &anchor.intermediates[0];
+    let first = proof_mock(
+        &server,
+        q,
+        &mid.raw_header,
+        mid.proof.as_ref().unwrap(),
+        HISTORY_CODE_HASH,
     );
-}
-
-#[tokio::test]
-async fn insufficient_final_proof_node_budget_rejects() {
-    let server = MockServer::start_async().await;
-    install(&server, reference(), state(), block()).await;
-    let mut r = request();
-    r.limits.max_proof_nodes = 29;
-    assert!(
-        provider(&server, DEFAULT_RESPONSE_BYTES)
-            .anchored_blocks(&r)
-            .await
-            .is_err()
+    let second = proof_mock(
+        &server,
+        &mid.raw_header,
+        &anchor.raw_header,
+        anchor.proof.as_ref().unwrap(),
+        HISTORY_CODE_HASH,
     );
-}
-
-#[tokio::test]
-async fn public_transport_timeout_is_bounded() {
-    let server = MockServer::start_async().await;
-    server
-        .mock_async(|when, then| {
-            when.any_request();
-            then.status(200)
-                .delay(Duration::from_millis(100))
-                .json_body(genesis());
-        })
-        .await;
-    let provider = BeaconHistoryProvider::new(
-        server.base_url().parse().unwrap(),
-        Duration::from_millis(20),
-        DEFAULT_RESPONSE_BYTES,
-    )
+    let header = header_mock(&server, &mid.raw_header);
+    let request = request(q, vec![anchor.raw_header.clone()]);
+    let mut charged = 0;
+    let actual = collect_history(&provider(&server), &request, |bytes| {
+        charged += bytes;
+        Ok(())
+    })
+    .await
     .unwrap();
-    assert!(provider.anchored_blocks(&request()).await.is_err());
+    assert_eq!(json!(actual), json!(expected));
+    assert!(charged > mid.raw_header.len());
+    first.assert();
+    second.assert();
+    header.assert();
+}
+
+#[tokio::test]
+async fn rejects_invalid_opening_and_stops_on_node_budget_before_header_read() {
+    let server = MockServer::start_async().await;
+    let data = mainnet();
+    let anchor = &data.anchors[0];
+    let mid = &anchor.intermediates[0];
+    let mut bad = mid.proof.clone().unwrap();
+    bad.balance += U256::from(1);
+    let first = proof_mock(
+        &server,
+        &data.reference_header,
+        &mid.raw_header,
+        &bad,
+        HISTORY_CODE_HASH,
+    );
+    let header = header_mock(&server, &mid.raw_header);
+    let mut req = request(&data.reference_header, vec![mid.raw_header.to_vec()]);
+    let err = collect_history(&provider(&server), &req, |_| Ok(()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("invalid EIP-2935"), "{err}");
+    req.anchor_headers = vec![anchor.raw_header.clone()];
+    req.limits.max_proof_nodes = 1;
+    let err = collect_history(&provider(&server), &req, |_| Ok(()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("budget"), "{err}");
+    req.limits.max_proof_nodes = 256;
+    let err = collect_history(&provider(&server), &req, |_| {
+        Err(RaikoError::Preflight("aggregate byte budget".to_owned()))
+    })
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("aggregate byte budget"), "{err}");
+    first.assert_hits(3);
+    header.assert_hits(0);
+}
+
+fn raw(number: u64, parent_hash: B256) -> Vec<u8> {
+    encode(Header {
+        number,
+        parent_hash,
+        ..Header::default()
+    })
+}
+
+#[tokio::test]
+async fn nonstandard_runtime_uses_only_parent_links_shared_between_anchors() {
+    let server = MockServer::start_async().await;
+    let oldest = raw(5, B256::ZERO);
+    let anchor = raw(6, keccak256(&oldest));
+    let height_seven = raw(7, keccak256(&anchor));
+    let height_eight = raw(8, keccak256(&height_seven));
+    let q = raw(9, keccak256(&height_eight));
+    let data = mainnet();
+    let probe = proof_mock(
+        &server,
+        &q,
+        &anchor,
+        data.anchors[0].proof.as_ref().unwrap(),
+        B256::ZERO,
+    );
+    let mid_c = header_mock(&server, &height_seven);
+    let mid_d = header_mock(&server, &height_eight);
+    let mut req = request(&q, vec![oldest, anchor, q.clone()]);
+    req.limits.max_headers = 6;
+    let actual = collect_history(&provider(&server), &req, |_| Ok(()))
+        .await
+        .unwrap();
+    let [first, second, last] = actual.anchors.as_slice() else {
+        panic!("anchor count changed")
+    };
+    assert!(actual.anchors.iter().all(|anchor| anchor.proof.is_none()));
+    assert!(first.intermediates.is_empty() && last.intermediates.is_empty());
+    assert_eq!(second.intermediates.len(), 2);
+    assert!(second.intermediates.iter().all(|hop| hop.proof.is_none()));
+    probe.assert();
+    mid_c.assert();
+    mid_d.assert();
+}
+
+#[tokio::test]
+async fn unavailable_proofs_fail_before_an_over_budget_parent_walk() {
+    let server = MockServer::start_async().await;
+    let data = mainnet();
+    let anchor = &data.anchors[0];
+    let mid = &anchor.intermediates[0];
+    let probe = server.mock(|when, then| {
+        when.method(POST).path("/").json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "eth_getProof",
+            "params": history_params(&data.reference_header, &mid.raw_header),
+        }));
+        then.status(200).json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "hash pin unavailable"},
+        }));
+    });
+    let req = request(&data.reference_header, vec![anchor.raw_header.clone()]);
+    let err = collect_history(&provider(&server), &req, |_| Ok(()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("budget"), "{err}");
+    probe.assert();
+}
+
+#[tokio::test]
+async fn malformed_proof_does_not_downgrade_to_available_parent_headers() {
+    let server = MockServer::start_async().await;
+    let anchor = raw(1, B256::ZERO);
+    let parent = raw(2, keccak256(&anchor));
+    let q = raw(3, keccak256(&parent));
+    let header = header_mock(&server, &parent);
+    let probe = server.mock(|when, then| {
+        when.method(POST).path("/").json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "eth_getProof",
+            "params": history_params(&q, &anchor),
+        }));
+        then.status(200).json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "result": {"address": HISTORY_ADDRESS},
+        }));
+    });
+    let req = request(&q, vec![anchor]);
+    let err = collect_history(&provider(&server), &req, |_| Ok(()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("invalid response JSON"), "{err}");
+    probe.assert();
+    header.assert_hits(0);
+}
+
+#[tokio::test]
+async fn empty_rpc_envelope_cannot_trigger_a_parent_walk() {
+    let server = MockServer::start_async().await;
+    let anchor = raw(1, B256::ZERO);
+    let parent = raw(2, keccak256(&anchor));
+    let q = raw(3, keccak256(&parent));
+    let header = header_mock(&server, &parent);
+    let probe = server.mock(|when, then| {
+        when.method(POST).path("/").json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "eth_getProof",
+            "params": history_params(&q, &anchor),
+        }));
+        then.status(200).json_body(json!({"jsonrpc":"2.0","id":1}));
+    });
+    let req = request(&q, vec![anchor]);
+    let err = collect_history(&provider(&server), &req, |_| Ok(()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("JSON-RPC response"), "{err}");
+    probe.assert();
+    header.assert_hits(0);
 }

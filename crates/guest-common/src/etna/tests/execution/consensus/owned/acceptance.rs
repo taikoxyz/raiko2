@@ -90,7 +90,7 @@ fn export_request(
     if let Some(path) = std::env::var_os(output_env) {
         let executions = fixture.execution.witnesses.iter().map(|witness| serde_json::json!({"witness": witness, "ancestor_headers": witness.headers})).collect::<Vec<_>>();
         let request = serde_json::json!({
-            "schema": "raiko2-etna-request-v1",
+            "schema": "raiko2-etna-request-v2",
             "payload": {
                 "input": input, "data_source": source, "executions": executions,
                 "shared_state_nodes": [], "staking": STAKING,

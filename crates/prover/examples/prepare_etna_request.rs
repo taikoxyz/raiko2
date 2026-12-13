@@ -22,7 +22,7 @@ use raiko2_prover::{
 };
 use raiko2_provider::{
     NetworkProvider, RpcClientConfig,
-    etna::{EtnaCometProvider, EtnaL1Provider, history::BeaconHistoryProvider},
+    etna::{EtnaCometProvider, EtnaL1Provider},
 };
 use url::Url;
 
@@ -41,8 +41,6 @@ struct Cli {
     l2_rpc: Url,
     #[arg(long)]
     comet_rpc: Url,
-    #[arg(long)]
-    beacon_rpc: Url,
     #[arg(long)]
     l1_chain_id: u64,
     #[arg(long)]
@@ -165,12 +163,10 @@ async fn run(cli: Cli) -> Result<()> {
         cli.max_rpc_response_bytes,
         cli.max_fallback_log_blocks,
     )?;
-    let history = BeaconHistoryProvider::new(cli.beacon_rpc, timeout, cli.max_rpc_response_bytes)?;
     let sources = EtnaHostSources {
         l2: &l2,
         comet: &comet,
         l1: &l1,
-        history: &history,
     };
     let policy = EtnaAcceptancePolicy::devnet(
         U256::from(cli.l1_chain_id),

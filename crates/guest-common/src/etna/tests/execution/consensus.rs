@@ -953,7 +953,7 @@ fn native_consensus_rejects_configured_staking_different_from_actual_evm_target(
         U256::from(0x0701),
     );
     fixture.configured_staking = alternate;
-    // All existing DA/SSZ/range/strict-EVM checks pass, executing the chain's actual target A.
+    // All DA/L1 ancestry/range/strict-EVM checks pass, executing the chain's actual target A.
     // The authenticated reference Inbox, requested configuration and caller parameters name B.
     // At the origin singleton no snapshot read is needed, so configHash alone cannot detect it.
     assert!(fixture.execution.verify().is_ok());

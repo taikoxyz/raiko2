@@ -8574,7 +8574,6 @@ dependencies = [
  "reth-trie-common 2.7.0",
  "risc0-ethereum-trie",
  "serde_json",
- "sha2 0.10.9",
  "tendermint",
  "tendermint-proto",
 ]
@@ -8783,7 +8782,6 @@ dependencies = [
  "async-trait",
  "clap",
  "etna-core",
- "flate2",
  "futures",
  "httpmock",
  "itertools 0.14.0",

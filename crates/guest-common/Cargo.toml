@@ -44,7 +44,6 @@ reth-evm.workspace = true
 reth-revm.workspace = true
 reth-primitives-traits.workspace = true
 reth-trie-common.workspace = true
-sha2.workspace = true
 raiko2-primitives = { path = "../primitives", features = ["chain-spec-json", "kzg-host"] }
 alloy-signer = { version = "2.0", default-features = false }
 alloy-signer-local = { version = "2.0", default-features = false }

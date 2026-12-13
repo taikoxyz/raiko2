@@ -158,7 +158,6 @@ timeout_ms = 300000
 # sgx_verifier = { env = "ETNA_SGX_CHILD" }
 # sgx_url = { env = "ETNA_SGX_URL" }
 # comet_rpc = { env = "ETNA_COMET_RPC" }
-# beacon_rpc = { env = "ETNA_BEACON_RPC" }
 # max_blocks = 64
 # max_rpc_response_bytes = 67108864
 # Total Etna submit deadline, including the backend slot wait and HTTP retries.

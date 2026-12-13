@@ -36,39 +36,65 @@ mutable Q slot 282 no longer supplies a written generation's anchor-age limit.
 The origin word fixes both a positive FI delay and maxAnchorAge at least 1152s;
 validating this configuration does not enable deferred FI processing.
 
-The internal L1 was reset without changing chain ID 32382. The reviewed history
-profile and real two-anchor fixtures are refreshed to genesis time 1796089284.
-The previous Nov28 snapshots remain historical evidence in Git, rather than a
-second production compatibility profile. SSZ ancestry remains the selected
-Raiko2 PoC profile; additional modes and the normative parent/EIP-2935 wording
-are tracked as [post-305 work](#l1-ancestry-profile). Complete real-devnet native
-replay is recorded below;
-the captured-range hardware-SGX replay is recorded separately below. The later
-registered-image and frozen landing evidence is in the
-[deployment record](etna-sgx-verifier-readiness.md).
+The deployment records below refer to earlier devnet snapshots. The host
+still checks the configured genesis because L1 chain ID 32382 has survived
+resets. Refreshing the history witness alone does not update the supported
+genesis, contract layout or execution rules.
 
 ## L1 ancestry profile
 
-The current internal-devnet SGX PoC uses **SSZ-only historical ancestry**:
-every distinct pre-Q anchor is authenticated to the caller-selected Q through
-beacon history; an anchor equal to Q is checked directly against Q's exact
-header. ParentHash-chain and EIP-2935 history-link witnesses are not implemented
-by this profile. The host acquires SSZ material during preflight; the compact
-caller API does not ask the client to supply beacon proofs.
+The lander chooses Q. Its number and hash are bound to the existing landing
+statement. The host collects each distinct covered anchor once, then walks
+backwards from Q through the anchors in descending height order. A newer
+anchor supplies the starting point for the next segment. This shares every
+verified link and keeps all intermediate headers private to the proof.
+The guest returns the covered headers in increasing order and checks exact
+range coverage, the generation boundary and each L2 anchor state root.
 
-Author scope decision (2026-12-03): retain this profile for PR #305 and defer
-additional ancestry modes and specification alignment until **after #305
-merges**. Their implementation is not a prerequisite of this SGX PoC PR.
-The normative PROOF-6.2-34/34a text currently lists parent and EIP-2935 links;
-this profile is an explicit difference, not a claim of full witness-profile
-conformance or an approved upstream specification change. Reviewers must assess
-this declared PoC scope; documenting it does not itself close their threads.
+Under [PROOF-6.2-34/34a](https://github.com/taikoxyz/taiko-mono/blob/4ef2a53485a42240ac57099fc2dfa6fcd7a188be/packages/protocol/docs/etna/SPEC.md),
+the guest starts with the original RLP of Q and checks its Keccak hash.
+An anchor equal to Q needs no additional opening. Every lower step from
+authenticated block N to block n must satisfy one of these conditions.
 
-The [post-305 TODO](superpowers/plans/2026-12-03-etna-review-followup.md#post-305-l1-ancestry-todo)
-tracks all three modes, retaining SSZ as the default, plus producer, boundary
-and conformance work. No compatibility mode, guest/image refresh or registration
-is added by this documentation update. Artifact/release CI and external approval
-retain their existing requirements.
+- For a direct parent, N = n + 1 and the source parent hash equals the
+  Keccak hash of the target header.
+- For a history link, 1 ≤ N − n ≤ 8,191. An account proof under N's state
+  root opens the [EIP-2935](https://eips.ethereum.org/EIPS/eip-2935) contract
+  at the specified address with the required runtime code hash. A storage
+  proof under that account's root opens slot `n % 8191` to the target header
+  hash encoded as a storage integer. The target's authenticated state root
+  then supports the next jump.
+
+For example, a 100,800-block gap takes 12 full windows and one 2,508-block
+jump. Only the source and target headers and the required trie paths are
+needed. Intermediate roots are never accepted from the host on their own.
+
+### Operator requirements and migration
+
+- Provide `eth_getBlockByNumber`, `debug_getRawHeader` by hash and
+  `eth_getProof` with a canonical block-hash selector. For a two-week target,
+  retain headers and historical **proof-capable trie data** for at least
+  14 days plus preparation and retry headroom. Test actual historical
+  openings at the required heights. Flat state or a current-state proof alone
+  does not establish this capability. Anchor Inbox state proofs still apply.
+- The host uses adjacent parents directly and otherwise tries the longest
+  jump up to the next requested anchor. A nonstandard runtime or explicit
+  JSON-RPC error permits a parent walk for the rest of that segment if it
+  fits. Invalid openings, uninitialized history slots, malformed responses
+  and transport failures fail preflight. The host never moves Q.
+- The current policy counts 1,024 header occurrences including Q and 65,536
+  MPT nodes across both paths. A parent-only witness fits at most 1,023
+  edges, or 1,022 when an anchor repeats Q. At 12 seconds per block that
+  covers about 3.4 hours. Long gaps require working historical proofs and
+  initialized slots. Q's landing freshness remains a separate L1 check.
+- Drain queued v1 work. Remove `[prover.etna].beacon_rpc` and the diagnostic
+  `--beacon-rpc` flag. Upgrade the host and Etna SGX service together. The
+  internal packet is now `raiko2-etna-request-v2` and the task policy domain
+  has changed. A route readiness probe cannot distinguish packet versions.
+  The compact host job, response and landing digest stay unchanged.
+- The dated SSZ and SGX captures below document the earlier v1 path.
+  The new [mainnet fixture](../crates/protocol-etna/tests/fixtures/l1-history/README.md)
+  exercises execution history independently of a devnet deployment.
 
 ## Main service live proof (2026-12-03)
 
@@ -246,7 +272,7 @@ is rejected. The generic acceptance verifier supports trusted switch profiles.
 `POST /prove/etna` accepts `Raiko2EtnaRequest` from
 `crates/prover/src/remote_prover/protocol/etna.rs`:
 
-- `schema`: `raiko2-etna-request-v1`.
+- `schema`: `raiko2-etna-request-v2`.
 - `payload.input`: `ConsensusRangeInput<ExecutionWitness>`; original blocks,
   statements, native commits, fallback lists, parent bootstrap and state proofs.
 - `payload.data_source`: existing `InputDataSource`, including original ordered
@@ -278,8 +304,8 @@ The Gramine manifest individually allows
 this environment variable; container launchers must also forward it when using env.
 
 Other budgets remain independent: native block bytes at 2 MiB, standalone commit
-bytes at 512 KiB, private envelope bytes at 1,500,000, L1 headers at 1,024 and SSZ
-helper nodes at 65,536. The execution-item codec retains its separate 124,000-byte
+bytes at 512 KiB, private envelope bytes at 1,500,000, L1 headers at 1,024 and history
+proof nodes at 65,536. The execution-item codec retains its separate 124,000-byte
 limit. Raising the block limit does not guarantee a maximally sized range fits
 these budgets. These are service resource limits, not changes to consensus validity.
 
@@ -291,7 +317,7 @@ actual instance address. The existing generic `hash_public_input` implementation
 and signature/quote provider are reused. The client wraps this subproof according
 to its selected on-chain verifier; a raw subproof is not a complete compose proof.
 
-Requests must pass complete DA/SSZ/EVM/QC and context verification, including
+Requests must pass complete DA, L1 ancestry, EVM, QC and context verification, including
 origin, per-anchor generation/checkpoint/U/rules, exact timestamp, anchor age,
 fixed gas/mix hash and applicable switch-start checks, before key/quote access.
 The phase-one profile rejects pending FI entries: every authenticated anchor must
@@ -457,16 +483,11 @@ EVM witness collector. The generation-origin case does not query Comet height
 zero. No current checkpoint, live Comet tip or backward anchor-carrier scan is
 part of this path. It never changes p/h/Q or clips an original blob to a suffix.
 
-The host-only Rust `BeaconHistoryProvider` uses bounded standard beacon HTTP
-responses. It reconstructs and checks the reference state/body roots and returns
-minimal shared helpers, then calls the existing `verify_l1_history`. Its initial
-profile supports the internal chain-32382 Fulu deployment and the recent 8192-slot
-ring, plus direct-Q openings without beacon I/O. Historical-summary production
-and other beacon profiles are not implemented here; their existing guest checks
-are unchanged. Node proof retention is a separate availability limit: a supported
-conditional statement may still fail acquisition when `eth_getProof` has pruned
-its predecessor state. The composer reports that error rather than moving the
-caller's range to the head.
+The L1 execution source assembles and checks the
+[shared history path](#l1-ancestry-profile) during preflight. Its final check
+calls the same `verify_l1_history` as the guest. Unavailable historical
+state can still prevent collecting Inbox or predecessor proofs. The composer
+reports the error without changing the caller's range.
 
 The standalone example runs the whole host path, full native acceptance and,
 optionally, the existing SGX sender. Run `--help` for trusted policy and endpoint
@@ -612,8 +633,8 @@ was an isolated local replay before the later on-chain setup.
 `PreparedBatch` already binds the exact statement, seven-field ABI `LandInput`,
 cut leaves and original ordered sidecar. The [client handoff](etna-client-handoff.md)
 shows the four-field compact request projection and exact CLI arguments. The
-Rust composer acquires and assembles the backend witnesses, including SSZ
-history and exact parent-state paths.
+Rust composer acquires and assembles the backend witnesses, including L1
+execution history and exact parent-state paths.
 
 ## Client implementation checklist
 
@@ -773,12 +794,10 @@ Before rollout of a new release:
    cutover only within the separately authorized deployment workflow. No
    mainnet/Hoodi change is performed by this source repair.
 
-Before any registration beyond the internal devnet, reconcile the declared
-SSZ-only profile with PROOF-6.2-34/34a, either by implementing those modes or by
-adding normative SSZ links and vectors. This is a release condition in the
-[post-305 TODO](superpowers/plans/2026-12-03-etna-review-followup.md#post-305-l1-ancestry-todo).
-External approval and required CI remain necessary for the PR merge decision.
-
+Before a new registration, replay the execution-history profile with actual
+target-chain headers and historical openings through the selected SGX image.
+Recheck verifier identities and deployment-specific limits. Earlier v1
+captures only establish the behavior of the previously deployed image.
 
 ## Current-devnet compatibility regression (2026-12-01)
 

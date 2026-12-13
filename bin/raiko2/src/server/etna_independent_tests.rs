@@ -283,7 +283,6 @@ fn operator_profile(child: u8) -> crate::config::EtnaProverConfig {
         "staking":format!("0x{}", "33".repeat(20)), "unsettled_limit":64,
         "sgx_verifier":format!("0x{}", format!("{child:02x}").repeat(20)),
         "sgx_url":"http://127.0.0.1:1", "comet_rpc":"http://127.0.0.1:1",
-        "beacon_rpc":"http://127.0.0.1:1"
     }))
     .expect("operator Etna config")
 }

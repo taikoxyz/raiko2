@@ -24,9 +24,7 @@ use raiko2_primitives::{
 };
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
-    l1_history::{
-        AnchorHeaderWitness, BeaconHeader, BeaconHistoryWitness, L1HistoryLimits, SszProofNode,
-    },
+    l1_history::{AnchorHeaderWitness, L1HistoryError, L1HistoryLimits},
     payload::PayloadError,
     projection::ExecutionProjection,
     range::{
@@ -35,7 +33,6 @@ use raiko2_protocol_etna::{
     statement::{cut_leaf, LandInput, LandStatement},
 };
 use reth_ethereum_primitives::TransactionSigned;
-use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Write},
     sync::OnceLock,
@@ -355,92 +352,12 @@ fn encode_retained_path(
     list(&nodes.iter().map(Vec::as_slice).collect::<Vec<_>>())
 }
 
-// Synthetic Fulu state/body openings. Each omitted sibling is a fixed zero commitment.
-const PARENT_SLOT: u64 = 13_200_000;
-const STATE_HELPERS: [SszProofNode; 7] = {
-    let indices = [3, 5, 9, 17, 32, 135, 268];
-    let mut result = [SszProofNode {
-        index: 0,
-        root: B256::ZERO,
-    }; 7];
-    let mut i = 0;
-    while i < indices.len() {
-        result[i].index = indices[i];
-        i += 1;
-    }
-    result
-};
-
-fn test_tree(index: u64, leaves: &[(u64, B256)]) -> B256 {
-    if let Some((_, root)) = leaves.iter().find(|(leaf, _)| *leaf == index) {
-        return *root;
-    }
-    let contains = leaves.iter().any(|(leaf, _)| {
-        leaf.ilog2() > index.ilog2() && leaf >> (leaf.ilog2() - index.ilog2()) == index
-    });
-    if !contains {
-        return B256::ZERO;
-    }
-    let left = test_tree(index * 2, leaves);
-    let right = test_tree(index * 2 + 1, leaves);
-    B256::from(<[u8; 32]>::from(
-        Sha256::new()
-            .chain_update(left)
-            .chain_update(right)
-            .finalize(),
-    ))
-}
-
-fn slot_root() -> B256 {
-    let mut root = B256::ZERO;
-    root[..8].copy_from_slice(&PARENT_SLOT.to_le_bytes());
-    root
-}
-
-fn parent_beacon(raw: &[u8]) -> BeaconHeader {
-    let mut version = B256::ZERO;
-    version[0] = 6;
-    BeaconHeader {
-        slot: PARENT_SLOT,
-        proposer_index: 0,
-        parent_root: B256::ZERO,
-        state_root: test_tree(1, &[(66, slot_root()), (269, version)]),
-        body_root: test_tree(1, &[(812, alloy_primitives::keccak256(raw))]),
-    }
-}
-
-fn bind_parent_beacon(headers: &mut [Vec<u8>]) {
-    if let [parent, q] = headers {
-        let beacon = parent_beacon(parent);
-        let leaves = [
-            slot_root(),
-            B256::ZERO,
-            B256::ZERO,
-            beacon.state_root,
-            beacon.body_root,
-            B256::ZERO,
-            B256::ZERO,
-            B256::ZERO,
-        ];
-        let leaves: Vec<_> = (8..16).zip(leaves).collect();
-        let root_field = alloy_rlp::encode(test_tree(1, &leaves));
-        let mut cursor = q.as_slice();
-        let alloy_rlp::PayloadView::List(mut fields) =
-            alloy_rlp::Header::decode_raw(&mut cursor).unwrap()
-        else {
-            panic!()
-        };
-        fields[19] = &root_field;
-        *q = list(&fields);
-    }
-}
-
 fn raw_l1_header(number: u64, parent_hash: B256, state_root: B256) -> Vec<u8> {
     alloy_rlp::encode(Header {
         number,
         parent_hash,
         state_root,
-        timestamp: 1_606_824_023 + (PARENT_SLOT + number - 18) * 12,
+        timestamp: 1_765_223_807 + number * 12,
         base_fee_per_gas: Some(1),
         withdrawals_root: Some(B256::ZERO),
         blob_gas_used: Some(0),
@@ -460,7 +377,6 @@ fn fixture_l1_headers(count: usize) -> Vec<Vec<u8>> {
         l1_parent = alloy_primitives::keccak256(&raw);
         l1_headers.push(raw);
     }
-    bind_parent_beacon(&mut l1_headers);
     l1_headers
 }
 
@@ -585,16 +501,12 @@ impl RangeFixture {
     }
 
     fn openings<'a>(&self, headers: &'a [Vec<u8>]) -> Vec<AnchorHeaderWitness<'a>> {
-        let q = self.l1_headers.last().unwrap();
         headers
             .iter()
-            .map(|raw| {
-                let is_parent = raw != q && self.l1_headers.len() == 2;
-                AnchorHeaderWitness {
-                    raw_header: raw,
-                    beacon_header: is_parent.then(|| parent_beacon(&self.l1_headers[0])),
-                    payload_siblings: if is_parent { &[B256::ZERO; 9] } else { &[] },
-                }
+            .map(|raw| AnchorHeaderWitness {
+                raw_header: raw,
+                intermediates: &[],
+                proof: None,
             })
             .collect()
     }
@@ -603,16 +515,6 @@ impl RangeFixture {
         L1AnchorProof {
             reference_header: self.l1_headers.last().unwrap(),
             anchors,
-            beacon: anchors
-                .iter()
-                .find_map(|anchor| anchor.beacon_header)
-                .map(|reference| BeaconHistoryWitness {
-                    reference,
-                    state_helpers: &STATE_HELPERS,
-                    summary_length: None,
-                    legacy_length: None,
-                    periods: &[],
-                }),
             limits: L1HistoryLimits {
                 max_headers: 131_072,
                 max_proof_nodes: 128,
@@ -1376,6 +1278,35 @@ fn l1_authentication_accepts_generation_first_and_multiple_headers() {
 }
 
 #[test]
+fn l1_authentication_checks_parent_link_even_when_q_matches_the_statement() {
+    let mut range = RangeFixture::new(1);
+    let fixture = authenticated_singleton_fixture();
+    let parent_hash = alloy_primitives::keccak256(&range.l1_headers[0]);
+    range
+        .l1_headers
+        .push(raw_l1_header(19, parent_hash, B256::ZERO));
+    let verify = |range: &RangeFixture| {
+        verify_l1_range(
+            range,
+            &fixture.source,
+            &fixture.hashes,
+            &range.l1_headers[..1],
+            2,
+        )
+    };
+    verify(&range).unwrap();
+
+    // The statement is rebuilt from Q on each call. The covered anchor is unchanged,
+    // so only the link to Q distinguishes these two otherwise valid ranges.
+    range.l1_headers[1] = raw_l1_header(19, B256::repeat_byte(0xfa), B256::ZERO);
+    let error = verify(&range).expect_err("an unrelated parent cannot authenticate the anchor");
+    assert_eq!(
+        error.downcast_ref::<L1HistoryError>(),
+        Some(&L1HistoryError::Identity)
+    );
+}
+
+#[test]
 fn l1_authentication_rejects_wrong_reference_number_hash_and_upper_bits() {
     let fixture = authenticated_range_fixture();
     let cuts = fixture.range.cut_leaves();
@@ -1536,7 +1467,6 @@ fn l1_authentication_rejects_an_authentic_chain_root_that_differs_from_the_el_ro
         *raw = alloy_rlp::encode(&header);
         parent = alloy_primitives::keccak256(&*raw);
     }
-    bind_parent_beacon(&mut range.l1_headers);
     range.blocks[0].anchor_witness = Some(list(&[
         &alloy_rlp::encode(range.l1_headers[0].as_slice()),
         &[0xc0],
@@ -1574,7 +1504,6 @@ fn l1_authentication_preserves_unknown_future_raw_header_fields() {
         *raw = list(&fields);
         parent = alloy_primitives::keccak256(&*raw);
     }
-    bind_parent_beacon(&mut range.l1_headers);
     for (index, block) in range.blocks.iter_mut().enumerate() {
         block.anchor_witness = Some(list(&[
             &alloy_rlp::encode(range.l1_headers[index].as_slice()),

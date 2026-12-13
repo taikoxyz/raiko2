@@ -31,7 +31,6 @@ impl AnchorChangeFixture {
         range
             .l1_headers
             .push(raw_l1_header(19, parent_hash, later_root));
-        bind_parent_beacon(&mut range.l1_headers);
         for block in range.blocks.iter_mut().skip(1) {
             let mut extra = block.execution.extra_data.to_vec();
             extra[7..13].copy_from_slice(&19u64.to_be_bytes()[2..]);

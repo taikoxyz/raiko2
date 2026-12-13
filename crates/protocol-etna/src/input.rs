@@ -17,8 +17,8 @@ use tendermint::block::Header as CometHeader;
 
 use crate::{
     l1_history::{
-        AnchorHeaderWitness, BeaconHeader, BeaconHistoryWitness, HistoricalPeriodWitness,
-        L1HistoryError, L1HistoryLimits, L1HistoryProof, SszProofNode,
+        AnchorHeaderWitness, HistoryHop, HistoryProof, L1HistoryError, L1HistoryLimits,
+        L1HistoryProof,
     },
     statement::{LandInput, LandStatement},
 };
@@ -93,135 +93,56 @@ impl From<&LandStatement<'_>> for LandStatementInput {
     }
 }
 
-/// Exact original execution-header bytes and their existing beacon opening.
+/// Raw anchor and its descending path from the next higher anchor or Q.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnchorHeaderInput {
-    /// Original raw execution header, without normalization.
+    /// Original execution header, without normalization.
     pub raw_header: Vec<u8>,
-    /// Containing beacon header for a pre-reference anchor.
-    pub beacon_header: Option<BeaconHeader>,
-    /// Original leaf-to-root payload branch.
-    pub payload_siblings: Vec<B256>,
+    /// Strictly descending headers between the two ends of this path.
+    pub intermediates: Vec<HistoryHop>,
+    /// Opening for the final step. Direct Q and direct parents need no opening.
+    pub proof: Option<HistoryProof>,
 }
 
-/// One original completed-period witness.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HistoricalPeriodInput {
-    /// Original zero-based period.
-    pub period: u64,
-    /// Block-roots commitment.
-    pub block_roots: B256,
-    /// Original other half of a legacy `HistoricalBatch`.
-    pub legacy_state_roots: Option<B256>,
-    /// Original root-scoped helper nodes in supplied order.
-    pub helpers: Vec<SszProofNode>,
+impl AnchorHeaderInput {
+    fn as_witness(&self) -> AnchorHeaderWitness<'_> {
+        AnchorHeaderWitness {
+            raw_header: &self.raw_header,
+            intermediates: &self.intermediates,
+            proof: self.proof.as_ref(),
+        }
+    }
 }
 
-/// Shared beacon history rooted at Q's parent beacon block.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BeaconHistoryInput {
-    /// Original reference beacon header.
-    pub reference: BeaconHeader,
-    /// Original post-state multiproof helpers.
-    pub state_helpers: Vec<SszProofNode>,
-    /// Original historical-summary length metadata.
-    pub summary_length: Option<u64>,
-    /// Original legacy historical-roots length metadata.
-    pub legacy_length: Option<u64>,
-    /// Original completed-period groups in supplied order.
-    pub periods: Vec<HistoricalPeriodInput>,
-}
-
-/// Untrusted owned L1 blocks anchored to one exact execution reference Q.
-///
-/// Carries Q's raw header, distinct anchor headers `a_i`, and one shared beacon-history witness.
-/// Verification authenticates every pre-Q anchor relative to Q's `parentBeaconBlockRoot`;
-/// a direct-Q opening must match Q's exact identity. The composing range checks which anchors
-/// it requires. This material does not define an advancing L2 synchronization boundary.
-/// Resource limits are supplied separately by the caller.
+/// Untrusted L1 history for a single caller-selected execution reference Q.
+/// Traverse anchors in reverse order so that the links to Q are shared.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnchoredL1Blocks {
-    /// Original raw execution header for the requested reference Q.
+    /// Original raw execution header for Q.
     pub reference_header: Vec<u8>,
-    /// Distinct anchor openings `a_i`, supplied in increasing execution-height order.
+    /// Distinct covered anchors in increasing execution-height order.
     pub anchors: Vec<AnchorHeaderInput>,
-    /// Shared history for every pre-Q anchor; absent when opening only Q directly.
-    pub beacon: Option<BeaconHistoryInput>,
 }
 
 impl AnchoredL1Blocks {
-    /// Builds temporary borrowed views after enforcing caller-supplied count budgets.
-    ///
-    /// This conversion does not verify headers or membership. Authentication belongs to
-    /// [`crate::l1_history::verify_l1_history`], with exact anchor coverage checked by the
-    /// composing range. The callback cannot retain references to the temporary view arrays.
-    /// Outer encoded-byte limits must already have been enforced before serde allocation.
+    /// Builds borrowed views after checking operator limits. The callback must
+    /// authenticate the witness with [`crate::l1_history::verify_l1_history`].
     ///
     /// # Errors
-    /// Returns [`L1HistoryError::Budget`] if header or helper counts exceed trusted limits.
+    /// Returns [`L1HistoryError::Budget`] before allocating an oversized view.
     pub fn with_proof<T>(
         &self,
         limits: L1HistoryLimits,
         callback: impl for<'a> FnOnce(L1HistoryProof<'a>) -> T,
     ) -> Result<T, L1HistoryError> {
-        // Budget temporary views before allocating them. The existing verifier checks these
-        // budgets again, and remains authoritative for witness semantics and byte limits.
-        if self.anchors.len() >= limits.max_headers {
-            return Err(L1HistoryError::Budget);
-        }
-        let mut remaining = limits.max_proof_nodes;
-        let mut charge = |count| -> Result<(), L1HistoryError> {
-            remaining = remaining.checked_sub(count).ok_or(L1HistoryError::Budget)?;
-            Ok(())
-        };
-        for anchor in &self.anchors {
-            charge(anchor.payload_siblings.len())?;
-        }
-        if let Some(beacon) = &self.beacon {
-            if beacon.periods.len() > self.anchors.len() {
-                return Err(L1HistoryError::Budget);
-            }
-            charge(beacon.state_helpers.len())?;
-            for period in &beacon.periods {
-                charge(period.helpers.len())?;
-                charge(usize::from(period.legacy_state_roots.is_some()))?;
-            }
-        }
-        let anchors: Vec<_> = self
-            .anchors
-            .iter()
-            .map(|anchor| AnchorHeaderWitness {
-                raw_header: &anchor.raw_header,
-                beacon_header: anchor.beacon_header,
-                payload_siblings: &anchor.payload_siblings,
-            })
-            .collect();
-        let periods: Vec<_> = self
-            .beacon
-            .iter()
-            .flat_map(|beacon| &beacon.periods)
-            .map(|period| HistoricalPeriodWitness {
-                period: period.period,
-                block_roots: period.block_roots,
-                legacy_state_roots: period.legacy_state_roots,
-                helpers: &period.helpers,
-            })
-            .collect();
-        let beacon = self.beacon.as_ref().map(|beacon| BeaconHistoryWitness {
-            reference: beacon.reference,
-            state_helpers: &beacon.state_helpers,
-            summary_length: beacon.summary_length,
-            legacy_length: beacon.legacy_length,
-            periods: &periods,
-        });
+        let anchors = self.anchors.iter().map(AnchorHeaderInput::as_witness);
+        limits.check(&self.reference_header, anchors.clone())?;
+        let anchors: Vec<_> = anchors.collect();
         Ok(callback(L1HistoryProof {
             reference_header: &self.reference_header,
             anchors: &anchors,
-            beacon,
             limits,
         }))
     }
@@ -236,26 +157,10 @@ impl From<L1HistoryProof<'_>> for AnchoredL1Blocks {
                 .iter()
                 .map(|anchor| AnchorHeaderInput {
                     raw_header: anchor.raw_header.to_vec(),
-                    beacon_header: anchor.beacon_header,
-                    payload_siblings: anchor.payload_siblings.to_vec(),
+                    intermediates: anchor.intermediates.to_vec(),
+                    proof: anchor.proof.cloned(),
                 })
                 .collect(),
-            beacon: value.beacon.map(|beacon| BeaconHistoryInput {
-                reference: beacon.reference,
-                state_helpers: beacon.state_helpers.to_vec(),
-                summary_length: beacon.summary_length,
-                legacy_length: beacon.legacy_length,
-                periods: beacon
-                    .periods
-                    .iter()
-                    .map(|period| HistoricalPeriodInput {
-                        period: period.period,
-                        block_roots: period.block_roots,
-                        legacy_state_roots: period.legacy_state_roots,
-                        helpers: period.helpers.to_vec(),
-                    })
-                    .collect(),
-            }),
         }
     }
 }
@@ -350,7 +255,7 @@ pub struct ConsensusInput<W> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConsensusRangeInput<W> {
-    /// Existing owned DA/range/SSZ request.
+    /// Existing owned DA/range/L1 history request.
     pub range: RangeInput,
     /// Original native consensus bytes and existing state proof resources.
     pub consensus: ConsensusInput<W>,

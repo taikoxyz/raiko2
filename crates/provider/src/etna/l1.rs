@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use alloy::eips::BlockId;
-use alloy_primitives::{Address, B256, Bytes, U64};
+use alloy_primitives::{Address, B256, Bytes, U64, U256};
 use alloy_rpc_types_eth::EIP1186AccountProofResponse;
 use alloy_sol_types::SolCall;
 use etna_core::{
@@ -11,6 +11,9 @@ use etna_core::{
     l1_header::L1HeaderView,
 };
 use raiko2_primitives::{ExecutionWitness, RaikoError, RaikoResult, WitnessStateNode};
+use raiko2_protocol_etna::l1_history::{
+    HISTORY_ADDRESS, HISTORY_CODE_HASH, HISTORY_WINDOW, HistoryProof,
+};
 use serde::Deserialize;
 use serde_json::json;
 use url::Url;
@@ -25,6 +28,20 @@ use super::rpc::ReadRpc;
 )]
 pub trait EtnaL1Source: Send + Sync {
     async fn raw_header(&self, number: u64) -> RaikoResult<Vec<u8>>;
+
+    /// Read an intermediate raw header. The collector checks both its height and hash.
+    async fn linked_header(&self, number: u64, _hash: B256) -> RaikoResult<Bytes> {
+        self.raw_header(number).await.map(Bytes::from)
+    }
+
+    /// Ordered paths for an EIP-2935 jump. Sources without proof support can only walk parents.
+    async fn history_proof(
+        &self,
+        _at_hash: B256,
+        _target: u64,
+    ) -> RaikoResult<Option<(B256, HistoryProof)>> {
+        Ok(None)
+    }
 
     async fn account_witness(
         &self,
@@ -96,10 +113,7 @@ impl EtnaL1Source for EtnaL1Provider {
             .rpc
             .request("eth_getBlockByNumber", (U64::from(number), false))
             .await?;
-        let raw: Bytes = self
-            .rpc
-            .request("debug_getRawHeader", (selected.hash,))
-            .await?;
+        let raw = self.linked_header(number, selected.hash).await?;
         let header = L1HeaderView::from_raw(&raw).map_err(l1_error)?;
         if selected.number != U64::from(number)
             || header.number() != number
@@ -110,6 +124,54 @@ impl EtnaL1Source for EtnaL1Provider {
             )));
         }
         Ok(raw.to_vec())
+    }
+
+    async fn linked_header(&self, _number: u64, hash: B256) -> RaikoResult<Bytes> {
+        self.rpc.request("debug_getRawHeader", (hash,)).await
+    }
+
+    async fn history_proof(
+        &self,
+        at_hash: B256,
+        target: u64,
+    ) -> RaikoResult<Option<(B256, HistoryProof)>> {
+        let slot = B256::from(U256::from(target % HISTORY_WINDOW));
+        let response: Option<EIP1186AccountProofResponse> = self
+            .rpc
+            .optional_request(
+                "eth_getProof",
+                (HISTORY_ADDRESS, [slot], BlockId::hash_canonical(at_hash)),
+            )
+            .await?;
+        let Some(mut response) = response else {
+            return Ok(None);
+        };
+        let storage = response
+            .storage_proof
+            .pop()
+            .ok_or_else(|| l1_error("missing history slot"))?;
+        if response.address != HISTORY_ADDRESS
+            || !response.storage_proof.is_empty()
+            || storage.key.as_b256() != slot
+        {
+            return Err(l1_error(format!(
+                "history account or slot mismatch at {at_hash}"
+            )));
+        }
+        // A deployment with a different history runtime can only use authenticated parents.
+        if response.code_hash != HISTORY_CODE_HASH {
+            return Ok(None);
+        }
+        Ok(Some((
+            B256::from(storage.value),
+            HistoryProof {
+                nonce: response.nonce,
+                balance: response.balance,
+                storage_root: response.storage_hash,
+                account_proof: response.account_proof,
+                storage_proof: storage.proof,
+            },
+        )))
     }
 
     async fn account_witness(

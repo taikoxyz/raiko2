@@ -7,7 +7,7 @@ use raiko2_protocol_etna::input::ConsensusRangeInput;
 use serde::{Deserialize, Serialize};
 
 /// Explicit schema: Etna statements do not use the Shasta carry-data relation.
-pub const RAIKO2_ETNA_REQUEST_SCHEMA: &str = "raiko2-etna-request-v1";
+pub const RAIKO2_ETNA_REQUEST_SCHEMA: &str = "raiko2-etna-request-v2";
 
 /// Maximum serialized request size accepted by the Etna SGX proof route.
 pub const RAIKO2_ETNA_MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
@@ -22,7 +22,7 @@ pub struct Raiko2EtnaRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Raiko2EtnaPayload {
-    /// Supplied native blocks, certificates, SSZ history and L1 state openings.
+    /// Supplied native blocks, certificates, execution-layer history and L1 state openings.
     pub input: ConsensusRangeInput<ExecutionWitness>,
     /// Existing blob/KZG input type, with the statement's original ordered blobs.
     pub data_source: InputDataSource,

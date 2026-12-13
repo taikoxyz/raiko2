@@ -295,7 +295,7 @@ fn verify_l1_anchor_roots(
 /// state. The complete acceptance verifier also authenticates queue state for inherited anchors.
 ///
 /// The native L1 proof binds every covered anchor to the same statement reference
-/// using exact reference-header identity or Ethereum beacon history membership.
+/// using exact reference-header identity or parent hashes and EIP-2935 history links.
 /// Carried anchor boxes must open the exact authenticated raw header. Inherited
 /// anchors use that opening directly, including the incoming parent boundary.
 /// The caller supplies the deployment profile's header and proof-node budgets

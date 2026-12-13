@@ -565,7 +565,6 @@ mod tests {
                 "sgx_verifier": "0x4444444444444444444444444444444444444444",
                 "sgx_url": base_url,
                 "comet_rpc": "http://127.0.0.1:1",
-                "beacon_rpc": "http://127.0.0.1:1"
             }))
             .unwrap(),
         );

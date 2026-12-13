@@ -98,17 +98,12 @@ fn decode_path(fields: &mut &[u8]) -> Result<Vec<Bytes>, AnchorWitnessError> {
             return Err(AnchorWitnessError::Proof);
         }
         let node = Header::decode_bytes(&mut items, false)?;
-        let mut cursor = node;
-        Header::decode_raw(&mut cursor)?;
-        if !cursor.is_empty() {
-            return Err(AnchorWitnessError::Proof);
-        }
         nodes.push(Bytes::copy_from_slice(node));
     }
     Ok(nodes)
 }
 
-fn verify_path(
+pub(crate) fn verify_path(
     root: B256,
     key: B256,
     value: Option<Vec<u8>>,
@@ -121,6 +116,14 @@ fn verify_path(
         } else {
             Err(AnchorWitnessError::Proof)
         };
+    }
+    // History openings can also arrive directly as byte arrays, outside decode_path.
+    for node in nodes {
+        let mut cursor = node.as_ref();
+        Header::decode_raw(&mut cursor)?;
+        if !cursor.is_empty() {
+            return Err(AnchorWitnessError::Proof);
+        }
     }
     let path = Nibbles::unpack(key);
     let absent = value.is_none();

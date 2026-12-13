@@ -8,18 +8,14 @@ use etna_core::{domain::DeploymentDomain, extra_data::ExtraData, params::UINT48_
 use raiko2_guest_common::etna::EtnaAcceptancePolicy;
 use raiko2_primitives::{ExecutionWitness, RaikoError, RaikoResult, WitnessHeader};
 use raiko2_protocol_etna::{
-    input::{
-        AnchoredL1Blocks, ConsensusInput, ConsensusRangeInput, LandStatementInput, RangeBlockInput,
-        RangeInput,
-    },
-    l1_history::verify_l1_history,
+    input::{ConsensusInput, ConsensusRangeInput, LandStatementInput, RangeBlockInput, RangeInput},
     range::{RangeBlock, RangeProjectionContext, verify_range_statement_projection},
 };
 use raiko2_provider::{
     Provider, StorageProofTargets,
     etna::{
         EtnaCometBlock, EtnaCometSource, EtnaL1Source,
-        history::{EtnaHistoryRequest, EtnaHistorySource},
+        history::{EtnaHistoryRequest, collect_history},
     },
 };
 use raiko2_stateless::read_storage_batch_with_witness_resources;
@@ -38,8 +34,6 @@ pub struct EtnaHostSources<'a> {
     pub comet: &'a dyn EtnaCometSource,
     /// Exact-hash L1 headers, Inbox proofs and fallback key preimages.
     pub l1: &'a dyn EtnaL1Source,
-    /// L1 history openings of the covered anchors relative to the caller's Q.
-    pub history: &'a dyn EtnaHistorySource,
 }
 
 /// Existing native input and its owned per-block execution resources.
@@ -209,7 +203,10 @@ pub async fn collect_etna_host_resources(
         anchor_headers: anchors.covered_headers,
         limits: policy.history_limits,
     };
-    let history = authenticate_history(sources.history, &history_request).await?;
+    let history = collect_history(sources.l1, &history_request, |bytes| {
+        budget.charge(bytes, "L1 history")
+    })
+    .await?;
 
     Ok(EtnaHostResources {
         input: ConsensusRangeInput {
@@ -253,39 +250,6 @@ fn switch_start_proxy(
         ));
     }
     Ok(Some(policy.signal_service_proxy))
-}
-
-async fn authenticate_history(
-    source: &dyn EtnaHistorySource,
-    request: &EtnaHistoryRequest,
-) -> RaikoResult<AnchoredL1Blocks> {
-    let history = source.anchored_blocks(request).await?;
-    if history.reference_header != request.reference_header
-        || !history
-            .anchors
-            .iter()
-            .map(|anchor| &anchor.raw_header)
-            .eq(&request.anchor_headers)
-    {
-        return Err(preflight(
-            "history",
-            "producer changed Q or covered anchors",
-        ));
-    }
-    history
-        .with_proof(request.limits, |proof| {
-            verify_l1_history(
-                U256::from(request.l1_chain_id),
-                request.reference_number,
-                request.reference_hash,
-                &proof,
-            )
-            .map(|_| ())
-        })
-        .map_err(|err| preflight("history budget", err))?
-        .map_err(|err| preflight("history proof", err))?;
-
-    Ok(history)
 }
 
 struct ProjectedRange {

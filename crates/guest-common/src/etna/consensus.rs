@@ -112,7 +112,7 @@ struct Governance<'a> {
 /// landing authorization. Runtime signing remains unavailable until the whole relation is ready.
 ///
 /// # Errors
-/// Rejects any DA, SSZ, range, strict-EVM, origin/config/storage proof, signer commitment,
+/// Rejects any DA, L1 ancestry, range, strict-EVM, origin/config/storage proof, signer commitment,
 /// LastCommit/miss bitmap, embedded predecessor certificate, exact standalone
 /// required-certificate coverage or native certificate failure.
 #[allow(clippy::too_many_arguments)]

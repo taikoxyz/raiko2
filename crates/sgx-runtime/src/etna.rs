@@ -127,7 +127,7 @@ pub(crate) mod independent_tests {
                 "input": {
                     "range": {
                         "blocks": [], "post_block_cursors": [], "parent_execution_header": header,
-                        "l1_history": {"reference_header": [], "anchors": [], "beacon": null},
+                        "l1_history": {"reference_header": [], "anchors": []},
                         "statement": {
                             "l1_chain_id": "0x1", "l2_chain_id": "0x28c59",
                             "inbox": Address::repeat_byte(0x11), "generation": "0x0",
@@ -202,6 +202,7 @@ pub(crate) mod independent_tests {
     fn independent_invalid_etna_requests_never_touch_signer_or_quote() {
         for mutation in [
             "schema",
+            "obsolete",
             "wide_chain",
             "zero_statement",
             "zero_verifier",
@@ -210,6 +211,7 @@ pub(crate) mod independent_tests {
             let mut request = request();
             match mutation {
                 "schema" => request.schema = "raiko2-shasta-request-v1".to_owned(),
+                "obsolete" => request.schema = "raiko2-etna-request-v1".to_owned(),
                 "wide_chain" => {
                     request.payload.input.range.statement.l2_chain_id = U256::ONE << 64usize;
                 }

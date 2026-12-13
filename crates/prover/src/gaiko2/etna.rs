@@ -419,7 +419,7 @@ mod tests {
                         "blocks": blocks,
                         "post_block_cursors": [0, 0],
                         "parent_execution_header": Header { number: 41, ..Default::default() },
-                        "l1_history": {"reference_header": [], "anchors": [], "beacon": null},
+                        "l1_history": {"reference_header": [], "anchors": []},
                         "statement": {
                             "l1_chain_id": U256::from(1),
                             "l2_chain_id": U256::from(L2_CHAIN),
@@ -614,6 +614,7 @@ mod tests {
         });
         for (case, expected) in [
             ("schema", "schema"),
+            ("obsolete", "schema"),
             ("wide chain", "chain ID"),
             ("zero verifier", "verifier"),
             ("zero digest", "digest"),
@@ -637,6 +638,7 @@ mod tests {
             };
             match case {
                 "schema" => request.schema = "raiko2-shasta-request-v1".to_owned(),
+                "obsolete" => request.schema = "raiko2-etna-request-v1".to_owned(),
                 "wide chain" => {
                     range.statement.l2_chain_id = U256::from(u64::MAX) + U256::ONE;
                     apply_digest(&mut request);

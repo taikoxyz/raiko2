@@ -76,6 +76,38 @@ impl ReadRpc {
         method: &str,
         params: impl Serialize,
     ) -> RaikoResult<T> {
+        let response = self.response(method, params).await?;
+        let error = |detail| RaikoError::rpc_with_context(method, detail);
+        if let Some(remote) = response.error {
+            return Err(error(format!("JSON-RPC error {}", remote.code)));
+        }
+        response
+            .result
+            .ok_or_else(|| error("result unavailable".to_owned()))
+    }
+
+    /// Only an explicit RPC error permits an alternate acquisition path.
+    /// Transport, size, decoding and envelope failures remain fatal.
+    pub(super) async fn optional_request<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+    ) -> RaikoResult<Option<T>> {
+        let response = self.response(method, params).await?;
+        if response.error.is_some() == response.result.is_some() {
+            return Err(RaikoError::rpc_with_context(
+                method,
+                "empty or ambiguous JSON-RPC response",
+            ));
+        }
+        Ok(response.result)
+    }
+
+    async fn response<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+    ) -> RaikoResult<Response<T>> {
         let error = |detail| RaikoError::rpc_with_context(method, detail);
         let response = self
             .post(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
@@ -98,13 +130,9 @@ impl ReadRpc {
         if response.jsonrpc != "2.0" || response.id != 1 {
             return Err(error("response JSON-RPC version or ID mismatch".to_owned()));
         }
-        if let Some(remote) = response.error {
-            return Err(error(format!("JSON-RPC error {}", remote.code)));
-        }
-        response
-            .result
-            .ok_or_else(|| error("result unavailable".to_owned()))
+        Ok(response)
     }
+
     fn post(&self, payload: &impl Serialize) -> reqwest::RequestBuilder {
         self.client.post(self.endpoint.clone()).json(payload)
     }

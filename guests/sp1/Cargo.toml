@@ -29,6 +29,7 @@ name = "ordered_state"
 path = "../ordered-primitives/guest_tests.rs"
 
 [dependencies]
+bls12_381 = { git = "https://github.com/sp1-patches/bls12_381", tag = "patch-0.8.0-sp1-6.0.0", default-features = false, features = ["alloc", "pairings", "experimental"] }
 raiko2-guest-common = { path = "../../crates/guest-common", default-features = false }
 raiko2-primitives = { path = "../../crates/primitives", default-features = false }
 raiko2-primitives-shasta = { path = "../../crates/primitives-shasta" }

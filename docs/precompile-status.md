@@ -87,19 +87,24 @@ Every address below is active under Unzen. The `Crypto` trait exposes 17 overrid
 `0x04` `IDENTITY` is a byte copy with no cryptographic work, so the `Crypto` trait defines no hook
 for it.
 
+The hook columns record `Crypto` trait overrides only. A `No` under SP1 does not mean the precompile
+runs as ordinary guest code: `0x06`, `0x07`, `0x08`, and `0x100` have no SP1 hook and still reach
+SP1 precompiles through patched crates (see Backend Selection).
+
 ## Coverage Gaps
 
 **Eight of the nine precompiles newly activated by Unzen have no guest hook in either backend.**
 `0x0A` and `0x0B` through `0x11` run their core operation on default backend implementations inside
 the zkVM. One nuance at `0x0A`: its versioned-hash step calls `crypto().sha256`, which both guests
 do hook, so only its `verify_kzg_proof` core is unaccelerated. The ninth newly active address,
-`0x100`, is covered by RISC0 but not SP1.
+`0x100`, has a RISC0 hook and no SP1 hook; SP1 accelerates it through a patched crate instead (see
+Backend Selection).
 
 **RISC0 and SP1 diverge on four addresses.** RISC0 overrides `modexp`, `bn254_g1_add`,
-`bn254_g1_mul`, and `secp256r1_verify_signature`; SP1 overrides none of them. `0x05` `MODEXP` and
-the newly active `0x100` `P256VERIFY` run unaccelerated under SP1 but accelerated under RISC0.
-`0x06` and `0x07` are accelerated under both, by different routes: RISC0 through its hooks, SP1
-through its patched `bn` backend (see Backend Selection).
+`bn254_g1_mul`, and `secp256r1_verify_signature`; SP1 overrides none of them. Only `0x05` `MODEXP`
+runs unaccelerated under SP1 while RISC0 accelerates it. `0x06`, `0x07`, and the newly active
+`0x100` `P256VERIFY` are accelerated under both, by different routes: RISC0 through its hooks, SP1
+through patched crates, `bn` for BN254 and `p256` for P-256 (see Backend Selection).
 
 ## Backend Selection
 
@@ -123,6 +128,13 @@ SP1 accelerates BN254 the same way, without a hook. The `[patch.crates-io]` bloc
 SP1's BN254 field precompiles, and `0x06`, `0x07`, and `0x08` all reach that backend through the
 `Crypto` trait defaults. An `Sp1GuestCrypto` override that does the curve arithmetic in ordinary
 guest code bypasses the patched backend, so do not add one for these addresses.
+
+SP1 accelerates `0x100` `P256VERIFY` the same way. The same block replaces `p256` with SP1's fork,
+whose curve points are SP1's secp256r1 points, so the point additions and doublings of a
+verification run as SP1 secp256r1 syscalls. `0x100` reaches that crate through the `Crypto` trait
+default for `secp256r1_verify_signature`, because `revm-precompile` is built without its
+`p256-aws-lc-rs` feature. The same warning applies: do not add an `Sp1GuestCrypto` override that
+does this curve arithmetic in ordinary guest code.
 
 ## KZG Clarification
 

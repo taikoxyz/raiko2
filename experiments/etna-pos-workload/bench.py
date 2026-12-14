@@ -98,6 +98,11 @@ def derive_workspace(workspace):
     bins = manifest.index("[[bin]]")
     deps = manifest.index("[dependencies]")
     features = manifest.index("[features]")
+    # The diagnostic has its own bins and direct dependencies, with no guest tests.
+    deps_end = manifest.index("\n[", deps) + 1
+    patches = manifest[features:].replace(
+        'path = "../ordered-primitives"', 'path = "../../guests/ordered-primitives"'
+    )
     pinned = tomllib.loads((production / "Cargo.lock").read_text())["package"]
     root = tomllib.loads((workspace / "Cargo.toml").read_text())
     # The standalone guest workspace cannot inherit root dependencies.
@@ -116,10 +121,10 @@ def derive_workspace(workspace):
     derived = (
         manifest[:bins]
         + '[[bin]]\nname = "sp1-etna-workload"\npath = "guest.rs"\n\n'
-        + manifest[deps:features]
+        + manifest[deps:deps_end]
         + "\n".join(direct)
         + "\n\n"
-        + manifest[features:]
+        + patches
     )
     (experiment / "Cargo.toml").write_text(derived)
     shutil.copyfile(production / "Cargo.lock", experiment / "Cargo.lock")

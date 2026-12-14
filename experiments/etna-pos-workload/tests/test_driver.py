@@ -1,11 +1,31 @@
 import copy
+import shutil
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bench import execute, summarize_cohort, validate_cohort
+from bench import derive_workspace, execute, summarize_cohort, validate_cohort
+
+
+class WorkspaceTests(unittest.TestCase):
+    def test_derived_guest_preserves_production_patch_and_direct_dependencies(self):
+        repo = Path(__file__).resolve().parents[3]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / "guests/sp1").mkdir(parents=True)
+            for path in ("Cargo.toml", "guests/sp1/Cargo.toml", "guests/sp1/Cargo.lock"):
+                shutil.copyfile(repo / path, root / path)
+            derive_workspace(root)
+            experiment = root / "experiments/etna-pos-workload"
+            manifest = tomllib.loads((experiment / "Cargo.toml").read_text())
+            self.assertIn("serde_json", manifest["dependencies"])
+            self.assertIn("etna-core", manifest["dependencies"])
+            self.assertNotIn("dev-dependencies", manifest)
+            patch = manifest["patch"]["crates-io"]["revm-primitives"]["path"]
+            self.assertEqual((experiment / patch).resolve(), root / "guests/ordered-primitives")
 
 
 class ReportGateTests(unittest.TestCase):

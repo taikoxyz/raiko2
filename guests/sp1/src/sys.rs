@@ -45,3 +45,14 @@ pub extern "C" fn __ctzsi2(x: u32) -> u32 {
 pub unsafe extern "C" fn memcmp(lhs: *const u8, rhs: *const u8, len: usize) -> i32 {
     raiko2_guest_common::mem::compare_bytes(lhs, rhs, len)
 }
+
+/// Keccak-256 entry point that `alloy-primitives` calls under its `native-keccak` feature.
+#[cfg(target_os = "zkvm")]
+#[no_mangle]
+pub unsafe extern "C" fn native_keccak256(bytes: *const u8, len: usize, output: *mut u8) {
+    let input = core::slice::from_raw_parts(bytes, len);
+    let hash = raiko2_guest_common::keccak::keccak256_with(input, |state| {
+        sp1_zkvm::syscalls::syscall_keccak_permute(state);
+    });
+    output.copy_from_nonoverlapping(hash.as_ptr(), hash.len());
+}

@@ -1,6 +1,7 @@
 //! Helpers for zkVM guest programs.
 
 pub mod etna;
+pub mod keccak;
 mod l1;
 pub mod mem;
 

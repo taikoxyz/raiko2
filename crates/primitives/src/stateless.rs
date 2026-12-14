@@ -243,9 +243,11 @@ impl<'de> Deserialize<'de> for WitnessHeader {
 }
 
 /// Canonical RLP witness node used to materialize sparse tries.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WitnessStateNode {
-    /// Precomputed Keccak hash of the RLP bytes.
+    /// Keccak hash of `bytes`. Trie hydration keys nodes by it without hashing them again, so it
+    /// must always be computed locally: build nodes with [`Self::from_bytes`], which
+    /// deserialization also goes through after discarding the supplied hash.
     pub hash: B256,
     /// Raw RLP bytes for the trie node.
     pub bytes: Bytes,

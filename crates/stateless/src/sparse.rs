@@ -239,7 +239,7 @@ impl SparseState {
             return Ok(witness
                 .state
                 .iter()
-                .map(|node| (keccak256(&node.bytes), node.bytes.clone()))
+                .map(|node| (node.hash, node.bytes.clone()))
                 .collect());
         }
 
@@ -253,7 +253,7 @@ impl SparseState {
                         len: shared_state_nodes.len(),
                     },
                 )?;
-                Ok((keccak256(&node.bytes), node.bytes.clone()))
+                Ok((node.hash, node.bytes.clone()))
             })
             .collect()
     }
@@ -275,7 +275,7 @@ impl SparseState {
         if witness.state_indices.is_empty() {
             for node in &witness.state {
                 hydration.record_rlp(node.bytes.len());
-                rlp_by_digest.insert(keccak256(&node.bytes), node.bytes.clone());
+                rlp_by_digest.insert(node.hash, node.bytes.clone());
             }
         } else {
             for index in &witness.state_indices {
@@ -286,7 +286,7 @@ impl SparseState {
                     },
                 )?;
                 hydration.record_rlp(node.bytes.len());
-                rlp_by_digest.insert(keccak256(&node.bytes), node.bytes.clone());
+                rlp_by_digest.insert(node.hash, node.bytes.clone());
             }
         }
 

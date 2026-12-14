@@ -1,7 +1,7 @@
 //! Host-only canonical Shasta preflight cache data model.
 
 use alloy_consensus::{Header, TrieAccount};
-use alloy_primitives::{B256, map::AddressMap};
+use alloy_primitives::{Address, B256};
 use anyhow::{Context, Result};
 use raiko2_primitives::{
     ChainSpec, ExecutionWitness, L2BlockRange, ShastaCheckpoint, WitnessHeader, WitnessStateNode,
@@ -12,6 +12,7 @@ use reth_ethereum_primitives::Block;
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 /// Serialization and host-semantics compatibility version for canonical preflight cache entries.
 ///
@@ -52,7 +53,7 @@ pub struct CanonicalStatelessInputV1 {
     #[serde_as(as = "raiko2_primitives::EthereumBlock<'_>")]
     pub block: Block,
     pub witness: ExecutionWitness,
-    pub accounts: AddressMap<TrieAccount>,
+    pub accounts: BTreeMap<Address, TrieAccount>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

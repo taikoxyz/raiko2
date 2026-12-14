@@ -2,6 +2,7 @@
 
 pub mod etna;
 mod l1;
+pub mod mem;
 
 use alethia_reth_block::config::{TaikoEvmConfig, TaikoNextBlockEnvAttributes};
 use alethia_reth_chainspec::{

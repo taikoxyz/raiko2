@@ -3,6 +3,8 @@
 #![allow(missing_docs)]
 sp1_zkvm::entrypoint!(main);
 
+mod sys;
+
 use alloy_primitives::keccak256;
 use raiko2_guest_sp1::revm_opcode_lab_impl::execute_revm_bytecode;
 use raiko2_primitives::OpcodeLabInput;

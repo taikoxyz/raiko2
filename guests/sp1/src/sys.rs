@@ -38,3 +38,10 @@ pub unsafe extern "C" fn free(_size: *const c_void) {
 pub extern "C" fn __ctzsi2(x: u32) -> u32 {
     x.trailing_zeros()
 }
+
+/// Replaces the `memcmp` the toolchain links by default, which compares one byte at a time.
+#[cfg(target_os = "zkvm")]
+#[no_mangle]
+pub unsafe extern "C" fn memcmp(lhs: *const u8, rhs: *const u8, len: usize) -> i32 {
+    raiko2_guest_common::mem::compare_bytes(lhs, rhs, len)
+}

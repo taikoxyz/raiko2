@@ -395,7 +395,7 @@ fn print_golden_touch_coverage(witness: &ExecutionWitness, proof: &EIP1186Accoun
     let witness_hashes = witness
         .state
         .iter()
-        .map(|node| node.hash)
+        .map(WitnessStateNode::hash)
         .collect::<HashSet<_>>();
     let missing = proof
         .account_proof
@@ -423,7 +423,7 @@ fn print_address_coverage(
     let witness_hashes = witness
         .state
         .iter()
-        .map(|node| node.hash)
+        .map(WitnessStateNode::hash)
         .collect::<HashSet<_>>();
     let missing_account = proof
         .account_proof

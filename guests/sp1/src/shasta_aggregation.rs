@@ -3,6 +3,8 @@
 #![allow(missing_docs)]
 sp1_zkvm::entrypoint!(main);
 
+mod sys;
+
 use raiko2_guest_common::aggregate_shasta_zk_with_verifier;
 use raiko2_primitives_shasta::{
     instance::sp1_contract_block_program_id, ShastaZkAggregationGuestInput,

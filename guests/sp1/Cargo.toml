@@ -39,6 +39,10 @@ revm-precompile = { version = "=43.0.3", default-features = false, features = ["
 # Match the workspace pin. raiko2-primitives selects the SP1 backend on the guest and standard on the host.
 kzg-rs = { git = "https://github.com/taikoxyz/kzg-rs", rev = "1958b98f83a2be3eff4ab3e174d4e9a526f60958", default-features = false }
 
+# Host builds of this crate keep the software hasher; only the guest links `native_keccak256`.
+[target.'cfg(target_os = "zkvm")'.dependencies]
+alloy-primitives = { version = "=1.6.1", default-features = false, features = ["native-keccak"] }
+
 [features]
 default = []
 bench = ["raiko2-guest-common/bench"]

@@ -33,7 +33,7 @@ fn resolve_state_nodes<'a>(
         return Ok(witness
             .state
             .iter()
-            .map(|node| (node.hash, &node.bytes))
+            .map(|node| (node.hash(), node.bytes()))
             .collect());
     }
 
@@ -48,7 +48,7 @@ fn resolve_state_nodes<'a>(
                     shared_state_nodes.len()
                 )
             })?;
-            Ok((node.hash, &node.bytes))
+            Ok((node.hash(), node.bytes()))
         })
         .collect()
 }

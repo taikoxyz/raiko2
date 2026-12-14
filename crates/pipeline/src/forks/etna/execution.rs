@@ -43,7 +43,7 @@ impl ResourceBudget {
 
     fn charge_nodes(&mut self, nodes: &[WitnessStateNode]) -> RaikoResult<()> {
         for node in nodes {
-            self.charge(node.bytes.len(), "witness state nodes")?;
+            self.charge(node.bytes().len(), "witness state nodes")?;
             self.charge(32, "witness node hashes")?;
         }
         Ok(())

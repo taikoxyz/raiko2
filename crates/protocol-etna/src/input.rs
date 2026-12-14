@@ -23,7 +23,7 @@ use crate::{
     statement::{LandInput, LandStatement},
 };
 
-/// Owned fields of the complete 19-word landing statement.
+/// Owned fields of the complete 17-word landing statement.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LandStatementInput {
@@ -41,14 +41,12 @@ pub struct LandStatementInput {
     pub parent_comet_hash: B256,
     /// Requested deployment configuration commitment.
     pub config_hash: B256,
-    /// Seven-field landing input.
+    /// Six-field landing input.
     pub input: LandInput,
     /// Hash of the explicit L1 reference Q.
     pub l1_reference_block_hash: B256,
     /// Original ordered blob versioned hashes.
     pub blob_hashes: Vec<B256>,
-    /// Incoming forced-inclusion cursor.
-    pub forced_inclusion_head_before: U256,
     /// Original cut leaves in height order.
     pub cut_leaves: Vec<B256>,
 }
@@ -68,7 +66,6 @@ impl LandStatementInput {
             input: self.input.clone(),
             l1_reference_block_hash: self.l1_reference_block_hash,
             blob_hashes: &self.blob_hashes,
-            forced_inclusion_head_before: self.forced_inclusion_head_before,
             cut_leaves: &self.cut_leaves,
         }
     }
@@ -87,7 +84,6 @@ impl From<&LandStatement<'_>> for LandStatementInput {
             input: value.input.clone(),
             l1_reference_block_hash: value.l1_reference_block_hash,
             blob_hashes: value.blob_hashes.to_vec(),
-            forced_inclusion_head_before: value.forced_inclusion_head_before,
             cut_leaves: value.cut_leaves.to_vec(),
         }
     }
@@ -187,8 +183,6 @@ pub struct RangeInput {
     pub blocks: Vec<RangeBlockInput>,
     /// Complete requested landing statement.
     pub statement: LandStatementInput,
-    /// Supplied cursor after every block, without count truncation.
-    pub post_block_cursors: Vec<u64>,
     /// Supplied excluded execution parent, authenticated by the caller's context.
     pub parent_execution_header: Header,
     /// Q-relative L1 anchor headers and their shared authentication material.

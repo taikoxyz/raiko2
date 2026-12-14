@@ -1,4 +1,4 @@
-//! Historical stock bytes exercise native decoding/body commitments, not envelope validity.
+//! Stock `CometBFT` v0.40.1 bytes exercise native decoding/body commitments, not envelope validity.
 
 use alloy_primitives::hex;
 use etna_core::comet::{
@@ -30,12 +30,12 @@ fn stock_native_body_yields_exact_committed_envelope_and_identity() {
     );
     assert_eq!(
         commit.block_id.hash.as_bytes(),
-        fixture("6fb9068b78286ef93a23be01bf3747a2af428779bc93c46f2821ba8e0f255965")
+        fixture("c9608bcc2a29aeb3e31e79593d0c37d8bc3633fa27384bcc9a148667d0062bbe")
     );
     assert_eq!(commit.block_id.part_set_header.total, 1);
     assert_eq!(
         commit.block_id.part_set_header.hash.as_bytes(),
-        fixture("16810adf18cf791ba38db0966edb676b4479700c7926fea032f57c57d2b83754")
+        fixture("ee4e51195725a96ba14329c08b65a9e40f2eba4680db340d9ab1b8bc234568fd")
     );
     assert!(verify_body_at_origin(pair, 2, 0).is_err());
     assert!(verify_body_at_origin(pair, 1, 1).is_err());

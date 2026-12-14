@@ -10,7 +10,7 @@
 //! The [`statement`] module follows the revised landing design. The full
 //! proof must authenticate the deployment, origin, L1 state, committee
 //! schedule and `CometBFT` header chain. It must check the current and next
-//! validator hashes at every height and verify execution, forced inclusion,
+//! validator hashes at every height and verify execution,
 //! data availability and complete range continuity. `ValState` belongs to node
 //! validation.
 

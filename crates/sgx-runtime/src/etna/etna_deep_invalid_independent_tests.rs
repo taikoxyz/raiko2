@@ -29,7 +29,6 @@ fn request_with_missing_reference_state() -> Raiko2EtnaRequest {
         }))
         .unwrap(),
     );
-    request.payload.input.range.post_block_cursors = vec![0];
     request.payload.input.range.l1_history.reference_header =
         serde_json::from_value(fixture["reference_header"].clone()).unwrap();
     let statement = &mut request.payload.input.range.statement;

@@ -48,8 +48,8 @@ pub struct ProjectionContext {
 /// Exact execution byte and context binding for the committed envelope.
 ///
 /// The composing verifier must establish the required Comet header, range and
-/// certificate relations, authenticate the witnesses, verify forced inclusion
-/// and data availability, and apply strict EL verification to the same matched
+/// certificate relations, authenticate the anchor witness, verify
+/// data availability, and apply strict EL verification to the same matched
 /// header and transactions derived from the committed payloads.
 #[derive(Debug)]
 pub struct ExecutionProjection<'a> {
@@ -59,7 +59,6 @@ pub struct ExecutionProjection<'a> {
     comet_hash: B256,
     anchor_number: u64,
     anchor_witness: Option<&'a [u8]>,
-    forced_witness: Option<&'a [u8]>,
 }
 
 impl<'a> ExecutionProjection<'a> {
@@ -72,9 +71,8 @@ impl<'a> ExecutionProjection<'a> {
     /// Original committed EIP-2718 payloads in execution order, without RLP string prefixes.
     ///
     /// Only the supplied transactions' EIP-2718 encodings are bound. Cached
-    /// hashes and pre-recovered signers remain caller-supplied. Derive hashes
-    /// for forced inclusion from these bytes and strictly decode and validate
-    /// transactions and recover signers from them for EL verification.
+    /// hashes and pre-recovered signers remain caller-supplied. Strictly decode
+    /// and validate transactions and recover signers from these bytes for EL verification.
     #[must_use]
     pub const fn transaction_bytes(&self) -> &[&'a [u8]] {
         self.transaction_bytes.as_slice()
@@ -102,12 +100,6 @@ impl<'a> ExecutionProjection<'a> {
     #[must_use]
     pub const fn anchor_witness(&self) -> Option<&'a [u8]> {
         self.anchor_witness
-    }
-
-    /// Raw inner forced-inclusion item, whose fields still require strict decoding and verification.
-    #[must_use]
-    pub const fn forced_witness(&self) -> Option<&'a [u8]> {
-        self.forced_witness
     }
 }
 
@@ -185,8 +177,7 @@ pub enum ProjectionError {
 /// transactions decoded from [`ExecutionProjection::transaction_bytes`]. That
 /// verifier checks the transaction root, ommers, withdrawals, fork rules and
 /// state transition. The composing verifier must also strictly decode and
-/// authenticate the returned witnesses, verify forced inclusion, and bind
-/// data availability.
+/// authenticate the returned anchor witness and bind data availability.
 ///
 /// # Errors
 ///
@@ -221,7 +212,6 @@ pub fn verify_execution_projection<'a, T: Encodable2718>(
         return Err(ProjectionError::ExecutionItemSize);
     }
     let anchor_witness = optional_witness(&mut fields)?;
-    let forced_witness = optional_witness(&mut fields)?;
     require_empty(fields)?;
 
     let anchor_number = verify_execution_header(execution_header, context)?;
@@ -235,7 +225,6 @@ pub fn verify_execution_projection<'a, T: Encodable2718>(
         comet_hash,
         anchor_number,
         anchor_witness,
-        forced_witness,
     })
 }
 

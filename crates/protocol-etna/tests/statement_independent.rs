@@ -18,11 +18,9 @@ fn statement() -> LandStatementInput {
             last_comet_hash: B256::repeat_byte(9),
             last_state_root: B256::repeat_byte(10),
             l1_reference_block_number: U256::from(11),
-            forced_inclusion_head: U256::from(12),
         },
         l1_reference_block_hash: B256::repeat_byte(13),
         blob_hashes: vec![B256::repeat_byte(14), B256::repeat_byte(15)],
-        forced_inclusion_head_before: U256::from(16),
         cut_leaves: vec![B256::repeat_byte(17), B256::repeat_byte(18)],
     }
 }
@@ -31,7 +29,7 @@ fn statement() -> LandStatementInput {
 fn independent_every_public_statement_field_is_bound() {
     let original = statement();
     let digest = original.as_statement().try_digest().unwrap();
-    for index in 0..18 {
+    for index in 0..16 {
         let mut changed = statement();
         match index {
             0 => changed.l1_chain_id += U256::ONE,
@@ -49,9 +47,7 @@ fn independent_every_public_statement_field_is_bound() {
             12 => changed.input.l1_reference_block_number += U256::ONE,
             13 => changed.l1_reference_block_hash = B256::ZERO,
             14 => changed.blob_hashes.swap(0, 1),
-            15 => changed.forced_inclusion_head_before += U256::ONE,
-            16 => changed.input.forced_inclusion_head += U256::ONE,
-            17 => changed.cut_leaves.swap(0, 1),
+            15 => changed.cut_leaves.swap(0, 1),
             _ => unreachable!(),
         }
         // Shape changes intentionally use the raw commitment: shape validity is
@@ -65,8 +61,6 @@ fn independent_owned_conversion_preserves_every_word_and_list_order() {
     let mut original = statement();
     original.l1_chain_id |= U256::ONE << 255;
     original.l2_chain_id |= U256::ONE << 254;
-    original.input.forced_inclusion_head |= U256::ONE << 253;
-    original.forced_inclusion_head_before |= U256::ONE << 252;
     let borrowed = original.as_statement();
     let converted = LandStatementInput::from(&borrowed);
     assert_eq!(converted.as_statement().preimage(), borrowed.preimage());

@@ -106,8 +106,8 @@ struct Governance<'a> {
 /// snapshot plus all missing-validator seat reads. Inbox roots come only from the verified L1
 /// history (or p's specifically limited authenticated-header alternative), never witness metadata.
 ///
-/// The caller still authenticates the deployment/reference/checkpoint context and FI-disabled
-/// profile/queue state, timing/rules and switching-network implementation requirements documented
+/// The caller still authenticates the deployment/reference/checkpoint context,
+/// timing/rules and switching-network implementation requirements documented
 /// by the existing strict verifier. This native component is not an SGX signature or an on-chain
 /// landing authorization. Runtime signing remains unavailable until the whole relation is ready.
 ///
@@ -121,7 +121,6 @@ pub fn verify_blob_range_statement_consensus(
     blocks: &[RangeBlock<'_, TransactionSigned>],
     context: &RangeProjectionContext,
     statement: &LandStatement<'_>,
-    post_block_cursors: &[u64],
     parent_execution_header: &Header,
     l1_anchor_proof: L1AnchorProof<'_>,
     execution_witnesses: &[EtnaBlockExecutionWitness<'_>],
@@ -165,7 +164,6 @@ pub fn verify_blob_range_statement_consensus(
         blocks,
         context,
         statement,
-        post_block_cursors,
         parent_execution_header,
         l1_anchor_proof,
         execution_witnesses,

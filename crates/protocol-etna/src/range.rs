@@ -8,7 +8,7 @@
 //! its interior cuts to the range.
 //! The composing verifier still checks nested witnesses, the committee
 //! schedule, certificates, strict EL execution and state transitions,
-//! anchor authority and timing, forced inclusion, DA and blobs, and proof
+//! anchor authority and timing, DA and blobs, and proof
 //! output framing.
 
 use alloc::vec::Vec;
@@ -171,37 +171,7 @@ pub enum RangeStatementProjectionError {
         /// Name of the mismatched field.
         field: &'static str,
     },
-    /// There was not one post-block FI cursor per covered block.
-    #[error("Etna landing statement requires {expected} post-block cursors, got {actual}")]
-    CursorCount {
-        /// Number of blocks in the range.
-        expected: usize,
-        /// Number of supplied cursors.
-        actual: usize,
-    },
-    /// The FI cursor at the proof origin exceeds uint48.
-    #[error("Etna landing statement origin cursor exceeds uint48")]
-    OriginCursor,
-    /// A post-block FI cursor exceeds uint48.
-    #[error("Etna post-block cursor exceeds uint48 at height {height}")]
-    CursorBounds {
-        /// Height of the block.
-        height: u64,
-    },
-    /// A post-block FI cursor did not stay the same or increase by one.
-    #[error("invalid Etna post-block cursor step at height {height}: {previous} to {actual}")]
-    CursorStep {
-        /// Height of the block.
-        height: u64,
-        /// Cursor before the block.
-        previous: u64,
-        /// Cursor after the block.
-        actual: u64,
-    },
-    /// The terminal FI cursor differs from the statement.
-    #[error("Etna landing statement terminal cursor differs from the supplied cursor")]
-    TerminalCursor,
-    /// The supplied cut leaf disagrees with the matched block and its cursor.
+    /// The supplied cut leaf disagrees with the matched block.
     #[error("Etna landing statement cut leaf mismatch at height {height}")]
     CutLeaf {
         /// Height of the interior block.
@@ -215,21 +185,17 @@ pub enum RangeStatementProjectionError {
 /// The proof origin can be a historical block within the generation. The
 /// caller authenticates the deployment, proof origin and range context and
 /// supplies the excluded execution parent header for range verification.
-/// Each post-block FI cursor is checked for its uint48 width and for a valid
-/// step relative to the previous cursor. The composing verifier authenticates
-/// the origin cursor and checks each supplied cursor against actual FI behavior.
-/// It also authenticates the L1 reference, configuration, committee
+/// The composing verifier also authenticates the L1 reference, configuration, committee
 /// selection and blob commitments and verifies certificates, nested witnesses,
 /// strict execution, DA equality and proof framing.
 ///
 /// # Errors
 /// Returns an error for an invalid range, mismatched statement field or
-/// interior cut, or an invalid cursor count, bound or transition.
+/// interior cut.
 pub fn verify_range_statement_projection<'a, T: Encodable2718>(
     blocks: &[RangeBlock<'a, T>],
     context: &RangeProjectionContext,
     statement: &LandStatement<'_>,
-    post_block_cursors: &[u64],
     parent_execution_header: &ExecutionHeader,
 ) -> Result<(Vec<ExecutionProjection<'a>>, B256), RangeStatementProjectionError> {
     validate_range_block_count(context, blocks.len())?;
@@ -278,7 +244,6 @@ pub fn verify_range_statement_projection<'a, T: Encodable2718>(
         }
     }
     statement.validate_shape()?;
-    validate_cursors(context, statement, post_block_cursors, blocks.len())?;
 
     let projections = verify_range_projection(blocks, context, parent_execution_header)?;
     let terminal = blocks.last().ok_or(RangeProjectionError::InvalidRange)?;
@@ -287,60 +252,18 @@ pub fn verify_range_statement_projection<'a, T: Encodable2718>(
             field: "last_state_root",
         });
     }
-    for ((projection, block), (&cursor, &leaf)) in projections
-        .iter()
-        .zip(blocks)
-        .zip(post_block_cursors.iter().zip(statement.cut_leaves))
-    {
+    for ((projection, block), &leaf) in projections.iter().zip(blocks).zip(statement.cut_leaves) {
         let height = block.execution_header.number;
         if cut_leaf(
             U256::from(height),
             projection.execution_hash(),
             projection.comet_hash(),
-            U256::from(cursor),
         ) != leaf
         {
             return Err(RangeStatementProjectionError::CutLeaf { height });
         }
     }
     Ok((projections, statement.try_digest()?))
-}
-
-fn validate_cursors(
-    context: &RangeProjectionContext,
-    statement: &LandStatement<'_>,
-    post_block_cursors: &[u64],
-    block_count: usize,
-) -> Result<(), RangeStatementProjectionError> {
-    if post_block_cursors.len() != block_count {
-        return Err(RangeStatementProjectionError::CursorCount {
-            expected: block_count,
-            actual: post_block_cursors.len(),
-        });
-    }
-    let mut previous = u64::try_from(statement.forced_inclusion_head_before)
-        .ok()
-        .filter(|&cursor| cursor <= UINT48_MAX)
-        .ok_or(RangeStatementProjectionError::OriginCursor)?;
-    for (height, &actual) in
-        (context.parent_height + 1..=context.last_height).zip(post_block_cursors)
-    {
-        if actual > UINT48_MAX {
-            return Err(RangeStatementProjectionError::CursorBounds { height });
-        }
-        if !(previous..=previous + 1).contains(&actual) {
-            return Err(RangeStatementProjectionError::CursorStep {
-                height,
-                previous,
-                actual,
-            });
-        }
-        previous = actual;
-    }
-    if U256::from(previous) != statement.input.forced_inclusion_head {
-        return Err(RangeStatementProjectionError::TerminalCursor);
-    }
-    Ok(())
 }
 
 /// Binds every supplied block to its original envelope and consecutive range

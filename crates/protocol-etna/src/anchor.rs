@@ -5,12 +5,11 @@ use alloy_consensus::TrieAccount;
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use alloy_rlp::{Decodable, Header};
 use alloy_trie::{EMPTY_ROOT_HASH, Nibbles, proof::verify_proof};
-use etna_core::params::UINT48_MAX;
 
 /// Required anchor Inbox slots, in their committed wire order.
-pub const ANCHOR_INBOX_SLOTS: [u64; 7] = [268, 270, 271, 278, 279, 281, 293];
+pub const ANCHOR_INBOX_SLOTS: [u64; 6] = [268, 270, 271, 278, 279, 293];
 
-/// A carried anchor does not satisfy the canonical `AccountWitness` or queue relation.
+/// A carried anchor does not satisfy the canonical `AccountWitness` layout.
 #[derive(Debug, thiserror::Error)]
 pub enum AnchorWitnessError {
     /// Noncanonical RLP, fixed-length fields, integers, or list shape.
@@ -22,15 +21,9 @@ pub enum AnchorWitnessError {
     /// Account fields or storage words do not match the exact ordered authenticated path.
     #[error("invalid anchor Inbox witness MPT proof")]
     Proof,
-    /// The packed head/tail or unchanged cursor is not canonical or ordered.
-    #[error("noncanonical forced inclusion queue or cursor")]
-    Queue,
-    /// A pending queue entry requires FI semantics omitted by this `PoC`.
-    #[error("pending forced inclusion queue entries are unsupported")]
-    PendingQueue,
 }
 
-/// Verifies the exact seven-field account and seven ordered storage openings under an anchor.
+/// Verifies the exact seven-field account and six ordered storage openings under an anchor.
 ///
 /// # Errors
 /// Rejects malformed original RLP, another account, omitted/extra/reordered slots, mismatched
@@ -39,7 +32,7 @@ pub fn verify_anchor_inbox_witness(
     raw: &[u8],
     inbox: Address,
     state_root: B256,
-) -> Result<[U256; 7], AnchorWitnessError> {
+) -> Result<[U256; ANCHOR_INBOX_SLOTS.len()], AnchorWitnessError> {
     let mut outer = raw;
     let mut fields = Header::decode_bytes(&mut outer, true)?;
     if !outer.is_empty() || Address::decode(&mut fields)? != inbox {
@@ -62,7 +55,7 @@ pub fn verify_anchor_inbox_witness(
     if !fields.is_empty() {
         return Err(AnchorWitnessError::Shape);
     }
-    let mut values = [U256::ZERO; 7];
+    let mut values = [U256::ZERO; ANCHOR_INBOX_SLOTS.len()];
     for (index, expected) in ANCHOR_INBOX_SLOTS.into_iter().enumerate() {
         let mut entry = Header::decode_bytes(&mut slots, true)?;
         let slot = B256::decode(&mut entry)?;
@@ -135,26 +128,6 @@ pub(crate) fn verify_path(
         && verify_proof(root, path, None, &nodes[..nodes.len() - 1]).is_ok()
     {
         return Err(AnchorWitnessError::Proof);
-    }
-    Ok(())
-}
-
-/// Checks that a canonical packed queue has no entry pending at the unchanged range cursor.
-///
-/// # Errors
-/// Rejects non-uint48 cursors, high packed bits, head greater than tail, or tail after cursor.
-pub fn verify_phase_one_queue(word: U256, cursor: U256) -> Result<(), AnchorWitnessError> {
-    let mask = U256::from(UINT48_MAX);
-    if !(word >> 96usize).is_zero() || cursor > mask {
-        return Err(AnchorWitnessError::Queue);
-    }
-    let head = word & mask;
-    let tail = word >> 48usize;
-    if head > tail {
-        return Err(AnchorWitnessError::Queue);
-    }
-    if tail > cursor {
-        return Err(AnchorWitnessError::PendingQueue);
     }
     Ok(())
 }

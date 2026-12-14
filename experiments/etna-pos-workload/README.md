@@ -6,6 +6,9 @@ from that source revision. The 2026-12-05 campaign verifies every actual embedde
 QC at its own frozen source and ELF identities. See the
 [correction plan](../../docs/superpowers/plans/2026-12-04-etna-per-block-qc.md).
 
+Both campaigns predate the 17-word statement and two-item envelope. Reuse
+their manifests only at the recorded revisions. A current run needs a fresh
+packet, digest and experimental ELF.
 
 The same experimental ELF receives the same frozen Etna packet in four fresh
 SP1 VMs. Mode E runs execution and its blob, history and anchor checks. Mode C

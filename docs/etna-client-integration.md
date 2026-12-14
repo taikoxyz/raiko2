@@ -7,17 +7,26 @@ job and the main-service HTTP `ProofProvider` adapter. The
 The dedicated devnet verifier stack accepted the proof from its Intel/DCAP
 registered instance (ID `0`). The [December 2 deployment record](etna-sgx-verifier-readiness.md)
 covers the earlier 35-block proof and frozen-state Inbox landing simulation.
-The live Inbox still uses MockProofVerifier. Client wiring, the Inbox update
-and a live blob landing remain open.
+That snapshot used MockProofVerifier on the Inbox. Recheck the target chain
+before testing the new format.
 
 The dated capture sections below preserve evidence from earlier development
 checkpoints. Their earlier verifier-domain, registration and deployment status
 applies to those captures.
 
-This is the initial internal-devnet, SGX-first integration contract. FI is omitted
-from this PoC; Etna RISC0/SP1 entrypoints and production acceptance are later
-work. Refreshing the existing Unzen guest artifacts for shared dependency
-compatibility does not add an Etna ZK backend. Existing
+## Current Etna landing format
+
+The [lander](https://github.com/taikoxyz/taiko-mono/blob/0eecec150b1db241b4ed3ee817e3c6ae2e09d27d/packages/taiko-client-rs/crates/lander/src/statement.rs)
+and [Inbox](https://github.com/taikoxyz/taiko-mono/blob/02902929f554038564e4bc53e51cad74210aa78e/packages/protocol/contracts/layer1/etna/impl/EtnaInbox.sol)
+commit to a 17-word statement, a six-word `LandInput` and three-word cuts.
+The compact schema tag stays v1. Omit the old forced-inclusion heads and
+regenerate jobs from the new two-item `[block, anchor]` envelopes. The DA
+codec remains V6. Each cut hashes the interior height, EL hash and Comet hash.
+The host derives no FI cursors. The shared blob source must have its legacy
+`is_forced_inclusion` flag clear.
+
+The internal-devnet path uses SGX. Rebuilding existing Unzen guest artifacts
+for compatibility does not add an Etna ZK backend. Existing
 `shasta` API and pipeline names cover the Unzen path. Etna reuses its execution,
 witness, signer, quote and response infrastructure with an explicit Etna request
 because the statement and consensus inputs differ.
@@ -26,15 +35,10 @@ Historical source baseline: Raiko2 draft PR #305; client PR #22280 at `87f95412`
 at `4bb5cff1`; protocol PR #22286 at `9b8d5b4c`. These are development sources,
 not a frozen release or a deployed verifier claim.
 
-Deployment alignment refreshed on 2026-12-01: the current devnet reports protocol
-`8b0fe734d`, client `5fb74db9` and Alethia-Reth `aa89a01`. The client/core and
-contracts now use five origin storage words. This slice pins etna-core to the
-synchronized reference-crate revision `4864d39f`, combining that client base with
-the existing shared raw-header API, and authenticates the origin's packed
-generation timing;
-mutable Q slot 282 no longer supplies a written generation's anchor-age limit.
-The origin word fixes both a positive FI delay and maxAnchorAge at least 1152s;
-validating this configuration does not enable deferred FI processing.
+The shared `etna-core` revision `0eecec150` uses five generation origin words.
+The fifth holds only `maxAnchorAge` in the low 48 bits, at least 1,152 seconds.
+The guest rejects reserved high bits, including the former paired timing
+encoding. Later changes to mutable slot 282 cannot change this age limit.
 
 The deployment records below refer to earlier devnet snapshots. The host
 still checks the configured genesis because L1 chain ID 32382 has survived
@@ -87,11 +91,11 @@ needed. Intermediate roots are never accepted from the host on their own.
   edges, or 1,022 when an anchor repeats Q. At 12 seconds per block that
   covers about 3.4 hours. Long gaps require working historical proofs and
   initialized slots. Q's landing freshness remains a separate L1 check.
-- Drain queued v1 work. Remove `[prover.etna].beacon_rpc` and the diagnostic
-  `--beacon-rpc` flag. Upgrade the host and Etna SGX service together. The
-  internal packet is now `raiko2-etna-request-v2` and the task policy domain
-  has changed. A route readiness probe cannot distinguish packet versions.
-  The compact host job, response and landing digest stay unchanged.
+- Drain v1/v2 backend work. Remove `[prover.etna].beacon_rpc` and the diagnostic
+  `--beacon-rpc` flag. Upgrade lander, host and Etna SGX service together.
+  The internal packet is `raiko2-etna-request-v3` and the task policy domain
+  is `raiko2-etna-devnet-v3`. A route probe cannot distinguish packet versions.
+  The response frame is unchanged. Regenerate jobs and proofs for the new digest.
 - The dated SSZ and SGX captures below document the earlier v1 path.
   The new [mainnet fixture](../crates/protocol-etna/tests/fixtures/l1-history/README.md)
   exercises execution history independently of a devnet deployment.
@@ -272,7 +276,7 @@ is rejected. The generic acceptance verifier supports trusted switch profiles.
 `POST /prove/etna` accepts `Raiko2EtnaRequest` from
 `crates/prover/src/remote_prover/protocol/etna.rs`:
 
-- `schema`: `raiko2-etna-request-v2`.
+- `schema`: `raiko2-etna-request-v3`.
 - `payload.input`: `ConsensusRangeInput<ExecutionWitness>`; original blocks,
   statements, native commits, fallback lists, parent bootstrap and state proofs.
 - `payload.data_source`: existing `InputDataSource`, including original ordered
@@ -320,10 +324,9 @@ to its selected on-chain verifier; a raw subproof is not a complete compose proo
 Requests must pass complete DA, L1 ancestry, EVM, QC and context verification, including
 origin, per-anchor generation/checkpoint/U/rules, exact timestamp, anchor age,
 fixed gas/mix hash and applicable switch-start checks, before key/quote access.
-The phase-one profile rejects pending FI entries: every authenticated anchor must
-have a canonical head/tail word with `head <= tail <= constant cursor`. Carried
-anchor `inboxWitness` bytes must prove the exact required seven slots under the
-anchor root. Full FI processing remains deferred; an FI-bearing range is rejected.
+Carried anchor `inboxWitness` bytes must prove exactly six ordered storage
+slots under the anchor root (`268, 270, 271, 278, 279, 293`). Slot 281 is
+reserved. A parent-only committee opening still uses slots 278 and 279.
 The statement's domain, retained parent record and canonical Q identity are also
 bound by L1's recomputed public input. Raiko2 does not add a second RPC approval
 of those public words, collect QCs, choose Q or submit transactions.
@@ -630,7 +633,7 @@ was an isolated local replay before the later on-chain setup.
 ## Existing client inputs to reuse
 
 `taiko-client-rs` provides `ProofProvider::prove(&ProofRequest)` and its
-`PreparedBatch` already binds the exact statement, seven-field ABI `LandInput`,
+`PreparedBatch` already binds the exact statement, six-field ABI `LandInput`,
 cut leaves and original ordered sidecar. The [client handoff](etna-client-handoff.md)
 shows the four-field compact request projection and exact CLI arguments. The
 Rust composer acquires and assembles the backend witnesses, including L1
@@ -638,10 +641,9 @@ execution history and exact parent-state paths.
 
 ## Client implementation checklist
 
-- [ ] Add an explicit Etna SGX `ProofProvider` mode alongside the dummy provider.
-  Invoke the existing Rust CLI or library with the unchanged prepared job.
-- [ ] Validate the returned job digest, configured child domain and registered
-  signer. Return the composed SGX_RETH envelope through the existing trait.
+- [x] The pinned client provides a `Raiko2ProofProvider` for compact SGX jobs.
+- [ ] Verify the deployed child domain and instance registration against a fresh
+  proof for the new format. The client checks the local signature and digest.
 - [ ] Preserve the scheduler's immutable job, original sidecar, eligibility and
   retry checks through transaction construction. Provide a reachable SGX
   service endpoint to the adapter.
@@ -752,7 +754,7 @@ Native tests, independent source review and software signing tests do not prove
 an enclave measurement, attestation registration or successful L1 landing. Those
 require an actual testnet fixture and separately authorized operational execution.
 The [deployment record](etna-sgx-verifier-readiness.md) separates those later live
-checks from the frozen-state landing simulation. The full FI relation and production networks remain outside this initial profile.
+checks from the frozen-state landing simulation. Production networks remain outside this initial profile.
 
 
 ## Production release boundary
@@ -799,7 +801,7 @@ target-chain headers and historical openings through the selected SGX image.
 Recheck verifier identities and deployment-specific limits. Earlier v1
 captures only establish the behavior of the previously deployed image.
 
-## Current-devnet compatibility regression (2026-12-01)
+## Historical devnet compatibility regression (2026-12-01)
 
 The first PoC consumes each range's own original ordered blobs. Fetching a
 historical landing's sidecars was an availability check, not a requirement to

@@ -133,6 +133,67 @@ mod tests {
         BLS12_MAP_FP2_TO_G2, BLS12_MAP_FP_TO_G1, BLS12_PAIRING,
     };
     use raiko2_primitives::PrecompileLabInput;
+    use revm_precompile::{kzg_point_evaluation as kzg, PrecompileHalt};
+
+    #[test]
+    fn point_evaluation_preserves_evm_output_and_halts() {
+        super::install_guest_crypto();
+        let mut input = kzg_input();
+        let result = kzg::run(&input, kzg::GAS_COST).unwrap();
+        assert_eq!(result.gas_used, kzg::GAS_COST);
+        assert_eq!(result.bytes.as_ref(), kzg::RETURN_VALUE);
+        assert_eq!(
+            kzg::run(&input, kzg::GAS_COST - 1).unwrap_err(),
+            PrecompileHalt::OutOfGas
+        );
+        assert_eq!(
+            kzg::run(&input[1..], kzg::GAS_COST).unwrap_err(),
+            PrecompileHalt::BlobInvalidInputLength
+        );
+        input[0] ^= 1;
+        assert_eq!(
+            kzg::run(&input, kzg::GAS_COST).unwrap_err(),
+            PrecompileHalt::BlobMismatchedVersion
+        );
+        input[0] ^= 1;
+        input[95] ^= 1; // Change y, leaving the commitment and proof well formed.
+        assert_eq!(
+            kzg::run(&input, kzg::GAS_COST).unwrap_err(),
+            PrecompileHalt::BlobVerifyKzgProofFailed
+        );
+    }
+
+    #[test]
+    fn point_evaluation_checks_canonical_encodings_even_for_zero_polynomial() {
+        super::install_guest_crypto();
+        let mut input = [0u8; 192];
+        // The zero polynomial has both commitment and proof at infinity.
+        input[96] = 0xc0;
+        input[144] = 0xc0;
+        let hash = kzg::kzg_to_versioned_hash(&input[96..144]);
+        input[..32].copy_from_slice(&hash);
+        kzg::run(&input, kzg::GAS_COST).unwrap();
+
+        // Reducing either field element modulo r would incorrectly accept these cases.
+        for offset in [32, 64] {
+            let mut invalid = input;
+            invalid[offset..offset + 32].copy_from_slice(&kzg::RETURN_VALUE[32..]);
+            assert_eq!(
+                kzg::run(&invalid, kzg::GAS_COST).unwrap_err(),
+                PrecompileHalt::BlobVerifyKzgProofFailed
+            );
+        }
+        for offset in [96, 144] {
+            let mut invalid = input;
+            invalid[offset + 47] = 1; // Nonzero payload on the infinity encoding.
+            let hash = kzg::kzg_to_versioned_hash(&invalid[96..144]);
+            invalid[..32].copy_from_slice(&hash);
+            assert_eq!(
+                kzg::run(&invalid, kzg::GAS_COST).unwrap_err(),
+                PrecompileHalt::BlobVerifyKzgProofFailed
+            );
+        }
+    }
 
     #[test]
     fn executes_identity_precompile() {

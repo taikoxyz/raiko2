@@ -4,6 +4,7 @@
 //! in pure software here — that bypasses precompiles and inflates prove cost.
 
 use alloy_primitives::keccak256;
+use kzg_rs::{Bytes32, Bytes48, KzgProof, KzgSettings};
 use revm_precompile::{install_crypto, Crypto, PrecompileHalt};
 
 #[derive(Debug)]
@@ -40,6 +41,32 @@ impl Crypto for Sp1GuestCrypto {
         let mut hash = keccak256(&recovered_key.to_encoded_point(false).as_bytes()[1..]);
         hash[..12].fill(0);
         Ok(*hash)
+    }
+
+    fn verify_kzg_proof(
+        &self,
+        z: &[u8; 32],
+        y: &[u8; 32],
+        commitment: &[u8; 48],
+        proof: &[u8; 48],
+    ) -> Result<(), PrecompileHalt> {
+        // Point evaluation needs only the first two G2 setup points. Decoding the
+        // full blob setup here would dominate the first call in each guest.
+        let settings = KzgSettings {
+            roots_of_unity: &[],
+            g1_points: &[],
+            g2_points: kzg_rs::get_g2_verification_points(),
+        };
+        match KzgProof::verify_kzg_proof(
+            &Bytes48(*commitment),
+            &Bytes32(*z),
+            &Bytes32(*y),
+            &Bytes48(*proof),
+            &settings,
+        ) {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(_) => Err(PrecompileHalt::BlobVerifyKzgProofFailed),
+        }
     }
 
     // bn254_g1_add / bn254_g1_mul / bn254_pairing_check intentionally use the

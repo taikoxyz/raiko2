@@ -36,6 +36,8 @@ alloy-primitives = { version = "=1.6.1", default-features = false }
 bincode = "=1.3.3"
 revm = { version = "=43.0.3", default-features = false }
 revm-precompile = { version = "=43.0.3", default-features = false, features = ["bn"] }
+# Match the workspace pin. raiko2-primitives selects the SP1 backend on the guest and standard on the host.
+kzg-rs = { git = "https://github.com/taikoxyz/kzg-rs", rev = "1958b98f83a2be3eff4ab3e174d4e9a526f60958", default-features = false }
 
 [features]
 default = []

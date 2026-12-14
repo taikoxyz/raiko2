@@ -1,5 +1,13 @@
 # Raiko2 Etna Integration Plan and Progress
 
+## Updated landing relation (2026-12-14)
+
+The [current landing format](../../etna-client-integration.md#current-etna-landing-format)
+supersedes earlier FI and timing assumptions. The client and Inbox share a
+17-word statement and three-word cut leaves. Retain per-block QC verification
+and execution-history proofs. Recreate old jobs and validate a fresh range on
+a matching devnet before treating the earlier SGX captures as deployment evidence.
+
 ## Current per-block QC correction (2026-12-04)
 
 The author requires cryptographic validation of every actual embedded QC plus

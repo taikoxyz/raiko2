@@ -24,7 +24,6 @@ use tendermint::{
 
 const FIRST_ANCHOR_NUMBER: u64 = 0x01_02_03;
 const ANCHOR: &[u8] = &[0xc1, 0x11];
-const FORCED: &[u8] = &[0xc1, 0x33];
 const BLOBS: [B256; 1] = [B256::repeat_byte(0x79)];
 
 fn list(items: &[&[u8]]) -> Vec<u8> {
@@ -84,11 +83,7 @@ impl BlockFixture {
         } else {
             vec![0xc0]
         };
-        self.comet_transactions[0] = [
-            vec![6],
-            list(&[&self.execution_item(), &anchor, &list(&[FORCED])]),
-        ]
-        .concat();
+        self.comet_transactions[0] = [vec![6], list(&[&self.execution_item(), &anchor])].concat();
         self.comet_header.data_hash = Some(data_hash(&self.comet_transactions));
     }
 
@@ -230,7 +225,7 @@ impl RangeFixture {
         verify_range_projection(&self.inputs(), &self.context, &self.parent_execution_header)
     }
 
-    fn statement<'a>(&self, before: u64, after: u64, cut_leaves: &'a [B256]) -> LandStatement<'a> {
+    fn statement<'a>(&self, cut_leaves: &'a [B256]) -> LandStatement<'a> {
         LandStatement {
             l1_chain_id: self.context.domain.l1_chain_id,
             l2_chain_id: self.context.domain.l2_chain_id,
@@ -246,11 +241,9 @@ impl RangeFixture {
                 last_comet_hash: self.context.last_comet_hash,
                 last_state_root: self.blocks.last().unwrap().execution_header.state_root,
                 l1_reference_block_number: U256::from(2_050),
-                forced_inclusion_head: U256::from(after),
             },
             l1_reference_block_hash: B256::repeat_byte(0x56),
             blob_hashes: &BLOBS,
-            forced_inclusion_head_before: U256::from(before),
             cut_leaves,
         }
     }
@@ -258,13 +251,11 @@ impl RangeFixture {
     fn verify_statement(
         &self,
         statement: &LandStatement<'_>,
-        post_block_cursors: &[u64],
     ) -> Result<(Vec<ExecutionProjection<'_>>, B256), RangeStatementProjectionError> {
         verify_range_statement_projection(
             &self.inputs(),
             &self.context,
             statement,
-            post_block_cursors,
             &self.parent_execution_header,
         )
     }
@@ -313,22 +304,20 @@ impl RangeFixture {
     }
 }
 
-// Encode the four ABI words independently of statement::cut_leaf.
-fn cut(height: u64, el_hash: B256, comet_hash: B256, cursor: u64) -> B256 {
-    let mut words = [0; 128];
+// Encode the three ABI words independently of statement::cut_leaf.
+fn cut(height: u64, el_hash: B256, comet_hash: B256) -> B256 {
+    let mut words = [0; 96];
     words[24..32].copy_from_slice(&height.to_be_bytes());
     words[32..64].copy_from_slice(el_hash.as_slice());
     words[64..96].copy_from_slice(comet_hash.as_slice());
-    words[120..128].copy_from_slice(&cursor.to_be_bytes());
     keccak256(words)
 }
 
-fn cut_for(block: &BlockFixture, cursor: u64) -> B256 {
+fn cut_for(block: &BlockFixture) -> B256 {
     cut(
         block.execution_header.number,
         block.execution_header.hash_slow(),
         comet_hash(&block.comet_header),
-        cursor,
     )
 }
 
@@ -376,8 +365,6 @@ fn expected_digest(statement: &LandStatement<'_>) -> B256 {
             integer(input.l1_reference_block_number),
             statement.l1_reference_block_hash.0,
             packed_hash(statement.blob_hashes),
-            integer(statement.forced_inclusion_head_before),
-            integer(input.forced_inclusion_head),
             cut_hash.0,
         ]
         .concat(),
@@ -387,8 +374,8 @@ fn expected_digest(statement: &LandStatement<'_>) -> B256 {
 #[test]
 fn binds_singleton_statement_at_nonzero_generation_origin() {
     let fixture = RangeFixture::new(17, 17, 1);
-    let statement = fixture.statement(UINT48_MAX - 1, UINT48_MAX, &[]);
-    let (projections, digest) = fixture.verify_statement(&statement, &[UINT48_MAX]).unwrap();
+    let statement = fixture.statement(&[]);
+    let (projections, digest) = fixture.verify_statement(&statement).unwrap();
 
     assert_eq!(digest, expected_digest(&statement));
     assert_eq!(projections.len(), 1);
@@ -403,13 +390,9 @@ fn binds_singleton_statement_at_nonzero_generation_origin() {
 #[test]
 fn binds_historical_range_to_derived_cuts_and_preserves_original_spans() {
     let fixture = RangeFixture::new(17, 20, 3);
-    let cursors = [31, 32, 32];
-    let leaves = [
-        cut_for(&fixture.blocks[0], 31),
-        cut_for(&fixture.blocks[1], 32),
-    ];
-    let statement = fixture.statement(31, 32, &leaves);
-    let (projections, digest) = fixture.verify_statement(&statement, &cursors).unwrap();
+    let leaves = [cut_for(&fixture.blocks[0]), cut_for(&fixture.blocks[1])];
+    let statement = fixture.statement(&leaves);
+    let (projections, digest) = fixture.verify_statement(&statement).unwrap();
 
     assert_eq!(digest, expected_digest(&statement));
     assert_eq!(projections.len(), 3);
@@ -437,12 +420,10 @@ fn binds_historical_range_to_derived_cuts_and_preserves_original_spans() {
                 block.original_span(&tx.encoded_2718())
             ));
         }
-        for (actual, bytes) in [
-            (projection.anchor_witness(), ANCHOR),
-            (projection.forced_witness(), FORCED),
-        ] {
-            assert!(core::ptr::eq(actual.unwrap(), block.original_span(bytes)));
-        }
+        assert!(core::ptr::eq(
+            projection.anchor_witness().unwrap(),
+            block.original_span(ANCHOR)
+        ));
     }
 }
 
@@ -453,18 +434,30 @@ fn rejects_equal_count_cut_leaves_with_substituted_fields_or_order() {
     let height = first.execution_header.number;
     let el = first.execution_header.hash_slow();
     let comet = comet_hash(&first.comet_header);
-    let second_leaf = cut_for(&fixture.blocks[1], 32);
+    let second_leaf = cut_for(&fixture.blocks[1]);
     for leaves in [
-        [cut(height, el, B256::ZERO, 31), second_leaf],
-        [cut(height, B256::ZERO, comet, 31), second_leaf],
-        [cut(height + 1, el, comet, 31), second_leaf],
-        [cut(height, el, comet, 32), second_leaf],
-        [second_leaf, cut_for(first, 31)],
+        [cut(height, el, B256::ZERO), second_leaf],
+        [cut(height, B256::ZERO, comet), second_leaf],
+        [cut(height + 1, el, comet), second_leaf],
+        // The previous four-word leaf is invalid even with a zero cursor.
+        [
+            keccak256(
+                [
+                    U256::from(height).to_be_bytes::<32>(),
+                    el.0,
+                    comet.0,
+                    [0; 32],
+                ]
+                .concat(),
+            ),
+            second_leaf,
+        ],
+        [second_leaf, cut_for(first)],
     ] {
-        let statement = fixture.statement(31, 32, &leaves);
+        let statement = fixture.statement(&leaves);
         assert!(statement.try_digest().is_ok());
         assert!(matches!(
-            fixture.verify_statement(&statement, &[31, 32, 32]),
+            fixture.verify_statement(&statement),
             Err(RangeStatementProjectionError::CutLeaf { height: 21 })
         ));
     }
@@ -474,10 +467,10 @@ fn rejects_equal_count_cut_leaves_with_substituted_fields_or_order() {
 fn rejects_cut_count_mismatch_before_projecting_any_block() {
     let mut fixture = RangeFixture::new(17, 17, 1);
     fixture.blocks[0].comet_header.version.app = APP_VERSION + 1;
-    let leaves = [cut_for(&fixture.blocks[0], 31)];
-    let statement = fixture.statement(31, 31, &leaves);
+    let leaves = [cut_for(&fixture.blocks[0])];
+    let statement = fixture.statement(&leaves);
     assert!(matches!(
-        fixture.verify_statement(&statement, &[31]),
+        fixture.verify_statement(&statement),
         Err(RangeStatementProjectionError::Statement(
             LandStatementError::CutCount
         ))
@@ -505,67 +498,15 @@ fn rejects_statement_substitutions_for_each_bound_field() {
         }),
     ];
     for (name, substitute) in cases {
-        let mut statement = fixture.statement(31, 31, &[]);
+        let mut statement = fixture.statement(&[]);
         substitute(&mut statement);
         assert!(
             matches!(
-                fixture.verify_statement(&statement, &[31]),
+                fixture.verify_statement(&statement),
                 Err(RangeStatementProjectionError::StatementMismatch { field }) if field == name
             ),
             "{name}"
         );
-    }
-}
-
-#[test]
-fn rejects_missing_extra_and_out_of_bounds_cursors() {
-    let fixture = RangeFixture::new(17, 17, 1);
-    let statement = fixture.statement(31, 31, &[]);
-    for cursors in [&[][..], &[31, 31][..]] {
-        assert!(matches!(
-            fixture.verify_statement(&statement, cursors),
-            Err(RangeStatementProjectionError::CursorCount { expected: 1, actual })
-                if actual == cursors.len()
-        ));
-    }
-    assert!(matches!(
-        fixture.verify_statement(&statement, &[UINT48_MAX + 1]),
-        Err(RangeStatementProjectionError::CursorBounds { height: 18 })
-    ));
-    let mut statement = statement;
-    statement.forced_inclusion_head_before = U256::ONE << 200;
-    assert!(matches!(
-        fixture.verify_statement(&statement, &[31]),
-        Err(RangeStatementProjectionError::OriginCursor)
-    ));
-}
-
-#[test]
-fn rejects_decreasing_or_skipped_cursors_and_mismatched_endpoints() {
-    let fixture = RangeFixture::new(17, 17, 3);
-    let leaves = [
-        cut_for(&fixture.blocks[0], 31),
-        cut_for(&fixture.blocks[1], 32),
-    ];
-
-    for (before, cursors, invalid_height) in [
-        (30, [31, 30, 31], 19),
-        (30, [31, 33, 33], 19),
-        (32, [31, 32, 32], 18),
-    ] {
-        let statement = fixture.statement(before, cursors[2], &leaves);
-        assert!(matches!(
-            fixture.verify_statement(&statement, &cursors),
-            Err(RangeStatementProjectionError::CursorStep { height, .. }) if height == invalid_height
-        ));
-    }
-
-    for after in [33, UINT48_MAX + 1] {
-        let statement = fixture.statement(30, after, &leaves);
-        assert!(matches!(
-            fixture.verify_statement(&statement, &[31, 32, 32]),
-            Err(RangeStatementProjectionError::TerminalCursor)
-        ));
     }
 }
 
@@ -575,14 +516,11 @@ fn retains_range_rejection_for_resealed_comet_and_execution_links() {
         let mut fixture = RangeFixture::new(17, 20, 3);
         fixture.blocks[index].comet_header.last_block_id = Some(comet_parent(B256::ZERO));
         fixture.relink_comet_after(index);
-        let leaves = [
-            cut_for(&fixture.blocks[0], 31),
-            cut_for(&fixture.blocks[1], 31),
-        ];
-        let statement = fixture.statement(31, 31, &leaves);
+        let leaves = [cut_for(&fixture.blocks[0]), cut_for(&fixture.blocks[1])];
+        let statement = fixture.statement(&leaves);
         let expected_height = fixture.blocks[index].execution_header.number;
         assert!(matches!(
-            fixture.verify_statement(&statement, &[31, 31, 31]),
+            fixture.verify_statement(&statement),
             Err(RangeStatementProjectionError::Range(RangeProjectionError::Projection {
                 height,
                 source: ProjectionError::CometParent,
@@ -592,13 +530,10 @@ fn retains_range_rejection_for_resealed_comet_and_execution_links() {
         let mut fixture = RangeFixture::new(17, 20, 3);
         fixture.blocks[index].execution_header.parent_hash = B256::ZERO;
         fixture.reseal_execution_from(index);
-        let leaves = [
-            cut_for(&fixture.blocks[0], 31),
-            cut_for(&fixture.blocks[1], 31),
-        ];
-        let statement = fixture.statement(31, 31, &leaves);
+        let leaves = [cut_for(&fixture.blocks[0]), cut_for(&fixture.blocks[1])];
+        let statement = fixture.statement(&leaves);
         assert!(matches!(
-            fixture.verify_statement(&statement, &[31, 31, 31]),
+            fixture.verify_statement(&statement),
             Err(RangeStatementProjectionError::Range(RangeProjectionError::Projection {
                 height,
                 source: ProjectionError::ExecutionParent,
@@ -614,9 +549,9 @@ fn includes_external_l1_fields_and_blob_order_in_statement_digest() {
     let reversed_blobs = [blobs[1], blobs[0]];
     let baseline = || LandStatement {
         blob_hashes: &blobs,
-        ..fixture.statement(31, 31, &[])
+        ..fixture.statement(&[])
     };
-    let (_, digest) = fixture.verify_statement(&baseline(), &[31]).unwrap();
+    let (_, digest) = fixture.verify_statement(&baseline()).unwrap();
     for statement in [
         LandStatement {
             config_hash: B256::repeat_byte(0x33),
@@ -631,7 +566,7 @@ fn includes_external_l1_fields_and_blob_order_in_statement_digest() {
             ..baseline()
         },
     ] {
-        let (_, changed) = fixture.verify_statement(&statement, &[31]).unwrap();
+        let (_, changed) = fixture.verify_statement(&statement).unwrap();
         assert_eq!(changed, expected_digest(&statement));
         assert_ne!(digest, changed);
     }
@@ -673,12 +608,10 @@ fn projects_three_consecutive_blocks_and_preserves_original_spans() {
             let original = block.original_span(&transaction.encoded_2718());
             assert!(core::ptr::eq(*actual, original));
         }
-        for (actual, bytes) in [
-            (projection.anchor_witness(), ANCHOR),
-            (projection.forced_witness(), FORCED),
-        ] {
-            assert!(core::ptr::eq(actual.unwrap(), block.original_span(bytes)));
-        }
+        assert!(core::ptr::eq(
+            projection.anchor_witness().unwrap(),
+            block.original_span(ANCHOR)
+        ));
     }
 }
 
@@ -1134,11 +1067,11 @@ fn propagates_anchor_transition_failure_through_landing_statement() {
     let mut fixture = RangeFixture::new(17, 20, 2);
     let root = fixture.blocks[1].execution_header.parent_beacon_block_root;
     fixture.set_anchor(1, FIRST_ANCHOR_NUMBER + 1, root, false);
-    let leaves = [cut_for(&fixture.blocks[0], 31)];
-    let statement = fixture.statement(31, 31, &leaves);
+    let leaves = [cut_for(&fixture.blocks[0])];
+    let statement = fixture.statement(&leaves);
 
     let error = fixture
-        .verify_statement(&statement, &[31, 31])
+        .verify_statement(&statement)
         .expect_err("statement verification must also check anchor transitions");
     assert!(
         matches!(
@@ -1376,11 +1309,11 @@ fn rejects_a_typed_parent_root_alias_of_the_committed_withdrawals_root() {
 fn propagates_a_parent_hash_failure_through_the_landing_statement() {
     let mut fixture = RangeFixture::new(17, 20, 2);
     fixture.parent_execution_header.state_root = B256::repeat_byte(0x87);
-    let leaves = [cut_for(&fixture.blocks[0], 31)];
-    let statement = fixture.statement(31, 31, &leaves);
+    let leaves = [cut_for(&fixture.blocks[0])];
+    let statement = fixture.statement(&leaves);
 
     let error = fixture
-        .verify_statement(&statement, &[31, 31])
+        .verify_statement(&statement)
         .expect_err("the statement verifier must also bind the excluded parent");
     assert!(
         matches!(

@@ -13,24 +13,24 @@ raiko2-protocol-etna.workspace = true
 raiko2-protocol-shasta = { path = "../protocol-shasta" }
 raiko2-stateless = { path = "../stateless" }
 taiko-client-protocol.workspace = true
-alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "91ab570a28abc2f4ca8df3d3528ea56b176332de", default-features = false }
-alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "91ab570a28abc2f4ca8df3d3528ea56b176332de", default-features = false, features = [
+alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "1ba8a7fc09c50ac5582145471c65b287dc20e51c", default-features = false }
+alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "1ba8a7fc09c50ac5582145471c65b287dc20e51c", default-features = false, features = [
     "prover",
     "serde",
 ] }
 alethia-reth-consensus.workspace = true
-alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "91ab570a28abc2f4ca8df3d3528ea56b176332de", default-features = false }
+alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "1ba8a7fc09c50ac5582145471c65b287dc20e51c", default-features = false }
 alloy-primitives = { version = "=1.6.1", default-features = false }
 alloy-consensus = { version = "=2.5.0", default-features = false, features = ["serde"] }
 alloy-eips = { version = "=1.8.3", default-features = false }
 alloy-eips-execution = { package = "alloy-eips", version = "=2.5.0", default-features = false }
 alloy-sol-types = { version = "=1.6.1", default-features = false }
 alloy-rlp = { version = "=0.3.16", default-features = false }
-alloy-hardforks = "=0.4.9"
+alloy-hardforks = "=0.4.11"
 tendermint = { version = "0.40", default-features = false }
 anyhow = "=1.0.102"
 flate2 = { workspace = true, features = ["zlib"] }
-reth-ethereum-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.7.0-1", default-features = false, features = [
+reth-ethereum-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false, features = [
     "serde",
 ] }
 

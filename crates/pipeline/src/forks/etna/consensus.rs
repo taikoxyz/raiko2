@@ -475,11 +475,9 @@ mod tests {
                 last_comet_hash: B256::from_slice(previous.unwrap().hash.as_bytes()),
                 last_state_root: B256::ZERO,
                 l1_reference_block_number: U256::from(100),
-                forced_inclusion_head: U256::ZERO,
             },
             l1_reference_block_hash: B256::ZERO,
             blob_hashes: vec![],
-            forced_inclusion_head_before: U256::ZERO,
             cut_leaves: vec![B256::ZERO; 2],
         };
         let range = EtnaRange {
@@ -487,8 +485,6 @@ mod tests {
             last: 3,
             generation: 0,
             reference_number: 100,
-            block_count: 3,
-            cursor: 0,
         };
         let source = Source {
             blocks: Mutex::new(blocks),

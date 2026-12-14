@@ -2,7 +2,7 @@
 
 use alloy_primitives::{Address, B256, U256};
 use raiko2_protocol_etna::{
-    input::{AnchorHeaderInput, AnchoredL1Blocks, LandStatementInput},
+    input::{AnchorHeaderInput, AnchoredL1Blocks, LandStatementInput, RangeInput},
     l1_history::{HistoryHop, HistoryProof, L1HistoryError, L1HistoryLimits},
     statement::LandInput,
 };
@@ -23,11 +23,9 @@ fn statement() -> LandStatementInput {
             last_comet_hash: B256::repeat_byte(11),
             last_state_root: B256::repeat_byte(12),
             l1_reference_block_number: U256::from(13),
-            forced_inclusion_head: U256::from(14),
         },
         l1_reference_block_hash: B256::repeat_byte(16),
         blob_hashes: vec![B256::repeat_byte(17)],
-        forced_inclusion_head_before: U256::from(18),
         cut_leaves: vec![B256::repeat_byte(19)],
     }
 }
@@ -167,4 +165,25 @@ fn trusted_limits_reject_before_borrowed_view_callback() {
             Err(L1HistoryError::Budget)
         ));
     }
+}
+
+#[test]
+fn rejects_legacy_inclusion_fields_even_when_empty_or_zero() {
+    let range = RangeInput {
+        blocks: vec![],
+        statement: statement(),
+        parent_execution_header: alloy_consensus::Header::default(),
+        l1_history: history(),
+    };
+    let current = serde_json::to_value(range).unwrap();
+    assert!(serde_json::from_value::<RangeInput>(current.clone()).is_ok());
+    let mut legacy = current.clone();
+    legacy["post_block_cursors"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<RangeInput>(legacy).is_err());
+    let mut legacy = current.clone();
+    legacy["statement"]["forced_inclusion_head_before"] = serde_json::json!("0x0");
+    assert!(serde_json::from_value::<RangeInput>(legacy).is_err());
+    let mut legacy = current;
+    legacy["statement"]["input"]["forced_inclusion_head"] = serde_json::json!("0x0");
+    assert!(serde_json::from_value::<RangeInput>(legacy).is_err());
 }

@@ -22,7 +22,7 @@ use raiko2_primitives::blob::util::{
 };
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
-    anchor::{verify_anchor_inbox_witness, verify_phase_one_queue},
+    anchor::verify_anchor_inbox_witness,
     l1_history::verify_l1_history,
     payload::verify_decompressed_execution_payload,
     projection::ExecutionProjection,
@@ -260,12 +260,7 @@ fn verify_l1_anchor_roots(
                     "Etna anchor witness header differs from authenticated L1 opening at height {}",
                     execution.number
                 );
-                let words = verify_anchor_inbox_witness(
-                    inbox_witness,
-                    statement.inbox,
-                    header.state_root(),
-                )?;
-                verify_phase_one_queue(words[5], statement.forced_inclusion_head_before)?;
+                verify_anchor_inbox_witness(inbox_witness, statement.inbox, header.state_root())?;
             }
             anchor_index += 1;
         }
@@ -282,17 +277,14 @@ fn verify_l1_anchor_roots(
     Ok(())
 }
 
-/// Binds the ordered blob payload, projected range and phase-one landing statement.
+/// Binds the ordered blob payload, projected range and landing statement.
 ///
 /// The statement supplies the same ordered blob hashes for authentication
 /// and digest construction. The caller authenticates the deployment, proof
 /// origin and the statement's exact L1 reference number and hash, verifies
 /// anchor Inbox state proofs, timing, rules, committee authority and
 /// certificates, and checks strict execution of the matched
-/// blocks before applying backend proof framing. It must restrict the proof
-/// to ranges with no pending FI entries at any covered anchor. This function rejects FI
-/// witnesses and cursor consumption and verifies carried Inbox witnesses, including queue
-/// state. The complete acceptance verifier also authenticates queue state for inherited anchors.
+/// blocks before applying backend proof framing. This function verifies carried Inbox witnesses.
 ///
 /// The native L1 proof binds every covered anchor to the same statement reference
 /// using exact reference-header identity or parent hashes and EIP-2935 history links.
@@ -303,39 +295,19 @@ fn verify_l1_anchor_roots(
 ///
 /// # Errors
 ///
-/// Returns an error if FI witnesses or cursor consumption are present, or if
-/// range or statement projection, blob authentication, payload derivation or
+/// Returns an error if range or statement projection, blob authentication, payload derivation,
 /// execution-list equality, L1 history authentication or anchor-root binding fails.
 pub fn verify_blob_range_statement_projection<'a>(
     source: &InputDataSource,
     blocks: &[RangeBlock<'a, TransactionSigned>],
     context: &RangeProjectionContext,
     statement: &LandStatement<'_>,
-    post_block_cursors: &[u64],
     parent_execution_header: &Header,
     l1_anchor_proof: L1AnchorProof<'_>,
 ) -> Result<(Vec<ExecutionProjection<'a>>, B256)> {
     validate_blob_count(statement.blob_hashes.len())?;
-    let (projected, digest) = verify_range_statement_projection(
-        blocks,
-        context,
-        statement,
-        post_block_cursors,
-        parent_execution_header,
-    )?;
-    // The checked cursor sequence is nondecreasing and ends at this terminal
-    // cursor, so equal endpoints require every intermediate cursor to stay put.
-    ensure!(
-        statement.input.forced_inclusion_head == statement.forced_inclusion_head_before,
-        "phase-one Etna range consumes forced inclusion entries"
-    );
-    for (block, projection) in blocks.iter().zip(&projected) {
-        ensure!(
-            projection.forced_witness().is_none(),
-            "phase-one Etna range carries an FI witness at height {}",
-            block.execution_header.number
-        );
-    }
+    let (projected, digest) =
+        verify_range_statement_projection(blocks, context, statement, parent_execution_header)?;
     verify_l1_anchor_roots(blocks, &projected, statement, l1_anchor_proof)?;
     verify_authenticated_blob_execution_payload(source, statement.blob_hashes, &projected)?;
     Ok((projected, digest))

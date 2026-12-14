@@ -51,8 +51,6 @@ pub(super) struct EtnaRange {
     pub(super) last: u64,
     pub(super) generation: u64,
     pub(super) reference_number: u64,
-    pub(super) block_count: usize,
-    pub(super) cursor: u64,
 }
 
 impl EtnaRange {
@@ -72,16 +70,6 @@ impl EtnaRange {
                     "empty, reversed or exceeds configured block budget",
                 )
             })?;
-        let cursor = uint48(
-            statement.forced_inclusion_head_before,
-            "forced-inclusion cursor",
-        )?;
-        if statement.input.forced_inclusion_head != U256::from(cursor) {
-            return Err(preflight(
-                "range",
-                "forced-inclusion consumption is unsupported",
-            ));
-        }
         if statement.cut_leaves.len() != block_count - 1 {
             return Err(preflight("range", "cut count differs from the exact range"));
         }
@@ -102,8 +90,6 @@ impl EtnaRange {
                 statement.input.l1_reference_block_number,
                 "reference number",
             )?,
-            block_count,
-            cursor,
         })
     }
 }
@@ -169,7 +155,6 @@ pub async fn collect_etna_host_resources(
         blocks: range_blocks,
         covered,
         parent_anchor,
-        cursors,
     } = project_range(
         statement,
         policy,
@@ -213,7 +198,6 @@ pub async fn collect_etna_host_resources(
             range: RangeInput {
                 blocks: range_blocks,
                 statement: statement.clone(),
-                post_block_cursors: cursors,
                 parent_execution_header: execution.parent_header,
                 l1_history: history,
             },
@@ -256,7 +240,6 @@ struct ProjectedRange {
     blocks: Vec<RangeBlockInput>,
     covered: BTreeMap<u64, B256>,
     parent_anchor: Option<(u64, B256)>,
-    cursors: Vec<u64>,
 }
 
 fn project_range(
@@ -295,12 +278,10 @@ fn project_range(
             execution_transactions: &el.body.transactions,
         })
         .collect();
-    let cursors = vec![range.cursor; range.block_count];
     let (projections, _) = verify_range_statement_projection(
         &blocks,
         &context,
         &statement.as_statement(),
-        &cursors,
         &execution.parent_header,
     )
     .map_err(|err| preflight("range projection", err))?;
@@ -338,7 +319,6 @@ fn project_range(
         blocks: range_blocks,
         covered,
         parent_anchor,
-        cursors,
     })
 }
 

@@ -317,7 +317,7 @@ fn inbox_fixture(inbox: Address, words: &[(U256, U256)]) -> (B256, Vec<u8>) {
 }
 
 fn fixture_inbox(number: u64) -> (B256, Vec<u8>) {
-    // Preserve distinct authentic roots across L1 heights without changing the seven opened words.
+    // Preserve distinct authentic roots across L1 heights without changing the six opened words.
     inbox_fixture(
         Address::repeat_byte(0x11),
         &[(U256::from(999), U256::from(number))],
@@ -457,7 +457,7 @@ impl RangeFixture {
                 &fixture_inbox(height).1,
             ]);
             let optional_anchor = list(&[&anchor_witness]);
-            envelope.extend(list(&[&item, &optional_anchor, &[0xc0]]));
+            envelope.extend(list(&[&item, &optional_anchor]));
 
             let (_, mut comet) = decode_canonical_block(&stock_block).unwrap();
             comet.header.chain_id = chain_id(&domain).unwrap().parse().unwrap();
@@ -530,7 +530,7 @@ impl RangeFixture {
                 .as_ref()
                 .map_or_else(|| vec![0xc0], |raw| list(&[raw]));
             let mut envelope = vec![0x06];
-            envelope.extend(list(&[&block.item, &optional_anchor, &[0xc0]]));
+            envelope.extend(list(&[&block.item, &optional_anchor]));
             block.comet.data = vec![envelope];
             if let Some(hash) = previous {
                 block.comet.header.last_block_id.as_mut().unwrap().hash = hash;
@@ -565,7 +565,6 @@ impl RangeFixture {
                     U256::from(block.execution.number),
                     block.execution.hash_slow(),
                     B256::from_slice(header_hash(&block.comet.header).as_bytes()),
-                    U256::ZERO,
                 )
             })
             .collect()
@@ -588,11 +587,9 @@ impl RangeFixture {
                 last_comet_hash: context.last_comet_hash,
                 last_state_root: self.blocks.last().unwrap().execution.state_root,
                 l1_reference_block_number: U256::from(17 + self.l1_headers.len()),
-                forced_inclusion_head: U256::ZERO,
             },
             l1_reference_block_hash: alloy_primitives::keccak256(self.l1_headers.last().unwrap()),
             blob_hashes: hashes,
-            forced_inclusion_head_before: U256::ZERO,
             cut_leaves,
         }
     }
@@ -879,14 +876,12 @@ impl AuthenticatedRangeFixture {
     fn verify_statement(
         &self,
         statement: &LandStatement<'_>,
-        cursors: &[u64],
     ) -> anyhow::Result<(Vec<ExecutionProjection<'_>>, B256)> {
         verify_blob_range_statement_projection(
             &self.source,
             &self.range.inputs(),
             &self.range.context,
             statement,
-            cursors,
             &self.range.parent,
             self.range
                 .l1_proof(&self.range.openings(&self.range.l1_headers)),
@@ -975,7 +970,7 @@ fn authenticated_singleton_fixture() -> &'static AuthenticatedRangeFixture {
 fn binds_an_authenticated_singleton_to_its_statement() {
     let fixture = authenticated_singleton_fixture();
     let statement = fixture.range.statement(&fixture.hashes, &[]);
-    let (projected, digest) = fixture.verify_statement(&statement, &[0]).unwrap();
+    let (projected, digest) = fixture.verify_statement(&statement).unwrap();
 
     assert_eq!(digest, statement.try_digest().unwrap());
     assert_eq!(projected.len(), 1);
@@ -991,7 +986,7 @@ fn binds_an_authenticated_range_with_an_interior_cut() {
     let leaves = fixture.range.cut_leaves();
     assert_eq!(leaves.len(), 1);
     let statement = fixture.range.statement(&fixture.hashes, &leaves);
-    let (projected, digest) = fixture.verify_statement(&statement, &[0, 0]).unwrap();
+    let (projected, digest) = fixture.verify_statement(&statement).unwrap();
 
     assert_eq!(digest, statement.try_digest().unwrap());
     assert_eq!(projected.len(), 2);
@@ -1009,7 +1004,7 @@ fn rejects_statement_hash_values_and_counts_that_disagree_with_the_source() {
     let statement = fixture
         .range
         .statement(core::slice::from_ref(&wrong_hash), &[]);
-    let error = fixture.verify_statement(&statement, &[0]).unwrap_err();
+    let error = fixture.verify_statement(&statement).unwrap_err();
     assert!(
         error.to_string().contains("versioned hash mismatch"),
         "{error:?}"
@@ -1021,7 +1016,7 @@ fn rejects_statement_hash_values_and_counts_that_disagree_with_the_source() {
         (&[expected_hash; 7][..], "requires between 1 and 6 blobs"),
     ] {
         let statement = fixture.range.statement(hashes, &[]);
-        let error = fixture.verify_statement(&statement, &[0]).unwrap_err();
+        let error = fixture.verify_statement(&statement).unwrap_err();
         assert!(error.to_string().contains(message), "{error:?}");
     }
 }
@@ -1038,7 +1033,6 @@ fn rejects_statement_hash_reordering_against_individually_authentic_blobs() {
         &fixture.range.inputs(),
         &fixture.range.context,
         &statement,
-        &[0],
         &fixture.range.parent,
         fixture
             .range
@@ -1070,7 +1064,7 @@ fn propagates_origin_and_terminal_statement_mismatches() {
     for (expected, mutate) in mutations {
         let mut statement = fixture.range.statement(&fixture.hashes, &leaves);
         mutate(&mut statement);
-        let error = fixture.verify_statement(&statement, &[0, 0]).unwrap_err();
+        let error = fixture.verify_statement(&statement).unwrap_err();
         assert!(
             matches!(
                 error.downcast_ref::<RangeStatementProjectionError>(),
@@ -1082,21 +1076,10 @@ fn propagates_origin_and_terminal_statement_mismatches() {
 }
 
 #[test]
-fn propagates_invalid_cursor_shape_and_cut_leaf() {
+fn propagates_invalid_cut_leaf() {
     let fixture = authenticated_range_fixture();
-    let leaves = fixture.range.cut_leaves();
-    let statement = fixture.range.statement(&fixture.hashes, &leaves);
-    let error = fixture.verify_statement(&statement, &[0, 2]).unwrap_err();
-    assert!(
-        matches!(
-            error.downcast_ref::<RangeStatementProjectionError>(),
-            Some(RangeStatementProjectionError::CursorStep { height: 19, .. })
-        ),
-        "{error:?}"
-    );
-
     let statement = fixture.range.statement(&fixture.hashes, &[B256::ZERO]);
-    let error = fixture.verify_statement(&statement, &[0, 0]).unwrap_err();
+    let error = fixture.verify_statement(&statement).unwrap_err();
     assert!(
         matches!(
             error.downcast_ref::<RangeStatementProjectionError>(),
@@ -1117,7 +1100,6 @@ fn rejects_a_statement_whose_authentic_blobs_derive_a_different_range() {
         &fixture.range.inputs(),
         &fixture.range.context,
         &statement,
-        &[0, 0],
         &fixture.range.parent,
         fixture
             .range
@@ -1133,102 +1115,30 @@ fn rejects_a_statement_whose_authentic_blobs_derive_a_different_range() {
     );
 }
 
-fn cut_leaves_for_constant_cursor(range: &RangeFixture, cursor: u64) -> Vec<B256> {
-    range.blocks[..range.blocks.len() - 1]
-        .iter()
-        .map(|block| {
-            cut_leaf(
-                U256::from(block.execution.number),
-                block.execution.hash_slow(),
-                B256::from_slice(header_hash(&block.comet.header).as_bytes()),
-                U256::from(cursor),
-            )
-        })
-        .collect()
-}
-
 #[test]
-fn phase_one_preserves_nonzero_and_maximum_cursors() {
-    let fixture = authenticated_range_fixture();
-    for cursor in [7, etna_core::params::UINT48_MAX] {
-        let cuts = cut_leaves_for_constant_cursor(&fixture.range, cursor);
-        let mut statement = fixture.range.statement(&fixture.hashes, &cuts);
-        statement.forced_inclusion_head_before = U256::from(cursor);
-        statement.input.forced_inclusion_head = U256::from(cursor);
-        let (_, digest) = fixture
-            .verify_statement(&statement, &[cursor, cursor])
-            .unwrap();
-        assert_eq!(digest, statement.try_digest().unwrap());
-    }
-}
+fn rejects_legacy_three_field_envelopes_even_with_an_empty_third_field() {
+    use raiko2_protocol_etna::{projection::ProjectionError, range::RangeProjectionError};
 
-#[test]
-fn phase_one_rejects_consumption_with_consistent_statement_and_cuts() {
-    let fixture = authenticated_range_fixture();
-    for cursors in [[0, 1], [1, 1]] {
-        let cuts = cut_leaves_for_constant_cursor(&fixture.range, cursors[0]);
-        let mut statement = fixture.range.statement(&fixture.hashes, &cuts);
-        statement.input.forced_inclusion_head = U256::from(1);
-        raiko2_protocol_etna::range::verify_range_statement_projection(
-            &fixture.range.inputs(),
-            &fixture.range.context,
-            &statement,
-            &cursors,
-            &fixture.range.parent,
-        )
-        .unwrap();
-        let error = fixture
-            .verify_statement(&statement, &cursors)
-            .expect_err("phase one must reject actual cursor consumption");
-        assert!(error.to_string().contains("phase-one Etna"), "{error:?}");
-    }
-}
-
-#[test]
-fn phase_one_rejects_carried_fi_witnesses_without_cursor_consumption() {
-    let fixture = authenticated_range_fixture();
-    for index in 0..2 {
-        let mut range = RangeFixture::new(2);
+    for extra in [&[0xc0][..], &[0xc2, 0xc1, 0x01][..]] {
+        let mut range = RangeFixture::new(1);
+        let block = &mut range.blocks[0];
         let mut envelope = vec![0x06];
         envelope.extend(list(&[
-            &range.blocks[index].item,
-            &list(&[range.blocks[index].anchor_witness.as_ref().unwrap()]),
-            &[0xc2, 0xc1, 0x01],
+            &block.item,
+            &list(&[block.anchor_witness.as_ref().unwrap()]),
+            extra,
         ]));
-        range.blocks[index].comet.data = vec![envelope];
-        let mut previous = None;
-        for block in &mut range.blocks {
-            if let Some(hash) = previous {
-                block.comet.header.last_block_id.as_mut().unwrap().hash = hash;
-            }
-            block.comet.header.data_hash = Some(data_hash(&block.comet.data));
-            previous = Some(header_hash(&block.comet.header));
-        }
-        range.context.last_comet_hash = B256::from_slice(previous.unwrap().as_bytes());
-        let cuts = range.cut_leaves();
-        let statement = range.statement(&fixture.hashes, &cuts);
-        let (projected, _) = raiko2_protocol_etna::range::verify_range_statement_projection(
-            &range.inputs(),
-            &range.context,
-            &statement,
-            &[0, 0],
-            &range.parent,
-        )
-        .unwrap();
-        assert!(projected[index].forced_witness().is_some());
-        verify_authenticated_blob_execution_payload(&fixture.source, &fixture.hashes, &projected)
-            .unwrap();
-        let error = verify_blob_range_statement_projection(
-            &fixture.source,
-            &range.inputs(),
-            &range.context,
-            &statement,
-            &[0, 0],
-            &range.parent,
-            range.l1_proof(&range.openings(&range.l1_headers)),
-        )
-        .expect_err("phase one must reject a carried FI witness even with unchanged cursors");
-        assert!(error.to_string().contains("phase-one Etna"), "{error:?}");
+        block.comet.data = vec![envelope];
+        block.comet.header.data_hash = Some(data_hash(&block.comet.data));
+        range.context.last_comet_hash =
+            B256::from_slice(header_hash(&block.comet.header).as_bytes());
+        assert!(matches!(
+            verify_range_projection(&range.inputs(), &range.context, &range.parent),
+            Err(RangeProjectionError::Projection {
+                source: ProjectionError::TrailingData,
+                ..
+            })
+        ));
     }
 }
 
@@ -1246,7 +1156,6 @@ fn verify_l1_range(
         &range.inputs(),
         &range.context,
         &statement,
-        &vec![0; range.blocks.len()],
         &range.parent,
         L1AnchorProof {
             limits: L1HistoryLimits {
@@ -1270,7 +1179,6 @@ fn l1_authentication_accepts_generation_first_and_multiple_headers() {
                 &fixture
                     .range
                     .statement(&fixture.hashes, &fixture.range.cut_leaves()),
-                &vec![0; fixture.range.blocks.len()],
             )
             .unwrap();
         assert_ne!(digest, B256::ZERO);
@@ -1318,7 +1226,7 @@ fn l1_authentication_rejects_wrong_reference_number_hash_and_upper_bits() {
             _ => statement.input.l1_reference_block_number += U256::from(1) << 64,
         }
         let error = fixture
-            .verify_statement(&statement, &[0, 0])
+            .verify_statement(&statement)
             .expect_err("Q must bind both full-width fields");
         assert!(error.to_string().contains("L1"), "{error:?}");
     }

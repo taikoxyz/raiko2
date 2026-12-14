@@ -12,7 +12,7 @@ use etna_core::{
 use raiko2_guest_common::etna::EtnaAcceptancePolicy;
 use raiko2_primitives::{ExecutionWitness, RaikoResult};
 use raiko2_protocol_etna::{
-    anchor::{ANCHOR_INBOX_SLOTS, verify_phase_one_queue},
+    anchor::ANCHOR_INBOX_SLOTS,
     consensus::{authenticate_origin, origin_slots},
     input::{L1CommitteeInput, LandStatementInput},
 };
@@ -195,10 +195,6 @@ pub(super) async fn collect_anchors(
             (vec![slot(278), slot(279)], 0)
         };
         let (witness, words) = read_inbox(source, &view, inbox, &slots, budget).await?;
-        if ordinary {
-            verify_phase_one_queue(words[5], U256::from(range.cursor))
-                .map_err(|err| preflight("anchor forced-inclusion queue", err))?;
-        }
         let hash = B256::from(words[key_index]);
         let keys = if let Some(keys) = fallback.get(&hash) {
             keys.clone()
@@ -348,7 +344,6 @@ mod tests {
     async fn parent_only_anchor_opens_committee_state_outside_covered_history() {
         use alloy_consensus::TrieAccount;
         use alloy_primitives::{KECCAK256_EMPTY, keccak256};
-        use etna_core::types::GenerationTiming;
         use raiko2_primitives::WitnessStateNode;
         use risc0_ethereum_trie::Trie;
 
@@ -446,7 +441,8 @@ mod tests {
             )
         };
         let (parent_root, parent_proof) = make_proof(90, vec![slot(278), slot(279)]);
-        let (covered_root, covered_proof) = make_proof(94, ANCHOR_INBOX_SLOTS.map(slot).to_vec());
+        let (covered_root, covered_proof) =
+            make_proof(94, [268, 270, 271, 278, 279, 293].map(slot).to_vec());
         let source = Anchors {
             inbox,
             proofs: BTreeMap::from([(90, parent_proof), (94, covered_proof)]),
@@ -463,10 +459,7 @@ mod tests {
                 l1_number: 1,
                 l1_timestamp: 1,
                 fallback_keys_hash: keys.hash(),
-                timing: GenerationTiming {
-                    forced_inclusion_delay: 1,
-                    max_anchor_age: 2,
-                },
+                max_anchor_age: 1152,
             },
             origin_keys: keys,
         };
@@ -475,8 +468,6 @@ mod tests {
             last: 13,
             generation: 0,
             reference_number: 100,
-            block_count: 1,
-            cursor: 0,
         };
         let mut budget = ResourceBudget::new(32 * 1024);
         let anchors = collect_anchors(

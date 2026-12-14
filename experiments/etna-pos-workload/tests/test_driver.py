@@ -24,6 +24,8 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIn("serde_json", manifest["dependencies"])
             self.assertIn("etna-core", manifest["dependencies"])
             self.assertNotIn("dev-dependencies", manifest)
+            production = tomllib.loads((root / "guests/sp1/Cargo.toml").read_text())
+            self.assertEqual(manifest["target"], production["target"])
             patch = manifest["patch"]["crates-io"]["revm-primitives"]["path"]
             self.assertEqual((experiment / patch).resolve(), root / "guests/ordered-primitives")
 

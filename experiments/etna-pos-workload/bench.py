@@ -97,10 +97,11 @@ def derive_workspace(workspace):
     manifest = (production / "Cargo.toml").read_text()
     bins = manifest.index("[[bin]]")
     deps = manifest.index("[dependencies]")
-    features = manifest.index("[features]")
+    # Preserve the zkVM-only native Keccak feature and all production patches.
+    target = manifest.index("[target.", deps)
     # The diagnostic has its own bins and direct dependencies, with no guest tests.
     deps_end = manifest.index("\n[", deps) + 1
-    patches = manifest[features:].replace(
+    guest_config = manifest[target:].replace(
         'path = "../ordered-primitives"', 'path = "../../guests/ordered-primitives"'
     )
     pinned = tomllib.loads((production / "Cargo.lock").read_text())["package"]
@@ -124,7 +125,7 @@ def derive_workspace(workspace):
         + manifest[deps:deps_end]
         + "\n".join(direct)
         + "\n\n"
-        + patches
+        + guest_config
     )
     (experiment / "Cargo.toml").write_text(derived)
     shutil.copyfile(production / "Cargo.lock", experiment / "Cargo.lock")

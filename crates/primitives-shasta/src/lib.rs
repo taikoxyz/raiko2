@@ -25,7 +25,8 @@ pub use fixture::{
 pub use input::{
     ANCESTOR_HEADER_WINDOW_LIMIT, GuestInput, ShastaRawAggregationGuestInput,
     ShastaRisc0AggregationGuestInput, ShastaZkAggregationGuestInput,
-    roll_proposal_ancestor_headers, roll_proposal_ancestor_headers_in_place,
+    proposal_ancestor_header_window, roll_proposal_ancestor_headers,
+    roll_proposal_ancestor_headers_in_place,
 };
 pub use proof::{
     build_proof_carry_data_from_witness_spec, build_proof_carry_data_with_chain_spec,

@@ -186,6 +186,23 @@ cargo run -r -p xtask -- latest-proposal-request \
 The helper scans recent L1 `Proposed` logs to find the newest proposal, then scans recent L2 block
 headers to recover the contiguous `l2_block_numbers` range for that proposal.
 
+## Check guest state collections
+
+SP1 and RISC0 patch `revm-primitives` in their standalone Cargo manifests. The
+[guest adapter](../guests/ordered-primitives/src/lib.rs) uses B-trees for revm
+state lookups and leaves the host dependency graph unchanged. When upgrading
+revm, match the adapter version and its upstream Git revision to the published
+crate and refresh both guest lockfiles. Check that the patch still reaches the
+concrete state types before rebuilding the ELFs.
+
+```bash
+cargo test --locked --manifest-path guests/sp1/Cargo.toml --lib --test ordered_state
+cargo test --locked --manifest-path guests/risc0/Cargo.toml --lib --test ordered_state
+```
+
+These native tests also replay proposal 41455 against a known commitment.
+Run [guest benchmarks](#guest-benchmarking) separately to measure the compiled ELFs.
+
 ## Build Guest ELFs
 
 Guest programs live under `guests/` as standalone crates. Use `just` by default:

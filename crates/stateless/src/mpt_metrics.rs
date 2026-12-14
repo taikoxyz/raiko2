@@ -498,6 +498,7 @@ impl TrieSnapshot {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn node_counts_and_bytes(&self) -> (MptNodeKindCounts, u64) {
         let mut counts = MptNodeKindCounts::default();
         let mut bytes = 0;

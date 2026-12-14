@@ -8,11 +8,9 @@ use reth_errors::ProviderError;
 use reth_revm::state::Bytecode;
 use reth_trie_common::HashedPostState;
 use risc0_ethereum_trie::CachedTrie;
-#[cfg(feature = "mpt-metrics")]
-use std::collections::BTreeSet;
 use std::{
     cell::RefCell,
-    collections::hash_map::Entry,
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     marker::PhantomData,
     panic::{AssertUnwindSafe, catch_unwind},
 };
@@ -23,6 +21,10 @@ use crate::mpt_metrics::{
     MptWorkloadMetrics, MutationObservation, PathObservation, TrieSnapshot, observe_mutation,
 };
 use crate::trie::StatelessTrie;
+
+#[cfg(test)]
+mod shared_storage_tests;
+mod write_paths;
 
 /// Zero-overhead helper for tries that only contain RLP encoded data.
 #[derive(Debug, Clone, Default)]
@@ -126,7 +128,7 @@ impl<T: alloy_rlp::Decodable + alloy_rlp::Encodable> RlpTrie<T> {
         self.inner.rlp_nodes()
     }
 
-    #[cfg(feature = "mpt-metrics")]
+    #[cfg(all(test, feature = "mpt-metrics"))]
     const fn snapshot(&self) -> &TrieSnapshot {
         &self.snapshot
     }
@@ -214,8 +216,10 @@ impl<T: alloy_rlp::Decodable + alloy_rlp::Encodable> RlpTrie<T> {
 pub(super) struct SparseState {
     /// state MPT containing all used accounts
     state: RlpTrie<TrieAccount>,
-    /// storage MPTs sorted by the hashed address of their account
-    storages: RefCell<B256Map<RlpTrie<U256>>>,
+    /// Only authenticated account data can populate this cheap address-to-root index.
+    storage_roots: RefCell<BTreeMap<B256, B256>>,
+    /// One decoded read view per storage root within this witness.
+    storages: RefCell<BTreeMap<B256, RlpTrie<U256>>>,
 
     /// all relevant MPT nodes by their Keccak hash
     rlp_by_digest: B256Map<Bytes>,
@@ -228,6 +232,19 @@ pub(super) struct SparseState {
 type RlpByDigestResult = (B256Map<Bytes>, MptHydrationMetrics);
 #[cfg(not(feature = "mpt-metrics"))]
 type RlpByDigestResult = B256Map<Bytes>;
+
+/// Changes remain separate from the authenticated input until every account
+/// has been processed, even if one output root equals another account's input.
+#[derive(Default)]
+struct StorageWrites {
+    consumed: BTreeSet<B256>,
+    updated: BTreeMap<B256, RlpTrie<U256>>,
+    path_nodes: Vec<Bytes>,
+}
+
+fn storage_error(error: impl std::fmt::Display) -> StatelessValidationError {
+    StatelessValidationError::StatelessExecutionFailed(error.to_string())
+}
 
 impl SparseState {
     #[cfg(not(feature = "mpt-metrics"))]
@@ -303,55 +320,142 @@ impl SparseState {
                 .remove_observed(hashed_address)
                 .map_err(observation_validation_error)?;
             self.metrics.get_mut().account_deletes.record(&observation);
-            if let Some(storage) = self.storages.get_mut().remove(hashed_address) {
-                let (nodes, bytes) = storage.snapshot().node_counts_and_bytes();
-                let metrics = self.metrics.get_mut();
-                metrics.materialized_storage_drop_operations += 1;
-                metrics.materialized_storage_drop_nodes.add_assign(nodes);
-                metrics.materialized_storage_drop_encoded_bytes += bytes;
-            }
         }
         #[cfg(not(feature = "mpt-metrics"))]
-        {
-            self.state.remove(hashed_address);
-            self.storages.get_mut().remove(hashed_address);
-        }
+        self.state.remove(hashed_address);
+        // Another account can still refer to the same root.
+        self.storage_roots.get_mut().remove(hashed_address);
         Ok(())
     }
 
-    /// Returns a mutable version of the storage trie of the given account.
-    fn storage_trie_mut(
+    fn storage_root(&self, address: B256) -> Result<B256, ProviderError> {
+        if let Some(&root) = self.storage_roots.borrow().get(&address) {
+            return Ok(root);
+        }
+        Ok(self
+            .account_by_hash(address)?
+            .map_or(EMPTY_ROOT_HASH, |a| a.storage_root))
+    }
+
+    fn account_by_hash(&self, hashed_address: B256) -> Result<Option<TrieAccount>, ProviderError> {
+        #[cfg(feature = "mpt-metrics")]
+        let observation = self
+            .state
+            .observe_path(hashed_address)
+            .map_err(observation_provider_error)?;
+        let account =
+            catch_unwind(AssertUnwindSafe(|| self.state.get(hashed_address))).map_err(|_| {
+                ProviderError::TrieWitnessError(format!(
+                    "state trie unresolved while loading account {hashed_address}"
+                ))
+            })??;
+        #[cfg(feature = "mpt-metrics")]
+        self.metrics.borrow_mut().account_reads.record(&observation);
+        if let Some(account) = &account {
+            self.storage_roots
+                .borrow_mut()
+                .insert(hashed_address, account.storage_root);
+        }
+        Ok(account)
+    }
+
+    #[cfg_attr(not(feature = "mpt-metrics"), allow(clippy::unused_self))]
+    fn load_storage(
+        &self,
+        root: B256,
+        nodes: &B256Map<Bytes>,
+    ) -> Result<RlpTrie<U256>, ProviderError> {
+        let trie = RlpTrie::from_prehashed(root, nodes).map_err(ProviderError::other)?;
+        #[cfg(feature = "mpt-metrics")]
+        self.metrics
+            .borrow_mut()
+            .storage_materializations
+            .add_assign(trie.materialization_observation());
+        Ok(trie)
+    }
+
+    /// Take the read view for the first writer. Further writers must start from the
+    /// original root. Give each only its own update paths, never a deep trie clone.
+    fn apply_storage(
         &mut self,
-        hashed_address: B256,
-    ) -> Result<&mut RlpTrie<U256>, ProviderError> {
-        let trie = match self.storages.get_mut().entry(hashed_address) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                // build the storage trie matching the storage root of the account
-                #[cfg(feature = "mpt-metrics")]
-                {
-                    let observation = self
-                        .state
-                        .observe_path(hashed_address)
-                        .map_err(observation_provider_error)?;
-                    self.metrics.get_mut().account_reads.record(&observation);
-                }
-                let storage_root = self
-                    .state
-                    .get(hashed_address)?
-                    .map_or(EMPTY_ROOT_HASH, |a| a.storage_root);
-                let trie = RlpTrie::from_prehashed(storage_root, &self.rlp_by_digest)
-                    .map_err(ProviderError::other)?;
-                #[cfg(feature = "mpt-metrics")]
-                self.metrics
-                    .get_mut()
-                    .storage_materializations
-                    .add_assign(trie.materialization_observation());
-                entry.insert(trie)
+        root: B256,
+        slots: &[(B256, U256)],
+        writes: &mut StorageWrites,
+    ) -> Result<B256, StatelessValidationError> {
+        let partial = root != EMPTY_ROOT_HASH && !writes.consumed.insert(root);
+        let mut trie = if partial {
+            let proof =
+                write_paths::collect(root, slots, &self.rlp_by_digest).map_err(storage_error)?;
+            self.load_storage(root, &proof).map_err(storage_error)?
+        } else if let Some(trie) = self.storages.get_mut().remove(&root) {
+            // A root produced by a prior transition may have no original witness.
+            // Preserve its nodes once before moving the only decoded copy.
+            if root != EMPTY_ROOT_HASH && !self.rlp_by_digest.contains_key(&root) {
+                self.index_nodes(trie.rlp_nodes());
             }
+            trie
+        } else {
+            self.load_storage(root, &self.rlp_by_digest)
+                .map_err(storage_error)?
         };
 
-        Ok(trie)
+        // Apply inserts before deletes so unresolved orphans cannot be exposed early.
+        for &(key, value) in slots {
+            if value.is_zero() {
+                continue;
+            }
+            #[cfg(feature = "mpt-metrics")]
+            {
+                let observation = trie
+                    .insert_observed(key, value)
+                    .map_err(observation_validation_error)?;
+                let metrics = self.metrics.get_mut();
+                if observation.path.found {
+                    metrics.storage_updates.record(&observation);
+                } else {
+                    metrics.storage_inserts.record(&observation);
+                }
+            }
+            #[cfg(not(feature = "mpt-metrics"))]
+            trie.insert(key, value);
+        }
+        for &(key, value) in slots {
+            if !value.is_zero() {
+                continue;
+            }
+            #[cfg(feature = "mpt-metrics")]
+            {
+                let observation = trie
+                    .remove_observed(key)
+                    .map_err(observation_validation_error)?;
+                self.metrics.get_mut().storage_deletes.record(&observation);
+            }
+            #[cfg(not(feature = "mpt-metrics"))]
+            trie.remove(key);
+        }
+        #[cfg(feature = "mpt-metrics")]
+        let updated = {
+            let (hash, observation) = trie.hash_observed();
+            self.metrics.get_mut().storage_hashes.record(observation);
+            hash
+        };
+        #[cfg(not(feature = "mpt-metrics"))]
+        let updated = trie.hash();
+
+        if partial {
+            // A path proof cannot answer reads of unmodified slots. Persist its new
+            // nodes alongside the old witness so subsequent reads can resolve both.
+            writes.path_nodes.extend(trie.rlp_nodes());
+        } else {
+            writes.updated.insert(updated, trie);
+        }
+        Ok(updated)
+    }
+
+    fn index_nodes(&mut self, nodes: Vec<Bytes>) {
+        for node in nodes {
+            self.rlp_by_digest.insert(keccak256(&node), node);
+        }
     }
 
     pub(super) fn state_node_count(&self) -> usize {
@@ -393,26 +497,7 @@ impl SparseState {
         address: Address,
         slot: U256,
     ) -> Result<U256, ProviderError> {
-        self.account(address)?;
-        let hashed_address = keccak256(address);
-        let hashed_slot = keccak256(B256::from(slot));
-        let storage_trie = self.storage_trie_mut(hashed_address).map_err(|err| {
-            ProviderError::TrieWitnessError(format!("storage trie missing for {address}: {err}"))
-        })?;
-        #[cfg(feature = "mpt-metrics")]
-        let observation = storage_trie
-            .observe_path(hashed_slot)
-            .map_err(observation_provider_error)?;
-        let value = catch_unwind(AssertUnwindSafe(|| storage_trie.get(hashed_slot))).map_err(
-            |_| {
-                ProviderError::TrieWitnessError(format!(
-                    "storage trie unresolved while address {address} slot {slot} (hashed {hashed_slot})"
-                ))
-            },
-        )??;
-        #[cfg(feature = "mpt-metrics")]
-        self.metrics.get_mut().storage_reads.record(&observation);
-        Ok(value.unwrap_or(U256::ZERO))
+        self.storage(address, slot)
     }
 }
 
@@ -466,7 +551,8 @@ impl StatelessTrie for SparseState {
         Ok((
             Self {
                 state,
-                storages: RefCell::new(B256Map::default()),
+                storage_roots: RefCell::default(),
+                storages: RefCell::default(),
                 rlp_by_digest,
                 #[cfg(feature = "mpt-metrics")]
                 metrics: RefCell::new(MptWorkloadMetrics {
@@ -481,54 +567,16 @@ impl StatelessTrie for SparseState {
 
     /// Returns the `TrieAccount` that corresponds to the `Address`.
     fn account(&self, address: Address) -> Result<Option<TrieAccount>, ProviderError> {
-        let hashed_address = keccak256(address);
-        #[cfg(feature = "mpt-metrics")]
-        let observation = self
-            .state
-            .observe_path(hashed_address)
-            .map_err(observation_provider_error)?;
-        let account = catch_unwind(AssertUnwindSafe(|| self.state.get(hashed_address))).map_err(
-            |_| {
-                ProviderError::TrieWitnessError(format!(
-                    "state trie unresolved while loading account {address} (hashed {hashed_address})"
-                ))
-            },
-        )??;
-        #[cfg(feature = "mpt-metrics")]
-        self.metrics.borrow_mut().account_reads.record(&observation);
-
-        match account {
-            None => Ok(None),
-            Some(account) => {
-                // each time an account is accessed, check whether its storage trie already exists
-                // otherwise construct it from the witness data and the account's storage root
-                match self.storages.borrow_mut().entry(hashed_address) {
-                    Entry::Vacant(entry) => {
-                        let trie =
-                            RlpTrie::from_prehashed(account.storage_root, &self.rlp_by_digest)?;
-                        #[cfg(feature = "mpt-metrics")]
-                        {
-                            self.metrics
-                                .borrow_mut()
-                                .storage_materializations
-                                .add_assign(trie.materialization_observation());
-                        }
-                        entry.insert(trie);
-                    }
-                    Entry::Occupied(_) => {}
-                }
-
-                Ok(Some(account))
-            }
-        }
+        self.account_by_hash(keccak256(address))
     }
 
-    /// Returns the storage slot value that corresponds to the given (address, slot) tuple.
     fn storage(&self, address: Address, slot: U256) -> Result<U256, ProviderError> {
-        let storages = self.storages.borrow();
-        let storage_trie = storages.get(&keccak256(address)).ok_or_else(|| {
-            ProviderError::TrieWitnessError(format!("storage trie missing for {address}"))
-        })?;
+        let root = self.storage_root(keccak256(address))?;
+        let mut storages = self.storages.borrow_mut();
+        let storage_trie = match storages.entry(root) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(self.load_storage(root, &self.rlp_by_digest)?),
+        };
         let hashed_slot = keccak256(B256::from(slot));
         #[cfg(feature = "mpt-metrics")]
         let observation = storage_trie
@@ -547,7 +595,6 @@ impl StatelessTrie for SparseState {
     }
 
     /// Computes the new state root from the `HashedPostState`.
-    #[allow(clippy::too_many_lines)]
     fn calculate_state_root(
         &mut self,
         state: HashedPostState,
@@ -557,6 +604,7 @@ impl StatelessTrie for SparseState {
         // their hashing work deterministic on both sides.
         let state = state.into_sorted();
         let mut removed_accounts = Vec::new();
+        let mut writes = StorageWrites::default();
         for (hashed_address, account) in state.accounts {
             // nonexisting accounts must be removed from the state
             let Some(account) = account else {
@@ -564,73 +612,18 @@ impl StatelessTrie for SparseState {
                 continue;
             };
 
-            // Apply storage changes before computing the storage root.
-            #[cfg(feature = "mpt-metrics")]
-            let storage_root = {
-                let mut inserts_and_updates = Vec::new();
-                let mut deletes = Vec::new();
-                let (root, hash_observation) = {
-                    let storage_trie = self.storage_trie_mut(hashed_address).map_err(|error| {
-                        StatelessValidationError::StatelessExecutionFailed(error.to_string())
-                    })?;
-
-                    if let Some(storage) = state.storages.get(&hashed_address) {
-                        for (hashed_key, value) in &storage.storage_slots {
-                            if !value.is_zero() {
-                                let observation = storage_trie
-                                    .insert_observed(hashed_key, *value)
-                                    .map_err(observation_validation_error)?;
-                                inserts_and_updates.push(observation);
-                            }
-                        }
-                        // Removals happen last so unresolved orphans cannot be exposed early.
-                        for (hashed_key, value) in &storage.storage_slots {
-                            if value.is_zero() {
-                                deletes.push(
-                                    storage_trie
-                                        .remove_observed(hashed_key)
-                                        .map_err(observation_validation_error)?,
-                                );
-                            }
-                        }
-                    }
-                    storage_trie.hash_observed()
-                };
-
-                let metrics = self.metrics.get_mut();
-                for observation in inserts_and_updates {
-                    if observation.path.found {
-                        metrics.storage_updates.record(&observation);
-                    } else {
-                        metrics.storage_inserts.record(&observation);
-                    }
-                }
-                for observation in deletes {
-                    metrics.storage_deletes.record(&observation);
-                }
-                metrics.storage_hashes.record(hash_observation);
-                root
+            let parent_root = self.storage_root(hashed_address).map_err(storage_error)?;
+            let storage_root = if let Some(changes) = state.storages.get(&hashed_address)
+                && !changes.storage_slots.is_empty()
+            {
+                self.apply_storage(parent_root, &changes.storage_slots, &mut writes)?
+            } else {
+                // A balance or nonce update needs no storage nodes.
+                parent_root
             };
-
-            #[cfg(not(feature = "mpt-metrics"))]
-            let storage_root = {
-                let storage_trie = self.storage_trie_mut(hashed_address).map_err(|error| {
-                    StatelessValidationError::StatelessExecutionFailed(error.to_string())
-                })?;
-                if let Some(storage) = state.storages.get(&hashed_address) {
-                    for (hashed_key, value) in &storage.storage_slots {
-                        if !value.is_zero() {
-                            storage_trie.insert(hashed_key, *value);
-                        }
-                    }
-                    for (hashed_key, value) in &storage.storage_slots {
-                        if value.is_zero() {
-                            storage_trie.remove(hashed_key);
-                        }
-                    }
-                }
-                storage_trie.hash()
-            };
+            self.storage_roots
+                .get_mut()
+                .insert(hashed_address, storage_root);
 
             // update/insert the account after all changes have been processed
             let account = TrieAccount {
@@ -654,6 +647,8 @@ impl StatelessTrie for SparseState {
             #[cfg(not(feature = "mpt-metrics"))]
             self.state.insert(hashed_address, account);
         }
+        self.index_nodes(writes.path_nodes);
+        self.storages.get_mut().extend(writes.updated);
         for hashed_address in &removed_accounts {
             self.remove_account(hashed_address)?;
         }
@@ -1080,7 +1075,7 @@ mod mpt_metrics_tests {
         let metrics = state.mpt_workload_metrics();
 
         assert_eq!(metrics.state_materializations.operations, 1);
-        assert_eq!(metrics.storage_materializations.operations, 3);
+        assert_eq!(metrics.storage_materializations.operations, 1);
     }
 
     #[test]

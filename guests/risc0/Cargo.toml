@@ -12,6 +12,10 @@ path = "src/shasta_proposal.rs"
 name = "risc0-shasta-aggregation"
 path = "src/shasta_aggregation.rs"
 
+[[test]]
+name = "ordered_state"
+path = "../ordered-primitives/guest_tests.rs"
+
 [dependencies]
 raiko2-guest-common = { path = "../../crates/guest-common", default-features = false }
 raiko2-primitives = { path = "../../crates/primitives", default-features = false }
@@ -31,11 +35,16 @@ risc0-crypto-evm = "=0.1.0-rc.1"
 k256 = { git = "https://github.com/risc0/RustCrypto-elliptic-curves", tag = "k256/v0.13.4-risczero.1" }
 sha2 = { git = "https://github.com/risc0/RustCrypto-hashes", tag = "sha2-v0.10.8-risczero.0" }
 
+[dev-dependencies]
+serde_json = "1"
+revm = { version = "=43.0.3", default-features = false }
+
 [features]
 default = []
 bench = ["raiko2-guest-common/bench"]
 
 [patch.crates-io]
+revm-primitives = { path = "../ordered-primitives" }
 k256 = { git = "https://github.com/risc0/RustCrypto-elliptic-curves", tag = "k256/v0.13.4-risczero.1" }
 sha2 = { git = "https://github.com/risc0/RustCrypto-hashes", tag = "sha2-v0.10.8-risczero.0" }
 sha2-v0-10-9 = { git = "https://github.com/risc0/RustCrypto-hashes", package = "sha2", tag = "sha2-v0.10.9-risczero.0" }

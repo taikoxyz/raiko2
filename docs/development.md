@@ -192,7 +192,8 @@ SP1 and RISC0 patch `revm-primitives` in their standalone Cargo manifests. The
 [guest adapter](../guests/ordered-primitives/src/lib.rs) uses B-trees for revm
 state lookups and leaves the host dependency graph unchanged. When upgrading
 revm, match the adapter version and its upstream Git revision to the published
-crate and refresh both guest lockfiles. Check that the patch still reaches the
+crate. Refresh the lockfiles for `sp1`, `risc0` and the test-only
+`risc0-zk-gas-width` guest together. Check that the patch still reaches the
 concrete state types before rebuilding the ELFs.
 
 ```bash

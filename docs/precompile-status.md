@@ -61,7 +61,7 @@ Unzen therefore activates nine addresses that the previous `SHANGHAI` mapping ne
 ## Active Precompiles and Guest Hook Coverage
 
 Every address below is active under Unzen. The `Crypto` trait exposes 17 overridable methods;
-`Risc0GuestCrypto` overrides 6 and `Sp1GuestCrypto` overrides 4.
+`Risc0GuestCrypto` overrides 6 and `Sp1GuestCrypto` overrides 2.
 
 | Address | Precompile | Introduced | RISC0 hook | SP1 hook |
 | --- | --- | --- | --- | --- |
@@ -70,8 +70,8 @@ Every address below is active under Unzen. The `Crypto` trait exposes 17 overrid
 | `0x03` | `RIPEMD160` | Frontier | No | No |
 | `0x04` | `IDENTITY` | Frontier | No hook exists | No hook exists |
 | `0x05` | `MODEXP` | Byzantium, repriced by Berlin and Osaka | Yes | No |
-| `0x06` | `BN254_ADD` | Byzantium, repriced by Istanbul | Yes | Yes |
-| `0x07` | `BN254_MUL` | Byzantium, repriced by Istanbul | Yes | Yes |
+| `0x06` | `BN254_ADD` | Byzantium, repriced by Istanbul | Yes | No |
+| `0x07` | `BN254_MUL` | Byzantium, repriced by Istanbul | Yes | No |
 | `0x08` | `BN254_PAIRING` | Byzantium, repriced by Istanbul | No | No |
 | `0x09` | `BLAKE2F` | Istanbul | No | No |
 | `0x0A` | `KZG_POINT_EVALUATION` | Cancun | No | No |
@@ -95,9 +95,11 @@ the zkVM. One nuance at `0x0A`: its versioned-hash step calls `crypto().sha256`,
 do hook, so only its `verify_kzg_proof` core is unaccelerated. The ninth newly active address,
 `0x100`, is covered by RISC0 but not SP1.
 
-**RISC0 and SP1 diverge on two addresses.** RISC0 overrides `modexp` and
-`secp256r1_verify_signature`; SP1 overrides neither. So `0x05` `MODEXP` and the newly active `0x100`
-`P256VERIFY` run unaccelerated under SP1 but accelerated under RISC0.
+**RISC0 and SP1 diverge on four addresses.** RISC0 overrides `modexp`, `bn254_g1_add`,
+`bn254_g1_mul`, and `secp256r1_verify_signature`; SP1 overrides none of them. `0x05` `MODEXP` and
+the newly active `0x100` `P256VERIFY` run unaccelerated under SP1 but accelerated under RISC0.
+`0x06` and `0x07` are accelerated under both, by different routes: RISC0 through its hooks, SP1
+through its patched `bn` backend (see Backend Selection).
 
 ## Backend Selection
 
@@ -106,21 +108,21 @@ selects the `bn` crate for BN254 and enables neither `blst` nor `c-kzg`.
 
 Consequences:
 
-- Both guests hook `0x06` and `0x07`, so the `bn` backend (the `substrate-bn` crate) governs only
-  `0x08` `BN254_PAIRING`.
+- RISC0 hooks `0x06` and `0x07`, so there the `bn` backend (the `substrate-bn` crate) governs only
+  `0x08` `BN254_PAIRING`. SP1 hooks none of the three, so there the `bn` backend governs `0x06`,
+  `0x07`, and `0x08`.
 - BLS12-381 (`0x0B` through `0x11`) falls back to the pure-Rust `ark-bls12-381` implementation.
 - KZG (`0x0A`) falls back to the pure-Rust arkworks implementation rather than `c-kzg`.
 
-The SP1 hooks are not syscall shims in the way the RISC0 hooks are, and they do not all benefit
-from SP1's patched crate graph. `Sp1GuestCrypto::sha256` delegates to `sha2` and
-`secp256k1_ecrecover` to `k256`; `guests/sp1/Cargo.toml` patches both to SP1 forks, so those two are
-accelerated.
+The SP1 hooks are not syscall shims in the way the RISC0 hooks are. `Sp1GuestCrypto::sha256`
+delegates to `sha2` and `secp256k1_ecrecover` to `k256`; `guests/sp1/Cargo.toml` patches both to SP1
+forks, so those two are accelerated.
 
-The BN254 hooks at `0x06` and `0x07` are not. They are hand-written `BigUint` arithmetic over
-`num-bigint 0.4.6` (`guests/sp1/Cargo.toml`), which is absent from that `[patch.crates-io]` block.
-The result is an inversion worth measuring: the two BN254 operations SP1 hooks run on unpatched
-arithmetic, while `0x08` `BN254_PAIRING`, which SP1 does NOT hook, falls through to the `bn`
-backend (`substrate-bn`) that the patch block DOES cover.
+SP1 accelerates BN254 the same way, without a hook. The `[patch.crates-io]` block in
+`guests/sp1/Cargo.toml` replaces `substrate-bn` with SP1's fork, whose base-field arithmetic runs on
+SP1's BN254 field precompiles, and `0x06`, `0x07`, and `0x08` all reach that backend through the
+`Crypto` trait defaults. An `Sp1GuestCrypto` override that does the curve arithmetic in ordinary
+guest code bypasses the patched backend, so do not add one for these addresses.
 
 ## KZG Clarification
 

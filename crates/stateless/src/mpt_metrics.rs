@@ -21,6 +21,14 @@ pub struct MptNodeKindCounts {
 }
 
 impl MptNodeKindCounts {
+    pub(crate) const fn record_node(&mut self, node: &TrieNode) {
+        if let Some(kind) = node_kind(node) {
+            self.increment(kind);
+        } else {
+            self.null += 1;
+        }
+    }
+
     const fn increment(&mut self, kind: MptNodeKind) {
         match kind {
             MptNodeKind::Branch => self.branch += 1,
@@ -140,7 +148,7 @@ impl MptMaterializationMetrics {
         self.unresolved_digest_lookups += other.unresolved_digest_lookups;
     }
 
-    const fn record_resolved_rlp(&mut self, len: usize) {
+    pub(crate) const fn record_resolved_rlp(&mut self, len: usize) {
         self.resolved_hashed_rlp_nodes += 1;
         self.resolved_hashed_rlp_bytes += len as u64;
         self.resolved_digest_lookups += 1;
@@ -498,6 +506,7 @@ impl TrieSnapshot {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn node_counts_and_bytes(&self) -> (MptNodeKindCounts, u64) {
         let mut counts = MptNodeKindCounts::default();
         let mut bytes = 0;

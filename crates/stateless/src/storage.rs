@@ -4,7 +4,7 @@ use crate::{StatelessTrie, sparse::SparseState};
 use alloy_primitives::{Address, B256, U256};
 use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessStateNode};
 
-/// Reads all requested words with one sparse-state hydration and cached per-account storage tries.
+/// Reads all requested words with one sparse-state hydration and storage paths cached by node digest.
 ///
 /// `state_root` must come from the composing verifier's authenticated full header, never cached
 /// witness metadata. Missing proof nodes fail; only an authenticated absence returns zero.

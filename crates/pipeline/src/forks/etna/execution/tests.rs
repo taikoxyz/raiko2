@@ -220,7 +220,7 @@ async fn collects_exact_caller_selected_range_and_full_ancestry() {
             witness
                 .state
                 .windows(2)
-                .all(|pair| pair[0].hash < pair[1].hash)
+                .all(|pair| pair[0].hash() < pair[1].hash())
         );
         assert!(witness.state.contains(&proof_node(0xff00)));
         assert!(

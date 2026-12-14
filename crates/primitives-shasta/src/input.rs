@@ -94,10 +94,10 @@ impl GuestInput {
             let mut proposal_state_nodes = self.proposal_state_nodes.clone();
             let mut known_hashes = proposal_state_nodes
                 .iter()
-                .map(|node| node.hash)
+                .map(WitnessStateNode::hash)
                 .collect::<B256Set>();
             for node in ExecutionWitness::canonicalize_state_nodes(inline_state_nodes()) {
-                if known_hashes.insert(node.hash) {
+                if known_hashes.insert(node.hash()) {
                     proposal_state_nodes.push(node);
                 }
             }
@@ -114,7 +114,7 @@ impl GuestInput {
 
         let mut index_by_hash = B256Map::default();
         for (index, node) in proposal_state_nodes.iter().enumerate() {
-            index_by_hash.entry(node.hash).or_insert_with(|| {
+            index_by_hash.entry(node.hash()).or_insert_with(|| {
                 u32::try_from(index).expect("proposal state pool index exceeds u32")
             });
         }
@@ -128,7 +128,7 @@ impl GuestInput {
                         .witness
                         .state
                         .iter()
-                        .filter_map(|node| index_by_hash.get(&node.hash).copied())
+                        .filter_map(|node| index_by_hash.get(&node.hash()).copied())
                         .collect();
                     ExecutionWitness::canonicalize_state_indices(indices)
                 } else {
@@ -396,11 +396,11 @@ mod tests {
 
         let first_index = canonical_pool
             .iter()
-            .position(|node| node.hash == first.hash)
+            .position(|node| node.hash() == first.hash())
             .expect("first node in canonical pool") as u64;
         let second_index = canonical_pool
             .iter()
-            .position(|node| node.hash == second.hash)
+            .position(|node| node.hash() == second.hash())
             .expect("second node in canonical pool") as u64;
 
         assert_eq!(
@@ -445,11 +445,11 @@ mod tests {
 
         let first_index = canonical_pool
             .iter()
-            .position(|node| node.hash == first.hash)
+            .position(|node| node.hash() == first.hash())
             .expect("first node in canonical pool") as u32;
         let second_index = canonical_pool
             .iter()
-            .position(|node| node.hash == second.hash)
+            .position(|node| node.hash() == second.hash())
             .expect("second node in canonical pool") as u32;
 
         assert_eq!(decoded.proposal_state_nodes, canonical_pool);

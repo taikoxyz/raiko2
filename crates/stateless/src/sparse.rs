@@ -239,7 +239,7 @@ impl SparseState {
             return Ok(witness
                 .state
                 .iter()
-                .map(|node| (node.hash, node.bytes.clone()))
+                .map(|node| (node.hash(), node.bytes().clone()))
                 .collect());
         }
 
@@ -253,7 +253,7 @@ impl SparseState {
                         len: shared_state_nodes.len(),
                     },
                 )?;
-                Ok((node.hash, node.bytes.clone()))
+                Ok((node.hash(), node.bytes().clone()))
             })
             .collect()
     }
@@ -274,8 +274,8 @@ impl SparseState {
 
         if witness.state_indices.is_empty() {
             for node in &witness.state {
-                hydration.record_rlp(node.bytes.len());
-                rlp_by_digest.insert(node.hash, node.bytes.clone());
+                hydration.record_rlp(node.bytes().len());
+                rlp_by_digest.insert(node.hash(), node.bytes().clone());
             }
         } else {
             for index in &witness.state_indices {
@@ -285,8 +285,8 @@ impl SparseState {
                         len: shared_state_nodes.len(),
                     },
                 )?;
-                hydration.record_rlp(node.bytes.len());
-                rlp_by_digest.insert(node.hash, node.bytes.clone());
+                hydration.record_rlp(node.bytes().len());
+                rlp_by_digest.insert(node.hash(), node.bytes().clone());
             }
         }
 
@@ -444,7 +444,7 @@ impl StatelessTrie for SparseState {
         shared_state_nodes: &[WitnessStateNode],
         pre_state_root: B256,
     ) -> Result<(Self, B256Map<Bytecode>), StatelessValidationError> {
-        // First, hash all the RLP nodes once.
+        // Index RLP nodes by the hashes computed at construction.
         #[cfg(feature = "mpt-metrics")]
         let (rlp_by_digest, witness_hydration) = Self::rlp_by_digest(witness, shared_state_nodes)?;
         #[cfg(not(feature = "mpt-metrics"))]

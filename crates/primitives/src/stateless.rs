@@ -243,14 +243,25 @@ impl<'de> Deserialize<'de> for WitnessHeader {
 }
 
 /// Canonical RLP witness node used to materialize sparse tries.
+///
+/// Trie hydration trusts the cached hash. Replace the entire node with
+/// [`Self::from_bytes`] when the RLP changes. Neither field can be changed independently.
+///
+/// ```compile_fail,E0616
+/// use raiko2_primitives::WitnessStateNode;
+/// let mut node = WitnessStateNode::from_bytes(vec![0x80].into());
+/// node.bytes = vec![0xc0].into();
+/// ```
+///
+/// ```compile_fail,E0616
+/// use raiko2_primitives::WitnessStateNode;
+/// let mut node = WitnessStateNode::from_bytes(vec![0x80].into());
+/// node.hash = Default::default();
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WitnessStateNode {
-    /// Keccak hash of `bytes`. Trie hydration keys nodes by it without hashing them again, so it
-    /// must always be computed locally: build nodes with [`Self::from_bytes`], which
-    /// deserialization also goes through after discarding the supplied hash.
-    pub hash: B256,
-    /// Raw RLP bytes for the trie node.
-    pub bytes: Bytes,
+    hash: B256,
+    bytes: Bytes,
 }
 
 impl WitnessStateNode {
@@ -261,6 +272,18 @@ impl WitnessStateNode {
             hash: keccak256(&bytes),
             bytes,
         }
+    }
+
+    /// Return the Keccak hash computed from the RLP at construction.
+    #[must_use]
+    pub const fn hash(&self) -> B256 {
+        self.hash
+    }
+
+    /// Borrow the RLP bytes authenticated by [`Self::hash`].
+    #[must_use]
+    pub const fn bytes(&self) -> &Bytes {
+        &self.bytes
     }
 }
 
@@ -351,8 +374,8 @@ impl ExecutionWitness {
     /// Sort and deduplicate state nodes by hash.
     #[must_use]
     pub fn canonicalize_state_nodes(mut state: Vec<WitnessStateNode>) -> Vec<WitnessStateNode> {
-        state.sort_by_key(|node| node.hash);
-        state.dedup_by_key(|node| node.hash);
+        state.sort_by_key(WitnessStateNode::hash);
+        state.dedup_by_key(|node| node.hash());
         state
     }
 
@@ -658,10 +681,10 @@ mod tests {
             serde_json::from_value(json).expect("deserialize witness from legacy json");
 
         assert_eq!(witness.state.len(), 2);
-        assert_eq!(witness.state[0].hash, keccak256(&first));
-        assert_eq!(witness.state[0].bytes, first);
-        assert_eq!(witness.state[1].hash, keccak256(&second));
-        assert_eq!(witness.state[1].bytes, second);
+        assert_eq!(witness.state[0].hash(), keccak256(&first));
+        assert_eq!(witness.state[0].bytes(), &first);
+        assert_eq!(witness.state[1].hash(), keccak256(&second));
+        assert_eq!(witness.state[1].bytes(), &second);
     }
 
     #[test]
@@ -676,8 +699,9 @@ mod tests {
         let node: WitnessStateNode =
             serde_json::from_value(json).expect("deserialize structured state node");
 
-        assert_eq!(node.hash, keccak256(&bytes));
-        assert_ne!(node.hash, wrong_hash);
+        assert_eq!(node.bytes(), &bytes);
+        assert_eq!(node.hash(), keccak256(&bytes));
+        assert_ne!(node.hash(), wrong_hash);
     }
 
     #[test]
@@ -692,7 +716,8 @@ mod tests {
         let node: WitnessStateNode =
             bincode::deserialize(&encoded).expect("deserialize state node");
 
-        assert_eq!(node.hash, keccak256(&bytes));
+        assert_eq!(node.bytes(), &bytes);
+        assert_eq!(node.hash(), keccak256(&bytes));
     }
 
     #[test]

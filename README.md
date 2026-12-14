@@ -13,9 +13,10 @@ supports proposal validation and proving only for Unzen and later. Both proposal
 witness block timestamp must meet the input chain's built-in Unzen activation.
 
 The main service accepts compact Etna range jobs at `POST /v4/proof/etna`
-when the internal devnet profile is enabled. Preflight acquires Comet, L1,
-beacon and execution resources for the caller's exact range. Native acceptance
-runs before the request goes to the configured Etna SGX backend. Poll the
+when the internal devnet profile is enabled. Preflight collects Comet blocks
+and certificates, L1 execution history and L2 execution witnesses for the
+caller's exact range. Native acceptance runs before the request goes to the
+configured Etna SGX backend. Poll the
 existing `GET /v4/tasks/{id}` endpoint for the proof. The
 [Etna client handoff](docs/etna-client-handoff.md) describes the request and
 proof conversion. The [API](docs/API.md#etna-range-tasks) and

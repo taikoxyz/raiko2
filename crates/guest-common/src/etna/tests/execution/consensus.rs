@@ -196,12 +196,12 @@ impl Fixture {
                         100
                     }),
                     U256::from_be_bytes(fallback.hash().0),
-                    U256::from(1) | (U256::from(1152) << 48),
+                    U256::from(1152),
                 ])
                 .map(|(slot, value)| (U256::from_be_bytes(slot.0), value)),
         );
         if complete_context {
-            words.push((U256::from(282), U256::from(1) | (U256::from(1152) << 48)));
+            words.push((U256::from(282), U256::from(1152)));
         }
         for &(slot, value) in inbox_overrides {
             if let Some(word) = words.iter_mut().find(|word| word.0 == slot) {
@@ -436,7 +436,6 @@ impl Fixture {
                     U256::from(block.execution.number),
                     block.execution.hash_slow(),
                     B256::from_slice(header_hash(&block.comet.header).as_bytes()),
-                    U256::ZERO,
                 )
             })
             .collect();
@@ -487,7 +486,6 @@ impl Fixture {
             blocks,
             &context,
             &statement,
-            &vec![0; blocks.len()],
             parent,
             range.l1_proof(&openings),
             &resources,

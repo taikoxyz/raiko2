@@ -15,7 +15,7 @@ use etna_core::params::UINT48_MAX;
 pub use etna_core::params::config_hash;
 
 sol! {
-    /// The seven static fields of the proposed Etna Inbox landing input.
+    /// The six static fields of the Etna Inbox landing input.
     #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct LandInput {
@@ -31,8 +31,6 @@ sol! {
         bytes32 last_state_root;
         /// Reference L1 block number.
         uint256 l1_reference_block_number;
-        /// Forced inclusion cursor after the terminal block.
-        uint256 forced_inclusion_head;
     }
 }
 
@@ -58,8 +56,6 @@ pub struct LandStatement<'a> {
     pub l1_reference_block_hash: B256,
     /// Versioned blob hashes in commitment order.
     pub blob_hashes: &'a [B256],
-    /// Forced inclusion cursor at the proof origin.
-    pub forced_inclusion_head_before: U256,
     /// Cut leaves in height order for every strictly interior height.
     pub cut_leaves: &'a [B256],
 }
@@ -108,11 +104,11 @@ impl LandStatement<'_> {
         Ok(())
     }
 
-    /// Encodes the raw 19-word ENC-A-35 preimage without checking range or cut count.
+    /// Encodes the raw 17-word ENC-A-35 preimage without checking range or cut count.
     ///
     /// Use [`Self::try_digest`] for runtime statement inputs.
     #[must_use]
-    pub fn preimage(&self) -> [u8; 608] {
+    pub fn preimage(&self) -> [u8; 544] {
         let input = &self.input;
         let encoded = (
             B256::right_padding_from(b"TAIKO_ETNA_LAND_V1"),
@@ -131,8 +127,6 @@ impl LandStatement<'_> {
             input.l1_reference_block_number,
             self.l1_reference_block_hash,
             hash_packed_words(self.blob_hashes),
-            self.forced_inclusion_head_before,
-            input.forced_inclusion_head,
             cut_hash(
                 self.generation,
                 input.parent_height,
@@ -141,7 +135,7 @@ impl LandStatement<'_> {
             ),
         )
             .abi_encode_params();
-        let mut preimage = [0; 608];
+        let mut preimage = [0; 544];
         preimage.copy_from_slice(&encoded);
         preimage
     }
@@ -156,10 +150,10 @@ impl LandStatement<'_> {
     }
 }
 
-/// Computes the four-word cut leaf for one height under ENC-A-29.
+/// Computes the three-word cut leaf for one height under ENC-A-29.
 #[must_use]
-pub fn cut_leaf(height: U256, block_hash: B256, comet_hash: B256, forced_head: U256) -> B256 {
-    keccak256((height, block_hash, comet_hash, forced_head).abi_encode_params())
+pub fn cut_leaf(height: U256, block_hash: B256, comet_hash: B256) -> B256 {
+    keccak256((height, block_hash, comet_hash).abi_encode_params())
 }
 
 /// Computes the raw ENC-A-30 commitment to the supplied leaves in slice order.

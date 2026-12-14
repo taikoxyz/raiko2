@@ -1,4 +1,4 @@
-//! Deterministic Etna acceptance context for the explicitly FI-omitting native PoC.
+//! Deterministic Etna acceptance context for the native PoC.
 
 use super::{verify_range_input_consensus, ConsensusParameters, EtnaBlockExecutionWitness};
 use alethia_reth_block::config::TaikoEvmConfig;
@@ -16,7 +16,6 @@ use etna_core::{
 use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
-    anchor::verify_phase_one_queue,
     consensus::{authenticate_origin, origin_slots},
     input::ConsensusRangeInput,
     l1_history::L1HistoryLimits,
@@ -125,9 +124,6 @@ pub fn etna_devnet_config(chain_id: u64, first_timestamp: u64) -> Result<TaikoEv
 /// come from existing MPT witnesses under Q or an ordinarily authenticated EL/direct-Q root.
 /// The p-only anchor exception supplies committee inputs only, never these context predicates.
 ///
-/// This first PoC deliberately omits forced-inclusion eligibility/skip semantics. Existing
-/// native verification rejects carried FI witnesses and cursor consumption; callers must not
-/// advertise this image as a production FI-capable proof relation. No queue flag is trusted.
 /// Stock `app_hash`, proposer priority and wall-clock admission remain outside the guest statement.
 /// SGX verifier-domain hashing and signing belong to the runtime after this function succeeds.
 ///
@@ -198,7 +194,6 @@ pub fn verify_range_input_acceptance(
         origin_height,
         &input.consensus.origin_fallback_keys,
     )?;
-    let max_anchor_age = origin.timing.max_anchor_age;
     ensure!(
         reference.number() >= origin.l1_number,
         "Etna reference precedes L1 origin"
@@ -264,7 +259,6 @@ pub fn verify_range_input_acceptance(
             &origin,
             generation,
             policy.chain.unsettled_limit,
-            max_anchor_age,
             policy.chain.block_gas_limit,
         )?;
         parent = &block.execution_header;
@@ -371,13 +365,11 @@ fn authenticated_anchor_contexts(
             &[
                 (inbox, U256::from(268)),
                 (inbox, U256::from(270)),
-                (inbox, U256::from(281)),
                 (inbox, U256::from(293)),
             ],
             &resource.witness,
             shared,
         )?;
-        verify_phase_one_queue(words[2], input.range.statement.forced_inclusion_head_before)?;
         result.insert(
             header.number(),
             AnchorContext {
@@ -385,7 +377,7 @@ fn authenticated_anchor_contexts(
                 timestamp: header.timestamp(),
                 generation: words[0],
                 checkpoint: protocol_u48(words[1], "checkpoint height")?,
-                rules: Rules::decode(words[3])?,
+                rules: Rules::decode(words[2])?,
             },
         );
     }
@@ -401,7 +393,6 @@ fn verify_header_context(
     origin: &OriginRecord,
     generation: u64,
     unsettled_limit: u64,
-    max_anchor_age: u64,
     gas_limit: u64,
 ) -> Result<()> {
     ensure!(
@@ -442,7 +433,10 @@ fn verify_header_context(
         .timestamp
         .checked_sub(anchor.timestamp)
         .context("Etna timestamp precedes anchor")?;
-    ensure!(age <= max_anchor_age, "Etna anchor exceeds maximum age");
+    ensure!(
+        age <= origin.max_anchor_age,
+        "Etna anchor exceeds maximum age"
+    );
     let selected = if header.timestamp >= anchor.rules.time {
         anchor.rules.next
     } else {

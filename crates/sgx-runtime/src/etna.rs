@@ -126,18 +126,18 @@ pub(crate) mod independent_tests {
             "payload": {
                 "input": {
                     "range": {
-                        "blocks": [], "post_block_cursors": [], "parent_execution_header": header,
+                        "blocks": [], "parent_execution_header": header,
                         "l1_history": {"reference_header": [], "anchors": []},
                         "statement": {
                             "l1_chain_id": "0x1", "l2_chain_id": "0x28c59",
                             "inbox": Address::repeat_byte(0x11), "generation": "0x0",
                             "parent_hash": B256::repeat_byte(1), "parent_comet_hash": B256::ZERO,
                             "config_hash": B256::repeat_byte(2), "l1_reference_block_hash": B256::repeat_byte(3),
-                            "blob_hashes": [], "forced_inclusion_head_before": "0x0", "cut_leaves": [],
+                            "blob_hashes": [], "cut_leaves": [],
                             "input": {
                                 "parent_height": "0x0", "last_height": "0x1", "last_block_hash": B256::repeat_byte(4),
                                 "last_comet_hash": B256::repeat_byte(5), "last_state_root": B256::repeat_byte(6),
-                                "l1_reference_block_number": "0x12", "forced_inclusion_head": "0x0"
+                                "l1_reference_block_number": "0x12"
                             }
                         }
                     },
@@ -203,6 +203,7 @@ pub(crate) mod independent_tests {
         for mutation in [
             "schema",
             "obsolete",
+            "previous",
             "wide_chain",
             "zero_statement",
             "zero_verifier",
@@ -212,6 +213,7 @@ pub(crate) mod independent_tests {
             match mutation {
                 "schema" => request.schema = "raiko2-shasta-request-v1".to_owned(),
                 "obsolete" => request.schema = "raiko2-etna-request-v1".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v2".to_owned(),
                 "wide_chain" => {
                     request.payload.input.range.statement.l2_chain_id = U256::ONE << 64usize;
                 }

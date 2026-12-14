@@ -47,11 +47,10 @@ fn compact_job() -> Value {
             "parent_hash": hash, "parent_comet_hash": hash, "config_hash": hash,
             "input": {"parent_height": "0x2", "last_height": "0x3",
                 "last_block_hash": hash, "last_comet_hash": hash,
-                "last_state_root": hash, "l1_reference_block_number": "0x10",
-                "forced_inclusion_head": "0x0"},
+                "last_state_root": hash, "l1_reference_block_number": "0x10"},
             "l1_reference_block_hash": hash,
             "blob_hashes": ["0x010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014"],
-            "forced_inclusion_head_before": "0x0", "cut_leaves": []
+            "cut_leaves": []
         },
         "original_blobs": [format!("0x{}", "00".repeat(131_072))],
         "expected_statement_hash": hash
@@ -515,15 +514,45 @@ async fn independent_etna_identity_binds_actual_blob_bytes_and_operator_child() 
 }
 
 #[tokio::test]
-async fn independent_etna_configured_profile_rejects_rehashed_wrong_chain_inbox_or_fi() {
-    for field in ["l1_chain_id", "l2_chain_id", "inbox", "fi"] {
+async fn independent_etna_rejects_legacy_cursor_fields_before_admission() {
+    for (path, field) in [
+        ("/statement", "forced_inclusion_head_before"),
+        ("/statement/input", "forced_inclusion_head"),
+    ] {
+        let runtime = memory_runtime();
+        let engine = Arc::new(CapturingEngine::default());
+        let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+        let mut job = compact_job();
+        job.pointer_mut(path).expect("job field")[field] = json!("0x0");
+        let (status, response) = post(
+            app,
+            "/v4/proof/etna",
+            json!({"proof_type":"sgx", "job":job}).to_string(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {response}");
+        assert_eq!(response["error"], "invalid_request", "{response}");
+        assert!(
+            response["message"]
+                .as_str()
+                .is_some_and(|s| s.contains(field)),
+            "{response}"
+        );
+        assert!(engine.plans.lock().expect("plans").is_empty());
+        assert!(runtime.list_tasks().await.expect("tasks").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn independent_etna_configured_profile_rejects_rehashed_wrong_chain_or_inbox() {
+    for field in ["l1_chain_id", "l2_chain_id", "inbox"] {
         let runtime = memory_runtime();
         let engine = Arc::new(CapturingEngine::default());
         let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
         let mut value = compact_job();
         match field {
             "inbox" => value["statement"][field] = json!(format!("0x{}", "aa".repeat(20))),
-            "fi" => value["statement"]["input"]["forced_inclusion_head"] = json!("0x1"),
             _ => value["statement"][field] = json!("0x1"),
         }
         let mut job: EtnaHostRequest = serde_json::from_value(value).expect("typed mutation");

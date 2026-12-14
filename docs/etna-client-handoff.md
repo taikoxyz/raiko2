@@ -1,17 +1,19 @@
 # Etna SGX client handoff
 
-The `taiko-client-rs` lander can implement `ProofProvider` using the main
+The `taiko-client-rs` lander implements `ProofProvider` using the main
 Raiko2 service. Submit one compact immutable range job to `POST /v4/proof/etna`
 and poll `GET /v4/tasks/{id}`. Raiko2 collects the witnesses, checks complete
 native acceptance and submits to SGX. The client composes the returned raw SGX
 proof for its existing lander. See the [HTTP contract](API.md#etna-range-tasks)
 and [PR #305](https://github.com/taikoxyz/raiko2/pull/305).
 
-Keep the compact job and its single Q unchanged. The host fetches
-[execution-layer ancestry](etna-client-integration.md#l1-ancestry-profile)
-during preflight. Operators must upgrade the host and Etna SGX service together.
-Remove the old `[prover.etna].beacon_rpc` setting and CLI `--beacon-rpc` flag.
-The deployment and simulation results below describe the earlier v1 service.
+Use the [lander adapter](https://github.com/taikoxyz/taiko-mono/blob/0eecec150b1db241b4ed3ee817e3c6ae2e09d27d/packages/taiko-client-rs/crates/lander/src/raiko2.rs)
+with the [matching Inbox](https://github.com/taikoxyz/taiko-mono/blob/02902929f554038564e4bc53e51cad74210aa78e/packages/protocol/contracts/layer1/etna/impl/EtnaInbox.sol).
+The compact schema name remains v1. Regenerate older jobs and proofs because the
+landing digest, cut leaves and envelope changed. Drain old tasks before upgrading
+the lander, host and Etna SGX service together. The internal packet and task
+policy now use v3. The host fetches [execution-layer ancestry](etna-client-integration.md#l1-ancestry-profile)
+for the caller's Q. Remove the old `[prover.etna].beacon_rpc` and `--beacon-rpc` options.
 
 PR #305 delivers basic Etna acceptance and SGX integration. Etna zkVM guest
 entrypoints and RISC0/SP1 backend integration are a subsequent PR; any existing
@@ -19,6 +21,9 @@ Unzen ELF/provenance refresh is compatibility work for the shared execution
 stack and does not make Etna ZK proving available.
 
 ## Verified devnet deployment
+
+This December 3 snapshot predates the 17-word statement. Verify the deployment
+and register the matching SGX build before using the new profile.
 
 | Setting | Observed value |
 | --- | --- |
@@ -36,32 +41,21 @@ in **40.218 s** through compact HTTP submission and polling. The actual
 child and outer accepted the registered SGX proof by read-only `eth_call`.
 See the [live proof record](etna-client-integration.md#main-service-live-proof-2026-12-03).
 
-The live Inbox still points at MockProofVerifier. The Inbox update and live
-blob landing remain cutover work. The [deployment evidence](etna-sgx-verifier-readiness.md)
+The Inbox in that snapshot pointed at MockProofVerifier. The [deployment evidence](etna-sgx-verifier-readiness.md)
 records registration and the earlier fork landing simulation. Verify the genesis
 identities when configuring endpoints because this devnet has reused chain IDs
 after a reset.
 
 ## Client adapter
 
-1. Implement `ProofProvider::prove(&ProofRequest)` where `ProofRequest.batch` is
-   the immutable `PreparedBatch`. The lander CLI currently selects
-   `DummyProofProvider`. Add an explicit opt-in provider mode there, preserving
-   the lander's scheduler, nonce journal, range/Q selection and send path.
-   [Proof trait](https://github.com/taikoxyz/taiko-mono/blob/5fb74db9a03c1a79e63e975269c942bfb72083cc/packages/taiko-client-rs/crates/lander/src/proof.rs)
-   · [Lander CLI](https://github.com/taikoxyz/taiko-mono/blob/5fb74db9a03c1a79e63e975269c942bfb72083cc/packages/taiko-client-rs/bin/client/src/commands/lander.rs)
-2. Project the existing batch to `EtnaHostRequest` below. Reuse the lander's
-   original sidecar and canonical V6 encoder output. Submit
-   `{"proof_type":"sgx","job":<compact job>}` to the main Raiko2 endpoint.
-   Save the returned task ID and poll it within the lander's deadline.
-3. On completion, compare `data.etna.expected_statement_hash` with
-   `batch.statement_hash`. Read the raw SGX proof from `data.proof`,
-   check `data.etna.signed_input` against the configured signature domain, and
-   authenticate the registered signer as described below. Return the ABI-encoded
-   outer proof as `Bytes` through the trait. The existing `land_calldata` and transaction
-   builder supply the original input, cuts and sidecar.
-   [Runner](https://github.com/taikoxyz/taiko-mono/blob/5fb74db9a03c1a79e63e975269c942bfb72083cc/packages/taiko-client-rs/crates/lander/src/runner.rs)
-   · [Transaction builder](https://github.com/taikoxyz/taiko-mono/blob/5fb74db9a03c1a79e63e975269c942bfb72083cc/packages/taiko-client-rs/crates/lander/src/tx.rs)
+1. Pass the immutable `PreparedBatch` to `Raiko2ProofProvider`. The pinned
+   adapter declines a first batch requiring a nonzero-start SignalService witness.
+2. Preserve the caller's original sidecar and Q. The adapter submits the compact
+   request below and polls the returned task ID within the lander's deadline.
+3. The adapter compares the task digest to `batch.statement_hash`, recovers the
+   signer in the configured SGX child domain and wraps the 89-byte subproof.
+   L1 checks registration. The lander supplies the input, cuts and original
+   sidecar when it sends the transaction.
 
 ### Compact job JSON
 
@@ -77,17 +71,17 @@ unknown fields. Its four top-level members are:
 
 Map `batch.snapshot` to the required statement members `l1_chain_id`,
 `l2_chain_id`, `inbox`, `generation`, `config_hash`, `parent_hash` (the snapshot
-`checkpoint_hash`), `parent_comet_hash` (`checkpoint_comet_hash`) and
-`forced_inclusion_head_before` (`forced_inclusion_head`). Set `blob_hashes` from
-`batch.blobs.versioned_hashes` and `cut_leaves` from `batch.leaves`. Set
+`checkpoint_hash`) and `parent_comet_hash` (`checkpoint_comet_hash`).
+Set `blob_hashes` from `batch.blobs.versioned_hashes` and `cut_leaves` from
+`batch.leaves`. Set
 `l1_reference_block_hash` to the hash of the raw Q header used in the batch's
 statement, the first entry of `batch.reference_headers`. Confirm that its block
 number matches `batch.input.l1ReferenceBlockNumber`.
-[PreparedBatch](https://github.com/taikoxyz/taiko-mono/blob/5fb74db9a03c1a79e63e975269c942bfb72083cc/packages/taiko-client-rs/crates/lander/src/types.rs)
+[PreparedBatch](https://github.com/taikoxyz/taiko-mono/blob/0eecec150b1db241b4ed3ee817e3c6ae2e09d27d/packages/taiko-client-rs/crates/lander/src/types.rs)
 
-The `statement.input` object uses the seven fields below, in the order of the
+The `statement.input` object uses the six fields below, in the order of the
 static Solidity `LandInput` tuple. Decode any existing ABI-encoded batch input
-as 224 bytes and write the object fields to compact JSON.
+as 192 bytes and write the object fields to compact JSON.
 
 | JSON field | Solidity type |
 | --- | --- |
@@ -97,15 +91,15 @@ as 224 bytes and write the object fields to compact JSON.
 | `last_comet_hash` | `bytes32` |
 | `last_state_root` | `bytes32` |
 | `l1_reference_block_number` | `uint256` |
-| `forced_inclusion_head` | `uint256` |
 
 Emit unsigned words as `0x`-prefixed quantity strings such as `"0x0"`. Emit
 addresses, hashes and byte strings as `0x`-prefixed fixed-width hex, including
 leading zeros. Preserve full-width ABI words. The covered interval is `(p,h]`
 with `p < h`, uint48 heights and exactly `h - p - 1` strictly interior leaves in
-height order. Each leaf commits the height, EL hash, Comet hash and FI cursor.
-For this FI-disabled profile, require `head == tail` in the landing snapshot
-and preserve the cursor through the range. Use the existing client [statement and cut encoding](https://github.com/taikoxyz/taiko-mono/blob/5fb74db9a03c1a79e63e975269c942bfb72083cc/packages/taiko-client-rs/crates/lander/src/statement.rs).
+height order. Each leaf is `keccak256(abi.encode(height, elHash, cometHash))`.
+The 17-word statement preimage is 544 bytes. Omit both FI cursor fields.
+Even zero-valued legacy fields fail admission. See the client
+[statement and cut encoding](https://github.com/taikoxyz/taiko-mono/blob/0eecec150b1db241b4ed3ee817e3c6ae2e09d27d/packages/taiko-client-rs/crates/lander/src/statement.rs).
 
 ### Submit and poll
 
@@ -165,7 +159,7 @@ For an in-process Rust adapter, feature `etna-host` exposes
 [`remote_prover::prepare_etna_request`](../crates/prover/src/remote_prover/etna_host.rs)
 with explicit sources, policy and SGX child. It returns `Raiko2EtnaRequest`.
 The CLI adds native acceptance and `Gaiko2Prover::prove_etna_request` for SGX.
-Only the complete `raiko2-etna-request-v2` packet is accepted by `POST /prove/etna`.
+Only the complete `raiko2-etna-request-v3` packet is accepted by `POST /prove/etna`.
 The main service hosts the compact entry at `POST /v4/proof/etna`.
 [HTTP contract](API.md#etna-range-tasks)
 
@@ -193,15 +187,14 @@ registered instance. Retain the quote if collecting diagnostic CLI or backend
 output. Bind cached proofs to
 the configured child, chain and registered instance as well as the bare digest.
 Read the child from operator configuration. `Inbox.proofVerifier()` identifies
-the outer verifier slot and still returns the mock on this live Inbox.
+the outer verifier slot and returned the mock in the December 3 snapshot.
 
 Return `abi.encode(subProofs)` for a one-element
 [`ComposeVerifier.SubProof[]`](https://github.com/taikoxyz/taiko-mono/blob/a494d6069acf2aaf4513a7f68a942b5898c31e5f/packages/protocol/contracts/layer1/verifiers/compose/ComposeVerifier.sol)
 with `verifierId = SGX_RETH` (`4`) and `proof = raw89Bytes`. Pass this encoded
 array to `Inbox.land(input, cutLeaves, proof)` and attach the original blobs in
 the same order. Run the existing lander eligibility and fee checks before
-submission. The Inbox needs its authorized implementation update to use the
-outer verifier before genuine cutover testing.
+submission. Confirm that the target Inbox uses the intended verifier before cutover.
 
 The caller controls retries and selection. Retry transient failures on the
 same immutable job while its origin, Q and resources remain usable. If Q becomes

@@ -378,7 +378,6 @@ impl ExecutingRange {
         let range = &fixture.range;
         let leaves = range.cut_leaves();
         let statement = range.statement(&fixture.hashes, &leaves);
-        let cursors = vec![0; range.blocks.len()];
         let witnesses: Vec<_> = self
             .witnesses
             .iter()
@@ -392,7 +391,6 @@ impl ExecutingRange {
             &range.inputs(),
             &range.context,
             &statement,
-            &cursors,
             &range.parent,
             range.l1_proof(&range.openings(&range.l1_headers)),
             &witnesses,
@@ -610,10 +608,7 @@ fn native_etna_rejects_da_bound_wrong_post_state_and_body_commitments() {
         let range = &fixture.authenticated.range;
         let leaves = range.cut_leaves();
         let statement = range.statement(&fixture.authenticated.hashes, &leaves);
-        fixture
-            .authenticated
-            .verify_statement(&statement, &[0])
-            .unwrap();
+        fixture.authenticated.verify_statement(&statement).unwrap();
         assert!(fixture.verify().is_err(), "{mutation}");
     }
 }
@@ -690,7 +685,6 @@ impl ExecutingRange {
                 })
                 .collect(),
             statement: LandStatementInput::from(&statement),
-            post_block_cursors: vec![0; range.blocks.len()],
             parent_execution_header: range.parent.clone(),
             l1_history: AnchoredL1Blocks::from(range.l1_proof(&range.openings(&range.l1_headers))),
         }
@@ -824,7 +818,7 @@ fn native_etna_owned_input_cannot_supply_authority_or_limits() {
 
 #[test]
 fn native_etna_owned_input_preflights_counts_and_transaction_byte_budget() {
-    let fixture = ExecutingRange::new(1, true);
+    let fixture = ExecutingRange::new(2, true);
     let input = fixture.input();
     let resources: Vec<_> = fixture
         .witnesses
@@ -854,10 +848,10 @@ fn native_etna_owned_input_preflights_counts_and_transaction_byte_budget() {
         "{error:?}"
     );
     let mut input = input;
-    input.post_block_cursors.clear();
+    input.blocks.pop();
     input.blocks[0].execution_transactions[0] = vec![0x02];
     let error = fixture.verify_input(&input).unwrap_err();
-    assert!(error.to_string().contains("cursor count"), "{error:?}");
+    assert!(error.to_string().contains("block count"), "{error:?}");
 }
 
 // Independent regressions reuse the existing genuine EVM/MPT fixture.
@@ -878,8 +872,6 @@ fn owned_input_independent_rejects_all_list_count_mismatches() {
     for mutation in [
         "block_missing",
         "block_extra",
-        "cursor_missing",
-        "cursor_extra",
         "tx_missing",
         "tx_extra",
         "comet_missing",
@@ -897,10 +889,6 @@ fn owned_input_independent_rejects_all_list_count_mismatches() {
                     .blocks
                     .push(independent_roundtrip(&original).blocks.remove(1));
             }
-            "cursor_missing" => {
-                input.post_block_cursors.pop();
-            }
-            "cursor_extra" => input.post_block_cursors.push(0),
             "tx_missing" => {
                 input.blocks[1].execution_transactions.pop();
             }

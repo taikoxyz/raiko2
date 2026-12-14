@@ -7,10 +7,7 @@ fn origin() -> OriginRecord {
         l1_number: 18,
         l1_timestamp: 100,
         fallback_keys_hash: B256::ZERO,
-        timing: etna_core::types::GenerationTiming {
-            forced_inclusion_delay: 1,
-            max_anchor_age: 1152,
-        },
+        max_anchor_age: 1152,
     }
 }
 fn block() -> Header {
@@ -66,7 +63,6 @@ fn timestamp_origin_age_and_backpressure_are_exact_at_boundaries() {
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_ok());
@@ -80,7 +76,6 @@ fn timestamp_origin_age_and_backpressure_are_exact_at_boundaries() {
         &wrong_origin,
         2,
         128,
-        1152,
         45_000_000
     )
     .is_err());
@@ -92,7 +87,6 @@ fn timestamp_origin_age_and_backpressure_are_exact_at_boundaries() {
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_err());
@@ -107,7 +101,6 @@ fn timestamp_origin_age_and_backpressure_are_exact_at_boundaries() {
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_err());
@@ -121,7 +114,6 @@ fn timestamp_origin_age_and_backpressure_are_exact_at_boundaries() {
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_ok());
@@ -135,7 +127,6 @@ fn timestamp_origin_age_and_backpressure_are_exact_at_boundaries() {
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_err());
@@ -151,7 +142,6 @@ fn timestamp_origin_age_and_backpressure_are_exact_at_boundaries() {
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_ok());
@@ -164,7 +154,6 @@ fn timestamp_origin_age_and_backpressure_are_exact_at_boundaries() {
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_err());
@@ -179,7 +168,6 @@ fn timestamp_origin_age_and_backpressure_are_exact_at_boundaries() {
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_err());
@@ -204,7 +192,6 @@ fn rules_stop_generation_gas_and_mix_checks_do_not_depend_on_execution_success()
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_ok());
@@ -217,7 +204,6 @@ fn rules_stop_generation_gas_and_mix_checks_do_not_depend_on_execution_success()
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_err());
@@ -231,7 +217,6 @@ fn rules_stop_generation_gas_and_mix_checks_do_not_depend_on_execution_success()
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_ok());
@@ -244,7 +229,6 @@ fn rules_stop_generation_gas_and_mix_checks_do_not_depend_on_execution_success()
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_err());
@@ -258,7 +242,6 @@ fn rules_stop_generation_gas_and_mix_checks_do_not_depend_on_execution_success()
         &origin(),
         2,
         128,
-        1152,
         45_000_000
     )
     .is_err());
@@ -278,7 +261,6 @@ fn rules_stop_generation_gas_and_mix_checks_do_not_depend_on_execution_success()
             &origin(),
             2,
             128,
-            1152,
             45_000_000
         )
         .is_err());

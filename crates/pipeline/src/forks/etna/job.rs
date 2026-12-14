@@ -197,11 +197,9 @@ mod tests {
                 last_comet_hash: B256::repeat_byte(9),
                 last_state_root: B256::repeat_byte(10),
                 l1_reference_block_number: U256::from(42),
-                forced_inclusion_head: U256::ZERO,
             },
             l1_reference_block_hash: B256::repeat_byte(11),
             blob_hashes: vec![ZERO_BLOB_HASH],
-            forced_inclusion_head_before: U256::ZERO,
             cut_leaves: vec![B256::repeat_byte(12)],
         };
         EtnaHostRequest {

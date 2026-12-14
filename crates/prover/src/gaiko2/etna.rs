@@ -417,7 +417,6 @@ mod tests {
                 "input": {
                     "range": {
                         "blocks": blocks,
-                        "post_block_cursors": [0, 0],
                         "parent_execution_header": Header { number: 41, ..Default::default() },
                         "l1_history": {"reference_header": [], "anchors": []},
                         "statement": {
@@ -430,7 +429,6 @@ mod tests {
                             "config_hash": B256::repeat_byte(3),
                             "l1_reference_block_hash": B256::repeat_byte(4),
                             "blob_hashes": [B256::repeat_byte(5)],
-                            "forced_inclusion_head_before": U256::ZERO,
                             "cut_leaves": [B256::repeat_byte(6)],
                             "input": {
                                 "parent_height": U256::from(41),
@@ -438,8 +436,7 @@ mod tests {
                                 "last_block_hash": B256::repeat_byte(7),
                                 "last_comet_hash": B256::repeat_byte(8),
                                 "last_state_root": B256::repeat_byte(9),
-                                "l1_reference_block_number": U256::from(18),
-                                "forced_inclusion_head": U256::ZERO
+                                "l1_reference_block_number": U256::from(18)
                             }
                         }
                     },
@@ -615,6 +612,7 @@ mod tests {
         for (case, expected) in [
             ("schema", "schema"),
             ("obsolete", "schema"),
+            ("previous", "schema"),
             ("wide chain", "chain ID"),
             ("zero verifier", "verifier"),
             ("zero digest", "digest"),
@@ -639,6 +637,7 @@ mod tests {
             match case {
                 "schema" => request.schema = "raiko2-shasta-request-v1".to_owned(),
                 "obsolete" => request.schema = "raiko2-etna-request-v1".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v2".to_owned(),
                 "wide chain" => {
                     range.statement.l2_chain_id = U256::from(u64::MAX) + U256::ONE;
                     apply_digest(&mut request);

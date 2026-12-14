@@ -56,7 +56,6 @@ pub fn verify_range_input_execution(
                 blocks,
                 context,
                 &input.statement.as_statement(),
-                &input.post_block_cursors,
                 &input.parent_execution_header,
                 proof,
                 execution_witnesses,
@@ -71,7 +70,7 @@ pub fn verify_range_input_execution(
 ///
 /// `input` holds only untrusted original bytes, keys and existing state-proof resources. The
 /// caller separately authenticates the deployment/range/checkpoint/reference context, selects
-/// execution configuration and supplies decode/history budgets and remaining phase-one policy.
+/// execution configuration and supplies decode/history budgets and remaining acceptance policy.
 /// All cryptographic storage-root, signer, body, LastCommit and QC checks are performed by
 /// [`verify_blob_range_statement_consensus`]; this adapter never accepts staking words or a
 /// host-approved schedule as authority. Existing block witnesses/shared nodes are reused directly.
@@ -198,7 +197,6 @@ pub fn verify_range_input_consensus(
                 blocks,
                 context,
                 &input.range.statement.as_statement(),
-                &input.range.post_block_cursors,
                 &input.range.parent_execution_header,
                 proof,
                 execution_witnesses,
@@ -228,10 +226,6 @@ fn validate_range_counts(
     ensure!(
         u64::try_from(input.blocks.len()).ok() == Some(expected),
         "Etna owned range block count mismatch"
-    );
-    ensure!(
-        input.post_block_cursors.len() == input.blocks.len(),
-        "Etna owned range cursor count mismatch"
     );
     ensure!(
         witnesses == input.blocks.len(),

@@ -25,6 +25,11 @@ The JSON body has the two fields below.
 | `proof_type` | `"sgx"` |
 | `job` | Compact [EtnaHostRequest](etna-client-handoff.md#compact-job-json) using schema `raiko2-etna-host-request-v1` |
 
+The lander keeps the v1 schema tag and supplies a six-field `statement.input`.
+Compute the digest over the 17 ABI words and the cuts over height, EL hash and
+Comet hash. Both former forced-inclusion fields are rejected even when zero.
+Regenerate legacy jobs before resubmitting.
+
 The route checks the same `prover.submit` ACL and rate limit as proposal
 submission first. If Etna SGX is not configured or a routes override disables
 it, the route returns HTTP 400 `unsupported_proof_type` without reading or
@@ -70,7 +75,7 @@ starting the new host. The separate Shasta blob configuration remains unchanged.
 ## Etna SGX development endpoint
 
 The dedicated SGX backend exposes `POST /prove/etna` only under
-`serve --fork etna`. It accepts the complete `raiko2-etna-request-v2` witness
+`serve --fork etna`. It accepts the complete `raiko2-etna-request-v3` witness
 packet produced by host preflight and returns `raiko2-proof-v1`. The host's
 `[prover.etna].max_blocks` and the backend's `serve --etna-max-blocks N` or
 `RAIKO2_SGX_ETNA_MAX_BLOCKS=N` are separate limits. Both default to 64, and
@@ -78,11 +83,11 @@ the backend CLI overrides its environment setting. Set both explicitly for
 a 100-block run. The backend retains its 64 MiB packet limit, a 30-second
 body-read deadline and single-flight admission with HTTP 503 on contention.
 
-The FI-disabled profile rejects pending FI queues. The
+The
 [host CLI](etna-client-handoff.md#diagnostic-cli) can separately produce and
 inspect complete packets. See the [integration record](etna-client-integration.md)
 for the verifier inputs and the [deployment and simulation evidence](etna-sgx-verifier-readiness.md)
-for the registered devnet instance and current Inbox status.
+for the earlier devnet instance and Inbox snapshot.
 
 ## Overview
 

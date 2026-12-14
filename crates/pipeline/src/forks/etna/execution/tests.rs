@@ -120,11 +120,9 @@ fn fixture(first_ancestor: u64, parent: u64, last: u64) -> (FixtureProvider, Lan
             last_comet_hash: B256::ZERO,
             last_state_root: last_header.state_root,
             l1_reference_block_number: U256::from(100),
-            forced_inclusion_head: U256::ZERO,
         },
         l1_reference_block_hash: B256::repeat_byte(0x37),
         blob_hashes: vec![],
-        forced_inclusion_head_before: U256::ZERO,
         cut_leaves: (parent + 1..last).map(|_| B256::ZERO).collect(),
     };
     let debug_node = proof_node(0xff00);

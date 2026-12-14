@@ -1,8 +1,6 @@
 //! Genuine Inbox paths exercise strict wire decoding without a second MPT implementation.
 use super::*;
-use raiko2_protocol_etna::anchor::{
-    verify_anchor_inbox_witness, verify_phase_one_queue, ANCHOR_INBOX_SLOTS,
-};
+use raiko2_protocol_etna::anchor::{verify_anchor_inbox_witness, ANCHOR_INBOX_SLOTS};
 
 pub(super) fn rlp_fields(raw: &[u8]) -> Vec<Vec<u8>> {
     let mut cursor = raw;
@@ -23,7 +21,7 @@ fn genuine_anchor_account_and_exact_ordered_storage_paths_verify() {
     let words = [
         (U256::from(268), U256::from(2)),
         (U256::from(278), U256::MAX),
-        (U256::from(281), U256::from(3) | (U256::from(7) << 48)),
+        (U256::from(293), U256::from(3) | (U256::from(7) << 48)),
     ];
     let (root, raw) = inbox_fixture(inbox, &words);
     let values = verify_anchor_inbox_witness(&raw, inbox, root).unwrap();
@@ -36,7 +34,7 @@ fn genuine_anchor_account_and_exact_ordered_storage_paths_verify() {
                 .unwrap_or_default()
         );
     }
-    verify_phase_one_queue(values[5], U256::from(7)).unwrap();
+    assert_eq!(ANCHOR_INBOX_SLOTS, [268, 270, 271, 278, 279, 293]);
     assert!(verify_anchor_inbox_witness(&raw, inbox, B256::ZERO).is_err());
 }
 
@@ -130,23 +128,6 @@ fn anchor_witness_rejects_bad_fields_paths_and_noncanonical_slot_lists() {
             verify_anchor_inbox_witness(&mutate_witness(&raw, mutation), inbox, root).is_err(),
             "{mutation}"
         );
-    }
-}
-
-#[test]
-fn phase_one_queue_preserves_consumed_history_and_rejects_pending_or_bad_packing() {
-    for cursor in [0, 7, etna_core::params::UINT48_MAX] {
-        let word = U256::from(cursor) | (U256::from(cursor) << 48);
-        verify_phase_one_queue(word, U256::from(cursor)).unwrap();
-    }
-    for (word, cursor) in [
-        (U256::from(5) << 48, U256::ZERO),
-        (U256::from(8) << 48, U256::from(7)),
-        (U256::from(4) | (U256::from(3) << 48), U256::from(7)),
-        (U256::ONE << 96, U256::ZERO),
-        (U256::ZERO, U256::ONE << 48),
-    ] {
-        assert!(verify_phase_one_queue(word, cursor).is_err());
     }
 }
 

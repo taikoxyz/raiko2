@@ -7,7 +7,7 @@ use raiko2_protocol_etna::input::ConsensusRangeInput;
 use serde::{Deserialize, Serialize};
 
 /// Explicit schema: Etna statements do not use the Shasta carry-data relation.
-pub const RAIKO2_ETNA_REQUEST_SCHEMA: &str = "raiko2-etna-request-v2";
+pub const RAIKO2_ETNA_REQUEST_SCHEMA: &str = "raiko2-etna-request-v3";
 
 /// Maximum serialized request size accepted by the Etna SGX proof route.
 pub const RAIKO2_ETNA_MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;

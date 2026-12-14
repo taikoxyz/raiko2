@@ -90,7 +90,7 @@ fn export_request(
     if let Some(path) = std::env::var_os(output_env) {
         let executions = fixture.execution.witnesses.iter().map(|witness| serde_json::json!({"witness": witness, "ancestor_headers": witness.headers})).collect::<Vec<_>>();
         let request = serde_json::json!({
-            "schema": "raiko2-etna-request-v2",
+            "schema": "raiko2-etna-request-v3",
             "payload": {
                 "input": input, "data_source": source, "executions": executions,
                 "shared_state_nodes": [], "staking": STAKING,
@@ -159,19 +159,11 @@ fn native_acceptance_rejects_proven_context_words_after_valid_native_composition
 /// A later slot-282 write must not change the timing fixed by this generation's origin.
 #[test]
 fn native_acceptance_uses_immutable_origin_timing_instead_of_q_slot_282() {
-    let timing_slot = U256::from_be_bytes(origin_slots(2)[0].0) + U256::from(4);
-    for mutable in [
-        U256::ZERO,
-        U256::MAX,
-        U256::from(1151) << 48,
-        U256::from(3600) | (U256::from(7200) << 48),
-    ] {
+    let age_slot = U256::from_be_bytes(origin_slots(2)[4].0);
+    for mutable in [U256::ZERO, U256::MAX, U256::from(1151), U256::from(7200)] {
         let fixture = fixture_with_context(
             2,
-            &[
-                (timing_slot, U256::from(1) | (U256::from(1152) << 48)),
-                (U256::from(282), mutable),
-            ],
+            &[(age_slot, U256::from(1152)), (U256::from(282), mutable)],
         );
         let (input, source, _) = owned(&fixture, 0);
         let result = verify_acceptance(&fixture, 0, &input, &source, &policy(&input));
@@ -185,14 +177,14 @@ fn native_acceptance_uses_immutable_origin_timing_instead_of_q_slot_282() {
 /// Valid mutable settings must not impose a stricter limit than the fixed generation policy.
 #[test]
 fn native_acceptance_enforces_the_immutable_generation_age_at_its_boundary() {
-    let timing_slot = U256::from_be_bytes(origin_slots(2)[0].0) + U256::from(4);
+    let age_slot = U256::from_be_bytes(origin_slots(2)[4].0);
     for age in [1152u64, 1153, 7200, 7201] {
         let fixture = Fixture::with_fixture_parameters(
             2,
             Candidate::Valid,
             U256::from(1),
             false,
-            &[(timing_slot, U256::from(3600) | (U256::from(7200) << 48))],
+            &[(age_slot, U256::from(7200))],
             U256::from(0x0701),
             Some(age),
         );
@@ -211,14 +203,14 @@ fn native_acceptance_enforces_the_immutable_generation_age_at_its_boundary() {
 /// Valid mutable settings cannot repair a malformed immutable generation timing word.
 #[test]
 fn native_acceptance_rejects_invalid_origin_timing_even_if_slot_282_is_valid() {
-    let timing_slot = U256::from_be_bytes(origin_slots(2)[0].0) + U256::from(4);
+    let age_slot = U256::from_be_bytes(origin_slots(2)[4].0);
     for invalid in [
         U256::ZERO,
-        U256::from(1152) << 48, // A zero FI delay is invalid independently of anchor age.
-        U256::from(1) | (U256::from(1151) << 48),
-        U256::from(1) << 96,
+        U256::from(1151),
+        U256::from(1152) | (U256::ONE << 48),
+        U256::from(1) | (U256::from(1152) << 48), // Legacy packed word.
     ] {
-        let fixture = fixture_with_context(2, &[(timing_slot, invalid)]);
+        let fixture = fixture_with_context(2, &[(age_slot, invalid)]);
         let (input, source, _) = owned(&fixture, 0);
         assert!(verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).is_err());
     }
@@ -279,31 +271,11 @@ fn native_acceptance_binds_statement_reference_policy_and_actual_state_nodes() {
 }
 
 #[test]
-fn native_acceptance_rejects_pending_and_noncanonical_authenticated_fi_queues() {
-    for word in [U256::from(5) << 48, U256::from(1), U256::ONE << 96] {
-        for (count, start) in [(1, 0), (2, 1)] {
-            let fixture = fixture_with_context(count, &[(U256::from(281), word)]);
-            let (input, source, _) = owned(&fixture, start);
-            let error =
-                verify_acceptance(&fixture, start, &input, &source, &policy(&input)).unwrap_err();
-            assert!(
-                format!("{error:#}").contains("forced inclusion"),
-                "{word}, start={start}: {error:#}"
-            );
-        }
-    }
-}
-
-#[test]
-fn native_acceptance_preserves_historical_nonzero_constant_fi_cursor() {
-    for cursor in [7, etna_core::params::UINT48_MAX] {
-        let packed = U256::from(3) | (U256::from(cursor) << 48);
-        let fixture = fixture_with_context(1, &[(U256::from(281), packed)]);
-        let (mut input, source, _) = owned(&fixture, 0);
-        input.range.statement.forced_inclusion_head_before = U256::from(cursor);
-        input.range.statement.input.forced_inclusion_head = U256::from(cursor);
-        input.range.post_block_cursors.fill(cursor);
-        let digest = verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap();
+fn native_acceptance_ignores_reserved_slot_281_for_carried_and_inherited_anchors() {
+    for (count, start) in [(1, 0), (2, 1)] {
+        let fixture = fixture_with_context(count, &[(U256::from(281), U256::MAX)]);
+        let (input, source, _) = owned(&fixture, start);
+        let digest = verify_acceptance(&fixture, start, &input, &source, &policy(&input)).unwrap();
         assert_eq!(
             digest,
             input.range.statement.as_statement().try_digest().unwrap()

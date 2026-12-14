@@ -96,10 +96,9 @@ fn checked_job(job: &EtnaHostRequest, config: &EtnaProverConfig) -> Result<Check
     if statement.l1_chain_id != policy.chain.l1_chain_id
         || statement.l2_chain_id != U256::from(policy.chain.l2_chain_id)
         || statement.inbox != policy.chain.inbox
-        || statement.forced_inclusion_head_before != statement.input.forced_inclusion_head
     {
         return Err(invalid(
-            "Etna job does not match the configured FI-disabled devnet profile".to_owned(),
+            "Etna job does not match the configured deployment profile".to_owned(),
         ));
     }
     if statement.config_hash != policy.chain.config_hash() {
@@ -468,11 +467,9 @@ mod tests {
                     "last_comet_hash": hash,
                     "last_state_root": hash,
                     "l1_reference_block_number": "0x3",
-                    "forced_inclusion_head": "0x0",
                 },
                 "l1_reference_block_hash": hash,
                 "blob_hashes": [hash],
-                "forced_inclusion_head_before": "0x0",
                 "cut_leaves": [],
             },
             "original_blobs": [alloy_primitives::Bytes::from(vec![0; 131_072])],

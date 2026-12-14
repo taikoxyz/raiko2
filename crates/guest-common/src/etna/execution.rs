@@ -30,7 +30,7 @@ pub struct EtnaBlockExecutionWitness<'a> {
     pub ancestor_headers: &'a [WitnessHeader],
 }
 
-/// Authenticates the phase-one Etna projection and strictly executes every matched block.
+/// Authenticates the Etna projection and strictly executes every matched block.
 ///
 /// The EVM config is selected by the trusted caller from the authenticated deployment's chain
 /// and fork schedule. Every supplied block must be Etna-active under that schedule. Original
@@ -45,8 +45,8 @@ pub struct EtnaBlockExecutionWitness<'a> {
 ///
 /// This function retains all authority requirements documented by
 /// [`verify_blob_range_statement_projection`]: authenticated deployment and L1 reference, Inbox
-/// proofs and queue state, timing/rules, committee and certificate authority, and FI-disabled
-/// phase-one context. It binds the committed miss bitmap and lets the EVM consume it; it does
+/// proofs, timing/rules, committee and certificate authority.
+/// It binds the committed miss bitmap and lets the EVM consume it; it does
 /// not establish its committee/QC semantics. The returned native digest is not an SGX proof or
 /// an on-chain landing authorization.
 ///
@@ -60,7 +60,6 @@ pub fn verify_blob_range_statement_execution(
     blocks: &[RangeBlock<'_, TransactionSigned>],
     context: &RangeProjectionContext,
     statement: &LandStatement<'_>,
-    post_block_cursors: &[u64],
     parent_execution_header: &Header,
     l1_anchor_proof: L1AnchorProof<'_>,
     execution_witnesses: &[EtnaBlockExecutionWitness<'_>],
@@ -76,7 +75,6 @@ pub fn verify_blob_range_statement_execution(
         blocks,
         context,
         statement,
-        post_block_cursors,
         parent_execution_header,
         l1_anchor_proof,
     )?;

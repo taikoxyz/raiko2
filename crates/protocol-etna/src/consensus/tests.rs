@@ -20,12 +20,11 @@ fn origin_authentication_binds_all_words_and_fallback_list() {
         U256::from(11),
         U256::from(13),
         U256::from_be_bytes(keys.hash().0),
-        U256::from(3600) | (U256::from(7200) << 48),
+        U256::from(7200),
     ];
     let origin = authenticate_origin(&words, 7, &keys).unwrap();
     assert_eq!(origin.start_height, 7);
-    assert_eq!(origin.timing.forced_inclusion_delay, 3600);
-    assert_eq!(origin.timing.max_anchor_age, 7200);
+    assert_eq!(origin.max_anchor_age, 7200);
     let mut altered = words;
     altered[0] += U256::from(1);
     assert!(authenticate_origin(&altered, 7, &keys).is_err());
@@ -79,7 +78,7 @@ fn origin_slots_use_generation_mapping_and_checked_wrapping_offsets() {
     );
 }
 
-/// The fifth word is canonical packed uint48 timing, not optional metadata.
+/// The fifth word is a single uint48 anchor age limit, not optional metadata.
 #[test]
 fn origin_timing_enforces_canonical_widths_and_shared_generation_bounds() {
     let keys = fallback();
@@ -90,17 +89,16 @@ fn origin_timing_enforces_canonical_widths_and_shared_generation_bounds() {
         U256::from_be_bytes(keys.hash().0),
         U256::ZERO,
     ];
-    for (delay, age) in [(1u64, 1152u64), (UINT48_MAX, UINT48_MAX)] {
-        words[4] = U256::from(delay) | (U256::from(age) << 48);
+    for age in [MIN_MAX_ANCHOR_AGE, UINT48_MAX] {
+        words[4] = U256::from(age);
         let actual = authenticate_origin(&words, 7, &keys).unwrap();
-        assert_eq!(actual.timing.forced_inclusion_delay, delay);
-        assert_eq!(actual.timing.max_anchor_age, age);
+        assert_eq!(actual.max_anchor_age, age);
     }
     for invalid in [
         U256::ZERO,
-        U256::from(1152) << 48,
-        U256::from(1) | (U256::from(1151) << 48),
-        U256::from(1) | (U256::from(1152) << 48) | (U256::from(1) << 96),
+        U256::from(MIN_MAX_ANCHOR_AGE - 1),
+        U256::from(UINT48_MAX + 1),
+        U256::from(3600) | (U256::from(7200) << 48), // legacy packed timing
         U256::MAX,
     ] {
         words[4] = invalid;

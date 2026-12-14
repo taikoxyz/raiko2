@@ -9,9 +9,9 @@ use etna_core::{
     comet::validators::Validators,
     committee::decide,
     fallback::FallbackKeys,
-    params::UINT48_MAX,
+    params::{MIN_MAX_ANCHOR_AGE, UINT48_MAX},
     staking::StakingWords,
-    types::{GenerationTiming, OriginRecord},
+    types::OriginRecord,
 };
 
 /// Incorrect origin words, fallback preimage, or signer metadata.
@@ -63,26 +63,16 @@ pub fn authenticate_origin(
     if fallback.hash() != fallback_keys_hash {
         return Err(ConsensusError::FallbackHash);
     }
-    // The record fixes these values for the generation. Mutable Inbox slot 282 is not
-    // authority for an already-written origin, even when Q is after a configuration change.
-    let word = words[4];
-    if !(word >> 96usize).is_zero() {
-        return Err(ConsensusError::Origin);
-    }
-    let mask = U256::from(UINT48_MAX);
-    let timing = GenerationTiming {
-        forced_inclusion_delay: (word & mask).to::<u64>(),
-        max_anchor_age: ((word >> 48usize) & mask).to::<u64>(),
-    };
-    if !timing.is_valid() {
-        return Err(ConsensusError::Origin);
-    }
+    // The generation fixes its own age limit independently of later changes to Inbox slot 282.
+    let max_anchor_age = narrow(words[4])
+        .filter(|age| *age >= MIN_MAX_ANCHOR_AGE)
+        .ok_or(ConsensusError::Origin)?;
     Ok(OriginRecord {
         start_height,
         l1_number,
         l1_timestamp,
         fallback_keys_hash,
-        timing,
+        max_anchor_age,
     })
 }
 

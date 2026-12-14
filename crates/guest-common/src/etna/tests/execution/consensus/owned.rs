@@ -30,7 +30,6 @@ fn owned(
         B256::from_slice(header_hash(&range.blocks[start - 1].comet.header).as_bytes())
     };
     input.blocks.drain(..start);
-    input.post_block_cursors.drain(..start);
     input.statement.cut_leaves.drain(..start);
     input.parent_execution_header = parent;
     input.statement.parent_hash = context.parent_el_hash;

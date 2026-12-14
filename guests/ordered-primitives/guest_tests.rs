@@ -1,12 +1,13 @@
 //! Run with each guest manifest so Cargo resolves the guest's actual revm patch.
 use alloy_primitives::{b256, Address, U256};
 use revm::{
+    context::journal::warm_addresses::WarmAddresses,
     database::states::{
         BundleState, CacheState, PlainAccount, StorageWithOriginalValues, TransitionState,
     },
     state::{EvmState, EvmStorage, TransientStorage},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn revm_uses_ordered_maps_for_transaction_and_block_state() {
@@ -16,10 +17,12 @@ fn revm_uses_ordered_maps_for_transaction_and_block_state() {
     ordered(&EvmState::default());
     ordered(&EvmStorage::default());
     ordered(&CacheState::default().accounts);
+    ordered(&CacheState::default().contracts);
     ordered(&PlainAccount::default().storage);
     ordered(&TransitionState::default().transitions);
     ordered(&StorageWithOriginalValues::default());
     ordered(&BundleState::default().state);
+    ordered(&BundleState::default().contracts);
 
     let mut transient = TransientStorage::default();
     transient.insert_value(Address::ZERO, U256::ONE, U256::MAX);
@@ -30,6 +33,21 @@ fn revm_uses_ordered_maps_for_transaction_and_block_state() {
         Some(U256::MAX)
     );
     assert_eq!(transient.get_value(Address::ZERO, U256::ONE), U256::ZERO);
+}
+
+#[test]
+fn access_list_storage_is_ordered_and_resets_between_transactions() {
+    let address = Address::repeat_byte(0x11);
+    let keys = BTreeSet::from([U256::MAX, U256::ONE]);
+    let mut warm = WarmAddresses::new();
+    warm.set_access_list([(address, keys)].into_iter().collect());
+    let _: &BTreeMap<_, _> = warm.access_list();
+    assert!(warm.is_warm(&address));
+    assert!(warm.is_storage_warm(&address, &U256::ONE));
+    assert!(!warm.is_storage_warm(&address, &U256::ZERO));
+    warm.clear_coinbase_and_access_list();
+    assert!(!warm.is_warm(&address));
+    assert!(!warm.is_storage_warm(&address, &U256::ONE));
 }
 
 #[test]

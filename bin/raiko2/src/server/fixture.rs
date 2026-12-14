@@ -434,7 +434,13 @@ impl Provider for FixtureProvider {
             let witness = self.witness_for_block(*block_number).ok_or_else(|| {
                 RaikoError::RPC(format!("fixture missing accounts for block {block_number}"))
             })?;
-            out.push(witness.accounts.clone());
+            out.push(
+                witness
+                    .accounts
+                    .iter()
+                    .map(|(&address, &account)| (address, account))
+                    .collect(),
+            );
         }
         Ok(out)
     }
@@ -931,4 +937,40 @@ pub async fn run_fixture_server(args: &FixtureServerArgs) -> Result<()> {
     chain_id_handle.abort();
     result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy_primitives::Address;
+    use alloy_trie::TrieAccount;
+    use raiko2_primitives::StatelessInput;
+
+    #[tokio::test]
+    async fn batch_accounts_preserves_snapshots_in_requested_block_order() {
+        let address = Address::with_last_byte(1);
+        let mut first = StatelessInput::default();
+        first.block.header.number = 1;
+        first.accounts.insert(address, TrieAccount::default());
+        let mut second = first.clone();
+        second.block.header.number = 2;
+        let updated = TrieAccount {
+            nonce: 7,
+            ..Default::default()
+        };
+        second.accounts.insert(address, updated);
+        let provider = FixtureProvider {
+            input: Arc::new(GuestInput {
+                witnesses: vec![first, second],
+                ..Default::default()
+            }),
+        };
+
+        let snapshots = provider
+            .batch_accounts(&[2, 1], &[vec![address], vec![address]])
+            .await
+            .unwrap();
+        assert_eq!(snapshots[0][&address], updated);
+        assert_eq!(snapshots[1][&address], TrieAccount::default());
+    }
 }

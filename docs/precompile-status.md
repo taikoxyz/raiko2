@@ -87,6 +87,10 @@ Every address below is active under Unzen. The `Crypto` trait exposes 17 overrid
 `0x04` `IDENTITY` is a byte copy with no cryptographic work, so the `Crypto` trait defines no hook
 for it.
 
+The hook columns record `Crypto` trait overrides only. A `No` under SP1 does not mean the precompile
+runs as ordinary guest code: `0x06`, `0x07`, `0x08`, and `0x100` have no SP1 hook and still reach
+SP1 precompiles through patched crates (see Backend Selection).
+
 ## Coverage Gaps
 
 Both guests use the default BLS12-381 implementations for `0x0B` through `0x11`. These account
@@ -118,6 +122,13 @@ SP1 accelerates BN254 the same way, without a hook. The `[patch.crates-io]` bloc
 SP1's BN254 field precompiles, and `0x06`, `0x07`, and `0x08` all reach that backend through the
 `Crypto` trait defaults. An `Sp1GuestCrypto` override that does the curve arithmetic in ordinary
 guest code bypasses the patched backend, so do not add one for these addresses.
+
+SP1 accelerates `0x100` `P256VERIFY` the same way. The same block replaces `p256` with SP1's fork,
+whose curve points are SP1's secp256r1 points, so the point additions and doublings of a
+verification run as SP1 secp256r1 syscalls. `0x100` reaches that crate through the `Crypto` trait
+default for `secp256r1_verify_signature`, because `revm-precompile` is built without its
+`p256-aws-lc-rs` feature. The same warning applies: do not add an `Sp1GuestCrypto` override that
+does this curve arithmetic in ordinary guest code.
 
 ## KZG Clarification
 

@@ -1284,16 +1284,24 @@ fn write_proof_json(path: &PathBuf, proof: &Proof) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Args, BenchReport, ProofType, Risc0ProposalExecution, Stage,
-        apply_risc0_execution_metadata, apply_sp1_metadata, read_input, read_opcode_lab_input_list,
-        risc0_padded_cycles,
+        Args, BenchReport, PrecompileLabInput, ProofType, Risc0ProposalExecution, Stage,
+        apply_risc0_execution_metadata, apply_sp1_metadata, execute_precompile_lab_batch_local,
+        read_input, read_opcode_lab_input_list, risc0_padded_cycles,
     };
-    use alloy_primitives::{Address, B256};
+    use alloy_primitives::{Address, B256, hex};
     use clap::Parser as _;
     use raiko2_primitives::{ProofType as RaikoProofType, SupportedChainSpecs};
     use raiko2_primitives_shasta::{GuestInput, build_proof_carry_data_from_witness_spec};
     use raiko2_prover::sp1::Sp1ExecutionMetadata;
+    use sp1_sdk::blocking::LightProver;
     use std::fs;
+
+    /// Instructions one `ecrecover` call may execute in the checked-in SP1 precompile-lab guest.
+    ///
+    /// Curve arithmetic compares two points before every addition, and they almost always differ
+    /// in their first byte. A guest `memcmp` that pays a fixed cost before it reads that byte
+    /// takes this count from about 36,900 to about 52,700.
+    const SP1_ECRECOVER_INSTRUCTION_BUDGET: u64 = 40_000;
 
     #[test]
     fn parses_sdk_smoke_stage() {
@@ -1543,6 +1551,48 @@ mod tests {
         assert_eq!(report.public_values, "0x12");
         assert_eq!(report.gas, Some(7));
         assert_eq!(report.total_instruction_count, Some(11));
+    }
+
+    #[test]
+    fn sp1_precompile_lab_ecrecover_stays_within_its_instruction_budget() {
+        const ELF: &[u8] = include_bytes!("../../../crates/guests/elf/sp1_precompile_lab.elf");
+        const CALLS: u64 = 64;
+        // The `precompile_ecrecover_valid` payload of `experiments/opcode-gas/opcode_gas.py`.
+        let payload = hex::decode(concat!(
+            "6b6f6f7468656e65766572676f6e6e6167697665796f75726d696e646f6e6e61",
+            "000000000000000000000000000000000000000000000000000000000000001b",
+            "b50bb6795f31748a4d37c3a97ebd06a22ea33771040f5c05d6e2bb2d38c6227c",
+            "343b6659db969959d9fddb44bd0dd9b9dd47666ab52871901d1761eb82ec8722",
+        ))
+        .expect("decode ecrecover payload");
+        let input = |target_count| {
+            let input = PrecompileLabInput {
+                case: "ecrecover".to_string(),
+                scenario: "precompile".to_string(),
+                address: 0x01,
+                target_count,
+                input_size: 128,
+                target_raw_gas: 3_000,
+                input: payload.clone(),
+            };
+            (std::path::PathBuf::new(), input)
+        };
+
+        let executions = execute_precompile_lab_batch_local(
+            &LightProver::new(),
+            ELF,
+            vec![input(0), input(CALLS)],
+        )
+        .expect("execute precompile lab");
+        let instructions =
+            |index: usize| executions[index].execution_report.total_instruction_count();
+        let per_call = (instructions(1) - instructions(0)) / CALLS;
+
+        assert!(
+            per_call <= SP1_ECRECOVER_INSTRUCTION_BUDGET,
+            "one ecrecover call took {per_call} instructions, over the budget of \
+             {SP1_ECRECOVER_INSTRUCTION_BUDGET}"
+        );
     }
 
     #[test]

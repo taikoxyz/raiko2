@@ -1339,8 +1339,8 @@ mod tests {
     const ALETHIA_RETH_REPO: &str = "https://github.com/taikoxyz/alethia-reth";
     const TAIKO_MONO_REPO: &str = "https://github.com/taikoxyz/taiko-mono";
     const OP_RETH_REPO: &str = "https://github.com/ethereum-optimism/reth";
-    const OP_RETH_TAG: &str = "op-v2.7.0-1";
-    const OP_RETH_SHA: &str = "ed91041f36b973eda3521ff90b3a25165087c133";
+    const OP_RETH_TAG: &str = "op-v2.8.1-1";
+    const OP_RETH_SHA: &str = "da2e2c8ce84762f04788860d4c55ef1b5a13071a";
     type GitRevs<'a> = BTreeMap<(&'static str, &'a str), &'a str>;
 
     #[test]
@@ -1871,16 +1871,11 @@ source = "git+{OP_RETH_REPO}?tag={OP_RETH_TAG}#{OP_RETH_SHA}"
         let fixture = pin_fixture();
         let path = fixture.0.join("Cargo.toml");
         let original = fs::read_to_string(&path).unwrap();
-        for replacement in [
-            "tag = \"other-tag\"",
-            "rev = \"some-rev\"",
-            "tag = \"op-v2.7.0-1\", branch = \"main\"",
-        ] {
-            fs::write(
-                &path,
-                original.replace("tag = \"op-v2.7.0-1\"", replacement),
-            )
-            .unwrap();
+        let selector = format!("tag = \"{OP_RETH_TAG}\"");
+        let conflicting = format!("{selector}, branch = \"main\"");
+        assert!(original.contains(&selector));
+        for replacement in ["tag = \"other-tag\"", "rev = \"some-rev\"", &conflicting] {
+            fs::write(&path, original.replace(&selector, replacement)).unwrap();
             assert!(check_repository_git_pins(&fixture.0).is_err());
         }
         fs::write(&path, original).unwrap();

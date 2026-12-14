@@ -276,6 +276,21 @@ fn etna_strict_replay_rejects_invalid_interior_transaction_without_filtering() {
 }
 
 #[test]
+fn etna_strict_replay_requires_zero_difficulty_even_with_transactions() {
+    let (mut block, witness) = fixture(vec![transaction(0, 40_000)], Bytes::from_static(&[0]));
+    assert_eq!(block.header.difficulty, U256::ZERO);
+    assert_eq!(
+        validate(block.clone(), &witness).unwrap(),
+        block.header.hash_slow()
+    );
+
+    // Etna no longer uses the Unzen difficulty field to carry block zk gas.
+    block.header.difficulty = U256::from(1);
+    let error = validate(block, &witness).unwrap_err();
+    assert!(error.to_string().contains("difficulty"), "{error:?}");
+}
+
+#[test]
 fn etna_strict_replay_rejects_wrong_post_state_receipts_body_and_parent() {
     let (block, witness) = fixture(vec![transaction(0, 40_000)], Bytes::from_static(&[0]));
     let mut wrong = block.clone();

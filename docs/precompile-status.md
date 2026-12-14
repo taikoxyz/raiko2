@@ -61,7 +61,7 @@ Unzen therefore activates nine addresses that the previous `SHANGHAI` mapping ne
 ## Active Precompiles and Guest Hook Coverage
 
 Every address below is active under Unzen. The `Crypto` trait exposes 17 overridable methods;
-`Risc0GuestCrypto` overrides 6 and `Sp1GuestCrypto` overrides 2.
+`Risc0GuestCrypto` overrides 6 and `Sp1GuestCrypto` overrides 3.
 
 | Address | Precompile | Introduced | RISC0 hook | SP1 hook |
 | --- | --- | --- | --- | --- |
@@ -74,7 +74,7 @@ Every address below is active under Unzen. The `Crypto` trait exposes 17 overrid
 | `0x07` | `BN254_MUL` | Byzantium, repriced by Istanbul | Yes | No |
 | `0x08` | `BN254_PAIRING` | Byzantium, repriced by Istanbul | No | No |
 | `0x09` | `BLAKE2F` | Istanbul | No | No |
-| `0x0A` | `KZG_POINT_EVALUATION` | Cancun | No | No |
+| `0x0A` | `KZG_POINT_EVALUATION` | Cancun | No | Yes |
 | `0x0B` | `BLS12_381_G1_ADD` | Prague | No | No |
 | `0x0C` | `BLS12_381_G1_MSM` | Prague | No | No |
 | `0x0D` | `BLS12_381_G2_ADD` | Prague | No | No |
@@ -93,18 +93,13 @@ SP1 precompiles through patched crates (see Backend Selection).
 
 ## Coverage Gaps
 
-**Eight of the nine precompiles newly activated by Unzen have no guest hook in either backend.**
-`0x0A` and `0x0B` through `0x11` run their core operation on default backend implementations inside
-the zkVM. One nuance at `0x0A`: its versioned-hash step calls `crypto().sha256`, which both guests
-do hook, so only its `verify_kzg_proof` core is unaccelerated. The ninth newly active address,
-`0x100`, has a RISC0 hook and no SP1 hook; SP1 accelerates it through a patched crate instead (see
-Backend Selection).
+Both guests use the default BLS12-381 implementations for `0x0B` through `0x11`. These account
+for seven of the nine precompiles newly activated by Unzen.
 
-**RISC0 and SP1 diverge on four addresses.** RISC0 overrides `modexp`, `bn254_g1_add`,
-`bn254_g1_mul`, and `secp256r1_verify_signature`; SP1 overrides none of them. Only `0x05` `MODEXP`
-runs unaccelerated under SP1 while RISC0 accelerates it. `0x06`, `0x07`, and the newly active
-`0x100` `P256VERIFY` are accelerated under both, by different routes: RISC0 through its hooks, SP1
-through patched crates, `bn` for BN254 and `p256` for P-256 (see Backend Selection).
+The hook sets differ on five addresses. SP1 alone overrides `verify_kzg_proof` (`0x0A`).
+RISC0 alone overrides `modexp`, `bn254_g1_add`, `bn254_g1_mul`, and `secp256r1_verify_signature`.
+SP1 runs `0x05` in software and accelerates `0x06`, `0x07`, and `0x100` through the patched
+`substrate-bn` and `p256` crates.
 
 ## Backend Selection
 
@@ -117,11 +112,10 @@ Consequences:
   `0x08` `BN254_PAIRING`. SP1 hooks none of the three, so there the `bn` backend governs `0x06`,
   `0x07`, and `0x08`.
 - BLS12-381 (`0x0B` through `0x11`) falls back to the pure-Rust `ark-bls12-381` implementation.
-- KZG (`0x0A`) falls back to the pure-Rust arkworks implementation rather than `c-kzg`.
+- For KZG (`0x0A`), RISC0 uses arkworks and SP1 uses the `kzg-rs` SP1 backend.
 
-The SP1 hooks are not syscall shims in the way the RISC0 hooks are. `Sp1GuestCrypto::sha256`
-delegates to `sha2` and `secp256k1_ecrecover` to `k256`; `guests/sp1/Cargo.toml` patches both to SP1
-forks, so those two are accelerated.
+`Sp1GuestCrypto::sha256` delegates to `sha2` and `secp256k1_ecrecover` to `k256`.
+`guests/sp1/Cargo.toml` selects SP1 forks of both crates.
 
 SP1 accelerates BN254 the same way, without a hook. The `[patch.crates-io]` block in
 `guests/sp1/Cargo.toml` replaces `substrate-bn` with SP1's fork, whose base-field arithmetic runs on
@@ -138,14 +132,13 @@ does this curve arithmetic in ordinary guest code.
 
 ## KZG Clarification
 
-Blob validation in `raiko2` does not use the EVM `0x0A` KZG point-evaluation precompile, even
-though Unzen activates it.
+For EVM calls to `0x0A`, revm handles gas, input length, the versioned hash and the return
+value. Both guests accelerate the SHA-256 step. SP1 also delegates proof verification to
+`KzgProof::verify_kzg_proof`, which needs only the first two G2 setup points. It checks the
+supplied field encodings and compressed points before the pairing check.
 
-The proving path computes and verifies KZG commitments and proof-of-equivalence data inside the
-guest and runtime utility code under `crates/primitives/src/blob/util.rs`.
-
-The absence of a guest hook for `0x0A` therefore says nothing about blob proof validation, which
-does not route through that precompile.
+Raiko2 verifies blob data separately in `crates/primitives/src/blob/util.rs`. That path
+shares the pinned `kzg-rs` library but never calls the EVM precompile.
 
 ## What This Document Does Not Establish
 

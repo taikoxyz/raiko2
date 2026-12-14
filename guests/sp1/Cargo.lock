@@ -3809,6 +3809,7 @@ dependencies = [
  "raiko2-protocol-shasta",
  "revm 43.0.3",
  "revm-precompile 43.0.3",
+ "serde_json",
  "sha2 0.10.8",
  "sp1-zkvm",
 ]
@@ -4993,8 +4994,15 @@ dependencies = [
 [[package]]
 name = "revm-primitives"
 version = "43.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1f4ba1a5757fe4398262290422c371556fcebf236f762f7ed7ff2c56768a63c"
+dependencies = [
+ "revm-primitives 43.0.0 (git+https://github.com/bluealloy/revm?rev=08c17c1629385a59902324409ed5167dbd1d1963)",
+ "serde",
+]
+
+[[package]]
+name = "revm-primitives"
+version = "43.0.0"
+source = "git+https://github.com/bluealloy/revm?rev=08c17c1629385a59902324409ed5167dbd1d1963#08c17c1629385a59902324409ed5167dbd1d1963"
 dependencies = [
  "alloy-primitives",
  "once_cell",

@@ -4,7 +4,7 @@ use crate::{StatelessTrie, sparse::SparseState};
 use alloy_primitives::{Address, B256, U256};
 use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessStateNode};
 
-/// Reads all requested words with one sparse-state hydration and cached per-account storage tries.
+/// Reads all requested words with one sparse-state hydration and storage paths cached by node digest.
 ///
 /// `state_root` must come from the composing verifier's authenticated full header, never cached
 /// witness metadata. Missing proof nodes fail; only an authenticated absence returns zero.
@@ -37,14 +37,9 @@ mod tests {
     use raiko2_primitives::WitnessHeader;
     use risc0_ethereum_trie::Trie;
 
-    #[test]
-    fn batch_proves_present_and_absent_slots_ignoring_cached_metadata() {
-        let address = Address::with_last_byte(1);
+    fn single_slot_tries(address: Address, slot: U256, value: U256) -> (Trie, Trie) {
         let mut storage = Trie::default();
-        storage.insert(
-            keccak256(B256::from(U256::from(2))),
-            alloy_rlp::encode(U256::from(9)),
-        );
+        storage.insert(keccak256(B256::from(slot)), alloy_rlp::encode(value));
         let mut state = Trie::default();
         state.insert(
             keccak256(address),
@@ -55,6 +50,52 @@ mod tests {
                 code_hash: KECCAK256_EMPTY,
             }),
         );
+        (state, storage)
+    }
+
+    #[test]
+    fn batch_authenticates_inline_and_shared_storage_nodes() {
+        let address = Address::with_last_byte(1);
+        let slot = U256::from(2);
+        let value = U256::from(9);
+        let (state, storage) = single_slot_tries(address, slot, value);
+        let (_, other) = single_slot_tries(address, slot, value + U256::ONE);
+        let root = state.hash_slow();
+        let account = WitnessStateNode::from_bytes(state.rlp_nodes().pop().unwrap());
+        let original = WitnessStateNode::from_bytes(storage.rlp_nodes().pop().unwrap());
+        let replacement = WitnessStateNode::from_bytes(other.rlp_nodes().pop().unwrap());
+        assert_eq!(original.hash(), storage.hash_slow());
+        assert_eq!(replacement.hash(), other.hash_slow());
+
+        let read = |node| {
+            let inline = ExecutionWitness {
+                state: vec![account.clone(), node],
+                ..Default::default()
+            };
+            let shared = ExecutionWitness {
+                state_indices: vec![0, 1],
+                ..Default::default()
+            };
+            let requests = [(address, slot)];
+            [
+                read_storage_batch_with_witness_resources(root, &requests, &inline, &[]),
+                read_storage_batch_with_witness_resources(root, &requests, &shared, &inline.state),
+            ]
+        };
+        for result in read(original) {
+            assert_eq!(result.unwrap(), vec![value]);
+        }
+        for result in read(replacement) {
+            result.expect_err(
+                "a different storage leaf cannot authenticate against the original root",
+            );
+        }
+    }
+
+    #[test]
+    fn batch_proves_present_and_absent_slots_ignoring_cached_metadata() {
+        let address = Address::with_last_byte(1);
+        let (state, storage) = single_slot_tries(address, U256::from(2), U256::from(9));
         let root = state.hash_slow();
         let witness = ExecutionWitness {
             state: state

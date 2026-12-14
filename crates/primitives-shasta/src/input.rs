@@ -94,10 +94,10 @@ impl GuestInput {
             let mut proposal_state_nodes = self.proposal_state_nodes.clone();
             let mut known_hashes = proposal_state_nodes
                 .iter()
-                .map(|node| node.hash)
+                .map(WitnessStateNode::hash)
                 .collect::<B256Set>();
             for node in ExecutionWitness::canonicalize_state_nodes(inline_state_nodes()) {
-                if known_hashes.insert(node.hash) {
+                if known_hashes.insert(node.hash()) {
                     proposal_state_nodes.push(node);
                 }
             }
@@ -114,7 +114,7 @@ impl GuestInput {
 
         let mut index_by_hash = B256Map::default();
         for (index, node) in proposal_state_nodes.iter().enumerate() {
-            index_by_hash.entry(node.hash).or_insert_with(|| {
+            index_by_hash.entry(node.hash()).or_insert_with(|| {
                 u32::try_from(index).expect("proposal state pool index exceeds u32")
             });
         }
@@ -128,7 +128,7 @@ impl GuestInput {
                         .witness
                         .state
                         .iter()
-                        .filter_map(|node| index_by_hash.get(&node.hash).copied())
+                        .filter_map(|node| index_by_hash.get(&node.hash()).copied())
                         .collect();
                     ExecutionWitness::canonicalize_state_indices(indices)
                 } else {
@@ -187,6 +187,16 @@ pub fn roll_proposal_ancestor_headers_in_place(
         parent_header.clone(),
         parent_hash,
     ));
+}
+
+/// The newest [`ANCESTOR_HEADER_WINDOW_LIMIT`] entries of a header list that only grows.
+///
+/// For a list that starts within the limit, appending each validated header and reading through
+/// this view yields the same window as [`roll_proposal_ancestor_headers_in_place`] without
+/// shifting the whole list for every block.
+#[must_use]
+pub fn proposal_ancestor_header_window(headers: &[WitnessHeader]) -> &[WitnessHeader] {
+    &headers[headers.len().saturating_sub(ANCESTOR_HEADER_WINDOW_LIMIT)..]
 }
 
 impl From<GuestInputSerde> for GuestInput {
@@ -285,7 +295,10 @@ pub struct ShastaRisc0AggregationGuestInput {
 
 #[cfg(test)]
 mod tests {
-    use super::{ANCESTOR_HEADER_WINDOW_LIMIT, GuestInput, roll_proposal_ancestor_headers};
+    use super::{
+        ANCESTOR_HEADER_WINDOW_LIMIT, GuestInput, proposal_ancestor_header_window,
+        roll_proposal_ancestor_headers, roll_proposal_ancestor_headers_in_place,
+    };
     use alloy_consensus::Header;
     use alloy_primitives::{Address, B256, Bytes};
     use raiko2_primitives::chain_spec::{ForkCondition, ForkId, TaikoFork};
@@ -383,11 +396,11 @@ mod tests {
 
         let first_index = canonical_pool
             .iter()
-            .position(|node| node.hash == first.hash)
+            .position(|node| node.hash() == first.hash())
             .expect("first node in canonical pool") as u64;
         let second_index = canonical_pool
             .iter()
-            .position(|node| node.hash == second.hash)
+            .position(|node| node.hash() == second.hash())
             .expect("second node in canonical pool") as u64;
 
         assert_eq!(
@@ -432,11 +445,11 @@ mod tests {
 
         let first_index = canonical_pool
             .iter()
-            .position(|node| node.hash == first.hash)
+            .position(|node| node.hash() == first.hash())
             .expect("first node in canonical pool") as u32;
         let second_index = canonical_pool
             .iter()
-            .position(|node| node.hash == second.hash)
+            .position(|node| node.hash() == second.hash())
             .expect("second node in canonical pool") as u32;
 
         assert_eq!(decoded.proposal_state_nodes, canonical_pool);
@@ -649,5 +662,32 @@ mod tests {
         assert_eq!(rolled.len(), ANCESTOR_HEADER_WINDOW_LIMIT);
         assert_eq!(rolled.first().map(|header| header.number), Some(45));
         assert_eq!(rolled.last().map(|header| header.number), Some(300));
+    }
+
+    #[test]
+    fn appended_headers_expose_the_same_window_as_rolling() {
+        let initial = (0..ANCESTOR_HEADER_WINDOW_LIMIT as u64 - 2)
+            .map(|number| WitnessHeader::from_header(sample_header(number, B256::ZERO)))
+            .collect::<Vec<_>>();
+        let mut rolled = initial.clone();
+        let mut appended = initial;
+
+        for number in rolled.len() as u64..rolled.len() as u64 + 5 {
+            assert_eq!(
+                proposal_ancestor_header_window(&appended),
+                rolled.as_slice()
+            );
+
+            let header = sample_header(number, B256::ZERO);
+            let hash = header.hash_slow();
+            roll_proposal_ancestor_headers_in_place(&mut rolled, &header, hash);
+            appended.push(WitnessHeader::from_header_with_hash(header, hash));
+        }
+
+        assert_eq!(rolled.len(), ANCESTOR_HEADER_WINDOW_LIMIT);
+        assert_eq!(
+            proposal_ancestor_header_window(&appended),
+            rolled.as_slice()
+        );
     }
 }

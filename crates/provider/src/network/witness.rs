@@ -875,7 +875,7 @@ mod tests {
         let mut hashes = witness
             .state
             .iter()
-            .map(|node| node.hash)
+            .map(WitnessStateNode::hash)
             .collect::<Vec<_>>();
         hashes.sort_unstable();
         let mut expected = vec![

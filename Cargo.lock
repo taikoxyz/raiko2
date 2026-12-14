@@ -8559,6 +8559,7 @@ dependencies = [
  "etna-core",
  "flate2",
  "k256",
+ "keccak 0.1.6",
  "prost 0.13.5",
  "protocol",
  "raiko2-primitives",

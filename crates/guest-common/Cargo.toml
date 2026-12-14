@@ -36,6 +36,7 @@ reth-ethereum-primitives = { git = "https://github.com/ethereum-optimism/reth", 
 
 [dev-dependencies]
 k256 = { workspace = true, features = ["ecdsa"] }
+keccak = "0.1"
 prost = { version = "0.13", default-features = false }
 tendermint-proto = { version = "0.40", default-features = false }
 serde_json.workspace = true

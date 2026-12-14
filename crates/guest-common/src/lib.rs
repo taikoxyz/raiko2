@@ -1,7 +1,9 @@
 //! Helpers for zkVM guest programs.
 
 pub mod etna;
+pub mod keccak;
 mod l1;
+pub mod mem;
 
 use alethia_reth_block::config::{TaikoEvmConfig, TaikoNextBlockEnvAttributes};
 use alethia_reth_chainspec::{
@@ -25,7 +27,7 @@ use raiko2_primitives_shasta::{
         build_shasta_commitment_from_proof_carry_data_vec, fits_shasta_uint48,
         shasta_aggregation_output, shasta_zk_aggregation_output, SHASTA_PROPOSAL_ID_MAX,
     },
-    roll_proposal_ancestor_headers_in_place, should_bypass_stalled_anchor_linkage,
+    proposal_ancestor_header_window, should_bypass_stalled_anchor_linkage,
     validate_anchor_progression, validate_source_aware_anchor_progression,
     verify_proposal_mode_blob_usage, AnchorSourceSpan, GuestInput, ShastaZkAggregationGuestInput,
     ANCESTOR_HEADER_WINDOW_LIMIT,
@@ -994,7 +996,7 @@ where
             stateless_input,
             expected_block,
             parent_header,
-            &proposal_ancestor_headers,
+            proposal_ancestor_header_window(&proposal_ancestor_headers),
             &runtime,
         )
         .with_context(|| format!("stateless block validation failed at index {index}"))?;
@@ -1008,11 +1010,10 @@ where
         if canonical_parent_header.is_some() {
             canonical_parent_header = Some(block.header.clone());
         }
-        roll_proposal_ancestor_headers_in_place(
-            &mut proposal_ancestor_headers,
-            &block.header,
+        proposal_ancestor_headers.push(WitnessHeader::from_header_with_hash(
+            block.header.clone(),
             validated_hash,
-        );
+        ));
     }
     bench_report_end("proposal_stateless_validation");
 
@@ -2326,6 +2327,59 @@ mod tests {
             subproof_input_hash,
             hash_shasta_subproof_input(&guest_input.proof_carry_data)
         );
+    }
+
+    #[test]
+    fn block_verification_sees_the_newest_ancestor_headers() {
+        let mut guest_input = guest_input_with_single_block();
+        let parent = guest_input.proposal_ancestor_headers[0].clone();
+        let oldest_number = parent.number + 1 - ANCESTOR_HEADER_WINDOW_LIMIT as u64;
+        let mut ancestors = (oldest_number..parent.number)
+            .map(|number| {
+                WitnessHeader::from_compact_header(&alloy_consensus::Header {
+                    number,
+                    ..Default::default()
+                })
+            })
+            .collect::<Vec<_>>();
+        ancestors.push(parent);
+        guest_input.proposal_ancestor_headers = ancestors;
+
+        for _ in 0..2 {
+            let mut next = guest_input
+                .witnesses
+                .last()
+                .expect("previous block")
+                .clone();
+            next.block.header.parent_hash = next.block.header.hash_slow();
+            next.block.header.number += 1;
+            guest_input.witnesses.push(next);
+        }
+        guest_input.proof_carry_data =
+            build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
+                .expect("build carry data");
+
+        let mut verified_blocks = 0;
+        prove_shasta_proposal_with_validator(
+            &guest_input,
+            |stateless_input, ancestor_headers, _runtime| {
+                let header = &stateless_input.block.header;
+                assert_eq!(ancestor_headers.len(), ANCESTOR_HEADER_WINDOW_LIMIT);
+                assert_eq!(
+                    ancestor_headers[0].number + ANCESTOR_HEADER_WINDOW_LIMIT as u64,
+                    header.number
+                );
+                assert_eq!(
+                    ancestor_headers.last().map(|parent| parent.hash),
+                    Some(header.parent_hash)
+                );
+                verified_blocks += 1;
+                Ok(header.hash_slow())
+            },
+        )
+        .expect("proposal proving should succeed");
+
+        assert_eq!(verified_blocks, guest_input.witnesses.len());
     }
 
     #[test]

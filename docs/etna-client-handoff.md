@@ -7,11 +7,11 @@ native acceptance and submits to SGX. The client composes the returned raw SGX
 proof for its existing lander. See the [HTTP contract](API.md#etna-range-tasks)
 and [PR #305](https://github.com/taikoxyz/raiko2/pull/305).
 
-The current PoC authenticates L1 ancestry with SSZ (or direct identity when an
-anchor equals Q). Raiko2 fetches that witness during preflight; the compact
-client request stays unchanged. ParentHash/EIP-2935 ancestry compatibility and
-specification alignment are deferred until after #305 merges. See the
-[declared profile and follow-up](etna-client-integration.md#l1-ancestry-profile).
+Keep the compact job and its single Q unchanged. The host fetches
+[execution-layer ancestry](etna-client-integration.md#l1-ancestry-profile)
+during preflight. Operators must upgrade the host and Etna SGX service together.
+Remove the old `[prover.etna].beacon_rpc` setting and CLI `--beacon-rpc` flag.
+The deployment and simulation results below describe the earlier v1 service.
 
 PR #305 delivers basic Etna acceptance and SGX integration. Etna zkVM guest
 entrypoints and RISC0/SP1 backend integration are a subsequent PR; any existing
@@ -141,7 +141,7 @@ endpoint URLs, deployment identities and limits.
 "$ETNA_PREPARE_BIN" \
   --request "$ETNA_JOB_JSON" --output "$ETNA_BACKEND_JSON" \
   --l1-rpc "$ETNA_L1_RPC" --l2-rpc "$ETNA_L2_RPC" \
-  --comet-rpc "$ETNA_COMET_RPC" --beacon-rpc "$ETNA_BEACON_RPC" \
+  --comet-rpc "$ETNA_COMET_RPC" \
   --l1-chain-id 32382 --inbox "$ETNA_INBOX" --staking "$ETNA_STAKING" \
   --unsettled-limit "$ETNA_UNSETTLED_LIMIT" --max-blocks 100 \
   --sgx-verifier "$ETNA_SGX_CHILD" \
@@ -165,7 +165,7 @@ For an in-process Rust adapter, feature `etna-host` exposes
 [`remote_prover::prepare_etna_request`](../crates/prover/src/remote_prover/etna_host.rs)
 with explicit sources, policy and SGX child. It returns `Raiko2EtnaRequest`.
 The CLI adds native acceptance and `Gaiko2Prover::prove_etna_request` for SGX.
-Only the complete `raiko2-etna-request-v1` packet is accepted by `POST /prove/etna`.
+Only the complete `raiko2-etna-request-v2` packet is accepted by `POST /prove/etna`.
 The main service hosts the compact entry at `POST /v4/proof/etna`.
 [HTTP contract](API.md#etna-range-tasks)
 
@@ -214,7 +214,8 @@ Recheck eligibility before sending the original blobs and proof.
 
 For this cutover keep Q canonical and in the previous 256 L1 blocks at
 inclusion. The Inbox source has a conditional EIP-2935 fallback to 8191 blocks.
-The recorded simulation used the direct `BLOCKHASH` window. The composer's
-8192-slot beacon history ring is a separate anchor-to-Q witness limit. Combine
+The recorded simulation used the direct `BLOCKHASH` window. The host can link much
+older anchors to Q with multiple EIP-2935 openings. Those links do not extend
+Q's own landing window. Combine
 the configured host/SGX block caps, the Inbox's batch cap and the independent
 64 MiB backend body limit when selecting ranges. [Detailed integration](etna-client-integration.md)

@@ -181,7 +181,6 @@ pub struct EtnaProverConfig {
     pub sgx_verifier: alloy_primitives::Address,
     pub sgx_url: url::Url,
     pub comet_rpc: url::Url,
-    pub beacon_rpc: url::Url,
     #[serde(default = "default_etna_timeout_ms")]
     pub sgx_timeout_ms: u64,
     #[serde(default = "default_etna_timeout_ms")]
@@ -232,11 +231,7 @@ impl EtnaProverConfig {
             "prover.etna addresses and limits must be nonzero"
         );
         self.policy().chain.validate()?;
-        for (field, endpoint) in [
-            ("sgx_url", &self.sgx_url),
-            ("comet_rpc", &self.comet_rpc),
-            ("beacon_rpc", &self.beacon_rpc),
-        ] {
+        for (field, endpoint) in [("sgx_url", &self.sgx_url), ("comet_rpc", &self.comet_rpc)] {
             anyhow::ensure!(
                 matches!(endpoint.scheme(), "http" | "https") && endpoint.host().is_some(),
                 "prover.etna.{field} must be an HTTP(S) URL"

@@ -14,10 +14,9 @@ See the [configuration example](../config.example.toml). An explicit
 to enable this route. The override also applies to the legacy SGX lane, which
 uses its own endpoint configuration.
 
-This PoC uses the [SSZ-only L1 ancestry profile](etna-client-integration.md#l1-ancestry-profile).
-The host fetches that material during preflight; the compact request does not
-accept parentHash/EIP-2935 witness-mode selection. Additional ancestry modes
-and specification alignment are post-#305 work.
+The lander selects a single Q. Preflight authenticates the requested anchors
+using [execution headers and EIP-2935 openings](etna-client-integration.md#l1-ancestry-profile).
+The compact job carries no history proofs or witness mode.
 
 The JSON body has the two fields below.
 
@@ -47,7 +46,7 @@ hash is the bare landing digest. Status and clear with `proof_type=sgx`
 include Etna SGX tasks.
 
 The queue keeps the compact job in its immutable runtime object storage.
-Preflight fetches execution, Comet, L1 and beacon witnesses and binds the
+Preflight fetches L2 execution, Comet and L1 execution witnesses and binds the
 original blobs. Complete native acceptance precedes SGX submission. Supported
 unlanded parents remain eligible for proving. Missing resources and validation
 failures surface in task status. An exact repost reuses the same task identity
@@ -64,12 +63,14 @@ server errors retry the same encoded request within that deadline.
 Etna readiness checks the configured backend's existing proof-route capability
 without submitting a proof. The probe accepts the route's idle method response
 or its canonical busy response, and rejects a healthy Shasta-only backend. It
-works with the existing SGX image; the legacy backend health checks are unchanged.
+does not check the backend schema version. Drain old tasks and upgrade the host
+and Etna SGX backend together. Remove `beacon_rpc` from `[prover.etna]` before
+starting the new host. The separate Shasta blob configuration remains unchanged.
 
 ## Etna SGX development endpoint
 
 The dedicated SGX backend exposes `POST /prove/etna` only under
-`serve --fork etna`. It accepts the complete `raiko2-etna-request-v1` witness
+`serve --fork etna`. It accepts the complete `raiko2-etna-request-v2` witness
 packet produced by host preflight and returns `raiko2-proof-v1`. The host's
 `[prover.etna].max_blocks` and the backend's `serve --etna-max-blocks N` or
 `RAIKO2_SGX_ETNA_MAX_BLOCKS=N` are separate limits. Both default to 64, and
@@ -77,8 +78,7 @@ the backend CLI overrides its environment setting. Set both explicitly for
 a 100-block run. The backend retains its 64 MiB packet limit, a 30-second
 body-read deadline and single-flight admission with HTTP 503 on contention.
 
-The FI-disabled profile rejects pending FI queues. The initial beacon producer
-supports direct Q and the internal Fulu profile's recent 8192-slot ring. The
+The FI-disabled profile rejects pending FI queues. The
 [host CLI](etna-client-handoff.md#diagnostic-cli) can separately produce and
 inspect complete packets. See the [integration record](etna-client-integration.md)
 for the verifier inputs and the [deployment and simulation evidence](etna-sgx-verifier-readiness.md)

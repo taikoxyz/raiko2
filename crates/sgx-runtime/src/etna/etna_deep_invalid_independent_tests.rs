@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 fn request_with_missing_reference_state() -> Raiko2EtnaRequest {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../protocol-etna/tests/fixtures/l1-history/devnet-live.json"
+        "../../../protocol-etna/tests/fixtures/l1-history/mainnet-el.json"
     ))
     .unwrap();
     let mut request = request();
@@ -31,12 +31,11 @@ fn request_with_missing_reference_state() -> Raiko2EtnaRequest {
     );
     request.payload.input.range.post_block_cursors = vec![0];
     request.payload.input.range.l1_history.reference_header =
-        serde_json::from_value(fixture["input"]["reference_header"].clone()).unwrap();
+        serde_json::from_value(fixture["reference_header"].clone()).unwrap();
     let statement = &mut request.payload.input.range.statement;
     statement.l1_reference_block_hash =
-        fixture["reference_hash"].as_str().unwrap().parse().unwrap();
-    statement.input.l1_reference_block_number =
-        U256::from(fixture["reference_number"].as_u64().unwrap());
+        alloy_primitives::b256!("949e8adbe34ad98186a3a67b74171be96bcb0b61f936b83118bf6b57c78a89ed");
+    statement.input.l1_reference_block_number = U256::from(26_619_727);
     request
         .payload
         .input

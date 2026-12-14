@@ -26,7 +26,7 @@ use raiko2_protocol_etna::{
 };
 use reth_ethereum_primitives::TransactionSigned;
 
-/// Borrows an owned request into the existing DA, SSZ, range and strict EVM component.
+/// Borrows an owned request into the existing DA, L1 ancestry, range and strict EVM component.
 ///
 /// This lower-level component preserves the obligations documented by
 /// [`verify_blob_range_statement_execution`]. Use [`verify_range_input_consensus`] to include

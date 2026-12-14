@@ -13,7 +13,7 @@ use raiko2_primitives::{
 };
 use raiko2_provider::{
     NetworkProvider, Provider,
-    etna::{EtnaCometSource, EtnaL1Source, history::EtnaHistorySource},
+    etna::{EtnaCometSource, EtnaL1Source},
 };
 
 use crate::{
@@ -29,7 +29,6 @@ pub struct EtnaSpec {
     pub l2: NetworkProvider,
     pub comet: Box<dyn EtnaCometSource>,
     pub l1: Box<dyn EtnaL1Source>,
-    pub history: Box<dyn EtnaHistorySource>,
     pub policy: EtnaAcceptancePolicy,
     pub verifier: Address,
     pub l1_genesis_hash: B256,
@@ -41,7 +40,7 @@ impl EtnaSpec {
     /// Identifies the reviewed profile and proof domain independently of transport endpoints.
     #[must_use]
     pub fn policy_hash(policy: &EtnaAcceptancePolicy, verifier: Address, l1_genesis: B256) -> B256 {
-        let mut bytes = b"raiko2-etna-devnet-v1".to_vec();
+        let mut bytes = b"raiko2-etna-devnet-v2".to_vec();
         bytes.extend_from_slice(l1_genesis.as_slice());
         bytes.extend_from_slice(&policy.chain.l1_chain_id.to_be_bytes::<32>());
         bytes.extend_from_slice(&policy.chain.l2_chain_id.to_be_bytes());
@@ -122,7 +121,6 @@ impl PipelineSpec for EtnaSpec {
             l2: &self.l2,
             comet: self.comet.as_ref(),
             l1: self.l1.as_ref(),
-            history: self.history.as_ref(),
         };
         tokio::time::timeout(self.prepare_timeout, async {
             if keccak256(sources.l1.raw_header(0).await?) != self.l1_genesis_hash {

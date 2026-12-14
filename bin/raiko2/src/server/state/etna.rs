@@ -10,7 +10,7 @@ use raiko2_prover::{
 };
 use raiko2_provider::{
     NetworkProvider,
-    etna::{EtnaCometProvider, EtnaL1Provider, history::BeaconHistoryProvider},
+    etna::{EtnaCometProvider, EtnaL1Provider},
 };
 use raiko2_queue::MemoryStore;
 use std::{sync::Arc, time::Duration};
@@ -41,11 +41,6 @@ pub(super) fn build_engine(
             timeout,
             response_bytes,
             config.max_fallback_log_blocks,
-        )?),
-        history: Box::new(BeaconHistoryProvider::new(
-            config.beacon_rpc.clone(),
-            timeout,
-            response_bytes,
         )?),
         policy: config.policy(),
         verifier: config.sgx_verifier,

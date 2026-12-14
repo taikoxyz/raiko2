@@ -2,11 +2,8 @@
 
 use alloy_primitives::{Address, B256, U256};
 use raiko2_protocol_etna::{
-    input::{
-        AnchorHeaderInput, AnchoredL1Blocks, BeaconHistoryInput, HistoricalPeriodInput,
-        LandStatementInput,
-    },
-    l1_history::{BeaconHeader, L1HistoryError, L1HistoryLimits, SszProofNode},
+    input::{AnchorHeaderInput, AnchoredL1Blocks, LandStatementInput},
+    l1_history::{HistoryHop, HistoryProof, L1HistoryError, L1HistoryLimits},
     statement::LandInput,
 };
 
@@ -36,38 +33,23 @@ fn statement() -> LandStatementInput {
 }
 
 fn history() -> AnchoredL1Blocks {
-    let header = BeaconHeader {
-        slot: 1,
-        proposer_index: 2,
-        parent_root: B256::repeat_byte(3),
-        state_root: B256::repeat_byte(4),
-        body_root: B256::repeat_byte(5),
+    let proof = HistoryProof {
+        nonce: 1,
+        balance: U256::from(2),
+        storage_root: B256::repeat_byte(3),
+        account_proof: vec![vec![4, 5].into()],
+        storage_proof: vec![vec![6].into()],
     };
     AnchoredL1Blocks {
         reference_header: vec![0, 128, 255],
         anchors: vec![AnchorHeaderInput {
             raw_header: vec![255, 0, 1],
-            beacon_header: Some(header),
-            payload_siblings: vec![B256::repeat_byte(6)],
+            intermediates: vec![HistoryHop {
+                raw_header: vec![3, 2, 1].into(),
+                proof: Some(proof.clone()),
+            }],
+            proof: Some(proof),
         }],
-        beacon: Some(BeaconHistoryInput {
-            reference: header,
-            state_helpers: vec![SszProofNode {
-                index: 7,
-                root: B256::repeat_byte(8),
-            }],
-            summary_length: Some(9),
-            legacy_length: Some(10),
-            periods: vec![HistoricalPeriodInput {
-                period: 11,
-                block_roots: B256::repeat_byte(12),
-                legacy_state_roots: Some(B256::repeat_byte(13)),
-                helpers: vec![SszProofNode {
-                    index: 14,
-                    root: B256::repeat_byte(15),
-                }],
-            }],
-        }),
     }
 }
 
@@ -109,65 +91,35 @@ fn current_statement_rejects_superseded_registry_and_snapshot_fields() {
 }
 
 #[test]
-fn owned_ssz_roundtrip_preserves_all_material_and_metadata() {
-    let original = history();
-    let decoded: AnchoredL1Blocks =
-        serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
-    assert_eq!(
-        serde_json::to_value(&decoded).unwrap(),
-        serde_json::to_value(&original).unwrap()
-    );
-    let result = decoded.with_proof(
-        L1HistoryLimits {
-            max_headers: 2,
-            max_proof_nodes: 4,
-        },
-        |proof| {
-            assert_eq!(proof.reference_header, original.reference_header);
-            assert_eq!(proof.anchors.len(), 1);
-            assert_eq!(proof.anchors[0].raw_header, original.anchors[0].raw_header);
-            assert_eq!(
-                proof.anchors[0].payload_siblings,
-                original.anchors[0].payload_siblings
-            );
-            let beacon = proof.beacon.unwrap();
-            assert_eq!(
-                beacon.reference,
-                original.beacon.as_ref().unwrap().reference
-            );
-            assert_eq!(beacon.summary_length, Some(9));
-            assert_eq!(beacon.legacy_length, Some(10));
-            assert_eq!(beacon.state_helpers[0].index, 7);
-            assert_eq!(beacon.state_helpers[0].root, B256::repeat_byte(8));
-            assert_eq!(beacon.periods.len(), 1);
-            assert_eq!(beacon.periods[0].period, 11);
-            assert_eq!(beacon.periods[0].block_roots, B256::repeat_byte(12));
-            assert_eq!(
-                beacon.periods[0].legacy_state_roots,
-                Some(B256::repeat_byte(13))
-            );
-            assert_eq!(beacon.periods[0].helpers[0].index, 14);
-            assert_eq!(beacon.periods[0].helpers[0].root, B256::repeat_byte(15));
-            42
-        },
-    );
-    assert_eq!(result.unwrap(), 42);
-    let mut no_metadata = history();
-    let beacon = no_metadata.beacon.as_mut().unwrap();
-    beacon.summary_length = None;
-    beacon.legacy_length = None;
-    beacon.periods[0].legacy_state_roots = None;
-    let decoded: AnchoredL1Blocks =
-        serde_json::from_slice(&serde_json::to_vec(&no_metadata).unwrap()).unwrap();
-    assert_eq!(
-        serde_json::to_value(decoded).unwrap(),
-        serde_json::to_value(no_metadata).unwrap()
-    );
+fn owned_execution_history_preserves_each_opening_and_parent_link() {
+    let mut parents = history();
+    parents.anchors[0].intermediates[0].proof = None;
+    parents.anchors[0].proof = None;
+    for original in [history(), parents] {
+        let bytes = serde_json::to_vec(&original).unwrap();
+        let decoded: AnchoredL1Blocks = serde_json::from_slice(&bytes).unwrap();
+        let owned = decoded
+            .with_proof(
+                L1HistoryLimits {
+                    max_headers: 3,
+                    max_proof_nodes: 4,
+                },
+                |proof| AnchoredL1Blocks::from(proof),
+            )
+            .unwrap();
+        assert_eq!(serde_json::to_vec(&owned).unwrap(), bytes);
+    }
 }
 
 #[test]
 fn json_cannot_supply_limits_or_extra_carrier_fields() {
-    for field in ["limits", "max_headers", "max_proof_nodes", "host_verified"] {
+    for field in [
+        "beacon",
+        "limits",
+        "max_headers",
+        "max_proof_nodes",
+        "host_verified",
+    ] {
         let mut encoded = serde_json::to_value(history()).unwrap();
         encoded[field] =
             serde_json::json!({ "max_headers": 1_000_000, "max_proof_nodes": 1_000_000 });
@@ -176,14 +128,13 @@ fn json_cannot_supply_limits_or_extra_carrier_fields() {
             "{field}"
         );
     }
-    for path in ["anchor", "beacon", "period", "node", "header"] {
+    for path in ["anchor", "hop", "proof", "hop_proof"] {
         let mut encoded = serde_json::to_value(history()).unwrap();
         let target = match path {
             "anchor" => &mut encoded["anchors"][0],
-            "beacon" => &mut encoded["beacon"],
-            "period" => &mut encoded["beacon"]["periods"][0],
-            "node" => &mut encoded["beacon"]["state_helpers"][0],
-            "header" => &mut encoded["beacon"]["reference"],
+            "hop" => &mut encoded["anchors"][0]["intermediates"][0],
+            "proof" => &mut encoded["anchors"][0]["proof"],
+            "hop_proof" => &mut encoded["anchors"][0]["intermediates"][0]["proof"],
             _ => unreachable!(),
         };
         target["unexpected"] = true.into();
@@ -201,11 +152,11 @@ fn json_cannot_supply_limits_or_extra_carrier_fields() {
 fn trusted_limits_reject_before_borrowed_view_callback() {
     for limits in [
         L1HistoryLimits {
-            max_headers: 1,
+            max_headers: 2,
             max_proof_nodes: 4,
         },
         L1HistoryLimits {
-            max_headers: 2,
+            max_headers: 3,
             max_proof_nodes: 3,
         },
     ] {

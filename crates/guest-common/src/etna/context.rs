@@ -122,7 +122,7 @@ pub fn etna_devnet_config(chain_id: u64, first_timestamp: u64) -> Result<TaikoEv
 /// L1 recomputes these public words when accepting a landing; this function does not turn
 /// deserialized context or an enclave RPC answer into independent authority. Q's original raw
 /// header must open the statement's Q identity. Origin/config/max-age and per-anchor context
-/// come from existing MPT witnesses under Q or an ordinarily authenticated SSZ/direct-Q root.
+/// come from existing MPT witnesses under Q or an ordinarily authenticated EL/direct-Q root.
 /// The p-only anchor exception supplies committee inputs only, never these context predicates.
 ///
 /// This first PoC deliberately omits forced-inclusion eligibility/skip semantics. Existing
@@ -246,7 +246,7 @@ pub fn verify_range_input_acceptance(
         config,
         &parameters,
     )?;
-    // The same immutable raw anchor bytes below have now passed ordinary SSZ/direct-Q history
+    // The same immutable raw anchor bytes below have now passed ordinary EL/direct-Q history
     // verification and exact EL root binding in the native composer. No second history mode or
     // advisory decoded AnchorState is introduced.
     let anchors = authenticated_anchor_contexts(input, shared_state_nodes, policy.chain.inbox)?;

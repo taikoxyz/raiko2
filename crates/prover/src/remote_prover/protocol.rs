@@ -8,7 +8,7 @@ pub use raiko2_pipeline::forks::etna::{
 };
 
 use alloy_consensus::TrieAccount;
-use alloy_primitives::map::AddressMap;
+use alloy_primitives::Address;
 use raiko2_primitives::{
     ChainSpec, ExecutionWitness, Proof, StatelessInput, WitnessHeader, WitnessStateNode,
 };
@@ -20,6 +20,7 @@ use raiko2_protocol_shasta::{libhash::hash_shasta_subproof_input, shasta::ProofC
 use reth_ethereum_primitives::Block;
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
+use std::collections::BTreeMap;
 
 pub const RAIKO2_SHASTA_REQUEST_SCHEMA: &str = "raiko2-shasta-request-v1";
 pub const RAIKO2_SHASTA_AGGREGATE_REQUEST_SCHEMA: &str = "raiko2-shasta-aggregate-request-v1";
@@ -63,7 +64,7 @@ pub struct Raiko2ReplayBlock {
     pub block: Block,
     pub chain_spec: ChainSpec,
     pub witness: ExecutionWitness,
-    pub accounts: AddressMap<TrieAccount>,
+    pub accounts: BTreeMap<Address, TrieAccount>,
 }
 
 impl From<StatelessInput> for Raiko2ReplayBlock {

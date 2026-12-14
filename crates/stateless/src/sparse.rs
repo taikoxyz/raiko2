@@ -506,7 +506,7 @@ impl StatelessTrie for SparseState {
     fn new(
         witness: &ExecutionWitness,
         pre_state_root: B256,
-    ) -> Result<(Self, B256Map<Bytecode>), StatelessValidationError> {
+    ) -> Result<(Self, BTreeMap<B256, Bytecode>), StatelessValidationError> {
         Self::new_with_state_pool(witness, &[], pre_state_root)
     }
 
@@ -514,7 +514,7 @@ impl StatelessTrie for SparseState {
         witness: &ExecutionWitness,
         shared_state_nodes: &[WitnessStateNode],
         pre_state_root: B256,
-    ) -> Result<(Self, B256Map<Bytecode>), StatelessValidationError> {
+    ) -> Result<(Self, BTreeMap<B256, Bytecode>), StatelessValidationError> {
         // Index RLP nodes by the hashes computed at construction.
         #[cfg(feature = "mpt-metrics")]
         let (rlp_by_digest, witness_hydration) = Self::rlp_by_digest(witness, shared_state_nodes)?;

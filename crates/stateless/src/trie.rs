@@ -1,9 +1,10 @@
 use alloy_consensus::TrieAccount;
-use alloy_primitives::{Address, B256, U256, map::B256Map};
+use alloy_primitives::{Address, B256, U256};
 use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessStateNode};
 use reth_errors::ProviderError;
 use reth_revm::state::Bytecode;
 use reth_trie_common::HashedPostState;
+use std::collections::BTreeMap;
 
 pub trait StatelessTrie: core::fmt::Debug {
     /// Initialize the trie from the execution witness and expected pre-state root.
@@ -15,7 +16,7 @@ pub trait StatelessTrie: core::fmt::Debug {
     fn new(
         witness: &ExecutionWitness,
         pre_state_root: B256,
-    ) -> Result<(Self, B256Map<Bytecode>), StatelessValidationError>
+    ) -> Result<(Self, BTreeMap<B256, Bytecode>), StatelessValidationError>
     where
         Self: Sized;
 
@@ -33,7 +34,7 @@ pub trait StatelessTrie: core::fmt::Debug {
         witness: &ExecutionWitness,
         shared_state_nodes: &[WitnessStateNode],
         pre_state_root: B256,
-    ) -> Result<(Self, B256Map<Bytecode>), StatelessValidationError>
+    ) -> Result<(Self, BTreeMap<B256, Bytecode>), StatelessValidationError>
     where
         Self: Sized,
     {

@@ -2540,7 +2540,7 @@ dependencies = [
  "derive_more",
  "once_cell",
  "revm-bytecode",
- "revm-primitives",
+ "revm-primitives 43.0.0",
  "revm-state",
  "thiserror",
 ]
@@ -2663,7 +2663,7 @@ dependencies = [
  "revm-inspector",
  "revm-interpreter",
  "revm-precompile",
- "revm-primitives",
+ "revm-primitives 43.0.0",
  "revm-state",
 ]
 
@@ -2674,7 +2674,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d38e16b72ec1c836ec8490562bfb21003165ea8bc496086bf345680a6e6c41"
 dependencies = [
  "bitvec",
- "revm-primitives",
+ "revm-primitives 43.0.0",
 ]
 
 [[package]]
@@ -2689,7 +2689,7 @@ dependencies = [
  "revm-bytecode",
  "revm-context-interface",
  "revm-database-interface",
- "revm-primitives",
+ "revm-primitives 43.0.0",
  "revm-state",
 ]
 
@@ -2704,7 +2704,7 @@ dependencies = [
  "auto_impl",
  "either",
  "revm-database-interface",
- "revm-primitives",
+ "revm-primitives 43.0.0",
  "revm-state",
 ]
 
@@ -2718,7 +2718,7 @@ dependencies = [
  "either",
  "revm-bytecode",
  "revm-database-interface",
- "revm-primitives",
+ "revm-primitives 43.0.0",
  "revm-state",
 ]
 
@@ -2730,7 +2730,7 @@ checksum = "5581ecadb3d0d1c18a91f1797d6b7c4c17720bea596e9e9ec90b95803db2bc77"
 dependencies = [
  "auto_impl",
  "either",
- "revm-primitives",
+ "revm-primitives 43.0.0",
  "revm-state",
  "thiserror",
 ]
@@ -2749,7 +2749,7 @@ dependencies = [
  "revm-database-interface",
  "revm-interpreter",
  "revm-precompile",
- "revm-primitives",
+ "revm-primitives 43.0.0",
  "revm-state",
 ]
 
@@ -2765,7 +2765,7 @@ dependencies = [
  "revm-database-interface",
  "revm-handler",
  "revm-interpreter",
- "revm-primitives",
+ "revm-primitives 43.0.0",
  "revm-state",
 ]
 
@@ -2777,7 +2777,7 @@ checksum = "aa32f5099a266329d1869d6f9bf4bb7894345d2b58c57d05396f67385d65f299"
 dependencies = [
  "revm-bytecode",
  "revm-context-interface",
- "revm-primitives",
+ "revm-primitives 43.0.0",
  "revm-state",
 ]
 
@@ -2800,7 +2800,7 @@ dependencies = [
  "k256",
  "p256",
  "revm-context-interface",
- "revm-primitives",
+ "revm-primitives 43.0.0",
  "ripemd",
  "sha2 0.11.1",
 ]
@@ -2808,8 +2808,14 @@ dependencies = [
 [[package]]
 name = "revm-primitives"
 version = "43.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1f4ba1a5757fe4398262290422c371556fcebf236f762f7ed7ff2c56768a63c"
+dependencies = [
+ "revm-primitives 43.0.0 (git+https://github.com/bluealloy/revm?rev=08c17c1629385a59902324409ed5167dbd1d1963)",
+]
+
+[[package]]
+name = "revm-primitives"
+version = "43.0.0"
+source = "git+https://github.com/bluealloy/revm?rev=08c17c1629385a59902324409ed5167dbd1d1963#08c17c1629385a59902324409ed5167dbd1d1963"
 dependencies = [
  "alloy-primitives",
  "once_cell",
@@ -2825,7 +2831,7 @@ dependencies = [
  "bitflags 2.13.0",
  "nonmax",
  "revm-bytecode",
- "revm-primitives",
+ "revm-primitives 43.0.0",
 ]
 
 [[package]]

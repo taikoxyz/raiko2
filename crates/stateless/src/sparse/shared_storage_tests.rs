@@ -1,0 +1,465 @@
+use super::{RlpTrie, SparseState, StoragePaths};
+use crate::trie::StatelessTrie;
+use alloy_consensus::TrieAccount;
+use alloy_primitives::{Address, B256, U256, keccak256};
+use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
+use reth_primitives_traits::Account;
+use reth_trie_common::{HashedPostState, HashedStorage};
+
+fn key(slot: u64) -> B256 {
+    keccak256(B256::from(U256::from(slot)))
+}
+
+fn fixture(count: u64, slots: u64) -> (SparseState, RlpTrie<U256>, Vec<Address>) {
+    let mut storage = RlpTrie::default();
+    for i in 0..slots {
+        storage.insert(key(i), U256::from(i + 1));
+    }
+    let storage_root = storage.inner.hash();
+    let addresses = (1..=count)
+        .map(|i| Address::from_word(B256::from(U256::from(i))))
+        .collect::<Vec<_>>();
+    let mut accounts = RlpTrie::default();
+    for address in &addresses {
+        accounts.insert(
+            keccak256(address),
+            TrieAccount {
+                storage_root,
+                ..Default::default()
+            },
+        );
+    }
+    let witness = ExecutionWitness {
+        state: accounts
+            .rlp_nodes()
+            .into_iter()
+            .chain(storage.rlp_nodes())
+            .map(WitnessStateNode::from_bytes)
+            .collect(),
+        ..Default::default()
+    };
+    let (sparse, _) = SparseState::new(&witness, accounts.inner.hash()).unwrap();
+    (sparse, storage, addresses)
+}
+
+#[test]
+fn account_only_access_never_opens_storage() {
+    let (mut sparse, _, accounts) = fixture(16, 8);
+    for &address in &accounts {
+        assert!(sparse.account(address).unwrap().is_some());
+    }
+    assert_eq!(sparse.storage_trie_count(), 0);
+    let changes = HashedPostState::default().with_accounts(accounts.iter().map(|a| {
+        (
+            keccak256(a),
+            Some(Account {
+                nonce: 2,
+                ..Default::default()
+            }),
+        )
+    }));
+    sparse.calculate_state_root(changes).unwrap();
+    assert_eq!(sparse.storage_trie_count(), 0);
+    assert_eq!(sparse.storage(accounts[0], U256::ZERO).unwrap(), U256::ONE);
+}
+
+#[test]
+fn identical_roots_share_visited_paths() {
+    for count in [1, 8, 64, 128] {
+        let (sparse, storage, accounts) = fixture(count, 64);
+        for address in accounts {
+            for slot in [0, 23, 63] {
+                assert_eq!(
+                    sparse.storage(address, U256::from(slot)).unwrap(),
+                    U256::from(slot + 1)
+                );
+            }
+        }
+        assert_eq!(sparse.storage_trie_count(), 1);
+        assert!(sparse.storage_node_count() < storage.size());
+        #[cfg(feature = "mpt-metrics")]
+        assert_eq!(
+            sparse
+                .mpt_workload_metrics()
+                .storage_materializations
+                .operations,
+            1
+        );
+    }
+}
+
+#[test]
+fn independent_writers_match_full_tries_and_preserve_unchanged_slots() {
+    let (mut sparse, original, mut accounts) = fixture(5, 32);
+    accounts.sort_by_key(|a| keccak256(a));
+    let mut expected = RlpTrie::default();
+    let mut post = HashedPostState::default();
+    for (i, &address) in accounts.iter().enumerate() {
+        assert_eq!(sparse.storage(address, U256::ZERO).unwrap(), U256::ONE);
+        let hash = keccak256(address);
+        if i == 4 {
+            post.accounts.insert(hash, None);
+            continue;
+        }
+        let mut reference = original.clone();
+        if i < 3 {
+            post.accounts.insert(hash, Some(Account::default()));
+            let value = U256::from(i + 100);
+            let slot = key(33 + i as u64);
+            let mut slots = vec![(slot, value), (key(0), value)];
+            reference.insert(slot, value);
+            reference.insert(key(0), value);
+            if i == 2 {
+                // Leave a single old leaf in addition to the new one.
+                for j in 1..32 {
+                    reference.inner.remove(key(j));
+                    slots.push((key(j), U256::ZERO));
+                }
+            }
+            post.storages.insert(hash, HashedStorage::from_iter(slots));
+        }
+        expected.insert(
+            hash,
+            TrieAccount {
+                storage_root: reference.inner.hash(),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(
+        sparse.calculate_state_root(post).unwrap(),
+        expected.inner.hash()
+    );
+    for (address, value) in accounts.iter().zip([100, 101, 102, 1, 0]) {
+        assert_eq!(
+            sparse.storage(*address, U256::ZERO).unwrap(),
+            U256::from(value)
+        );
+    }
+    assert_eq!(
+        sparse.storage(accounts[1], U256::from(25)).unwrap(),
+        U256::from(26)
+    );
+    assert_eq!(
+        sparse.storage(accounts[2], U256::from(25)).unwrap(),
+        U256::ZERO
+    );
+    assert!(sparse.account(accounts[4]).unwrap().is_none());
+}
+
+#[test]
+fn shared_writer_only_reveals_required_paths_and_deletion_siblings() {
+    let (sparse, mut storage, _) = fixture(2, 96);
+    let root = storage.inner.hash();
+    let updates = [(key(8), U256::from(99)), (key(64), U256::ZERO)];
+    let proof = StoragePaths::default()
+        .collect(root, &updates, &sparse.storage_nodes.borrow().by_digest)
+        .unwrap();
+    assert!(proof.len() < storage.size());
+    let mut view = RlpTrie::<U256>::from_prehashed(root, &proof).unwrap();
+    for t in [&mut view, &mut storage] {
+        t.inner.insert(key(8), alloy_rlp::encode(U256::from(99)));
+        t.inner.remove(key(64));
+    }
+    assert_eq!(view.inner.hash(), storage.inner.hash());
+    let mut missing = proof;
+    missing.remove(&root);
+    assert!(
+        StoragePaths::default()
+            .collect(root, &updates, &missing)
+            .is_err()
+    );
+}
+
+#[test]
+fn computed_roots_can_be_shared_across_successive_transitions() {
+    let (mut sparse, _, addresses) = fixture(3, 0);
+    for (round, values) in [[7, 7, 7], [8, 9, 7], [7, 10, 10], [11, 12, 13]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut post = HashedPostState::default();
+        let mut expected = RlpTrie::default();
+        for (i, &address) in addresses.iter().enumerate() {
+            let hash = keccak256(address);
+            let value = U256::from(values[i]);
+            if round != 1 || i != 2 {
+                post.accounts.insert(hash, Some(Account::default()));
+                post.storages
+                    .insert(hash, HashedStorage::from_iter([(key(1), value)]));
+            }
+            let mut storage = RlpTrie::default();
+            storage.insert(key(1), value);
+            expected.insert(
+                hash,
+                TrieAccount {
+                    storage_root: storage.inner.hash(),
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(
+            sparse.calculate_state_root(post).unwrap(),
+            expected.inner.hash()
+        );
+        for (i, &address) in addresses.iter().enumerate() {
+            assert_eq!(
+                sparse.storage(address, U256::ONE).unwrap(),
+                U256::from(values[i])
+            );
+        }
+    }
+}
+
+#[test]
+fn writer_order_and_cache_warmth_do_not_change_the_state_root() {
+    use alloy_trie::root::{state_root_unhashed, storage_root_unsorted};
+    use std::collections::BTreeMap;
+
+    for n in [1_u64, 2, 8, 32, 96] {
+        let (sparse, _, accounts) = fixture(8, n);
+        let mut post = HashedPostState::default();
+        let mut expected = Vec::new();
+        for (i, &address) in accounts.iter().enumerate() {
+            let hash = keccak256(address);
+            let mut leaves = (0..n)
+                .map(|j| (key(j), U256::from(j + 1)))
+                .collect::<BTreeMap<_, _>>();
+            let mut slots = Vec::new();
+            for j in 0..=n {
+                let value = match (j + i as u64) % 5 {
+                    0 => U256::ZERO,
+                    1 => U256::from(1000 + j),
+                    _ => continue,
+                };
+                if value.is_zero() {
+                    leaves.remove(&key(j));
+                } else {
+                    leaves.insert(key(j), value);
+                }
+                slots.push((key(j), value));
+            }
+            post.accounts.insert(hash, Some(Account::default()));
+            post.storages.insert(hash, HashedStorage::from_iter(slots));
+            expected.push((
+                address,
+                TrieAccount {
+                    storage_root: storage_root_unsorted(leaves),
+                    ..Default::default()
+                },
+            ));
+        }
+        let root = state_root_unhashed(expected);
+        let mut warm = sparse.clone();
+        for &address in accounts.iter().rev() {
+            assert_eq!(warm.storage(address, U256::ZERO).unwrap(), U256::ONE);
+        }
+        let mut cold = sparse;
+        let mut reverse = HashedPostState::default();
+        for address in accounts.iter().rev() {
+            let hash = keccak256(address);
+            reverse.accounts.insert(hash, post.accounts[&hash]);
+            reverse.storages.insert(hash, post.storages[&hash].clone());
+        }
+        assert_eq!(warm.calculate_state_root(post).unwrap(), root);
+        assert_eq!(cold.calculate_state_root(reverse).unwrap(), root);
+    }
+}
+
+/// Different roots redirect only one branch. All other branches are identical.
+fn overlapping() -> (SparseState, Vec<Address>, Vec<RlpTrie<U256>>) {
+    let (_, storage, addresses) = fixture(8, 96);
+    assert_ne!(key(0)[0] >> 4, key(1)[0] >> 4);
+    let mut accounts = RlpTrie::default();
+    let mut nodes = Vec::new();
+    let mut tries = Vec::new();
+    for (index, address) in addresses.iter().enumerate() {
+        let mut trie = storage.clone();
+        trie.insert(key(1), U256::from(index + 100));
+        accounts.insert(
+            keccak256(address),
+            TrieAccount {
+                storage_root: trie.inner.hash(),
+                ..Default::default()
+            },
+        );
+        nodes.extend(trie.rlp_nodes());
+        tries.push(trie);
+    }
+    nodes.extend(accounts.rlp_nodes());
+    let witness = ExecutionWitness {
+        state: ExecutionWitness::canonicalize_state_nodes(
+            nodes
+                .into_iter()
+                .map(WitnessStateNode::from_bytes)
+                .collect(),
+        ),
+        ..Default::default()
+    };
+    let (sparse, _) = SparseState::new(&witness, accounts.inner.hash()).unwrap();
+    (sparse, addresses, tries)
+}
+
+#[test]
+fn different_roots_reuse_only_the_visited_storage_nodes() {
+    let (sparse, addresses, tries) = overlapping();
+    assert_eq!(sparse.storage(addresses[0], U256::ZERO).unwrap(), U256::ONE);
+    let first = sparse.storage_node_count();
+    assert!(first < tries[0].size());
+    for (i, &address) in addresses.iter().enumerate() {
+        assert_eq!(sparse.storage(address, U256::ZERO).unwrap(), U256::ONE);
+        assert_eq!(sparse.storage_node_count(), first + i);
+    }
+    #[cfg(feature = "mpt-metrics")]
+    assert_eq!(
+        sparse
+            .mpt_workload_metrics()
+            .storage_materializations
+            .resolved_hashed_rlp_nodes,
+        sparse.storage_node_count() as u64
+    );
+    for (i, &address) in addresses.iter().enumerate() {
+        assert_eq!(
+            sparse.storage(address, U256::ONE).unwrap(),
+            U256::from(i + 100)
+        );
+        assert_eq!(
+            sparse.storage(address, U256::from(888)).unwrap(),
+            U256::ZERO
+        );
+    }
+}
+
+#[test]
+fn first_writers_of_overlapping_roots_only_open_update_paths() {
+    let (mut sparse, addresses, mut tries) = overlapping();
+    let mut post = HashedPostState::default();
+    let mut expected = RlpTrie::default();
+    for (i, (&address, trie)) in addresses.iter().zip(&mut tries).enumerate() {
+        let hash = keccak256(address);
+        let value = U256::from(i + 200);
+        post.accounts.insert(hash, Some(Account::default()));
+        post.storages
+            .insert(hash, HashedStorage::from_iter([(key(0), value)]));
+        trie.insert(key(0), value);
+        expected.insert(
+            hash,
+            TrieAccount {
+                storage_root: trie.inner.hash(),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(
+        sparse.calculate_state_root(post).unwrap(),
+        expected.inner.hash()
+    );
+    assert!(sparse.storage_node_count() < tries[0].size());
+    #[cfg(feature = "mpt-metrics")]
+    assert!(
+        sparse
+            .mpt_workload_metrics()
+            .storage_materializations
+            .resolved_hashed_rlp_nodes
+            < (tries[0].size() * addresses.len()) as u64
+    );
+    for (i, &address) in addresses.iter().enumerate() {
+        for (slot, value) in [(0, 200 + i), (1, 100 + i), (83, 84)] {
+            assert_eq!(
+                sparse.storage(address, U256::from(slot)).unwrap(),
+                U256::from(value)
+            );
+        }
+    }
+}
+
+#[test]
+fn partial_witness_distinguishes_absence_from_a_missing_path() {
+    let (mut full, addresses, _) = overlapping();
+    let address = addresses[0];
+    assert_eq!(full.storage(address, U256::ZERO).unwrap(), U256::ONE);
+    let root = full.state.inner.hash();
+    // Reopen just the exported read paths. The other branch is still a
+    // commitment, so it cannot be treated as proof of a zero value.
+    let witness = ExecutionWitness {
+        state: full.materialized_witness_state_nodes(),
+        ..Default::default()
+    };
+    let (mut partial, _) = SparseState::new(&witness, root).unwrap();
+    assert_eq!(partial.storage(address, U256::ZERO).unwrap(), U256::ONE);
+    assert!(partial.storage(address, U256::ONE).is_err());
+    assert!(partial.storage(addresses[1], U256::ZERO).is_err());
+    let hash = keccak256(address);
+    let post = HashedPostState::default()
+        .with_accounts([(hash, Some(Account::default()))])
+        .with_storages([(hash, HashedStorage::from_iter([(key(1), U256::ONE)]))]);
+    assert!(partial.calculate_state_root(post).is_err());
+    assert_eq!(full.storage(address, U256::ONE).unwrap(), U256::from(100));
+}
+
+#[test]
+fn inline_branch_and_leaves_match_full_trie_before_and_after_collapse() {
+    use alloy_trie::EMPTY_ROOT_HASH;
+    let mut paths = StoragePaths::default();
+    let mut full = RlpTrie::default();
+    let a = B256::ZERO;
+    let b = B256::with_last_byte(1);
+    full.insert(a, U256::ONE);
+    full.insert(b, U256::from(2));
+    let root = full.inner.hash();
+    let source = full
+        .rlp_nodes()
+        .into_iter()
+        .map(|node| (keccak256(&node), node))
+        .collect();
+    for slot in [a, b, B256::with_last_byte(2), B256::repeat_byte(1)] {
+        assert_eq!(
+            paths.read(root, slot, &source).unwrap(),
+            full.get(slot).unwrap().unwrap_or_default()
+        );
+    }
+    assert_eq!(paths.nodes.len(), 1);
+    assert_eq!(paths.read(EMPTY_ROOT_HASH, a, &source).unwrap(), U256::ZERO);
+    let proof = paths.collect(root, &[(a, U256::ZERO)], &source).unwrap();
+    let mut projected = RlpTrie::<U256>::from_prehashed(root, &proof).unwrap();
+    projected.inner.remove(a);
+    full.inner.remove(a);
+    assert_eq!(projected.inner.hash(), full.inner.hash());
+    assert_eq!(projected.get(b).unwrap(), Some(U256::from(2)));
+}
+
+#[test]
+fn writes_can_follow_a_transition_without_intervening_reads() {
+    let (mut sparse, mut storage, addresses) = fixture(1, 32);
+    let address = addresses[0];
+    let hash = keccak256(address);
+    for (slot, value) in [(1, 99), (1, 0), (23, 101), (42, 102)] {
+        let update = HashedStorage::from_iter([(key(slot), U256::from(value))]);
+        let post = HashedPostState::default()
+            .with_accounts([(hash, Some(Account::default()))])
+            .with_storages([(hash, update)]);
+        if value == 0 {
+            storage.inner.remove(key(slot));
+        } else {
+            storage.insert(key(slot), U256::from(value));
+        }
+        let mut expected = RlpTrie::default();
+        expected.insert(
+            hash,
+            TrieAccount {
+                storage_root: storage.inner.hash(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            sparse.calculate_state_root(post).unwrap(),
+            expected.inner.hash()
+        );
+    }
+    for (slot, expected) in [(0, 1), (1, 0), (23, 101), (42, 102)] {
+        assert_eq!(
+            sparse.storage(address, U256::from(slot)).unwrap(),
+            U256::from(expected)
+        );
+    }
+}

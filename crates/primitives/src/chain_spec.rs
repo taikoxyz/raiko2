@@ -388,7 +388,8 @@ impl ForkId {
     const fn as_spec_id(self) -> SpecId {
         match self {
             Self::Standard(spec_id) => spec_id,
-            Self::Taiko(TaikoFork::Unzen | TaikoFork::Etna) => SpecId::OSAKA,
+            Self::Taiko(TaikoFork::Unzen) => SpecId::OSAKA,
+            Self::Taiko(TaikoFork::Etna) => SpecId::AMSTERDAM,
             Self::Taiko(_) => SpecId::SHANGHAI,
         }
     }
@@ -768,9 +769,9 @@ where
         .hard_forks
         .or_else(|| canonical.as_ref().map(|spec| spec.hard_forks.clone()))
         .ok_or_else(|| missing_chain_spec_field::<E>(&helper.name, "hard_forks"))?;
+    // Derive the default from the effective schedule, which can override the built-in one.
     let max_spec_id = helper
         .max_spec_id
-        .or_else(|| canonical.as_ref().map(|spec| spec.max_spec_id))
         .unwrap_or_else(|| max_spec_id(&hard_forks));
     let eip_1559_constants = helper
         .eip_1559_constants
@@ -1858,20 +1859,18 @@ mod etna_schedule_tests {
     use alethia_reth_chainspec::hardfork::TaikoHardforks;
 
     fn configured(chain_id: u64) -> ChainSpec {
-        let mut spec = ChainSpec::new_single(
-            "execution_fixture".to_owned(),
-            chain_id,
-            SpecId::OSAKA,
-            Eip1559Constants::default(),
-            true,
-        );
-        spec.hard_forks
-            .insert(ForkId::Taiko(TaikoFork::Unzen), ForkCondition::Timestamp(0));
-        spec.hard_forks.insert(
-            ForkId::from_str("ETNA").expect("ETNA config key"),
-            ForkCondition::Timestamp(100),
-        );
-        spec
+        serde_json::from_value(serde_json::json!({
+            "name": "execution_fixture",
+            "chain_id": chain_id,
+            "is_taiko": true,
+            "hard_forks": {"UNZEN": {"Timestamp": 0}, "ETNA": {"Timestamp": 100}},
+            "eip_1559_constants": Eip1559Constants::default(),
+            "rpc": "",
+            "genesis_time": 0,
+            "seconds_per_slot": 1,
+            "verifier_address_forks": {}
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -1881,7 +1880,11 @@ mod etna_schedule_tests {
         assert!(native.is_unzen_active(0));
         assert!(!native.is_etna_active(99));
         assert!(native.is_etna_active(100));
-        assert_eq!(config.spec_id(1, 100), Some(SpecId::OSAKA));
+        for (timestamp, expected) in [(99, SpecId::OSAKA), (100, SpecId::AMSTERDAM)] {
+            assert_eq!(config.spec_id(1, timestamp), Some(expected));
+            assert_eq!(config.active_fork(1, timestamp).unwrap(), expected);
+        }
+        assert_eq!(config.max_spec_id, SpecId::AMSTERDAM);
         let old = ChainSpec::new_single(
             "execution_fixture".to_owned(),
             167_001,
@@ -1892,6 +1895,29 @@ mod etna_schedule_tests {
         .to_taiko_chain_spec()
         .unwrap();
         assert!(!old.is_etna_active(100));
+    }
+
+    #[test]
+    fn named_devnet_derives_the_etna_limit_unless_explicitly_capped() {
+        let mut overlay = serde_json::json!({
+            "name": "taiko_dev",
+            "hard_forks": {"UNZEN": {"Timestamp": 0}, "ETNA": {"Timestamp": 100}},
+            "rpc": "",
+            "genesis_time": 0,
+            "seconds_per_slot": 1,
+            "verifier_address_forks": {}
+        });
+        let config: ChainSpec = serde_json::from_value(overlay.clone()).unwrap();
+        assert_eq!(config.active_fork(1, 100).unwrap(), SpecId::AMSTERDAM);
+        let mut specs = SupportedChainSpecs::default();
+        specs.0.insert(config.name.clone(), config);
+        let error = specs.validate_host_sanity().unwrap_err();
+        assert!(error.to_string().contains("max_spec_id mismatch"));
+
+        overlay["max_spec_id"] = serde_json::json!("OSAKA");
+        let capped: ChainSpec = serde_json::from_value(overlay).unwrap();
+        assert_eq!(capped.active_fork(1, 99).unwrap(), SpecId::OSAKA);
+        assert!(capped.active_fork(1, 100).is_err());
     }
 
     #[test]

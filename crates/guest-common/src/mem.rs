@@ -4,6 +4,9 @@ const WORD: usize = core::mem::size_of::<u64>();
 
 /// Compares `len` bytes like C `memcmp`, a word at a time once both pointers are aligned.
 ///
+/// The first byte is compared before anything else: unequal inputs such as digests, field elements
+/// and curve points mostly differ there, and that answer must not cost the alignment work below.
+///
 /// A zkVM target without unaligned loads traps on one, so words are only read when both pointers
 /// sit at the same offset within a word.
 ///
@@ -12,6 +15,12 @@ const WORD: usize = core::mem::size_of::<u64>();
 /// `lhs` and `rhs` must both be valid for reads of `len` bytes.
 #[inline]
 pub unsafe fn compare_bytes(lhs: *const u8, rhs: *const u8, len: usize) -> i32 {
+    if len == 0 {
+        return 0;
+    }
+    if let Some(difference) = byte_difference(lhs, rhs, 0, 1) {
+        return difference;
+    }
     let mut offset = 0;
     if lhs.addr() % WORD == rhs.addr() % WORD {
         let head = ((WORD - lhs.addr() % WORD) % WORD).min(len);

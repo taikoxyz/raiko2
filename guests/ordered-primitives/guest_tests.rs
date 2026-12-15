@@ -6,7 +6,11 @@ use revm::{
     database::states::{
         BundleState, CacheState, PlainAccount, StorageWithOriginalValues, TransitionState,
     },
-    state::{EvmState, EvmStorage, TransientStorage},
+    primitives::{IndexMap, OrderedIndexMap},
+    state::{
+        bal::{AccountBal, Bal, BlockAccessIndex},
+        Account, AccountId, AccountInfo, EvmState, EvmStorage, EvmStorageSlot, TransientStorage,
+    },
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,6 +93,120 @@ fn repeated_slots_keep_the_last_update_and_drain_once() {
         slots.into_keys().collect::<Vec<_>>(),
         [U256::ZERO, U256::MAX]
     );
+}
+
+#[test]
+fn block_access_list_ids_follow_first_touch_in_an_ordered_index() {
+    let mut bal = Bal::new();
+    let _: &OrderedIndexMap<Address, AccountBal> = &bal.accounts;
+
+    let (high, low) = (Address::repeat_byte(0xee), Address::repeat_byte(0x11));
+    for (index, address) in [(1, high), (2, low), (3, high)] {
+        let mut account = Account::from(AccountInfo::default());
+        account.mark_touch();
+        account.info.balance = U256::from(index);
+        account.storage.insert(
+            U256::ONE,
+            EvmStorageSlot::new_changed(U256::ZERO, U256::from(index + 10), Default::default()),
+        );
+        bal.update_account(BlockAccessIndex(index), address, &account);
+    }
+    let ids = |bal: &Bal| bal.accounts.iter().map(|(a, _)| *a).collect::<Vec<_>>();
+    assert_eq!(ids(&bal), [high, low]);
+    assert_eq!(bal.accounts.get_index(1).map(|(a, _)| *a), Some(low));
+
+    let decoded: Bal = serde_json::from_slice(&serde_json::to_vec(&bal).unwrap()).unwrap();
+    assert_eq!(ids(&decoded), [high, low]);
+
+    for (address, position, balance) in [(high, 0, 3), (low, 1, 2)] {
+        assert_eq!(decoded.accounts.get_full(&address).unwrap().0, position);
+        let id = AccountId::new(position).unwrap();
+        let after = BlockAccessIndex(4);
+        let mut info = AccountInfo::default();
+        decoded.populate_account_info(id, after, &mut info).unwrap();
+        assert_eq!(info.balance, U256::from(balance));
+        assert_eq!(
+            decoded.account_storage(id, U256::ONE, after).unwrap(),
+            U256::from(balance + 10)
+        );
+    }
+
+    let alloy = bal.into_alloy_bal();
+    assert_eq!(
+        alloy.iter().map(|a| a.address).collect::<Vec<_>>(),
+        [low, high]
+    );
+    assert_eq!(
+        Bal::clone_from_alloy(&alloy).unwrap().into_alloy_bal(),
+        alloy
+    );
+}
+
+#[test]
+fn new_keys_cost_one_tree_search() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    static COMPARISONS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Clone, PartialEq, Eq)]
+    struct Key(u32);
+
+    impl Ord for Key {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            COMPARISONS.fetch_add(1, Relaxed);
+            self.0.cmp(&other.0)
+        }
+    }
+
+    impl PartialOrd for Key {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    // Compare with the same insertion order so the test is independent of tree height.
+    let mut reference = BTreeMap::new();
+    let mut map = OrderedIndexMap::<Key, u32>::new();
+    for i in 0..256 {
+        reference.entry(Key(i)).or_insert(i);
+        let one_search = COMPARISONS.swap(0, Relaxed);
+        if i % 2 == 0 {
+            map.insert(Key(i), i);
+        } else {
+            *map.entry(Key(i)).or_default() = i;
+        }
+        assert_eq!(COMPARISONS.swap(0, Relaxed), one_search);
+    }
+}
+
+#[test]
+fn ordered_index_map_matches_indexmap() {
+    let mut ordered = OrderedIndexMap::<Address, u64>::new();
+    let mut reference = IndexMap::<Address, u64>::default();
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    for step in 0..4096 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let key = Address::repeat_byte((seed >> 56) as u8);
+        if seed & 1 == 0 {
+            assert_eq!(ordered.insert(key, step), reference.insert(key, step));
+        } else {
+            *ordered.entry(key).or_default() += step;
+            *reference.entry(key).or_default() += step;
+        }
+        assert_eq!(ordered.get_full(&key), reference.get_full(&key));
+    }
+    assert_eq!(ordered.len(), reference.len());
+    assert!(ordered.iter().eq(reference.iter()));
+
+    let json = serde_json::to_string(&ordered).unwrap();
+    assert_eq!(json, serde_json::to_string(&reference).unwrap());
+    let decoded: OrderedIndexMap<Address, u64> = serde_json::from_str(&json).unwrap();
+    assert!(decoded.iter().eq(ordered.iter()));
+
+    let reversed: OrderedIndexMap<_, _> = ordered.iter().rev().map(|(k, v)| (*k, *v)).collect();
+    assert_eq!(reversed, ordered);
+    assert!(ordered.into_iter().eq(reference));
 }
 
 #[test]

@@ -5283,6 +5283,7 @@ name = "revm-primitives"
 version = "43.0.0"
 dependencies = [
  "revm-primitives 43.0.0 (git+https://github.com/bluealloy/revm?rev=08c17c1629385a59902324409ed5167dbd1d1963)",
+ "serde",
 ]
 
 [[package]]

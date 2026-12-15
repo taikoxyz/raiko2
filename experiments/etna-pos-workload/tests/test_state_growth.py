@@ -1,0 +1,50 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import state_growth as growth
+
+
+class GrowthTests(unittest.TestCase):
+    def setUp(self):
+        self.reference = growth.load(growth.BASELINE)
+        self.rows = {n: dict(row) for n, row in self.reference.items()}
+
+    def test_reference_and_fixed_cost_reduction_are_accepted(self):
+        growth.check(self.rows, self.reference)
+        for row in self.rows.values():
+            for column in growth.COLUMNS:
+                row[column] -= 1
+        growth.check(self.rows, self.reference)
+
+    def test_reject_changed_input_or_missing_boundary(self):
+        self.rows[12]["inputs"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "input"):
+            growth.check(self.rows, self.reference)
+        del self.rows[12]
+        with self.assertRaisesRegex(ValueError, "sizes"):
+            growth.check(self.rows, self.reference)
+
+    def test_whole_block_regression_on_both_sides_of_pair(self):
+        self.rows[11]["distinct_control"] += 1
+        self.rows[11]["distinct_read"] += 1
+        with self.assertRaisesRegex(ValueError, "block"):
+            growth.check(self.rows, self.reference)
+
+    def test_control_only_improvement_can_mask_steeper_growth(self):
+        self.rows[300]["shared_control"] -= 100
+        with self.assertRaisesRegex(ValueError, "slope"):
+            growth.check(self.rows, self.reference)
+
+    def test_local_step_between_segment_endpoints(self):
+        self.rows[99]["distinct_control"] -= 1_000_000
+        with self.assertRaisesRegex(ValueError, "slope"):
+            growth.check(self.rows, self.reference)
+
+    def test_verify_pair_before_subtraction(self):
+        pair = dict(parent="a", witness={"state": [1]}, gas=21046)
+        growth.check_pair(1, pair, {**pair, "gas": 23150})
+        for key, value in (("parent", "b"), ("witness", {}), ("gas", 23151)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                growth.check_pair(1, pair, {**pair, "gas": 23150, key: value})

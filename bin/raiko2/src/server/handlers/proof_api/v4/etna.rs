@@ -120,11 +120,7 @@ fn checked_job(job: &EtnaHostRequest, config: &EtnaProverConfig) -> Result<Check
         reference_hash: statement.l1_reference_block_hash,
         statement_hash: job.expected_statement_hash,
         input_hash: keccak256(&bytes),
-        policy_hash: EtnaSpec::policy_hash(
-            &policy,
-            config.sgx_verifier,
-            EtnaProverConfig::L1_GENESIS,
-        ),
+        policy_hash: EtnaSpec::policy_hash(&policy, config.sgx_verifier, config.l1_genesis_hash),
     };
     Ok(CheckedJob { request, bytes })
 }
@@ -446,7 +442,26 @@ mod tests {
     }
 
     #[test]
-    fn etna_review_admission_rejects_stale_deployment_hash() {
+    fn etna_genesis_defaults_to_original_devnet_and_rejects_invalid_pins() {
+        let mut config = test_config();
+        let etna = config.prover.etna.as_mut().unwrap();
+        assert_eq!(
+            etna.l1_genesis_hash,
+            alloy_primitives::b256!(
+                "28143b64626728a956ca2888fb861a298a143793f46272fd5482131ab09732c1"
+            )
+        );
+        let mut invalid = serde_json::to_value(&*etna).unwrap();
+        invalid["l1_genesis_hash"] = json!("0x1234");
+        assert!(serde_json::from_value::<EtnaProverConfig>(invalid).is_err());
+
+        etna.l1_genesis_hash = alloy_primitives::B256::ZERO;
+        let error = config.prover.validate().unwrap_err();
+        assert!(error.to_string().contains("prover.etna.l1_genesis_hash"));
+    }
+
+    #[test]
+    fn etna_admission_binds_deployment_and_l1_genesis() {
         let config = test_config();
         let etna = config.prover.etna.as_ref().unwrap();
         let hash = alloy_primitives::B256::repeat_byte(0x11);
@@ -484,7 +499,20 @@ mod tests {
 
         job.statement.config_hash = etna.policy().chain.config_hash();
         job.expected_statement_hash = job.statement.as_statement().try_digest().unwrap();
-        assert!(checked_job(&job, etna).is_ok());
+        let baseline = checked_job(&job, etna).unwrap().request;
+        let mut reset = etna.clone();
+        reset.l1_genesis_hash = alloy_primitives::B256::repeat_byte(0xab);
+        let changed = checked_job(&job, &reset).unwrap().request;
+        assert_eq!(baseline.input_hash, changed.input_hash);
+        assert_ne!(baseline.policy_hash, changed.policy_hash);
+        let task_id = |request: &EtnaTaskRequest| {
+            etna_fingerprint("test", "etna", "pair", request).public_task_id()
+        };
+        assert_ne!(task_id(&baseline), task_id(&changed));
+
+        let mut override_job = serde_json::to_value(job).unwrap();
+        override_job["l1_genesis_hash"] = json!(reset.l1_genesis_hash);
+        assert!(serde_json::from_value::<EtnaHostRequest>(override_job).is_err());
     }
 
     #[test]

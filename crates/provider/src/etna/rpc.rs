@@ -14,7 +14,10 @@ use alloy::{
 use alloy_json_rpc::{RequestPacket, ResponsePacket};
 
 use raiko2_primitives::{RaikoError, RaikoResult};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use serde_json::json;
 use tower::Service;
 use url::Url;
@@ -31,17 +34,34 @@ pub(super) struct ReadRpc {
     max_response_bytes: usize,
 }
 
+// Flattening extension fields forces Serde to deserialize both structs as maps.
+// Plain structs would also accept positional arrays as RPC replies and errors.
 #[derive(Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
 struct Response<T> {
     jsonrpc: String,
     id: u64,
+    #[serde(default, deserialize_with = "present")]
     result: Option<T>,
+    #[serde(default, deserialize_with = "present")]
     error: Option<RemoteError>,
+    #[serde(flatten)]
+    _extensions: IgnoredAny,
+}
+
+// A null result alongside an error must not be mistaken for an omitted result.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
 struct RemoteError {
     code: i64,
+    message: Option<String>,
+    #[serde(flatten)]
+    _extensions: IgnoredAny,
 }
 
 impl ReadRpc {
@@ -84,6 +104,24 @@ impl ReadRpc {
         response
             .result
             .ok_or_else(|| error("result unavailable".to_owned()))
+    }
+
+    /// Return None only for an unambiguous JSON-RPC method-not-found response.
+    pub(super) async fn request_if_supported<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+    ) -> RaikoResult<Option<T>> {
+        let response = self.response(method, params).await?;
+        match (response.result, response.error) {
+            (Some(value), None) => Ok(Some(value)),
+            (None, Some(remote)) if remote.code == -32601 && remote.message.is_some() => Ok(None),
+            (_, Some(remote)) => Err(RaikoError::rpc_with_context(
+                method,
+                format!("JSON-RPC error {}", remote.code),
+            )),
+            (None, None) => Err(RaikoError::rpc_with_context(method, "result unavailable")),
+        }
     }
 
     /// Only an explicit RPC error permits an alternate acquisition path.
@@ -240,6 +278,16 @@ impl Service<RequestPacket> for BoundedAlloyHttp {
 mod tests {
     use super::*;
     use httpmock::{Method::POST, MockServer};
+
+    #[test]
+    fn rejects_duplicate_response_and_error_fields() {
+        for body in [
+            r#"{"jsonrpc":"2.0","id":1,"id":1,"result":"0x"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":0,"code":-32601,"message":"missing"}}"#,
+        ] {
+            assert!(serde_json::from_str::<Response<String>>(body).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn caps_l2_response_before_json_decoding() {

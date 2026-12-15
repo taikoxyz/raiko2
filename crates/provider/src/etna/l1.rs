@@ -1,8 +1,8 @@
 //! Exact-hash L1 reads for Etna history and the existing MPT witness format.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
-use alloy::eips::BlockId;
+use alloy::{consensus::Header, eips::BlockId, rlp::encode};
 use alloy_primitives::{Address, B256, Bytes, U64, U256};
 use alloy_rpc_types_eth::EIP1186AccountProofResponse;
 use alloy_sol_types::SolCall;
@@ -14,8 +14,8 @@ use raiko2_primitives::{ExecutionWitness, RaikoError, RaikoResult, WitnessStateN
 use raiko2_protocol_etna::l1_history::{
     HISTORY_ADDRESS, HISTORY_CODE_HASH, HISTORY_WINDOW, HistoryProof,
 };
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, de::IgnoredAny};
+use serde_json::{json, value::RawValue};
 use url::Url;
 
 use super::rpc::ReadRpc;
@@ -83,6 +83,64 @@ impl EtnaL1Provider {
             max_fallback_log_blocks,
         })
     }
+
+    // Prefer the original RLP, including any future fork fields. Only re-encode
+    // a known JSON header when the endpoint explicitly lacks the debug method.
+    async fn checked_header(
+        &self,
+        number: u64,
+        hash: B256,
+        selected: Option<&RawValue>,
+    ) -> RaikoResult<Bytes> {
+        let raw = if let Some(raw) = self
+            .rpc
+            .request_if_supported("debug_getRawHeader", (hash,))
+            .await?
+        {
+            raw
+        } else {
+            let block: JsonBlock = match selected {
+                Some(block) => serde_json::from_str(block.get())
+                    .map_err(|_| l1_error("malformed L1 block header"))?,
+                None => {
+                    self.rpc
+                        .request("eth_getBlockByHash", (hash, false))
+                        .await?
+                }
+            };
+            if block.hash != hash
+                || block.extra.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "totalDifficulty" | "size" | "uncles" | "transactions" | "withdrawals"
+                    )
+                })
+            {
+                return Err(l1_error("unexpected L1 block hash or unknown header field"));
+            }
+            Bytes::from(encode(block.header))
+        };
+        let header = L1HeaderView::from_raw(&raw).map_err(l1_error)?;
+        if header.number() != number || header.hash() != hash {
+            return Err(l1_error(format!(
+                "raw header identity mismatch at {number}"
+            )));
+        }
+        Ok(raw)
+    }
+}
+
+#[derive(Deserialize)]
+struct JsonBlock {
+    hash: B256,
+    #[serde(flatten)]
+    header: Header,
+    #[serde(flatten)]
+    #[expect(
+        clippy::zero_sized_map_values,
+        reason = "serde flatten requires a map and only the extra field names matter"
+    )]
+    extra: BTreeMap<String, IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -109,25 +167,25 @@ fn l1_error(message: impl std::fmt::Display) -> RaikoError {
 #[async_trait::async_trait]
 impl EtnaL1Source for EtnaL1Provider {
     async fn raw_header(&self, number: u64) -> RaikoResult<Vec<u8>> {
-        let selected: BlockIdentity = self
+        let block: Box<RawValue> = self
             .rpc
             .request("eth_getBlockByNumber", (U64::from(number), false))
             .await?;
-        let raw = self.linked_header(number, selected.hash).await?;
-        let header = L1HeaderView::from_raw(&raw).map_err(l1_error)?;
-        if selected.number != U64::from(number)
-            || header.number() != number
-            || header.hash() != selected.hash
-        {
+        let selected: BlockIdentity = serde_json::from_str(block.get())
+            .map_err(|_| l1_error("malformed L1 block identity"))?;
+        if selected.number != U64::from(number) {
             return Err(l1_error(format!(
-                "raw header identity mismatch at {number}"
+                "selected block number mismatch at {number}"
             )));
         }
+        let raw = self
+            .checked_header(number, selected.hash, Some(&block))
+            .await?;
         Ok(raw.to_vec())
     }
 
-    async fn linked_header(&self, _number: u64, hash: B256) -> RaikoResult<Bytes> {
-        self.rpc.request("debug_getRawHeader", (hash,)).await
+    async fn linked_header(&self, number: u64, hash: B256) -> RaikoResult<Bytes> {
+        self.checked_header(number, hash, None).await
     }
 
     async fn history_proof(

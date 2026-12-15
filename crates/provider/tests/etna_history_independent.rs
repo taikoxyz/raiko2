@@ -15,7 +15,7 @@ use raiko2_protocol_etna::{
     },
 };
 use raiko2_provider::etna::{
-    EtnaL1Provider,
+    EtnaL1Provider, EtnaL1Source,
     history::{EtnaHistoryRequest, collect_history},
 };
 use serde_json::{Value, json};
@@ -281,4 +281,181 @@ async fn empty_rpc_envelope_cannot_trigger_a_parent_walk() {
     assert!(err.to_string().contains("JSON-RPC response"), "{err}");
     probe.assert();
     header.assert_hits(0);
+}
+
+fn reply<'a>(server: &'a MockServer, method: &str, params: &Value, mut body: Value) -> Mock<'a> {
+    body["jsonrpc"] = json!("2.0");
+    body["id"] = json!(1);
+    server.mock(|when, then| {
+        when.method(POST).path("/").json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+        }));
+        then.status(200).json_body(body);
+    })
+}
+
+fn method_not_found() -> Value {
+    json!({"error": {"code": -32601, "message": "method unavailable", "data": {}}})
+}
+
+#[tokio::test]
+async fn reuses_selected_json_for_genesis_and_amsterdam_when_debug_is_unavailable() {
+    let server = MockServer::start_async().await;
+    let source = provider(&server);
+    for header in [
+        Header::default(),
+        Header {
+            number: 42,
+            base_fee_per_gas: Some(1),
+            withdrawals_root: Some(B256::ZERO),
+            blob_gas_used: Some(0),
+            excess_blob_gas: Some(0),
+            parent_beacon_block_root: Some(B256::ZERO),
+            requests_hash: Some(B256::ZERO),
+            block_access_list_hash: Some(B256::repeat_byte(3)),
+            slot_number: Some(123),
+            ..Header::default()
+        },
+    ] {
+        let expected = encode(&header);
+        let hash = keccak256(&expected);
+        let mut block = json!(header);
+        block["hash"] = json!(hash);
+        block["transactions"] = json!([]);
+        block["withdrawals"] = json!([]);
+        block["size"] = json!("0x400");
+        block["uncles"] = json!([]);
+        block["totalDifficulty"] = json!("0x0");
+        let selected = reply(
+            &server,
+            "eth_getBlockByNumber",
+            &json!([U64::from(header.number), false]),
+            json!({"result": block}),
+        );
+        let debug = reply(
+            &server,
+            "debug_getRawHeader",
+            &json!([hash]),
+            method_not_found(),
+        );
+        assert_eq!(source.raw_header(header.number).await.unwrap(), expected);
+        selected.assert();
+        debug.assert();
+    }
+}
+
+#[tokio::test]
+async fn intermediate_json_must_match_reported_hash_rlp_hash_and_height() {
+    let server = MockServer::start_async().await;
+    let source = provider(&server);
+    let header = Header {
+        number: 9,
+        ..Header::default()
+    };
+    let expected = encode(&header);
+    let hash = keccak256(&expected);
+    let mut block = json!(header);
+    block["hash"] = json!(hash);
+    let _debug = reply(
+        &server,
+        "debug_getRawHeader",
+        &json!([hash]),
+        method_not_found(),
+    );
+    let fallback = |value| {
+        reply(
+            &server,
+            "eth_getBlockByHash",
+            &json!([hash, false]),
+            json!({"result":value}),
+        )
+    };
+    let mut valid = fallback(block.clone());
+    assert_eq!(
+        source.linked_header(9, hash).await.unwrap().as_ref(),
+        expected
+    );
+    assert!(source.linked_header(10, hash).await.is_err());
+    valid.assert_hits(2);
+    valid.delete();
+    for (field, value) in [
+        ("hash", json!(B256::ZERO)),
+        ("timestamp", json!("0x42")),
+        ("futureHeaderField", json!(true)),
+    ] {
+        let mut changed = block.clone();
+        changed[field] = value;
+        let mut invalid = fallback(changed);
+        assert!(source.linked_header(9, hash).await.is_err(), "{field}");
+        invalid.assert();
+        invalid.delete();
+    }
+}
+
+#[tokio::test]
+async fn malformed_or_ambiguous_debug_replies_never_fall_back() {
+    let server = MockServer::start_async().await;
+    let source = provider(&server);
+    let header = Header {
+        number: 1,
+        ..Header::default()
+    };
+    let hash = keccak256(encode(&header));
+    let mut block = json!(header);
+    block["hash"] = json!(hash);
+    let fallback = reply(
+        &server,
+        "eth_getBlockByHash",
+        &json!([hash, false]),
+        json!({"result":block}),
+    );
+    let missing = method_not_found();
+    for response in [
+        json!({"error":{"code":-32000,"message":"private RPC detail"}}),
+        json!({"error":{"code":-32601}}),
+        json!({"error":[-32601,"unavailable"]}),
+        json!({"error":missing["error"],"result":"0x"}),
+        json!({"error":missing["error"],"result":null}),
+        json!({"result":"0x1234"}),
+        json!({"result":Bytes::from(raw(1,B256::repeat_byte(1)))}),
+        json!({}),
+    ] {
+        let mut debug = reply(&server, "debug_getRawHeader", &json!([hash]), response);
+        let error = source.linked_header(1, hash).await.unwrap_err();
+        assert!(!error.to_string().contains("private RPC detail"));
+        debug.assert();
+        debug.delete();
+    }
+    fallback.assert_hits(0);
+}
+
+#[tokio::test]
+async fn positional_debug_response_cannot_supply_a_valid_header() {
+    let server = MockServer::start_async().await;
+    let expected = Bytes::from(raw(1, B256::ZERO));
+    let hash = keccak256(&expected);
+    let debug = server.mock(|when, then| {
+        when.method(POST).path("/").json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "debug_getRawHeader", "params": [hash],
+        }));
+        then.status(200).json_body(json!(["2.0", 1, expected]));
+    });
+    assert!(provider(&server).linked_header(1, hash).await.is_err());
+    debug.assert();
+}
+
+#[tokio::test]
+async fn raw_header_still_accepts_a_block_outside_the_json_schema() {
+    let server = MockServer::start_async().await;
+    let expected = raw(5, B256::ZERO);
+    let selected = reply(
+        &server,
+        "eth_getBlockByNumber",
+        &json!(["0x5", false]),
+        json!({"result":{"hash":keccak256(&expected),"number":"0x5","futureHeaderField":true}}),
+    );
+    let debug = header_mock(&server, &expected);
+    assert_eq!(provider(&server).raw_header(5).await.unwrap(), expected);
+    selected.assert();
+    debug.assert();
 }

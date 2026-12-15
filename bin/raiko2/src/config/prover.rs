@@ -175,6 +175,9 @@ pub(crate) const ETNA_L1_NETWORK: &str = "taiko_dev_l1";
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EtnaProverConfig {
+    /// Operator-pinned L1 block zero hash. Devnet resets can reuse the same chain IDs.
+    #[serde(default = "default_etna_l1_genesis_hash")]
+    pub l1_genesis_hash: alloy_primitives::B256,
     pub inbox: alloy_primitives::Address,
     pub staking: alloy_primitives::Address,
     pub unsettled_limit: u64,
@@ -203,6 +206,9 @@ impl std::fmt::Debug for EtnaProverConfig {
     }
 }
 
+const fn default_etna_l1_genesis_hash() -> alloy_primitives::B256 {
+    alloy_primitives::b256!("28143b64626728a956ca2888fb861a298a143793f46272fd5482131ab09732c1")
+}
 const fn default_etna_timeout_ms() -> u64 {
     600_000
 }
@@ -215,11 +221,11 @@ const fn default_etna_max_response_bytes() -> usize {
 
 impl EtnaProverConfig {
     #[cfg(feature = "etna-host")]
-    pub(crate) const L1_GENESIS: alloy_primitives::B256 =
-        alloy_primitives::b256!("28143b64626728a956ca2888fb861a298a143793f46272fd5482131ab09732c1");
-
-    #[cfg(feature = "etna-host")]
     fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.l1_genesis_hash.is_zero(),
+            "prover.etna.l1_genesis_hash must be nonzero"
+        );
         anyhow::ensure!(
             !self.inbox.is_zero()
                 && !self.staking.is_zero()

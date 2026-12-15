@@ -295,7 +295,7 @@ fn reply<'a>(server: &'a MockServer, method: &str, params: &Value, mut body: Val
 }
 
 fn method_not_found() -> Value {
-    json!({"error": {"code": -32601, "message": "method unavailable"}})
+    json!({"error": {"code": -32601, "message": "method unavailable", "data": {}}})
 }
 
 #[tokio::test]
@@ -396,17 +396,24 @@ async fn intermediate_json_must_match_reported_hash_rlp_hash_and_height() {
 async fn malformed_or_ambiguous_debug_replies_never_fall_back() {
     let server = MockServer::start_async().await;
     let source = provider(&server);
-    let hash = keccak256(raw(1, B256::ZERO));
+    let header = Header {
+        number: 1,
+        ..Header::default()
+    };
+    let hash = keccak256(encode(&header));
+    let mut block = json!(header);
+    block["hash"] = json!(hash);
     let fallback = reply(
         &server,
         "eth_getBlockByHash",
         &json!([hash, false]),
-        json!({"result":null}),
+        json!({"result":block}),
     );
     let missing = method_not_found();
     for response in [
         json!({"error":{"code":-32000,"message":"private RPC detail"}}),
         json!({"error":{"code":-32601}}),
+        json!({"error":[-32601,"unavailable"]}),
         json!({"error":missing["error"],"result":"0x"}),
         json!({"error":missing["error"],"result":null}),
         json!({"result":"0x1234"}),
@@ -420,6 +427,21 @@ async fn malformed_or_ambiguous_debug_replies_never_fall_back() {
         debug.delete();
     }
     fallback.assert_hits(0);
+}
+
+#[tokio::test]
+async fn positional_debug_response_cannot_supply_a_valid_header() {
+    let server = MockServer::start_async().await;
+    let expected = Bytes::from(raw(1, B256::ZERO));
+    let hash = keccak256(&expected);
+    let debug = server.mock(|when, then| {
+        when.method(POST).path("/").json_body(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "debug_getRawHeader", "params": [hash],
+        }));
+        then.status(200).json_body(json!(["2.0", 1, expected]));
+    });
+    assert!(provider(&server).linked_header(1, hash).await.is_err());
+    debug.assert();
 }
 
 #[tokio::test]

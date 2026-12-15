@@ -14,7 +14,10 @@ use alloy::{
 use alloy_json_rpc::{RequestPacket, ResponsePacket};
 
 use raiko2_primitives::{RaikoError, RaikoResult};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use serde_json::json;
 use tower::Service;
 use url::Url;
@@ -31,6 +34,8 @@ pub(super) struct ReadRpc {
     max_response_bytes: usize,
 }
 
+// Flattening extension fields forces Serde to deserialize both structs as maps.
+// Plain structs would also accept positional arrays as RPC replies and errors.
 #[derive(Deserialize)]
 #[serde(bound(deserialize = "T: Deserialize<'de>"))]
 struct Response<T> {
@@ -40,6 +45,8 @@ struct Response<T> {
     result: Option<T>,
     #[serde(default, deserialize_with = "present")]
     error: Option<RemoteError>,
+    #[serde(flatten)]
+    _extensions: IgnoredAny,
 }
 
 // A null result alongside an error must not be mistaken for an omitted result.
@@ -53,6 +60,8 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 struct RemoteError {
     code: i64,
     message: Option<String>,
+    #[serde(flatten)]
+    _extensions: IgnoredAny,
 }
 
 impl ReadRpc {
@@ -269,6 +278,16 @@ impl Service<RequestPacket> for BoundedAlloyHttp {
 mod tests {
     use super::*;
     use httpmock::{Method::POST, MockServer};
+
+    #[test]
+    fn rejects_duplicate_response_and_error_fields() {
+        for body in [
+            r#"{"jsonrpc":"2.0","id":1,"id":1,"result":"0x"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":0,"code":-32601,"message":"missing"}}"#,
+        ] {
+            assert!(serde_json::from_str::<Response<String>>(body).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn caps_l2_response_before_json_decoding() {

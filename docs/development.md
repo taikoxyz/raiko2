@@ -188,13 +188,17 @@ headers to recover the contiguous `l2_block_numbers` range for that proposal.
 
 ## Check guest state collections
 
-SP1 and RISC0 patch `revm-primitives` in their standalone Cargo manifests. The
-[guest adapter](../guests/ordered-primitives/src/lib.rs) uses B-trees for revm
-state lookups and leaves the host dependency graph unchanged. When upgrading
-revm, match the adapter version and its upstream Git revision to the published
-crate. Refresh the lockfiles for `sp1`, `risc0` and the test-only
-`risc0-zk-gas-width` guest together. Check that the patch still reaches the
-concrete state types before rebuilding the ELFs.
+SP1 and RISC0 patch two crates in their standalone Cargo manifests. The
+[Alloy adapter](../guests/ordered-primitives/alloy/src/map.rs) backs revm state,
+witness nodes, storage multiproofs and Reth's hashed post-state with B-trees.
+The [revm adapter](../guests/ordered-primitives/src/lib.rs) covers sets such as
+warm storage keys. Explicit hasher parameters still select hash maps for generic
+codecs. The host uses the published crates.
+
+When upgrading either crate, match the adapter version and Git revision to
+the published crate's `.cargo_vcs_info.json`. Refresh the lockfiles for
+`sp1`, `risc0` and the test-only `risc0-zk-gas-width` guest together.
+Check the concrete state types before rebuilding the ELFs.
 
 ```bash
 cargo test --locked --manifest-path guests/sp1/Cargo.toml --lib --test ordered_state

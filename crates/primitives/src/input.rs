@@ -2,10 +2,11 @@
 
 use crate::{chain_spec::ChainSpec, proof::Proof};
 use alloy_consensus::TrieAccount;
-use alloy_primitives::{B256, map::AddressMap};
+use alloy_primitives::{Address, B256};
 use reth_ethereum_primitives::Block;
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
+use std::collections::BTreeMap;
 
 /// Stateless input for a single block.
 #[serde_as]
@@ -22,9 +23,8 @@ pub struct StatelessInput {
     ///
     /// These are never verified against the pre-state root and are not consumed by consensus
     /// validation — they must not be used in guest logic. Execution reads accounts from the
-    /// Merkle-verified witness trie instead.
-    #[serde_as(as = "crate::serde_bincode::SortedAddressMap")]
-    pub accounts: AddressMap<TrieAccount>,
+    /// Merkle-verified witness trie instead. Entries encode in address order.
+    pub accounts: BTreeMap<Address, TrieAccount>,
 }
 
 /// External aggregation input.

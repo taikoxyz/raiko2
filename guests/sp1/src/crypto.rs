@@ -3,14 +3,64 @@
 //! Cycle-sensitive paths must use SP1-patched crates. Do not reimplement BN254
 //! in pure software here — that bypasses precompiles and inflates prove cost.
 
+#[path = "blake2.rs"]
+mod blake2;
+#[path = "bls.rs"]
+mod bls;
+#[cfg(test)]
+#[path = "bls_tests.rs"]
+mod bls_tests;
+
 use alloy_primitives::keccak256;
 use kzg_rs::{Bytes32, Bytes48, KzgProof, KzgSettings};
+use revm_precompile::bls12_381::{G1Point, G1PointScalar, G2Point, G2PointScalar};
 use revm_precompile::{install_crypto, Crypto, PrecompileHalt};
 
 #[derive(Debug)]
 pub struct Sp1GuestCrypto;
 
 impl Crypto for Sp1GuestCrypto {
+    fn bls12_381_g1_add(&self, a: G1Point, b: G1Point) -> Result<[u8; 96], PrecompileHalt> {
+        bls::g1_add(a, b)
+    }
+
+    fn bls12_381_g2_add(&self, a: G2Point, b: G2Point) -> Result<[u8; 192], PrecompileHalt> {
+        bls::g2_add(a, b)
+    }
+
+    fn bls12_381_g1_msm(
+        &self,
+        pairs: &mut dyn Iterator<Item = Result<G1PointScalar, PrecompileHalt>>,
+    ) -> Result<[u8; 96], PrecompileHalt> {
+        bls::g1_msm(pairs)
+    }
+
+    fn bls12_381_g2_msm(
+        &self,
+        pairs: &mut dyn Iterator<Item = Result<G2PointScalar, PrecompileHalt>>,
+    ) -> Result<[u8; 192], PrecompileHalt> {
+        bls::g2_msm(pairs)
+    }
+
+    fn bls12_381_pairing_check(
+        &self,
+        pairs: &[(G1Point, G2Point)],
+    ) -> Result<bool, PrecompileHalt> {
+        bls::pairing(pairs)
+    }
+
+    fn bls12_381_fp_to_g1(&self, fp: &[u8; 48]) -> Result<[u8; 96], PrecompileHalt> {
+        bls::map_g1(fp)
+    }
+
+    fn bls12_381_fp2_to_g2(&self, fp: ([u8; 48], [u8; 48])) -> Result<[u8; 192], PrecompileHalt> {
+        bls::map_g2(fp)
+    }
+
+    fn blake2_compress(&self, rounds: u32, h: &mut [u64; 8], m: &[u64; 16], t: &[u64; 2], f: bool) {
+        blake2::compress(rounds, h, m, t, f);
+    }
+
     fn sha256(&self, input: &[u8]) -> [u8; 32] {
         use sha2::Digest;
 

@@ -61,7 +61,7 @@ Unzen therefore activates nine addresses that the previous `SHANGHAI` mapping ne
 ## Active Precompiles and Guest Hook Coverage
 
 Every address below is active under Unzen. The `Crypto` trait exposes 17 overridable methods;
-`Risc0GuestCrypto` overrides 6 and `Sp1GuestCrypto` overrides 3.
+`Risc0GuestCrypto` overrides 6 and `Sp1GuestCrypto` overrides 11.
 
 | Address | Precompile | Introduced | RISC0 hook | SP1 hook |
 | --- | --- | --- | --- | --- |
@@ -73,15 +73,15 @@ Every address below is active under Unzen. The `Crypto` trait exposes 17 overrid
 | `0x06` | `BN254_ADD` | Byzantium, repriced by Istanbul | Yes | No |
 | `0x07` | `BN254_MUL` | Byzantium, repriced by Istanbul | Yes | No |
 | `0x08` | `BN254_PAIRING` | Byzantium, repriced by Istanbul | No | No |
-| `0x09` | `BLAKE2F` | Istanbul | No | No |
+| `0x09` | `BLAKE2F` | Istanbul | No | Yes |
 | `0x0A` | `KZG_POINT_EVALUATION` | Cancun | No | Yes |
-| `0x0B` | `BLS12_381_G1_ADD` | Prague | No | No |
-| `0x0C` | `BLS12_381_G1_MSM` | Prague | No | No |
-| `0x0D` | `BLS12_381_G2_ADD` | Prague | No | No |
-| `0x0E` | `BLS12_381_G2_MSM` | Prague | No | No |
-| `0x0F` | `BLS12_381_PAIRING` | Prague | No | No |
-| `0x10` | `BLS12_381_MAP_FP_TO_G1` | Prague | No | No |
-| `0x11` | `BLS12_381_MAP_FP2_TO_G2` | Prague | No | No |
+| `0x0B` | `BLS12_381_G1_ADD` | Prague | No | Yes |
+| `0x0C` | `BLS12_381_G1_MSM` | Prague | No | Yes |
+| `0x0D` | `BLS12_381_G2_ADD` | Prague | No | Yes |
+| `0x0E` | `BLS12_381_G2_MSM` | Prague | No | Yes |
+| `0x0F` | `BLS12_381_PAIRING` | Prague | No | Yes |
+| `0x10` | `BLS12_381_MAP_FP_TO_G1` | Prague | No | Yes |
+| `0x11` | `BLS12_381_MAP_FP2_TO_G2` | Prague | No | Yes |
 | `0x100` | `P256VERIFY` | Osaka | Yes | No |
 
 `0x04` `IDENTITY` is a byte copy with no cryptographic work, so the `Crypto` trait defines no hook
@@ -93,10 +93,8 @@ SP1 precompiles through patched crates (see Backend Selection).
 
 ## Coverage Gaps
 
-Both guests use the default BLS12-381 implementations for `0x0B` through `0x11`. These account
-for seven of the nine precompiles newly activated by Unzen.
-
-The hook sets differ on five addresses. SP1 alone overrides `verify_kzg_proof` (`0x0A`).
+SP1 alone overrides BLAKE2F compression (`0x09`), KZG verification (`0x0A`) and the
+seven BLS12-381 operations (`0x0B` through `0x11`).
 RISC0 alone overrides `modexp`, `bn254_g1_add`, `bn254_g1_mul`, and `secp256r1_verify_signature`.
 SP1 runs `0x05` in software and accelerates `0x06`, `0x07`, and `0x100` through the patched
 `substrate-bn` and `p256` crates.
@@ -111,7 +109,8 @@ Consequences:
 - RISC0 hooks `0x06` and `0x07`, so there the `bn` backend (the `substrate-bn` crate) governs only
   `0x08` `BN254_PAIRING`. SP1 hooks none of the three, so there the `bn` backend governs `0x06`,
   `0x07`, and `0x08`.
-- BLS12-381 (`0x0B` through `0x11`) falls back to the pure-Rust `ark-bls12-381` implementation.
+- RISC0 uses `ark-bls12-381` for BLS12-381. SP1 selects the patched `bls12_381` crate
+  through its crypto hooks. The experimental feature exposes the field-to-curve maps.
 - For KZG (`0x0A`), RISC0 uses arkworks and SP1 uses the `kzg-rs` SP1 backend.
 
 `Sp1GuestCrypto::sha256` delegates to `sha2` and `secp256k1_ecrecover` to `k256`.
@@ -129,6 +128,21 @@ verification run as SP1 secp256r1 syscalls. `0x100` reaches that crate through t
 default for `secp256r1_verify_signature`, because `revm-precompile` is built without its
 `p256-aws-lc-rs` feature. The same warning applies: do not add an `Sp1GuestCrypto` override that
 does this curve arithmetic in ordinary guest code.
+
+## SP1 BLS12-381 and BLAKE2F
+
+The SP1 guest and the Etna workload experiment install the same crypto provider.
+`revm-precompile` still checks the call length, gas and EVM padding. The BLS hooks decode
+canonical field elements and translate between the EVM and library Fp2 component orders.
+ADD accepts all curve points. MSM and pairing check the subgroup before skipping a zero
+scalar or a pair containing infinity. The G2 map handles the zero field element separately
+because the pinned library selects a degenerate candidate there.
+
+BLAKE2F keeps the EIP-152 round count, counter and final flag. On RV64 the compression
+function combines disjoint rotation halves with a register ADD. The host tests compare it
+with revm around the ten-round schedule boundary. Run the guest tests with
+`cargo test --manifest-path guests/sp1/Cargo.toml --locked --lib`.
+Measure the compiled guest separately to exercise the RV64 instructions.
 
 ## KZG Clarification
 

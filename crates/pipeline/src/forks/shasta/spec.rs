@@ -1117,7 +1117,7 @@ async fn fetch_preflight_chunk<P: Provider>(
             block,
             chain_spec: chain_spec.clone(),
             witness,
-            accounts,
+            accounts: accounts.into_iter().collect(),
         })
         .collect::<Vec<_>>();
 

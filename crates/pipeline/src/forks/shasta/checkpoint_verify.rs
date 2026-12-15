@@ -201,7 +201,7 @@ mod tests {
                 ..Default::default()
             },
             witness: ExecutionWitness::default(),
-            accounts: std::collections::HashMap::default(),
+            accounts: Default::default(),
             chain_spec: ChainSpec {
                 chain_id: 167_013,
                 is_taiko: true,

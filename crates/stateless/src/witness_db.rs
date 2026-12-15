@@ -2,10 +2,10 @@
 //! specifically designed for stateless execution environments.
 
 use crate::trie::StatelessTrie;
-use alloy_primitives::{Address, B256, U256, map::B256Map};
+use alloy_primitives::{Address, B256, U256};
 use reth_errors::ProviderError;
 use reth_revm::{Database, bytecode::Bytecode, state::AccountInfo};
-use std::format;
+use std::{collections::BTreeMap, format};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct AncestorHashes {
@@ -47,7 +47,7 @@ where
     block_hashes: AncestorHashes,
     /// Map of code hashes to bytecode.
     /// Used to fetch contract code needed during execution.
-    bytecode: B256Map<Bytecode>,
+    bytecode: BTreeMap<B256, Bytecode>,
     /// The sparse Merkle Patricia Trie containing account and storage state.
     /// This is used to provide account/storage values during EVM execution.
     /// TODO: Ideally we do not have this trie and instead a simple map.
@@ -77,7 +77,7 @@ where
     ///    older entries are simply never queried.
     pub(super) const fn new(
         trie: &'a T,
-        bytecode: B256Map<Bytecode>,
+        bytecode: BTreeMap<B256, Bytecode>,
         ancestor_hashes: AncestorHashes,
     ) -> Self {
         Self {

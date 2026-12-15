@@ -1,5 +1,7 @@
 # Etna SP1 workload experiment
 
+See the [ordered state checks](state-growth.md) for the 2026-12-15 matched storage sweep, SP1 replay limits and conditional table bounds.
+
 The published 2026-12-04 campaign is historical endpoint/change-point QC data
 from `ede73d56fc3037bf62ee067b4a279e1b065a2043`. Reproduce those exact numbers
 from that source revision. The 2026-12-05 campaign verifies every actual embedded

@@ -1,0 +1,413 @@
+--- a/crates/guest-common/src/etna/tests/execution.rs
++++ b/crates/guest-common/src/etna/tests/execution.rs
+@@ -39,8 +39,43 @@
+     ))
+ }
+
++/// One successful call to each preloaded contract, with matched read and skip paths.
++#[derive(Clone, Copy)]
++struct StorageScale {
++    n: u64,
++    shared: bool,
++    read: bool,
++    extra_slots: u8,
++}
++
++impl StorageScale {
++    fn address(index: u64) -> Address {
++        let mut bytes = [0x33; 20];
++        bytes[12..].copy_from_slice(&index.to_be_bytes());
++        Address::from(bytes)
++    }
++
++    fn code(self, index: u64) -> Bytes {
++        // A leading 1 skips PUSH0 SLOAD POP. Both calldata values cost the same.
++        // The suffix after STOP makes the code unique to each account.
++        let mut code = vec![
++            0x5f, 0x35, 0x5f, 0x1a, 0x60, 1, 0x14, 0x60, 13, 0x57, 0x5f, 0x54, 0x50, 0x5b,
++        ];
++        for slot in 1..=self.extra_slots {
++            code.extend_from_slice(&[0x60, slot, 0x54, 0x50]);
++        }
++        code.extend_from_slice(&[0; 10]);
++        code.extend_from_slice(&index.to_be_bytes());
++        Bytes::from(code)
++    }
++}
++
+ fn transaction(nonce: u64) -> TransactionSigned {
+-    let tx = TxEip1559 {
++    transaction_for(nonce, None)
++}
++
++fn transaction_for(nonce: u64, scale: Option<StorageScale>) -> TransactionSigned {
++    let mut tx = TxEip1559 {
+         chain_id: 167_001,
+         nonce,
+         gas_limit: 40_000,
+@@ -51,6 +86,14 @@
+         access_list: Default::default(),
+         input: Bytes::new(),
+     };
++    if let Some(case) = scale {
++        tx.gas_limit = 45_000;
++        if nonce >= case.n {
++            tx.max_fee_per_gas = 100_000_000;
++        }
++        tx.to = TxKind::Call(StorageScale::address(nonce % case.n));
++        tx.input = Bytes::from_static(if case.read { &[2] } else { &[1] });
++    }
+     let signer = PrivateKeySigner::from_bytes(&B256::repeat_byte(0x11)).unwrap();
+     let signature = signer.sign_hash_sync(&tx.signature_hash()).unwrap();
+     tx.into_signed(signature).into()
+@@ -67,10 +110,26 @@
+     }
+
+     fn from_range(
++        range: RangeFixture,
++        with_transactions: bool,
++        staking_code: Option<Bytes>,
++        staking_storage: &[(U256, U256)],
++    ) -> Self {
++        Self::execute(
++            range,
++            with_transactions,
++            staking_code,
++            staking_storage,
++            None,
++        )
++    }
++
++    fn execute(
+         mut range: RangeFixture,
+         with_transactions: bool,
+         staking_code: Option<Bytes>,
+         staking_storage: &[(U256, U256)],
++        scale: Option<StorageScale>,
+     ) -> Self {
+         let config = config();
+         let count = range.blocks.len();
+@@ -84,7 +143,7 @@
+         let mut db = InMemoryDB::default();
+         let mut state_trie = Trie::default();
+         let mut storage_tries = BTreeMap::<Address, Trie>::new();
+-        let codes = vec![
++        let mut codes = vec![
+             // Ordinary first transaction reverts and is nevertheless a valid listed transaction.
+             Bytes::from_static(&[0x60, 0, 0x60, 0, 0xfd]),
+             HISTORY_STORAGE_CODE.clone(),
+@@ -95,14 +154,29 @@
+                 ])
+             }),
+         ];
+-        for (address, code) in [
+-            TARGET,
+-            HISTORY_STORAGE_ADDRESS,
+-            BEACON_ROOTS_ADDRESS,
+-            STAKING,
+-        ]
+-        .into_iter()
+-        .zip(&codes)
++        let mut contracts = Vec::new();
++        if let Some(case) = scale {
++            codes[0] = Bytes::from_static(&[0]);
++            for i in 0..case.n {
++                codes.push(case.code(i));
++                let value = 65_536 + if case.shared { 0 } else { i };
++                contracts.push((StorageScale::address(i), [(U256::ZERO, U256::from(value))]));
++            }
++        }
++        let accounts = [
++            (TARGET, &[][..]),
++            (HISTORY_STORAGE_ADDRESS, &[]),
++            (BEACON_ROOTS_ADDRESS, &[]),
++            (STAKING, staking_storage),
++        ];
++        for ((address, slots), code) in accounts
++            .into_iter()
++            .chain(
++                contracts
++                    .iter()
++                    .map(|(address, slots)| (*address, slots.as_slice())),
++            )
++            .zip(&codes)
+         {
+             let info = AccountInfo {
+                 nonce: 1,
+@@ -111,9 +185,9 @@
+                 code: Some(Bytecode::new_raw(code.clone())),
+                 ..Default::default()
+             };
+-            let storage_root = if address == STAKING && !staking_storage.is_empty() {
++            let storage_root = if !slots.is_empty() {
+                 let storage = storage_tries.entry(address).or_default();
+-                for &(slot, value) in staking_storage {
++                for &(slot, value) in slots {
+                     if !value.is_zero() {
+                         storage.insert(keccak256(B256::from(slot)), alloy_rlp::encode(value));
+                     }
+@@ -165,11 +239,15 @@
+             for storage in storage_tries.values() {
+                 nodes.extend(storage.rlp_nodes());
+             }
++            let mut nodes = nodes
++                .into_iter()
++                .map(WitnessStateNode::from_bytes)
++                .collect();
++            if scale.is_some() {
++                nodes = ExecutionWitness::canonicalize_state_nodes(nodes);
++            }
+             witnesses.push(ExecutionWitness {
+-                state: nodes
+-                    .into_iter()
+-                    .map(WitnessStateNode::from_bytes)
+-                    .collect(),
++                state: nodes,
+                 codes: codes.clone(),
+                 headers: headers.clone(),
+                 ..Default::default()
+@@ -212,7 +290,11 @@
+                 base_fee_per_gas: base_fee,
+                 parent_beacon_block_root: fixture.execution.parent_beacon_block_root,
+             };
+-            let transactions = if with_transactions {
++            let transactions = if let Some(case) = scale {
++                (0..case.n)
++                    .map(|i| transaction_for(u64::try_from(index).unwrap() * case.n + i, scale))
++                    .collect()
++            } else if with_transactions {
+                 (0..3)
+                     .map(|offset| transaction(u64::try_from(index).unwrap() * 3 + offset))
+                     .collect::<Vec<_>>()
+@@ -244,7 +326,12 @@
+             .execute_block(recovered.iter().map(|tx| tx.as_recovered_ref()))
+             .unwrap();
+             assert_eq!(output.receipts.len(), transactions.len());
+-            if let Some(receipt) = output.receipts.first() {
++            if scale.is_some() {
++                assert!(output
++                    .receipts
++                    .iter()
++                    .all(alloy_consensus::TxReceipt::status));
++            } else if let Some(receipt) = output.receipts.first() {
+                 assert!(!alloy_consensus::TxReceipt::status(receipt));
+             }
+             state.merge_transitions(BundleRetention::Reverts);
+--- a/crates/guest-common/src/etna/tests/execution/consensus.rs
++++ b/crates/guest-common/src/etna/tests/execution/consensus.rs
+@@ -65,6 +65,16 @@
+     set: &Validators,
+     round: u8,
+ ) -> Commit {
++    sign_commit(header, id, set, round, &[])
++}
++
++fn sign_commit(
++    header: &tendermint::block::Header,
++    id: Id,
++    set: &Validators,
++    round: u8,
++    signers: &[SigningKey],
++) -> Commit {
+     let signatures = set
+         .validators()
+         .iter()
+@@ -86,13 +96,15 @@
+                 vote,
+                 header.chain_id.clone(),
+             ));
+-            let key = (1..=4)
+-                .map(signing_key)
+-                .find(|key| {
+-                    key.verifying_key().to_encoded_point(true).as_bytes()
+-                        == validator.pub_key.as_bytes()
+-                })
+-                .unwrap();
++            let matches = |key: &SigningKey| {
++                key.verifying_key().to_encoded_point(true).as_bytes()
++                    == validator.pub_key.as_bytes()
++            };
++            let key = if signers.is_empty() {
++                (1..=4).map(signing_key).find(matches).unwrap()
++            } else {
++                signers.iter().find(|key| matches(key)).unwrap().clone()
++            };
+             let (signature, recovery) = key
+                 .sign_prehash_recoverable(keccak256(bytes).as_slice())
+                 .unwrap();
+@@ -115,6 +127,7 @@
+
+ #[derive(Clone, Copy)]
+ enum Candidate {
++    StorageScale(StorageScale),
+     Valid,
+     Stale,
+     Invalid,
+@@ -167,7 +180,27 @@
+         context_interval: Option<u64>,
+     ) -> Self {
+         let complete_context = context_interval.is_some();
+-        let fallback = keys();
++        let mut signers = Vec::new();
++        let (fallback, scale) = if let Candidate::StorageScale(case) = candidate {
++            // Use all 128 signers at every size.
++            let mut members = Vec::new();
++            for seed in 1..=128 {
++                let mut bytes = [0; 32];
++                bytes[31] = seed;
++                let signer = SigningKey::from_slice(&bytes).unwrap();
++                members.push(
++                    ConsensusKey::from_slice(
++                        signer.verifying_key().to_encoded_point(true).as_bytes(),
++                    )
++                    .unwrap(),
++                );
++                signers.push(signer);
++            }
++            members.sort();
++            (FallbackKeys::new(members).unwrap(), Some(case))
++        } else {
++            (keys(), None)
++        };
+         let params = parameters();
+         let mut range = RangeFixture::new(1);
+         let inbox = range.context.domain.inbox;
+@@ -281,7 +314,7 @@
+         let fallback_set = Validators::from_members(&fallback.validator_set()).unwrap();
+         let mut staking_storage = vec![];
+         let candidate_members = match candidate {
+-            Candidate::SameAsFallback => fallback.validator_set(),
++            Candidate::SameAsFallback | Candidate::StorageScale(_) => fallback.validator_set(),
+             _ => vec![(consensus_key(4), 5)],
+         };
+         for (seat, (key, power)) in candidate_members.iter().enumerate() {
+@@ -296,18 +329,27 @@
+             }
+             staking_storage.push((U256::from_be_bytes(slots[1].0), packed));
+         }
+-        // Every fallback member maps to the same seat so flags can be changed without changing
+-        // the expected bitmap; live contracts would enforce their own seat assignment rules.
+-        for key in fallback.keys() {
++        if scale.is_some() {
++            for (seat, (key, _)) in candidate_members.iter().enumerate() {
++                staking_storage.push((
++                    U256::from_be_bytes(key_to_seat_slot(key.address()).0),
++                    U256::from((seat << 8) + 1),
++                ));
++            }
++        } else {
++            // Every fallback member maps to the same seat so flags can be changed without changing
++            // the expected bitmap; live contracts would enforce their own seat assignment rules.
++            for key in fallback.keys() {
++                staking_storage.push((
++                    U256::from_be_bytes(key_to_seat_slot(key.address()).0),
++                    seat_word,
++                ));
++            }
+             staking_storage.push((
+-                U256::from_be_bytes(key_to_seat_slot(key.address()).0),
++                U256::from_be_bytes(key_to_seat_slot(consensus_key(4).address()).0),
+                 seat_word,
+             ));
+         }
+-        staking_storage.push((
+-            U256::from_be_bytes(key_to_seat_slot(consensus_key(4).address()).0),
+-            seat_word,
+-        ));
+         let mut code = match candidate {
+             Candidate::Stale => vec![0x60, 0],
+             Candidate::FullWidthHeight => {
+@@ -320,11 +362,11 @@
+         };
+         code.push(0x7f);
+         code.extend_from_slice(snapshot_height_slot().as_slice());
+-        code.extend_from_slice(&[0x55, 0x60, 100, 0x7f]);
++        code.extend_from_slice(&[0x55, 0x60, if scale.is_some() { 128 } else { 100 }, 0x7f]);
+         code.extend_from_slice(snapshot_total_stake_slot().as_slice());
+         code.extend_from_slice(&[0x55, 0]);
+         let execution =
+-            ExecutingRange::from_range(range, false, Some(code.into()), &staking_storage);
++            ExecutingRange::execute(range, false, Some(code.into()), &staking_storage, scale);
+         let candidate_set = if minimum > U256::from(100)
+             || matches!(
+                 candidate,
+@@ -353,11 +395,15 @@
+             all_commits: vec![],
+             sets,
+         };
+-        fixture.seal_consensus(missing);
++        fixture.seal_with(missing, &signers);
+         fixture
+     }
+
+     fn seal_consensus(&mut self, missing: bool) {
++        self.seal_with(missing, &[])
++    }
++
++    fn seal_with(&mut self, missing: bool, signers: &[SigningKey]) {
+         self.originals.clear();
+         self.all_commits.clear();
+         self.commits.clear();
+@@ -389,7 +435,7 @@
+                 hash: header_hash(&block.comet.header),
+                 part_set_header: block_parts(&raw).unwrap(),
+             };
+-            let commit = signed_commit(&block.comet.header, id, &self.sets[index]);
++            let commit = sign_commit(&block.comet.header, id, &self.sets[index], 1, signers);
+             previous = Some(commit.clone());
+             self.all_commits.push(commit);
+             self.originals.push(raw.encode_to_vec());
+--- a/crates/guest-common/src/etna/tests/execution/consensus/owned/acceptance.rs
++++ b/crates/guest-common/src/etna/tests/execution/consensus/owned/acceptance.rs
+@@ -303,3 +303,51 @@
+         assert!(format!("{error:#}").contains("Inbox witness"), "{error:#}");
+     }
+ }
++
++#[test]
++#[ignore = "exports one synthetic Etna scale packet"]
++fn etna_local_calibration() {
++    let blocks = std::env::var("ETNA_BLOCKS").map_or(1, |n| n.parse().unwrap());
++    let case = StorageScale {
++        n: std::env::var("ETNA_N").unwrap().parse().unwrap(),
++        shared: std::env::var("ETNA_SHARED").unwrap().parse().unwrap(),
++        read: std::env::var("ETNA_READ").unwrap().parse().unwrap(),
++        extra_slots: std::env::var("ETNA_EXTRA_SLOTS").map_or(0, |n| n.parse().unwrap()),
++    };
++    assert!(std::env::var_os("ETNA_BENCH_OUTPUT").is_some());
++    let fixture = Fixture::with_fixture_parameters(
++        blocks,
++        Candidate::StorageScale(case),
++        U256::from(1),
++        false,
++        &[],
++        U256::from(0x0701),
++        Some(4),
++    );
++    let (input, source, _) = owned(&fixture, 0);
++    let digest = verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap();
++    assert_eq!(
++        digest,
++        input.range.statement.as_statement().try_digest().unwrap()
++    );
++    let h = &input.range.blocks[0].execution_header;
++    let gas = if case.read { 23_150 } else { 21_046 } + u64::from(case.extra_slots) * 2105;
++    assert_eq!(h.gas_used, case.n * gas);
++    assert!(fixture
++        .all_commits
++        .iter()
++        .all(|commit| commit.signatures.len() == 128));
++    assert!(input.range.blocks.iter().all(|block| {
++        block.execution_header.gas_limit == 45_000_000 && block.execution_header.gas_used == h.gas_used
++    }));
++    eprintln!(
++        "RESULT gas={} limit={} digest={:x} qc={} max_encoded={} blobs={}",
++        h.gas_used,
++        h.gas_limit,
++        digest,
++        fixture.all_commits[0].signatures.len(),
++        fixture.originals[0].len(),
++        input.range.statement.blob_hashes.len()
++    );
++    export_request(&fixture, &input, &source, digest, "ETNA_BENCH_OUTPUT");
++}

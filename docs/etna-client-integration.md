@@ -75,8 +75,16 @@ needed. Intermediate roots are never accepted from the host on their own.
 
 ### Operator requirements and migration
 
-- Provide `eth_getBlockByNumber`, `debug_getRawHeader` by hash and
-  `eth_getProof` with a canonical block-hash selector. For a two-week target,
+- After a reset, drain old tasks and pin `[prover.etna].l1_genesis_hash`
+  from trusted deployment records before accepting jobs on the new chain.
+- Provide `eth_getBlockByNumber` and `eth_getProof` with a canonical
+  block-hash selector for proofs. The host prefers `debug_getRawHeader`.
+  If the node reports method not found (`-32601`), the host reconstructs
+  the header from the selected block or uses `eth_getBlockByHash` for
+  intermediate links. The height and the hash of the encoded header
+  must match the requested block. Keep raw header support for fork fields
+  the JSON decoder cannot encode.
+- For a two-week target,
   retain headers and historical **proof-capable trie data** for at least
   14 days plus preparation and retry headroom. Test actual historical
   openings at the required heights. Flat state or a current-state proof alone

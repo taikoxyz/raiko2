@@ -152,6 +152,8 @@ timeout_ms = 300000
 # l2_rpc = { env = "ETNA_L2_RPC" }
 #
 # [prover.etna]
+# Set this from trusted deployment records after an L1 reset. Omitting it keeps the original devnet pin.
+# l1_genesis_hash = { env = "ETNA_L1_GENESIS_HASH" }
 # inbox = { env = "ETNA_INBOX" }
 # staking = { env = "ETNA_STAKING" }
 # unsettled_limit = 3600

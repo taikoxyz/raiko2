@@ -17,6 +17,11 @@ COLUMNS = tuple(f"{layout}_{action}" for layout in LAYOUTS for action in ("contr
 FIELDS = ("n", "inputs", *COLUMNS)
 BATCH_SHA256 = "8e72360afd04c99736af769c9c6f85fa997955a905392e4a6c74360b8b9ab1c1"
 BATCH_PGU = 1_265_447_902
+LOADED_BATCHES = {
+    (300, 0): ("4a3729e412463e5aad7a4f595140033f149dd903c2bf89966764a9c3f284dcd6", 769_303_767),
+    (1100, 0): ("3656ddcd7ebe658c8ebb5ab72fb74cbdce163e0947cf46d697326931afe7aae1", 2_236_906_307),
+    (1100, 8): ("f23a04f10e1777c36cc37bde408b8ed2a9644b6a7b64713de9e78457ba2e093e", 2_806_057_766),
+}
 BOUNDARIES = (7, 8, 10, 99, 101, 113, 826, 854, 948)
 SEGMENTS = (0, 90, 300, 629, 1000, 1104)
 EXTRA_GAS = 2104  # PUSH0, cold SLOAD, POP
@@ -93,6 +98,23 @@ def execute(args, output, digest):
     return bytes.fromhex(before), run["report"]
 
 
+def export_storage(native, packet, n, layout, action, *, blocks=1, extra_slots=0):
+    subprocess.run(
+        [native, "--ignored", "etna_local_calibration", "--nocapture"],
+        env=dict(
+            os.environ,
+            ETNA_BENCH_OUTPUT=str(packet),
+            ETNA_N=str(n),
+            ETNA_SHARED=str(layout == "shared").lower(),
+            ETNA_READ=str(action == "read").lower(),
+            ETNA_BLOCKS=str(blocks),
+            ETNA_EXTRA_SLOTS=str(extra_slots),
+        ),
+        check=True,
+        timeout=180,
+    )
+
+
 def measure_size(args, n):
     inputs = hashlib.sha256()
     row = {}
@@ -105,18 +127,7 @@ def measure_size(args, n):
             bench.require_disk_reserve(args.output)
             output.mkdir()
             packet = output / "packet.json"
-            subprocess.run(
-                [args.native, "--ignored", "etna_local_calibration", "--nocapture"],
-                env=dict(
-                    os.environ,
-                    ETNA_BENCH_OUTPUT=str(packet),
-                    ETNA_N=str(n),
-                    ETNA_SHARED=str(layout == "shared").lower(),
-                    ETNA_READ=str(action == "read").lower(),
-                ),
-                check=True,
-                timeout=180,
-            )
+            export_storage(args.native, packet, n, layout, action)
             pair[action] = inspect_packet(packet, n)
             sha, report = execute(args, output, pair[action]["digest"])
             inputs.update(sha)
@@ -128,7 +139,22 @@ def measure_size(args, n):
     return {"inputs": inputs.hexdigest(), **row}
 
 
-def measure_batch(args):
+def check_batch(sha, pgu, baseline):
+    expected, limit = baseline
+    if sha != expected:
+        raise ValueError("different batch input")
+    if not 0 < pgu <= limit:
+        raise ValueError(f"batch PGU outside baseline: {pgu}")
+
+
+def replay_batch(args, output, baseline):
+    payload = json.loads((output / "packet.json").read_bytes())["payload"]
+    digest = bytes.fromhex(payload["expected_statement_hash"].removeprefix("0x"))
+    sha, report = execute(args, output, digest)
+    check_batch(sha.hex(), report["gas"], baseline)
+
+
+def measure_batches(args):
     output = args.output / "batch"
     output.mkdir()
     packet = output / "packet.json"
@@ -137,12 +163,14 @@ def measure_batch(args):
         env=dict(os.environ, RAIKO2_ETNA_TEST_REQUEST_OUTPUT=str(packet)),
         check=True, timeout=180,
     )
-    if bench.sha256_file(packet) != BATCH_SHA256:
-        raise ValueError("different 100-block input")
-    payload = json.loads(packet.read_bytes())["payload"]
-    _, report = execute(args, output, bytes.fromhex(payload["expected_statement_hash"][2:]))
-    if report["gas"] > BATCH_PGU:
-        raise ValueError(f"batch PGU outside baseline: {report['gas']}")
+    replay_batch(args, output, (BATCH_SHA256, BATCH_PGU))
+    for (n, extra), baseline in LOADED_BATCHES.items():
+        bench.require_disk_reserve(args.output)
+        output = args.output / f"batch_6_{n}_{extra}"
+        output.mkdir()
+        export_storage(args.native, output / "packet.json", n, "distinct", "read",
+                       blocks=6, extra_slots=extra)
+        replay_batch(args, output, baseline)
 
 
 def main():
@@ -156,7 +184,7 @@ def main():
     reference = load(BASELINE)
     check(reference, reference)
     bench.require_disk_reserve(args.output)
-    measure_batch(args)
+    measure_batches(args)
     rows = {}
     with (args.output / BASELINE.name).open("x", newline="") as file:
         writer = csv.DictWriter(file, FIELDS, lineterminator="\n")

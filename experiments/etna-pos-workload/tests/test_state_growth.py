@@ -48,3 +48,11 @@ class GrowthTests(unittest.TestCase):
         for key, value in (("parent", "b"), ("witness", {}), ("gas", 23151)):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 growth.check_pair(1, pair, {**pair, "gas": 23150, key: value})
+
+    def test_loaded_batch_needs_both_exact_input_and_bounded_pgu(self):
+        digest, limit = growth.LOADED_BATCHES[1100, 8]
+        growth.check_batch(digest, limit, (digest, limit))
+        with self.assertRaisesRegex(ValueError, "input"):
+            growth.check_batch("0" * 64, limit, (digest, limit))
+        with self.assertRaisesRegex(ValueError, "PGU"):
+            growth.check_batch(digest, limit + 1, (digest, limit))

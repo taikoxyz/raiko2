@@ -8,9 +8,9 @@ The checked-in Shasta proposal guest has a separate CI check.
 ## Results on 2026-12-15
 
 Each mode A run verified the full 49-byte journal, including the native
-32-byte digest. All 184 single-block packets and one 100-block control passed
-twice. A fresh Cargo build of the native fixture reproduced every input byte.
-Each repeated single-block execution gave identical PGU, instruction counts
+32-byte digest. All 184 single-block packets, three six-block batches and the
+100-block control passed twice. A fresh Cargo build of the native fixture reproduced every input byte.
+Repeated executions gave identical PGU, instruction counts
 and public values. PGU comes from `ExecutionReport::gas()`.
 
 | Sample | User gas | PGU | Request bytes |
@@ -19,11 +19,15 @@ and public values. PGU comes from `ExecutionReport::gas()`.
 | Same state, reads skipped | 23,234,784 | 380,769,202 | 2,346,995 |
 | 1,104 reads, shared root | 25,557,600 | 386,179,032 | 2,253,870 |
 | Same state, reads skipped | 23,234,784 | 374,546,087 | 2,253,237 |
+| 6 blocks × 300 calls, one read per call | 41,670,000 | 769,303,767 | 4,557,999 |
+| 6 blocks × 1,100 calls, one read per call | 152,790,000 | 2,236,906,307 | 13,371,866 |
+| 6 blocks × 1,100 calls, nine reads per call | 263,934,000 | 2,806,057,766 | 13,794,961 |
 | 100 blocks with three fallback keys and no user transactions | 0 | 1,265,447,902 | 21,966,074 |
 
 The largest single-block execution witness was 606,264 bytes in compact
 JSON. The highest first-pass runner RSS on macOS was 2,755,772,416 bytes
-for a single block and 5,032,787,968 bytes for the batch. These are host
+for a single block, 5,529,174,016 bytes for the six-block batches and
+5,032,787,968 bytes for the 100-block control. These are host
 process measurements. The SDK reported zero touched addresses, which
 provides no useful guest peak-memory estimate.
 
@@ -35,7 +39,17 @@ two additional Keccak permutations per call. The read and control statements
 differ, so each has its own native digest. At 1,104 calls the original
 execution items occupy 123,905 and 123,904 bytes. At 1,105 the fixture
 hits the [124,000-byte limit](../../crates/protocol-etna/src/projection.rs).
-This layout runs out of bytes before it reaches 45M gas.
+The one-read layout runs out of bytes before it reaches 45M gas.
+
+The six-block fixtures use 128 signers and distinct storage roots. They
+advance sender nonces across blocks and raise the fee cap after block one
+to accommodate the computed base fee. The largest fixture adds eight
+cold reads of empty slots per call. Each costs 2,105 gas including PUSH1
+and POP. Each block uses 43,989,000 of 45,000,000 gas before accounting
+for the separately metered block-start call. Its batch carries four blobs
+and 4,088,169 bytes of execution witnesses in compact JSON. These runs
+exercise repeated block execution. They do not bound other transaction
+mixes, committee changes or system call costs.
 
 For each layout let D(n) be read PGU minus control PGU. Each entry below
 is `(D(hi) - D(lo)) / (2104 * (hi - lo))`.
@@ -55,7 +69,7 @@ the number of SECP256K1 additions differs by 673 between the shared pair at
 drops by 970,093 from 853 to 854. The experiment cannot attribute those
 changes to tree depth alone.
 
-[The gate](state_growth.py) pins each whole-block PGU and the batch PGU.
+[The gate](state_growth.py) pins each whole-block and batch PGU.
 It compares signed differences over the five intervals and across each
 depth transition below. The denominators match exactly. The tolerance is
 zero for these reproducible counters. A cheaper control can therefore
@@ -96,6 +110,7 @@ only extends test fixtures. Set `runner` and `elf` to absolute paths and
 
 ```sh
 experiment=experiments/etna-pos-workload
+export CARGO_TARGET_DIR="$PWD/target"
 git apply "$experiment/fixtures/storage-scale.patch"
 cargo test --locked -p raiko2-guest-common --lib --no-run --message-format=json > build.jsonl
 native=$(python3 -c 'import json

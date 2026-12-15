@@ -1,6 +1,6 @@
 --- a/crates/guest-common/src/etna/tests/execution.rs
 +++ b/crates/guest-common/src/etna/tests/execution.rs
-@@ -39,8 +39,39 @@
+@@ -39,8 +39,43 @@
      ))
  }
 
@@ -10,6 +10,7 @@
 +    n: u64,
 +    shared: bool,
 +    read: bool,
++    extra_slots: u8,
 +}
 +
 +impl StorageScale {
@@ -19,14 +20,17 @@
 +        Address::from(bytes)
 +    }
 +
-+    fn code(index: u64) -> Bytes {
++    fn code(self, index: u64) -> Bytes {
 +        // A leading 1 skips PUSH0 SLOAD POP. Both calldata values cost the same.
-+        // The unreachable suffix makes the 32-byte code unique to each account.
-+        let mut code = vec![0; 32];
-+        code[..15].copy_from_slice(&[
-+            0x5f, 0x35, 0x5f, 0x1a, 0x60, 1, 0x14, 0x60, 13, 0x57, 0x5f, 0x54, 0x50, 0x5b, 0,
-+        ]);
-+        code[24..].copy_from_slice(&index.to_be_bytes());
++        // The suffix after STOP makes the code unique to each account.
++        let mut code = vec![
++            0x5f, 0x35, 0x5f, 0x1a, 0x60, 1, 0x14, 0x60, 13, 0x57, 0x5f, 0x54, 0x50, 0x5b,
++        ];
++        for slot in 1..=self.extra_slots {
++            code.extend_from_slice(&[0x60, slot, 0x54, 0x50]);
++        }
++        code.extend_from_slice(&[0; 10]);
++        code.extend_from_slice(&index.to_be_bytes());
 +        Bytes::from(code)
 +    }
 +}
@@ -41,19 +45,22 @@
          chain_id: 167_001,
          nonce,
          gas_limit: 40_000,
-@@ -51,6 +82,11 @@
+@@ -51,6 +86,14 @@
          access_list: Default::default(),
          input: Bytes::new(),
      };
 +    if let Some(case) = scale {
 +        tx.gas_limit = 45_000;
-+        tx.to = TxKind::Call(StorageScale::address(nonce));
++        if nonce >= case.n {
++            tx.max_fee_per_gas = 100_000_000;
++        }
++        tx.to = TxKind::Call(StorageScale::address(nonce % case.n));
 +        tx.input = Bytes::from_static(if case.read { &[2] } else { &[1] });
 +    }
      let signer = PrivateKeySigner::from_bytes(&B256::repeat_byte(0x11)).unwrap();
      let signature = signer.sign_hash_sync(&tx.signature_hash()).unwrap();
      tx.into_signed(signature).into()
-@@ -67,10 +103,26 @@
+@@ -67,10 +110,26 @@
      }
 
      fn from_range(
@@ -80,7 +87,7 @@
      ) -> Self {
          let config = config();
          let count = range.blocks.len();
-@@ -84,7 +136,7 @@
+@@ -84,7 +143,7 @@
          let mut db = InMemoryDB::default();
          let mut state_trie = Trie::default();
          let mut storage_tries = BTreeMap::<Address, Trie>::new();
@@ -89,7 +96,7 @@
              // Ordinary first transaction reverts and is nevertheless a valid listed transaction.
              Bytes::from_static(&[0x60, 0, 0x60, 0, 0xfd]),
              HISTORY_STORAGE_CODE.clone(),
-@@ -95,14 +147,30 @@
+@@ -95,14 +154,29 @@
                  ])
              }),
          ];
@@ -103,10 +110,9 @@
 -        .zip(&codes)
 +        let mut contracts = Vec::new();
 +        if let Some(case) = scale {
-+            assert_eq!(count, 1);
 +            codes[0] = Bytes::from_static(&[0]);
 +            for i in 0..case.n {
-+                codes.push(StorageScale::code(i));
++                codes.push(case.code(i));
 +                let value = 65_536 + if case.shared { 0 } else { i };
 +                contracts.push((StorageScale::address(i), [(U256::ZERO, U256::from(value))]));
 +            }
@@ -128,7 +134,7 @@
          {
              let info = AccountInfo {
                  nonce: 1,
-@@ -111,9 +179,9 @@
+@@ -111,9 +185,9 @@
                  code: Some(Bytecode::new_raw(code.clone())),
                  ..Default::default()
              };
@@ -140,7 +146,7 @@
                      if !value.is_zero() {
                          storage.insert(keccak256(B256::from(slot)), alloy_rlp::encode(value));
                      }
-@@ -165,11 +233,15 @@
+@@ -165,11 +239,15 @@
              for storage in storage_tries.values() {
                  nodes.extend(storage.rlp_nodes());
              }
@@ -160,18 +166,20 @@
                  codes: codes.clone(),
                  headers: headers.clone(),
                  ..Default::default()
-@@ -212,7 +284,9 @@
+@@ -212,7 +290,11 @@
                  base_fee_per_gas: base_fee,
                  parent_beacon_block_root: fixture.execution.parent_beacon_block_root,
              };
 -            let transactions = if with_transactions {
 +            let transactions = if let Some(case) = scale {
-+                (0..case.n).map(|i| transaction_for(i, scale)).collect()
++                (0..case.n)
++                    .map(|i| transaction_for(u64::try_from(index).unwrap() * case.n + i, scale))
++                    .collect()
 +            } else if with_transactions {
                  (0..3)
                      .map(|offset| transaction(u64::try_from(index).unwrap() * 3 + offset))
                      .collect::<Vec<_>>()
-@@ -244,7 +318,12 @@
+@@ -244,7 +326,12 @@
              .execute_block(recovered.iter().map(|tx| tx.as_recovered_ref()))
              .unwrap();
              assert_eq!(output.receipts.len(), transactions.len());
@@ -351,7 +359,7 @@
              self.originals.push(raw.encode_to_vec());
 --- a/crates/guest-common/src/etna/tests/execution/consensus/owned/acceptance.rs
 +++ b/crates/guest-common/src/etna/tests/execution/consensus/owned/acceptance.rs
-@@ -303,3 +303,43 @@
+@@ -303,3 +303,51 @@
          assert!(format!("{error:#}").contains("Inbox witness"), "{error:#}");
      }
  }
@@ -359,14 +367,16 @@
 +#[test]
 +#[ignore = "exports one synthetic Etna scale packet"]
 +fn etna_local_calibration() {
++    let blocks = std::env::var("ETNA_BLOCKS").map_or(1, |n| n.parse().unwrap());
 +    let case = StorageScale {
 +        n: std::env::var("ETNA_N").unwrap().parse().unwrap(),
 +        shared: std::env::var("ETNA_SHARED").unwrap().parse().unwrap(),
 +        read: std::env::var("ETNA_READ").unwrap().parse().unwrap(),
++        extra_slots: std::env::var("ETNA_EXTRA_SLOTS").map_or(0, |n| n.parse().unwrap()),
 +    };
 +    assert!(std::env::var_os("ETNA_BENCH_OUTPUT").is_some());
 +    let fixture = Fixture::with_fixture_parameters(
-+        1,
++        blocks,
 +        Candidate::StorageScale(case),
 +        U256::from(1),
 +        false,
@@ -381,9 +391,15 @@
 +        input.range.statement.as_statement().try_digest().unwrap()
 +    );
 +    let h = &input.range.blocks[0].execution_header;
-+    assert_eq!(h.gas_limit, 45_000_000);
-+    assert_eq!(h.gas_used, case.n * if case.read { 23_150 } else { 21_046 });
-+    assert_eq!(fixture.all_commits[0].signatures.len(), 128);
++    let gas = if case.read { 23_150 } else { 21_046 } + u64::from(case.extra_slots) * 2105;
++    assert_eq!(h.gas_used, case.n * gas);
++    assert!(fixture
++        .all_commits
++        .iter()
++        .all(|commit| commit.signatures.len() == 128));
++    assert!(input.range.blocks.iter().all(|block| {
++        block.execution_header.gas_limit == 45_000_000 && block.execution_header.gas_used == h.gas_used
++    }));
 +    eprintln!(
 +        "RESULT gas={} limit={} digest={:x} qc={} max_encoded={} blobs={}",
 +        h.gas_used,

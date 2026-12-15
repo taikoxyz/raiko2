@@ -473,8 +473,8 @@ jobs:
       - name: verify guest artifact provenance
         run: cargo run -p xtask-build-guest --bin xtask-build-guest -- all --check
 
-      - name: verify SP1 ordered state and witness order independence
-        run: cargo test --locked --manifest-path guests/sp1/Cargo.toml --test ordered_state
+      - name: test SP1 precompiles, ordered state and witness order independence
+        run: cargo test --locked --manifest-path guests/sp1/Cargo.toml --lib --test ordered_state
         env:
           CARGO_PROFILE_TEST_DEBUG: "0"
 

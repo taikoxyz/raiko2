@@ -9,7 +9,7 @@ use revm::{
     primitives::{IndexMap, OrderedIndexMap},
     state::{
         bal::{AccountBal, Bal, BlockAccessIndex},
-        Account, AccountInfo, EvmState, EvmStorage, TransientStorage,
+        Account, AccountId, AccountInfo, EvmState, EvmStorage, EvmStorageSlot, TransientStorage,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,14 +100,16 @@ fn block_access_list_ids_follow_first_touch_in_an_ordered_index() {
     let mut bal = Bal::new();
     let _: &OrderedIndexMap<Address, AccountBal> = &bal.accounts;
 
-    let mut account = Account::from(AccountInfo {
-        balance: U256::ONE,
-        ..Default::default()
-    });
-    account.mark_touch();
     let (high, low) = (Address::repeat_byte(0xee), Address::repeat_byte(0x11));
-    for address in [high, low, high] {
-        bal.update_account(BlockAccessIndex(1), address, &account);
+    for (index, address) in [(1, high), (2, low), (3, high)] {
+        let mut account = Account::from(AccountInfo::default());
+        account.mark_touch();
+        account.info.balance = U256::from(index);
+        account.storage.insert(
+            U256::ONE,
+            EvmStorageSlot::new_changed(U256::ZERO, U256::from(index + 10), Default::default()),
+        );
+        bal.update_account(BlockAccessIndex(index), address, &account);
     }
     let ids = |bal: &Bal| bal.accounts.iter().map(|(a, _)| *a).collect::<Vec<_>>();
     assert_eq!(ids(&bal), [high, low]);
@@ -116,8 +118,64 @@ fn block_access_list_ids_follow_first_touch_in_an_ordered_index() {
     let decoded: Bal = serde_json::from_slice(&serde_json::to_vec(&bal).unwrap()).unwrap();
     assert_eq!(ids(&decoded), [high, low]);
 
-    let alloy: Vec<_> = bal.into_alloy_bal().iter().map(|a| a.address).collect();
-    assert_eq!(alloy, [low, high]);
+    for (address, position, balance) in [(high, 0, 3), (low, 1, 2)] {
+        assert_eq!(decoded.accounts.get_full(&address).unwrap().0, position);
+        let id = AccountId::new(position).unwrap();
+        let after = BlockAccessIndex(4);
+        let mut info = AccountInfo::default();
+        decoded.populate_account_info(id, after, &mut info).unwrap();
+        assert_eq!(info.balance, U256::from(balance));
+        assert_eq!(
+            decoded.account_storage(id, U256::ONE, after).unwrap(),
+            U256::from(balance + 10)
+        );
+    }
+
+    let alloy = bal.into_alloy_bal();
+    assert_eq!(
+        alloy.iter().map(|a| a.address).collect::<Vec<_>>(),
+        [low, high]
+    );
+    assert_eq!(
+        Bal::clone_from_alloy(&alloy).unwrap().into_alloy_bal(),
+        alloy
+    );
+}
+
+#[test]
+fn new_keys_cost_one_tree_search() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    static COMPARISONS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Clone, PartialEq, Eq)]
+    struct Key(u32);
+
+    impl Ord for Key {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            COMPARISONS.fetch_add(1, Relaxed);
+            self.0.cmp(&other.0)
+        }
+    }
+
+    impl PartialOrd for Key {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    // Compare with the same insertion order so the test is independent of tree height.
+    let mut reference = BTreeMap::new();
+    let mut map = OrderedIndexMap::<Key, u32>::new();
+    for i in 0..256 {
+        reference.entry(Key(i)).or_insert(i);
+        let one_search = COMPARISONS.swap(0, Relaxed);
+        if i % 2 == 0 {
+            map.insert(Key(i), i);
+        } else {
+            *map.entry(Key(i)).or_default() = i;
+        }
+        assert_eq!(COMPARISONS.swap(0, Relaxed), one_search);
+    }
 }
 
 #[test]

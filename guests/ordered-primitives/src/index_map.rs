@@ -1,5 +1,6 @@
 //! revm hands out a block access list entry's position as its `AccountId` and reads entries back by
 //! position, so entries stay in a `Vec` in insertion order.
+use alloc::collections::btree_map::Entry as TreeEntry;
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::fmt;
 
@@ -56,10 +57,13 @@ impl<K: Ord + Clone, V> OrderedIndexMap<K, V> {
 
     /// As in `indexmap`, an existing key keeps its position.
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        match self.positions.get(&key) {
-            Some(&index) => Some(core::mem::replace(&mut self.entries[index].1, value)),
-            None => {
-                self.push(key, value);
+        match self.positions.entry(key.clone()) {
+            TreeEntry::Occupied(entry) => {
+                Some(core::mem::replace(&mut self.entries[*entry.get()].1, value))
+            }
+            TreeEntry::Vacant(entry) => {
+                entry.insert(self.entries.len());
+                self.entries.push((key, value));
                 None
             }
         }
@@ -67,13 +71,6 @@ impl<K: Ord + Clone, V> OrderedIndexMap<K, V> {
 
     pub fn entry(&mut self, key: K) -> Entry<'_, K, V> {
         Entry { map: self, key }
-    }
-
-    fn push(&mut self, key: K, value: V) -> usize {
-        let index = self.entries.len();
-        self.positions.insert(key.clone(), index);
-        self.entries.push((key, value));
-        index
     }
 }
 
@@ -85,10 +82,11 @@ pub struct Entry<'a, K, V> {
 impl<'a, K: Ord + Clone, V: Default> Entry<'a, K, V> {
     pub fn or_default(self) -> &'a mut V {
         let Self { map, key } = self;
-        let index = match map.positions.get(&key) {
-            Some(&index) => index,
-            None => map.push(key, V::default()),
-        };
+        let index = *map.positions.entry(key.clone()).or_insert_with(|| {
+            let index = map.entries.len();
+            map.entries.push((key, V::default()));
+            index
+        });
         &mut map.entries[index].1
     }
 }

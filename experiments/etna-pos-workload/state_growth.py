@@ -24,7 +24,9 @@ LOADED_BATCHES = {
 }
 BOUNDARIES = (7, 8, 10, 99, 101, 113, 826, 854, 948)
 SEGMENTS = (0, 90, 300, 629, 1000, 1104)
-EXTRA_GAS = 2104  # PUSH0, cold SLOAD, POP
+# The 15,046-gas control hits the Amsterdam calldata floor. The gas charged
+# for the read includes the full PUSH0, cold SLOAD and POP sequence.
+EXTRA_GAS = 17_150 - 15_064
 
 
 def load(path):

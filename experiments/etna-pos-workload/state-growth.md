@@ -97,6 +97,12 @@ The control has two roots and four decoded nodes. The
 
 ## Reproduce
 
+Use the source, native exporter, patch and checks from `a08c89e1` to reproduce
+the historical baseline above. Amsterdam changes nonempty packet hashes.
+With one byte of calldata the control costs 15,064 gas after the floor and
+the read costs 17,150, a difference of 2,086. Keep the historical PGU limits
+and input hashes until a new measurement covers the Amsterdam inputs.
+
 Build the [diagnostic and SDK runner](README.md#prepare-the-guest) from an
 unmodified snapshot. The Mode A ELF SHA-256 was
 `ffa68ad8a10e21c4d696725e881f3615d43411e5e3f1ff93fcc7a1940ef26922`.

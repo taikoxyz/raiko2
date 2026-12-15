@@ -43,7 +43,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-evm 0.39.0",
  "alloy-hardforks",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-rpc-types-eth 2.5.0",
  "flate2",
@@ -73,7 +73,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-genesis 2.5.0",
  "alloy-hardforks",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "auto_impl",
  "reth-chainspec 2.4.0",
  "reth-ethereum-forks 2.4.0",
@@ -96,7 +96,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-genesis 2.5.0",
  "alloy-hardforks",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "auto_impl",
  "reth-chainspec 2.8.1",
  "reth-ethereum-forks 2.8.1",
@@ -115,7 +115,7 @@ source = "git+https://github.com/taikoxyz/alethia-reth?rev=0fb47d966f290c032e0ce
 dependencies = [
  "alethia-reth-primitives 1.4.1",
  "alloy-consensus 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-sol-types",
  "reth-primitives-traits 0.5.2",
 ]
@@ -131,7 +131,7 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
  "alloy-hardforks",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-sol-types",
  "reth-chainspec 2.8.1",
  "reth-consensus",
@@ -150,7 +150,7 @@ dependencies = [
  "alethia-reth-chainspec 1.5.1",
  "alethia-reth-primitives 1.5.1",
  "alloy-evm 0.39.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "reth-evm 2.8.1",
  "reth-revm 2.8.1",
  "revm-database-interface 43.0.1",
@@ -163,7 +163,7 @@ version = "1.4.1"
 source = "git+https://github.com/taikoxyz/alethia-reth?rev=0fb47d966f290c032e0ce88bdc8877121768d253#0fb47d966f290c032e0ce88bdc8877121768d253"
 dependencies = [
  "alloy-consensus 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-rpc-types-engine",
  "alloy-rpc-types-eth 2.5.0",
@@ -182,7 +182,7 @@ version = "1.5.1"
 source = "git+https://github.com/taikoxyz/alethia-reth?rev=1ba8a7fc09c50ac5582145471c65b287dc20e51c#1ba8a7fc09c50ac5582145471c65b287dc20e51c"
 dependencies = [
  "alloy-consensus 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-rpc-types-engine",
  "alloy-rpc-types-eth 2.5.0",
@@ -222,7 +222,7 @@ version = "0.2.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "84e0378e959aa6a885897522080a990e80eb317f1e9a222a604492ea50e13096"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "num_enum",
  "serde",
@@ -236,7 +236,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f16daaf7e1f95f62c6c3bf8a3fc3d78b08ae9777810c0bb5e94966c7cd57ef0"
 dependencies = [
  "alloy-eips 1.8.3",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 1.8.3",
  "alloy-trie 0.9.8",
@@ -263,7 +263,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "727016fed834c2392d014dd697ea473f3e47bcec31ba31ccffa9c1d18ed904e5"
 dependencies = [
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 2.5.0",
  "alloy-trie 0.9.8",
@@ -290,7 +290,7 @@ checksum = "118998d9015332ab1b4720ae1f1e3009491966a0349938a1f43ff45a8a4c6299"
 dependencies = [
  "alloy-consensus 1.8.3",
  "alloy-eips 1.8.3",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 1.8.3",
  "serde",
@@ -304,7 +304,7 @@ checksum = "6ea5ae60bbb3ce9dc52685a70a3755ad4432045fd38079b763cfe5127c706134"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 2.5.0",
  "serde",
@@ -321,7 +321,7 @@ dependencies = [
  "alloy-json-abi",
  "alloy-network",
  "alloy-network-primitives 1.8.3",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-provider",
  "alloy-rpc-types-eth 1.8.3",
  "alloy-sol-types",
@@ -341,7 +341,7 @@ checksum = "e8421a5ee9019b6d89f92935d0f8facd9f6ca088b41d7cc47244a02ccde4545f"
 dependencies = [
  "alloy-dyn-abi",
  "alloy-json-abi",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-sol-types",
 ]
@@ -353,7 +353,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9a04eb4abc2b5074a18e687ee63918f407cc7990083cba9b999445f839796060"
 dependencies = [
  "alloy-json-abi",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-sol-type-parser",
  "alloy-sol-types",
  "itoa",
@@ -368,7 +368,7 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "741bdd7499908b3aa0b159bba11e71c8cddd009a2c2eb7a06e825f1ec87900a5"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "crc",
  "serde",
@@ -381,7 +381,7 @@ version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9441120fa82df73e8959ae0e4ab8ade03de2aaae61be313fbf5746277847ce25"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "borsh",
  "serde",
@@ -393,7 +393,7 @@ version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2919c5a56a1007492da313e7a3b6d45ef5edc5d33416fdec63c0d7a2702a0d20"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "borsh",
  "k256",
@@ -408,7 +408,7 @@ version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b827a6d7784fe3eb3489d40699407a4cdcce74271421a01bdffe60cf573bb16"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "borsh",
  "once_cell",
@@ -422,7 +422,7 @@ version = "0.4.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a12e1dc70236cfb8e79b96dd8544aed47c39e2f45dc6b51c3703e969e052faa"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "once_cell",
  "serde",
@@ -435,7 +435,7 @@ version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36422c14bd57dcd638e276c8c9d7ac09eb16598e3a9dbd34e4b55267d4565b5e"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "serde",
  "thiserror 2.0.18",
@@ -451,7 +451,7 @@ dependencies = [
  "alloy-eip2930",
  "alloy-eip7702",
  "alloy-eip7928 0.3.7",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 1.8.3",
  "auto_impl",
@@ -475,7 +475,7 @@ dependencies = [
  "alloy-eip7702",
  "alloy-eip7928 0.4.11",
  "alloy-eip8141",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 2.5.0",
  "auto_impl",
@@ -496,7 +496,7 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
  "alloy-hardforks",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-sol-types",
  "auto_impl",
  "derive_more",
@@ -514,7 +514,7 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
  "alloy-hardforks",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-sol-types",
  "auto_impl",
  "derive_more",
@@ -530,7 +530,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbf9480307b09d22876efb67d30cadd9013134c21f3a17ec9f93fd7536d38024"
 dependencies = [
  "alloy-eips 1.8.3",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-serde 1.8.3",
  "alloy-trie 0.9.8",
  "borsh",
@@ -545,7 +545,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "53cfa407c1d874cb306187996e30eb551bd98025e60e913e69e298ed2c8ea045"
 dependencies = [
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-serde 2.5.0",
  "alloy-trie 0.9.8",
  "serde",
@@ -559,7 +559,7 @@ checksum = "7f03efb8382bf3b19f0bd0b3cdfaa59cb13e57a3a6650f75fae47645873723d5"
 dependencies = [
  "alloy-chains",
  "alloy-eip2124",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "auto_impl",
  "dyn-clone",
 ]
@@ -570,7 +570,7 @@ version = "1.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6cee30dd4c2f4b23f434fdf675e7bf9681b86768141277266c6f548ef25cba0a"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-sol-type-parser",
  "serde",
  "serde_json",
@@ -582,7 +582,7 @@ version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "422d110f1c40f1f8d0e5562b0b649c35f345fccb7093d9f02729943dcd1eef71"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-sol-types",
  "http",
  "serde",
@@ -602,7 +602,7 @@ dependencies = [
  "alloy-eips 1.8.3",
  "alloy-json-rpc",
  "alloy-network-primitives 1.8.3",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rpc-types-any",
  "alloy-rpc-types-eth 1.8.3",
  "alloy-serde 1.8.3",
@@ -625,7 +625,7 @@ checksum = "eb82711d59a43fdfd79727c99f270b974c784ec4eb5728a0d0d22f26716c87ef"
 dependencies = [
  "alloy-consensus 1.8.3",
  "alloy-eips 1.8.3",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-serde 1.8.3",
  "serde",
 ]
@@ -638,7 +638,7 @@ checksum = "3819bf6794d25f679d42c3f2b168e12cae08c56bb41d393cb6249b55e6d5933e"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-serde 2.5.0",
  "serde",
 ]
@@ -646,8 +646,15 @@ dependencies = [
 [[package]]
 name = "alloy-primitives"
 version = "1.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f007e257069855bdf21d27762fd3f3705a613f805c9a08309bf353503f081d71"
+dependencies = [
+ "alloy-primitives 1.6.1 (git+https://github.com/alloy-rs/core?rev=ae40cc4c51224aff4547da492c137dce12ccbcd8)",
+ "serde",
+]
+
+[[package]]
+name = "alloy-primitives"
+version = "1.6.1"
+source = "git+https://github.com/alloy-rs/core?rev=ae40cc4c51224aff4547da492c137dce12ccbcd8#ae40cc4c51224aff4547da492c137dce12ccbcd8"
 dependencies = [
  "alloy-rlp",
  "bytes",
@@ -685,7 +692,7 @@ dependencies = [
  "alloy-json-rpc",
  "alloy-network",
  "alloy-network-primitives 1.8.3",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rpc-client",
  "alloy-rpc-types-eth 1.8.3",
  "alloy-signer",
@@ -738,7 +745,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94fcc9604042ca80bd37aa5e232ea1cd851f337e31e2babbbb345bc0b1c30de3"
 dependencies = [
  "alloy-json-rpc",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-transport",
  "futures",
  "pin-project",
@@ -757,7 +764,7 @@ version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4faad925d3a669ffc15f43b3deec7fbdf2adeb28a4d6f9cf4bc661698c0f8f4b"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-serde 1.8.3",
  "serde",
 ]
@@ -779,7 +786,7 @@ version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ab075ac1c25bcf697f133b7cd92e2fb26afe213e872ef79fdf77f0d7bcb3793"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "derive_more",
  "serde",
@@ -794,7 +801,7 @@ checksum = "77b967576e97165fed3fae1cf6adad964e192293e4ee61d9187afe3ecaa12323"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 2.5.0",
  "derive_more",
@@ -813,7 +820,7 @@ dependencies = [
  "alloy-consensus-any 1.8.3",
  "alloy-eips 1.8.3",
  "alloy-network-primitives 1.8.3",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 1.8.3",
  "alloy-sol-types",
@@ -834,7 +841,7 @@ dependencies = [
  "alloy-consensus-any 2.5.0",
  "alloy-eips 2.5.0",
  "alloy-network-primitives 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 2.5.0",
  "alloy-sol-types",
@@ -851,7 +858,7 @@ version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11ece63b89294b8614ab3f483560c08d016930f842bf36da56bf0b764a15c11e"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "serde",
  "serde_json",
 ]
@@ -862,7 +869,7 @@ version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f44f297d3b9e3ca2c3039e3c0ed69acde9b35edda15381cf78f725b7263fbe2"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "serde",
  "serde_json",
 ]
@@ -873,7 +880,7 @@ version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43f447aefab0f1c0649f71edc33f590992d4e122bc35fb9cdbbf67d4421ace85"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "async-trait",
  "auto_impl",
  "either",
@@ -947,7 +954,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d96e74d6213180f78dbdccddce8af02a639c160c94b0a543fa35c77c58b8a7fc"
 dependencies = [
  "alloy-json-abi",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-sol-macro",
  "serde",
 ]
@@ -981,7 +988,7 @@ version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "983d99aa81f586cef9dae38443245e585840fcf0fc58b09aee0b1f27aed1d500"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "arrayvec",
  "derive_more",
@@ -997,7 +1004,7 @@ version = "0.9.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b94e3e0a88f8db47250ac8a95fb825d020719f833eb1dc661bd3609c3bbece7d"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "derive_more",
  "nybbles 0.4.8",
@@ -2397,7 +2404,7 @@ name = "etna-core"
 version = "2.4.0"
 source = "git+https://github.com/taikoxyz/taiko-mono?rev=0eecec150b1db241b4ed3ee817e3c6ae2e09d27d#0eecec150b1db241b4ed3ee817e3c6ae2e09d27d"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-sol-types",
  "base64",
@@ -4008,7 +4015,7 @@ dependencies = [
  "alloy-contract",
  "alloy-eips 1.8.3",
  "alloy-hardforks",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-rpc-types",
  "alloy-rpc-types-engine",
@@ -4055,7 +4062,7 @@ dependencies = [
  "alloy-eips 1.8.3",
  "alloy-eips 2.5.0",
  "alloy-hardforks",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-sol-types",
  "anyhow",
@@ -4076,7 +4083,7 @@ dependencies = [
 name = "raiko2-guest-risc0"
 version = "0.1.0"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "bincode",
  "k256",
  "num-bigint 0.4.6",
@@ -4084,6 +4091,7 @@ dependencies = [
  "raiko2-primitives",
  "raiko2-primitives-shasta",
  "raiko2-protocol-shasta",
+ "reth-trie-common 2.8.1",
  "revm 43.0.3",
  "revm-precompile 43.0.3",
  "risc0-crypto-evm",
@@ -4101,7 +4109,7 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
  "alloy-hardforks",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-rpc-types-debug",
  "anyhow",
@@ -4123,7 +4131,7 @@ name = "raiko2-primitives-shasta"
 version = "0.1.0"
 dependencies = [
  "alloy-consensus 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-sol-types",
  "anyhow",
  "raiko2-primitives",
@@ -4138,7 +4146,7 @@ name = "raiko2-protocol"
 version = "0.1.0"
 dependencies = [
  "alloy-consensus 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "anyhow",
  "serde",
@@ -4150,7 +4158,7 @@ version = "0.1.0"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-sol-types",
  "alloy-trie 0.9.8",
@@ -4167,7 +4175,7 @@ version = "0.1.0"
 dependencies = [
  "alethia-reth-consensus 1.5.1",
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-sol-types",
  "protocol",
  "raiko2-protocol",
@@ -4185,7 +4193,7 @@ dependencies = [
  "alethia-reth-consensus 1.5.1",
  "alethia-reth-primitives 1.5.1",
  "alloy-consensus 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-trie 0.9.8",
  "raiko2-primitives",
@@ -4327,7 +4335,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-evm 0.37.1",
  "alloy-genesis 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-trie 0.9.8",
  "auto_impl",
  "derive_more",
@@ -4347,7 +4355,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-evm 0.39.0",
  "alloy-genesis 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-trie 0.9.8",
  "auto_impl",
  "derive_more",
@@ -4363,7 +4371,7 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb43f4858fef4e3b42b80954d2edf1ff67c8ad7498347083cdc7d0f6eff2f081"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "bytes",
  "modular-bitfield",
  "reth-codecs-derive 0.5.2",
@@ -4379,7 +4387,7 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
  "alloy-genesis 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-trie 0.9.8",
  "bytes",
  "modular-bitfield",
@@ -4417,7 +4425,7 @@ source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8c
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "auto_impl",
  "reth-execution-types 2.8.1",
  "reth-primitives-traits 0.8.2",
@@ -4431,7 +4439,7 @@ source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8c
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "reth-chainspec 2.8.1",
  "reth-consensus",
  "reth-primitives-traits 0.8.2",
@@ -4443,7 +4451,7 @@ version = "2.4.0"
 source = "git+https://github.com/paradigmxyz/reth?rev=f2eecc65482af4085e43eedb27a32024bf177a0d#f2eecc65482af4085e43eedb27a32024bf177a0d"
 dependencies = [
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "reth-primitives-traits 0.5.2",
 ]
 
@@ -4453,7 +4461,7 @@ version = "2.8.1"
 source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "reth-primitives-traits 0.8.2",
 ]
 
@@ -4475,7 +4483,7 @@ source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8c
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "reth-chainspec 2.8.1",
  "reth-consensus",
  "reth-consensus-common",
@@ -4491,7 +4499,7 @@ source = "git+https://github.com/paradigmxyz/reth?rev=f2eecc65482af4085e43eedb27
 dependencies = [
  "alloy-eip2124",
  "alloy-hardforks",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "auto_impl",
  "once_cell",
 ]
@@ -4503,7 +4511,7 @@ source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8c
 dependencies = [
  "alloy-eip2124",
  "alloy-hardforks",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "auto_impl",
  "once_cell",
 ]
@@ -4515,7 +4523,7 @@ source = "git+https://github.com/paradigmxyz/reth?rev=f2eecc65482af4085e43eedb27
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "reth-primitives-traits 0.5.2",
 ]
 
@@ -4541,7 +4549,7 @@ dependencies = [
  "alloy-eip7928 0.4.11",
  "alloy-eips 2.5.0",
  "alloy-evm 0.37.1",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "auto_impl",
  "derive_more",
  "futures-util",
@@ -4563,7 +4571,7 @@ dependencies = [
  "alloy-eip7928 0.4.11",
  "alloy-eips 2.5.0",
  "alloy-evm 0.39.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "auto_impl",
  "derive_more",
  "fixed-cache",
@@ -4585,7 +4593,7 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
  "alloy-evm 0.39.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rpc-types-engine",
  "reth-chainspec 2.8.1",
  "reth-ethereum-forks 2.8.1",
@@ -4603,7 +4611,7 @@ version = "2.4.0"
 source = "git+https://github.com/paradigmxyz/reth?rev=f2eecc65482af4085e43eedb27a32024bf177a0d#f2eecc65482af4085e43eedb27a32024bf177a0d"
 dependencies = [
  "alloy-evm 0.37.1",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "nybbles 0.4.8",
  "reth-storage-errors 2.4.0",
@@ -4616,7 +4624,7 @@ version = "2.8.1"
 source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-evm 0.39.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "nybbles 0.4.8",
  "reth-storage-errors 2.8.1",
@@ -4631,7 +4639,7 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
  "alloy-evm 0.37.1",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "derive_more",
  "reth-ethereum-primitives 2.4.0",
  "reth-primitives-traits 0.5.2",
@@ -4648,7 +4656,7 @@ dependencies = [
  "alloy-eip7928 0.4.11",
  "alloy-eips 2.5.0",
  "alloy-evm 0.39.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "derive_more",
  "reth-ethereum-primitives 2.8.1",
  "reth-primitives-traits 0.8.2",
@@ -4661,7 +4669,7 @@ name = "reth-network-peers"
 version = "2.4.0"
 source = "git+https://github.com/paradigmxyz/reth?rev=f2eecc65482af4085e43eedb27a32024bf177a0d#f2eecc65482af4085e43eedb27a32024bf177a0d"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "serde_with",
  "thiserror 2.0.18",
@@ -4673,7 +4681,7 @@ name = "reth-network-peers"
 version = "2.8.1"
 source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "serde_with",
  "thiserror 2.0.18",
@@ -4689,7 +4697,7 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eips 2.5.0",
  "alloy-genesis 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-trie 0.9.8",
  "bytes",
@@ -4711,7 +4719,7 @@ dependencies = [
  "alloy-eip7928 0.4.11",
  "alloy-eips 2.5.0",
  "alloy-genesis 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-rpc-types-eth 2.5.0",
  "alloy-trie 0.9.8",
@@ -4733,7 +4741,7 @@ name = "reth-prune-types"
 version = "2.4.0"
 source = "git+https://github.com/paradigmxyz/reth?rev=f2eecc65482af4085e43eedb27a32024bf177a0d#f2eecc65482af4085e43eedb27a32024bf177a0d"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "derive_more",
  "strum",
  "thiserror 2.0.18",
@@ -4745,7 +4753,7 @@ name = "reth-prune-types"
 version = "2.8.1"
 source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "derive_more",
  "strum",
  "thiserror 2.0.18",
@@ -4757,7 +4765,7 @@ name = "reth-revm"
 version = "2.4.0"
 source = "git+https://github.com/paradigmxyz/reth?rev=f2eecc65482af4085e43eedb27a32024bf177a0d#f2eecc65482af4085e43eedb27a32024bf177a0d"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "reth-primitives-traits 0.5.2",
  "reth-storage-api 2.4.0",
  "reth-storage-errors 2.4.0",
@@ -4769,7 +4777,7 @@ name = "reth-revm"
 version = "2.8.1"
 source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "reth-primitives-traits 0.8.2",
  "reth-storage-api 2.8.1",
  "reth-storage-errors 2.8.1",
@@ -4781,7 +4789,7 @@ name = "reth-stages-types"
 version = "2.4.0"
 source = "git+https://github.com/paradigmxyz/reth?rev=f2eecc65482af4085e43eedb27a32024bf177a0d#f2eecc65482af4085e43eedb27a32024bf177a0d"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "reth-trie-common 2.4.0",
 ]
 
@@ -4790,7 +4798,7 @@ name = "reth-stages-types"
 version = "2.8.1"
 source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "reth-primitives-traits 0.8.2",
  "reth-trie-common 2.8.1",
 ]
@@ -4800,7 +4808,7 @@ name = "reth-static-file-types"
 version = "2.4.0"
 source = "git+https://github.com/paradigmxyz/reth?rev=f2eecc65482af4085e43eedb27a32024bf177a0d#f2eecc65482af4085e43eedb27a32024bf177a0d"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "derive_more",
  "fixed-map",
  "reth-stages-types 2.4.0",
@@ -4813,7 +4821,7 @@ name = "reth-static-file-types"
 version = "2.8.1"
 source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "derive_more",
  "fixed-map",
  "reth-stages-types 2.8.1",
@@ -4829,7 +4837,7 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rpc-types-engine",
  "auto_impl",
  "reth-chainspec 2.4.0",
@@ -4852,7 +4860,7 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-eip7928 0.4.11",
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rpc-types-engine",
  "auto_impl",
  "reth-chainspec 2.8.1",
@@ -4873,7 +4881,7 @@ version = "2.4.0"
 source = "git+https://github.com/paradigmxyz/reth?rev=f2eecc65482af4085e43eedb27a32024bf177a0d#f2eecc65482af4085e43eedb27a32024bf177a0d"
 dependencies = [
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "derive_more",
  "reth-codecs 0.5.2",
@@ -4890,7 +4898,7 @@ version = "2.8.1"
 source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-eips 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "derive_more",
  "reth-codecs 0.8.2",
@@ -4907,7 +4915,7 @@ version = "2.4.0"
 source = "git+https://github.com/paradigmxyz/reth?rev=f2eecc65482af4085e43eedb27a32024bf177a0d#f2eecc65482af4085e43eedb27a32024bf177a0d"
 dependencies = [
  "alloy-consensus 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-trie 0.9.8",
  "derive_more",
@@ -4923,7 +4931,7 @@ version = "2.8.1"
 source = "git+https://github.com/ethereum-optimism/reth?tag=op-v2.8.1-1#da2e2c8ce84762f04788860d4c55ef1b5a13071a"
 dependencies = [
  "alloy-consensus 2.5.0",
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-trie 0.9.8",
  "derive_more",
@@ -5266,7 +5274,7 @@ version = "41.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66f39151a31afe93d97f7ac894dd9dcc989368d5ccba19ce079bfc1d73b77452"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "once_cell",
 ]
 
@@ -5275,7 +5283,6 @@ name = "revm-primitives"
 version = "43.0.0"
 dependencies = [
  "revm-primitives 43.0.0 (git+https://github.com/bluealloy/revm?rev=08c17c1629385a59902324409ed5167dbd1d1963)",
- "serde",
 ]
 
 [[package]]
@@ -5283,7 +5290,7 @@ name = "revm-primitives"
 version = "43.0.0"
 source = "git+https://github.com/bluealloy/revm?rev=08c17c1629385a59902324409ed5167dbd1d1963#08c17c1629385a59902324409ed5167dbd1d1963"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "once_cell",
  "serde",
 ]
@@ -5453,7 +5460,7 @@ version = "0.1.0-rc.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bcd8062563b5737d4e160ebf71819df2b6a9604b1d4e226df461ad36a1ca25df"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "risc0-crypto",
  "risc0-zkp",
 ]
@@ -5463,7 +5470,7 @@ name = "risc0-ethereum-trie"
 version = "0.2.0"
 source = "git+https://github.com/risc0/risc0-ethereum.git?tag=v3.0.1#365e7b2db4f620fa256580c27558d2623362b9ae"
 dependencies = [
- "alloy-primitives",
+ "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-trie 0.8.1",
  "arrayvec",

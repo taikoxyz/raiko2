@@ -102,7 +102,7 @@ def derive_workspace(workspace):
     # The diagnostic has its own bins and direct dependencies, with no guest tests.
     deps_end = manifest.index("\n[", deps) + 1
     guest_config = manifest[target:].replace(
-        'path = "../ordered-primitives"', 'path = "../../guests/ordered-primitives"'
+        'path = "../ordered-primitives', 'path = "../../guests/ordered-primitives'
     )
     pinned = tomllib.loads((production / "Cargo.lock").read_text())["package"]
     root = tomllib.loads((workspace / "Cargo.toml").read_text())

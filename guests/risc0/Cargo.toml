@@ -36,6 +36,7 @@ k256 = { git = "https://github.com/risc0/RustCrypto-elliptic-curves", tag = "k25
 sha2 = { git = "https://github.com/risc0/RustCrypto-hashes", tag = "sha2-v0.10.8-risczero.0" }
 
 [dev-dependencies]
+reth-trie-common = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
 serde_json = "1"
 revm = { version = "=43.0.3", default-features = false }
 
@@ -44,6 +45,7 @@ default = []
 bench = ["raiko2-guest-common/bench"]
 
 [patch.crates-io]
+alloy-primitives = { path = "../ordered-primitives/alloy" }
 revm-primitives = { path = "../ordered-primitives" }
 k256 = { git = "https://github.com/risc0/RustCrypto-elliptic-curves", tag = "k256/v0.13.4-risczero.1" }
 sha2 = { git = "https://github.com/risc0/RustCrypto-hashes", tag = "sha2-v0.10.8-risczero.0" }

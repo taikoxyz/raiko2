@@ -1,0 +1,46 @@
+[package]
+name = "alloy-primitives"
+version = "1.6.1"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+# Revision recorded in alloy-primitives 1.6.1 by cargo package.
+upstream = { package = "alloy-primitives", git = "https://github.com/alloy-rs/core", rev = "ae40cc4c51224aff4547da492c137dce12ccbcd8", version = "=1.6.1", default-features = false }
+serde = { version = "1", optional = true, default-features = false, features = ["alloc", "derive"] }
+
+[features]
+allocative = ["upstream/allocative"]
+arbitrary = ["upstream/arbitrary"]
+asm-keccak = ["upstream/asm-keccak"]
+borsh = ["upstream/borsh"]
+default = ["std", "map", "map-foldhash"]
+diesel = ["upstream/diesel"]
+getrandom = ["upstream/getrandom"]
+hex-compat = ["upstream/hex-compat"]
+k256 = ["upstream/k256"]
+keccak-cache = ["upstream/keccak-cache"]
+keccak-cache-global = ["upstream/keccak-cache-global"]
+keccak-cache-stats = ["upstream/keccak-cache-stats"]
+map = ["upstream/map"]
+map-foldhash = ["map", "upstream/map-foldhash"]
+map-fxhash = ["map", "upstream/map-fxhash"]
+map-hashbrown = ["map", "upstream/map-hashbrown"]
+map-indexmap = ["map", "upstream/map-indexmap"]
+map-rapidhash = ["map", "upstream/map-rapidhash"]
+native-keccak = ["upstream/native-keccak"]
+nightly = ["upstream/nightly"]
+postgres = ["upstream/postgres"]
+rand = ["upstream/rand"]
+rayon = ["upstream/rayon"]
+rkyv = ["upstream/rkyv"]
+rlp = ["upstream/rlp"]
+schemars = ["upstream/schemars"]
+secp256k1 = ["upstream/secp256k1"]
+serde = ["upstream/serde", "dep:serde"]
+sha3-keccak = ["upstream/sha3-keccak"]
+sqlx = ["upstream/sqlx"]
+std = ["upstream/std"]
+tiny-keccak = ["upstream/tiny-keccak"]

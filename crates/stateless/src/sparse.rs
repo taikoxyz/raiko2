@@ -1,6 +1,4 @@
 use alloy_consensus::TrieAccount;
-#[cfg(feature = "mpt-metrics")]
-use alloy_primitives::map::FbBuildHasher;
 use alloy_primitives::{Address, B256, Bytes, KECCAK256_EMPTY, U256, keccak256, map::B256Map};
 use alloy_trie::EMPTY_ROOT_HASH;
 use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessStateNode};
@@ -297,8 +295,8 @@ impl SparseState {
         } else {
             witness.state_indices.len()
         };
-        let mut rlp_by_digest =
-            B256Map::with_capacity_and_hasher(capacity, FbBuildHasher::<32>::default());
+        let mut rlp_by_digest = B256Map::default();
+        rlp_by_digest.reserve(capacity);
         let mut hydration = MptHydrationMetrics::default();
 
         if witness.state_indices.is_empty() {

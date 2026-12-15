@@ -323,8 +323,7 @@ impl Fixture {
         code.extend_from_slice(&[0x55, 0x60, 100, 0x7f]);
         code.extend_from_slice(snapshot_total_stake_slot().as_slice());
         code.extend_from_slice(&[0x55, 0]);
-        let execution =
-            ExecutingRange::from_range(range, false, Some(code.into()), &staking_storage);
+        let execution = ExecutingRange::from_range(range, Some(code.into()), &staking_storage);
         let candidate_set = if minimum > U256::from(100)
             || matches!(
                 candidate,

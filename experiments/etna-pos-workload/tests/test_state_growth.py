@@ -43,11 +43,13 @@ class GrowthTests(unittest.TestCase):
             growth.check(self.rows, self.reference)
 
     def test_verify_pair_before_subtraction(self):
-        pair = dict(parent="a", witness={"state": [1]}, gas=21046)
-        growth.check_pair(1, pair, {**pair, "gas": 23150})
-        for key, value in (("parent", "b"), ("witness", {}), ("gas", 23151)):
+        pair = dict(parent="a", witness={"state": [1]}, gas=15_064)
+        growth.check_pair(1, pair, {**pair, "gas": 17_150})
+        with self.assertRaises(ValueError):
+            growth.check_pair(1, {**pair, "gas": 15_046}, {**pair, "gas": 17_150})
+        for key, value in (("parent", "b"), ("witness", {}), ("gas", 17_151)):
             with self.subTest(key=key), self.assertRaises(ValueError):
-                growth.check_pair(1, pair, {**pair, "gas": 23150, key: value})
+                growth.check_pair(1, pair, {**pair, "gas": 17_150, key: value})
 
     def test_loaded_batch_needs_both_exact_input_and_bounded_pgu(self):
         digest, limit = growth.LOADED_BATCHES[1100, 8]

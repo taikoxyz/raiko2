@@ -1,6 +1,6 @@
 --- a/crates/guest-common/src/etna/tests/execution.rs
 +++ b/crates/guest-common/src/etna/tests/execution.rs
-@@ -39,8 +39,43 @@
+@@ -39,6 +39,37 @@
      ))
  }
 
@@ -36,58 +36,55 @@
 +}
 +
  fn transaction(nonce: u64) -> TransactionSigned {
--    let tx = TxEip1559 {
-+    transaction_for(nonce, None)
-+}
-+
-+fn transaction_for(nonce: u64, scale: Option<StorageScale>) -> TransactionSigned {
-+    let mut tx = TxEip1559 {
-         chain_id: 167_001,
-         nonce,
-         gas_limit: 40_000,
-@@ -51,6 +86,14 @@
+     signed_call(nonce, 40_000, TARGET, U256::ZERO)
+ }
+@@ -55,6 +86,26 @@
          access_list: Default::default(),
          input: Bytes::new(),
      };
-+    if let Some(case) = scale {
-+        tx.gas_limit = 45_000;
-+        if nonce >= case.n {
-+            tx.max_fee_per_gas = 100_000_000;
-+        }
-+        tx.to = TxKind::Call(StorageScale::address(nonce % case.n));
-+        tx.input = Bytes::from_static(if case.read { &[2] } else { &[1] });
-+    }
++    sign(tx)
++}
++
++fn storage_transaction(nonce: u64, case: StorageScale) -> TransactionSigned {
++    sign(TxEip1559 {
++        chain_id: 167_001,
++        nonce,
++        gas_limit: 45_000,
++        max_fee_per_gas: if nonce < case.n {
++            25_000_000
++        } else {
++            100_000_000
++        },
++        to: TxKind::Call(StorageScale::address(nonce % case.n)),
++        input: Bytes::from_static(if case.read { &[2] } else { &[1] }),
++        ..Default::default()
++    })
++}
++
++fn sign(tx: TxEip1559) -> TransactionSigned {
      let signer = PrivateKeySigner::from_bytes(&B256::repeat_byte(0x11)).unwrap();
      let signature = signer.sign_hash_sync(&tx.signature_hash()).unwrap();
      tx.into_signed(signature).into()
-@@ -67,10 +110,26 @@
+@@ -80,9 +131,18 @@
      }
 
      fn from_range(
 +        range: RangeFixture,
-+        with_transactions: bool,
 +        staking_code: Option<Bytes>,
 +        staking_storage: &[(U256, U256)],
 +    ) -> Self {
-+        Self::execute(
-+            range,
-+            with_transactions,
-+            staking_code,
-+            staking_storage,
-+            None,
-+        )
++        Self::execute(range, staking_code, staking_storage, None)
 +    }
 +
 +    fn execute(
          mut range: RangeFixture,
-         with_transactions: bool,
          staking_code: Option<Bytes>,
          staking_storage: &[(U256, U256)],
 +        scale: Option<StorageScale>,
      ) -> Self {
          let config = config();
          let count = range.blocks.len();
-@@ -84,7 +143,7 @@
+@@ -96,7 +156,7 @@
          let mut db = InMemoryDB::default();
          let mut state_trie = Trie::default();
          let mut storage_tries = BTreeMap::<Address, Trie>::new();
@@ -96,7 +93,7 @@
              // Ordinary first transaction reverts and is nevertheless a valid listed transaction.
              Bytes::from_static(&[0x60, 0, 0x60, 0, 0xfd]),
              HISTORY_STORAGE_CODE.clone(),
-@@ -95,14 +154,29 @@
+@@ -107,14 +167,29 @@
                  ])
              }),
          ];
@@ -134,7 +131,7 @@
          {
              let info = AccountInfo {
                  nonce: 1,
-@@ -111,9 +185,9 @@
+@@ -123,9 +198,9 @@
                  code: Some(Bytecode::new_raw(code.clone())),
                  ..Default::default()
              };
@@ -146,7 +143,7 @@
                      if !value.is_zero() {
                          storage.insert(keccak256(B256::from(slot)), alloy_rlp::encode(value));
                      }
-@@ -165,11 +239,15 @@
+@@ -177,11 +252,15 @@
              for storage in storage_tries.values() {
                  nodes.extend(storage.rlp_nodes());
              }
@@ -166,20 +163,19 @@
                  codes: codes.clone(),
                  headers: headers.clone(),
                  ..Default::default()
-@@ -212,7 +290,11 @@
+@@ -224,6 +303,11 @@
                  base_fee_per_gas: base_fee,
                  parent_beacon_block_root: fixture.execution.parent_beacon_block_root,
              };
--            let transactions = if with_transactions {
-+            let transactions = if let Some(case) = scale {
-+                (0..case.n)
-+                    .map(|i| transaction_for(u64::try_from(index).unwrap() * case.n + i, scale))
-+                    .collect()
-+            } else if with_transactions {
-                 (0..3)
-                     .map(|offset| transaction(u64::try_from(index).unwrap() * 3 + offset))
-                     .collect::<Vec<_>>()
-@@ -244,7 +326,12 @@
++            if let Some(case) = scale {
++                fixture.transactions = (0..case.n)
++                    .map(|i| storage_transaction(u64::try_from(index).unwrap() * case.n + i, case))
++                    .collect();
++            }
+             let transactions = &fixture.transactions;
+             let recovered = transactions
+                 .iter()
+@@ -250,7 +334,12 @@
              .execute_block(recovered.iter().map(|tx| tx.as_recovered_ref()))
              .unwrap();
              assert_eq!(output.receipts.len(), transactions.len());
@@ -190,9 +186,9 @@
 +                    .iter()
 +                    .all(alloy_consensus::TxReceipt::status));
 +            } else if let Some(receipt) = output.receipts.first() {
-                 assert!(!alloy_consensus::TxReceipt::status(receipt));
-             }
-             state.merge_transitions(BundleRetention::Reverts);
+                 // TARGET always reverts. The ordinary account transfers succeed.
+                 let recipient = alloy_consensus::Transaction::to(&transactions[0]);
+                 assert_eq!(
 --- a/crates/guest-common/src/etna/tests/execution/consensus.rs
 +++ b/crates/guest-common/src/etna/tests/execution/consensus.rs
 @@ -65,6 +65,16 @@
@@ -317,7 +313,7 @@
          let mut code = match candidate {
              Candidate::Stale => vec![0x60, 0],
              Candidate::FullWidthHeight => {
-@@ -320,11 +362,11 @@
+@@ -320,10 +362,10 @@
          };
          code.push(0x7f);
          code.extend_from_slice(snapshot_height_slot().as_slice());
@@ -325,13 +321,12 @@
 +        code.extend_from_slice(&[0x55, 0x60, if scale.is_some() { 128 } else { 100 }, 0x7f]);
          code.extend_from_slice(snapshot_total_stake_slot().as_slice());
          code.extend_from_slice(&[0x55, 0]);
-         let execution =
--            ExecutingRange::from_range(range, false, Some(code.into()), &staking_storage);
-+            ExecutingRange::execute(range, false, Some(code.into()), &staking_storage, scale);
+-        let execution = ExecutingRange::from_range(range, Some(code.into()), &staking_storage);
++        let execution = ExecutingRange::execute(range, Some(code.into()), &staking_storage, scale);
          let candidate_set = if minimum > U256::from(100)
              || matches!(
                  candidate,
-@@ -353,11 +395,15 @@
+@@ -352,11 +394,15 @@
              all_commits: vec![],
              sets,
          };
@@ -348,7 +343,7 @@
          self.originals.clear();
          self.all_commits.clear();
          self.commits.clear();
-@@ -389,7 +435,7 @@
+@@ -388,7 +434,7 @@
                  hash: header_hash(&block.comet.header),
                  part_set_header: block_parts(&raw).unwrap(),
              };
@@ -359,7 +354,7 @@
              self.originals.push(raw.encode_to_vec());
 --- a/crates/guest-common/src/etna/tests/execution/consensus/owned/acceptance.rs
 +++ b/crates/guest-common/src/etna/tests/execution/consensus/owned/acceptance.rs
-@@ -303,3 +303,51 @@
+@@ -374,3 +374,52 @@
          assert!(format!("{error:#}").contains("Inbox witness"), "{error:#}");
      }
  }
@@ -391,8 +386,9 @@
 +        input.range.statement.as_statement().try_digest().unwrap()
 +    );
 +    let h = &input.range.blocks[0].execution_header;
-+    let gas = if case.read { 23_150 } else { 21_046 } + u64::from(case.extra_slots) * 2105;
-+    assert_eq!(h.gas_used, case.n * gas);
++    let gas = if case.read { 17_150 } else { 15_046 } + u64::from(case.extra_slots) * 2105;
++    // One calldata byte sets a 64-gas floor above the Amsterdam call intrinsic.
++    assert_eq!(h.gas_used, case.n * gas.max(15_064));
 +    assert!(fixture
 +        .all_commits
 +        .iter()

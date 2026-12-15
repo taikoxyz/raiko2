@@ -217,6 +217,77 @@ fn native_acceptance_rejects_invalid_origin_timing_even_if_slot_282_is_valid() {
 }
 
 #[test]
+fn native_acceptance_distinguishes_amsterdam_block_gas_from_receipt_gas() {
+    use alloy_consensus::{proofs::calculate_receipt_root, TxReceipt, TxType};
+    use reth_ethereum_primitives::Receipt;
+    use reth_revm::primitives::eip7708::{ETH_TRANSFER_LOG_ADDRESS, ETH_TRANSFER_LOG_TOPIC};
+
+    let mut fixture = fixture_with_context(2, &[]);
+    let (code, storage) = super::anchor_change::initial_staking_state(&fixture);
+    let mut range = fixture.execution.authenticated.range;
+    // A zero-value call fits Etna's lower intrinsic limit. A subsequent value transfer
+    // creates a new account and commits 120 bytes of state at 1,530 gas per byte.
+    let recipient = Address::with_last_byte(0x98);
+    let state_gas = 120 * 1_530;
+    let charged = state_gas + 21_000;
+    range.blocks[0].transactions = vec![signed_call(0, 15_000, recipient, U256::ZERO)];
+    range.blocks[1].transactions = vec![signed_call(1, charged, recipient, U256::ONE)];
+    fixture.execution = ExecutingRange::from_range(range, Some(code), &storage);
+    fixture.seal_consensus(false);
+
+    let blocks = &fixture.execution.authenticated.range.blocks;
+    assert_eq!(blocks[0].execution.gas_used, 15_000);
+    assert_eq!(blocks[1].execution.gas_used, state_gas);
+    let sender = blocks[1].transactions[0].recover_signer().unwrap();
+    let transfer = alloy_primitives::Log::new(
+        ETH_TRANSFER_LOG_ADDRESS,
+        vec![
+            ETH_TRANSFER_LOG_TOPIC,
+            sender.into_word(),
+            recipient.into_word(),
+        ],
+        U256::ONE.to_be_bytes::<32>().to_vec().into(),
+    )
+    .unwrap();
+    let receipt = Receipt {
+        tx_type: TxType::Eip1559,
+        success: true,
+        cumulative_gas_used: charged,
+        logs: vec![transfer],
+    };
+    assert_eq!(
+        blocks[1].execution.receipts_root,
+        calculate_receipt_root(&[receipt.with_bloom_ref()])
+    );
+    let (input, source, _) = owned(&fixture, 0);
+    let digest = verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap();
+    assert_eq!(
+        digest,
+        input.range.statement.as_statement().try_digest().unwrap()
+    );
+    export_request(
+        &fixture,
+        &input,
+        &source,
+        digest,
+        "RAIKO2_ETNA_AMSTERDAM_TEST_REQUEST_OUTPUT",
+    );
+
+    // Recommit the payload and sign it again so only replay can catch the wrong total.
+    fixture.execution.authenticated.range.blocks[1]
+        .execution
+        .gas_used = charged;
+    fixture.execution.rebind();
+    fixture.seal_consensus(false);
+    let (input, source, _) = owned(&fixture, 0);
+    let error = verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("block gas used mismatch"),
+        "{error:#}"
+    );
+}
+
+#[test]
 fn native_acceptance_rejects_gas_and_mix_with_otherwise_valid_execution_and_resigned_qc() {
     for mutation in ["gas", "mix"] {
         let mut fixture = fixture_with_context(1, &[]);

@@ -40,14 +40,18 @@ fn config() -> TaikoEvmConfig {
 }
 
 fn transaction(nonce: u64) -> TransactionSigned {
+    signed_call(nonce, 40_000, TARGET, U256::ZERO)
+}
+
+fn signed_call(nonce: u64, gas_limit: u64, to: Address, value: U256) -> TransactionSigned {
     let tx = TxEip1559 {
         chain_id: 167_001,
         nonce,
-        gas_limit: 40_000,
+        gas_limit,
         max_fee_per_gas: 25_000_000,
         max_priority_fee_per_gas: 0,
-        to: TxKind::Call(TARGET),
-        value: U256::ZERO,
+        to: TxKind::Call(to),
+        value,
         access_list: Default::default(),
         input: Bytes::new(),
     };
@@ -63,12 +67,20 @@ struct ExecutingRange {
 
 impl ExecutingRange {
     fn new(count: usize, with_transactions: bool) -> Self {
-        Self::from_range(RangeFixture::new(count), with_transactions, None, &[])
+        let mut range = RangeFixture::new(count);
+        for (index, block) in range.blocks.iter_mut().enumerate() {
+            block.transactions.clear();
+            if with_transactions {
+                block.transactions.extend(
+                    (0..3).map(|offset| transaction(u64::try_from(index).unwrap() * 3 + offset)),
+                );
+            }
+        }
+        Self::from_range(range, None, &[])
     }
 
     fn from_range(
         mut range: RangeFixture,
-        with_transactions: bool,
         staking_code: Option<Bytes>,
         staking_storage: &[(U256, U256)],
     ) -> Self {
@@ -212,13 +224,7 @@ impl ExecutingRange {
                 base_fee_per_gas: base_fee,
                 parent_beacon_block_root: fixture.execution.parent_beacon_block_root,
             };
-            let transactions = if with_transactions {
-                (0..3)
-                    .map(|offset| transaction(u64::try_from(index).unwrap() * 3 + offset))
-                    .collect::<Vec<_>>()
-            } else {
-                vec![]
-            };
+            let transactions = &fixture.transactions;
             let recovered = transactions
                 .iter()
                 .cloned()
@@ -245,7 +251,12 @@ impl ExecutingRange {
             .unwrap();
             assert_eq!(output.receipts.len(), transactions.len());
             if let Some(receipt) = output.receipts.first() {
-                assert!(!alloy_consensus::TxReceipt::status(receipt));
+                // TARGET always reverts. The ordinary account transfers succeed.
+                let recipient = alloy_consensus::Transaction::to(&transactions[0]);
+                assert_eq!(
+                    alloy_consensus::TxReceipt::status(receipt),
+                    recipient != Some(TARGET)
+                );
             }
             state.merge_transitions(BundleRetention::Reverts);
             let bundle = state.take_bundle();
@@ -310,7 +321,6 @@ impl ExecutingRange {
             .unwrap();
             assert_eq!(block.header().mix_hash, attrs.prev_randao);
             fixture.execution = block.header().clone();
-            fixture.transactions = transactions;
             let encoded: Vec<_> = fixture
                 .transactions
                 .iter()

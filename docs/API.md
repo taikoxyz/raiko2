@@ -5,7 +5,14 @@
 Submit a compact job to the main Raiko2 listener at `POST /v4/proof/etna`.
 Build the host with `etna-host` and configure `[prover.etna]` alongside the
 `taiko_dev/taiko_dev_l1` RPC pair. The opt-in profile uses L1 chain 32382 and L2
-chain 167001 and checks the supported L1 genesis. Configure an Etna SGX backend
+chain 167001. The operator can set `[prover.etna].l1_genesis_hash` to the
+expected block-zero hash (a nonzero, 0x-prefixed 32-byte value). Omitting the
+field keeps the original devnet pin
+`0x28143b64626728a956ca2888fb861a298a143793f46272fd5482131ab09732c1`.
+Preflight checks the L1 endpoint against this pin. Changing the pin changes
+task identity even when the chain ID is reused. Callers cannot override it.
+
+Configure an Etna SGX backend
 and its concrete child verifier. An Etna-only host should explicitly disable
 the unused `native`, `risc0`, `sp1`, `sgx` and `sgxgeth` lanes under
 `[prover]`. Enabled legacy lanes still undergo their usual readiness checks.

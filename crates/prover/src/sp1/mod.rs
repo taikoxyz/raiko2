@@ -887,8 +887,11 @@ struct NetworkProofRequestResult {
     proof: SP1ProofWithPublicValues,
 }
 
-fn remote_verifier_program_vkey(vk: &SP1VerifyingKey) -> B256 {
-    B256::from_slice(&vk.bytes32_raw())
+fn remote_verifier_program_vkey(vk: &SP1VerifyingKey) -> RaikoResult<B256> {
+    // SP1 6.8.1's bytes32_raw() assumes exactly 31 significant bytes. The contract
+    // encoding used in proof payloads pads shorter BN254 digests to the full 32 bytes.
+    B256::from_str(&vk.bytes32())
+        .map_err(|err| RaikoError::Guest(format!("Invalid SP1 program verification key: {err}")))
 }
 
 const fn sp1_proof_mode_name(proof: &SP1ProofWithPublicValues) -> &'static str {
@@ -1060,7 +1063,7 @@ async fn verify_sp1_remote_contract(
         verify_timeout,
         verifier
             .verifyProof(
-                remote_verifier_program_vkey(vk),
+                remote_verifier_program_vkey(vk)?,
                 Bytes::from(public_values),
                 Bytes::from(proof_bytes),
             )
@@ -2071,7 +2074,6 @@ mod tests {
     };
     use std::{
         num::NonZeroU32,
-        str::FromStr,
         sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -2392,17 +2394,35 @@ mod tests {
     }
 
     #[test]
+    fn remote_verifier_program_vkey_preserves_leading_zeros() {
+        // Freeze the proposal VK from a088795d so future guest rebuilds still test a 30-byte digest.
+        let encoded = alloy_primitives::hex!(
+            "00a500001678000000000000a582d564e2332705132e39072ec9e470d846f46f"
+            "a414b74c1dbbde6c1c21ad47cf01ed64e2419c237e4cbf12f0b2620ec574ac4a"
+            "8a6ff56a0447223a5b4a2f506ac5a77a2c66505529ca0d4ee00c9a1e730a770d"
+            "6f36162600000000"
+        );
+        let vk: SP1VerifyingKey = bincode::deserialize(&encoded).expect("proposal VK");
+        assert_eq!(
+            remote_verifier_program_vkey(&vk).expect("program verification key"),
+            alloy_primitives::b256!(
+                "00005510ac1acd418e6a39aca9e5765a65ff039303d9ccf0624bb320c71c1f79"
+            )
+        );
+    }
+
+    #[test]
     fn remote_verifier_program_vkey_matches_contract_bytes32_encoding() {
         let client = ProverClient::builder().mock().build();
         let elves = sp1_test_elves();
-        let pk = setup_sp1_pk(&client, elves.proposal.as_ref());
-        let vk = pk.verifying_key().clone();
+        for elf in [&elves.proposal, &elves.aggregation] {
+            let pk = setup_sp1_pk(&client, elf);
+            let vk = pk.verifying_key();
+            let program_vkey = remote_verifier_program_vkey(vk).expect("program verification key");
 
-        let expected = B256::from_str(&vk.bytes32()).expect("valid bytes32 encoding");
-        let old_buggy = B256::from_slice(&vk.hash_bytes());
-
-        assert_eq!(remote_verifier_program_vkey(&vk), expected);
-        assert_ne!(remote_verifier_program_vkey(&vk), old_buggy);
+            assert_eq!(program_vkey.to_string(), vk.bytes32());
+            assert_ne!(program_vkey, B256::from(vk.hash_bytes()));
+        }
     }
 
     #[test]

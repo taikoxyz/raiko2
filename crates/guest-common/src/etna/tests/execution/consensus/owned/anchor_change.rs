@@ -41,8 +41,7 @@ impl AnchorChangeFixture {
             &alloy_rlp::encode(range.l1_headers[1].as_slice()),
             inbox_proof,
         ]));
-        fixture.execution =
-            ExecutingRange::from_range(range, false, Some(staking_code), &staking_storage);
+        fixture.execution = ExecutingRange::from_range(range, Some(staking_code), &staking_storage);
         // The expected schedule is independent of the production anchor lookup:
         // H1's snapshot total 100 satisfies anchor 18's minimum 1, whereas H2's same
         // candidate cannot satisfy anchor 19's minimum 101. Both initial sets are fallback.
@@ -80,7 +79,9 @@ impl AnchorChangeFixture {
     }
 }
 
-fn initial_staking_state(fixture: &Fixture) -> (alloy_primitives::Bytes, Vec<(U256, U256)>) {
+pub(super) fn initial_staking_state(
+    fixture: &Fixture,
+) -> (alloy_primitives::Bytes, Vec<(U256, U256)>) {
     let witness = &fixture.execution.witnesses[0];
     let mut slots = record_slots(0).to_vec();
     slots.extend((1..=4).map(|seed| key_to_seat_slot(consensus_key(seed).address())));

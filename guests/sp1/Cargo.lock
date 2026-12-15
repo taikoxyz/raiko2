@@ -34,7 +34,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-block"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=1ba8a7fc09c50ac5582145471c65b287dc20e51c#1ba8a7fc09c50ac5582145471c65b287dc20e51c"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=9e466e203d1d502b0e5856037b81b7558cc6fbba#9e466e203d1d502b0e5856037b81b7558cc6fbba"
 dependencies = [
  "alethia-reth-chainspec 1.5.1",
  "alethia-reth-evm",
@@ -88,7 +88,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-chainspec"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=1ba8a7fc09c50ac5582145471c65b287dc20e51c#1ba8a7fc09c50ac5582145471c65b287dc20e51c"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=9e466e203d1d502b0e5856037b81b7558cc6fbba#9e466e203d1d502b0e5856037b81b7558cc6fbba"
 dependencies = [
  "alethia-reth-primitives 1.5.1",
  "alloy-chains",
@@ -123,7 +123,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-consensus"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=1ba8a7fc09c50ac5582145471c65b287dc20e51c#1ba8a7fc09c50ac5582145471c65b287dc20e51c"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=9e466e203d1d502b0e5856037b81b7558cc6fbba#9e466e203d1d502b0e5856037b81b7558cc6fbba"
 dependencies = [
  "alethia-reth-chainspec 1.5.1",
  "alethia-reth-evm",
@@ -145,7 +145,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-evm"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=1ba8a7fc09c50ac5582145471c65b287dc20e51c#1ba8a7fc09c50ac5582145471c65b287dc20e51c"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=9e466e203d1d502b0e5856037b81b7558cc6fbba#9e466e203d1d502b0e5856037b81b7558cc6fbba"
 dependencies = [
  "alethia-reth-chainspec 1.5.1",
  "alethia-reth-primitives 1.5.1",
@@ -179,7 +179,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-primitives"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=1ba8a7fc09c50ac5582145471c65b287dc20e51c#1ba8a7fc09c50ac5582145471c65b287dc20e51c"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=9e466e203d1d502b0e5856037b81b7558cc6fbba#9e466e203d1d502b0e5856037b81b7558cc6fbba"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives 1.6.1",

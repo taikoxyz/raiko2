@@ -95,8 +95,10 @@ needed. Intermediate roots are never accepted from the host on their own.
   fits. Invalid openings, uninitialized history slots and failed proof
   transport still fail preflight. The host never moves Q.
 - When a parent walk needs at least four intermediate headers, the host
-  prefetches up to four candidates by height per walk. It still checks each
-  header in descending order against the verified child's parent hash.
+  fetches candidates by height in batches of up to four. It finishes each
+  batch before starting any hash-pinned fallback so other requests keep
+  making progress. It checks each header in descending order against the
+  verified child's parent hash.
   If selection by height fails or selects a different fork, the host reads
   the expected hash directly. Once a candidate matches that hash, a failure
   to read or validate its header stops preflight.

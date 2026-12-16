@@ -424,18 +424,26 @@ async fn matching_parent_candidate_propagates_debug_errors_without_retry() {
 }
 
 #[tokio::test]
-async fn parent_prefetch_is_bounded_and_cancelled_with_the_collector() {
-    struct Pending(Arc<()>);
+async fn parent_prefetch_is_bounded_drained_before_fallback_and_cancellable() {
+    const Q: u64 = 20;
+    struct Pending {
+        in_flight: Arc<()>,
+        first_missing: tokio::sync::Notify,
+    }
 
     #[async_trait::async_trait]
     impl EtnaL1Source for Pending {
-        async fn parent_candidate(&self, _: u64) -> Option<(B256, RaikoResult<Bytes>)> {
-            let _in_flight = self.0.clone();
+        async fn parent_candidate(&self, number: u64) -> Option<(B256, RaikoResult<Bytes>)> {
+            let _in_flight = self.in_flight.clone();
+            if number == Q - 1 {
+                self.first_missing.notified().await;
+                return None;
+            }
             std::future::pending().await
         }
 
         async fn raw_header(&self, _: u64) -> RaikoResult<Vec<u8>> {
-            panic!("unexpected direct read")
+            panic!("hash-pinned fallback started while other RPCs were still pending")
         }
 
         async fn account_witness(
@@ -458,15 +466,24 @@ async fn parent_prefetch_is_bounded_and_cancelled_with_the_collector() {
         }
     }
 
-    let source = Pending(Arc::new(()));
-    let mut req = request(&raw(20, B256::ZERO), vec![raw(1, B256::ZERO)]);
+    let source = Pending {
+        in_flight: Arc::new(()),
+        first_missing: tokio::sync::Notify::new(),
+    };
+    let mut req = request(&raw(Q, B256::ZERO), vec![raw(1, B256::ZERO)]);
     req.limits.max_headers = 20;
     {
         let mut walk = std::pin::pin!(collect_history(&source, &req, |_| Ok(())));
         assert!(futures::poll!(&mut walk).is_pending());
-        assert_eq!(Arc::strong_count(&source.0), 1 + 4);
+        assert_eq!(Arc::strong_count(&source.in_flight), 1 + 4);
+
+        // A pinned read here would stop polling the other three requests
+        // and could let their deadlines expire before consuming ready responses.
+        source.first_missing.notify_one();
+        assert!(futures::poll!(&mut walk).is_pending());
+        assert_eq!(Arc::strong_count(&source.in_flight), 1 + 3);
     }
-    assert_eq!(Arc::strong_count(&source.0), 1);
+    assert_eq!(Arc::strong_count(&source.in_flight), 1);
 }
 
 #[tokio::test]

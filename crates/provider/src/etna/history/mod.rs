@@ -2,7 +2,7 @@
 
 use alloy_primitives::{B256, U256};
 use etna_core::l1_header::L1HeaderView;
-use futures::{StreamExt, stream};
+use futures::{StreamExt, future::join_all, stream};
 use raiko2_primitives::{RaikoError, RaikoResult};
 use raiko2_protocol_etna::{
     input::{AnchorHeaderInput, AnchoredL1Blocks},
@@ -126,12 +126,14 @@ async fn collect_segment(
                 ));
             }
             if !parents_only && distance > PARENT_PREFETCH as u64 {
-                // Buffer only this segment, excluding the supplied anchor. Ordered
-                // delivery keeps the next expected hash tied to the verified child.
+                // Finish each batch before a hash-pinned fallback can block polling
+                // other RPCs past their deadlines. join_all preserves height order.
                 candidates = Some(
                     stream::iter((lower.number() + 1..number).rev())
                         .map(|height| source.parent_candidate(height))
-                        .buffered(PARENT_PREFETCH),
+                        .chunks(PARENT_PREFETCH)
+                        .then(join_all)
+                        .flat_map(stream::iter),
                 );
             }
             parents_only = true;

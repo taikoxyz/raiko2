@@ -9,23 +9,30 @@ on:
   pull_request:
     paths:
       - 'Dockerfile.cuda'
+      - '.dockerignore'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
-      # The image compiles every crate raiko2 depends on, and `cuda`-gated code is compiled
-      # nowhere else.
-      - 'crates/**'
-      - '!crates/guests/elf/**'
-      - 'bin/**'
+      - 'crates/prover/Cargo.toml'
+      - 'crates/prover/src/risc0/**'
+      - 'crates/prover/src/risc0_aggregation.rs'
+      - 'crates/prover/src/sp1/**'
+      - 'crates/prover/src/sp1_config.rs'
+      - 'bin/raiko2/Cargo.toml'
+      - 'bin/raiko2/src/config/prover.rs'
+      - 'bin/raiko2/src/server/ready.rs'
+      - 'bin/raiko2/src/server/run.rs'
+      - 'bin/guest-launcher/Cargo.toml'
+      - 'bin/guest-launcher/src/**'
       - 'tests/fixtures/cuda-sdk-smoke/**'
-      - 'xtask/**'
-      - 'config/**'
       - '.github/workflows/cuda-image.yml'
+      - '!**/*.md'
   push:
     branches:
       - main
     paths:
       - 'Dockerfile.cuda'
+      - '.dockerignore'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'

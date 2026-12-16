@@ -176,8 +176,8 @@
              let recovered = transactions
                  .iter()
 @@ -250,7 +334,12 @@
-             .execute_block(recovered.iter().map(|tx| tx.as_recovered_ref()))
-             .unwrap();
+             assert_eq!(committed.committed_transactions, recovered);
+             let output = committed.execution_result;
              assert_eq!(output.receipts.len(), transactions.len());
 -            if let Some(receipt) = output.receipts.first() {
 +            if scale.is_some() {

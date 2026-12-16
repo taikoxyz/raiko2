@@ -98,7 +98,8 @@ The control has two roots and four decoded nodes. The
 ## Reproduce
 
 Use the source, native exporter, patch and checks from `a08c89e1` to reproduce
-the historical baseline above. Amsterdam changes nonempty packet hashes.
+the historical baseline above. Amsterdam headers change packet hashes even for
+empty Etna blocks.
 With one byte of calldata the control costs 15,064 gas after the floor and
 the read costs 17,150, a difference of 2,086. Keep the historical PGU limits
 and input hashes until a new measurement covers the Amsterdam inputs.

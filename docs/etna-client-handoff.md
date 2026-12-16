@@ -15,6 +15,15 @@ the lander, host and Etna SGX service together. The internal packet and task
 policy now use v3. The host fetches [execution-layer ancestry](etna-client-integration.md#l1-ancestry-profile)
 for the caller's Q. Remove the old `[prover.etna].beacon_rpc` and `--beacon-rpc` options.
 
+Use the [Amsterdam client](https://github.com/taikoxyz/taiko-mono/pull/22280)
+and matching [execution rules](https://github.com/taikoxyz/alethia-reth/pull/292)
+from the first executed Etna block. The starting checkpoint retains its original
+header. Each new header commits to the absolute L2 height as `slotNumber` and
+the EIP-7928 block access list as `blockAccessListHash`. Raiko2 rebuilds the
+list during execution, including block-start system accesses at index zero.
+Even empty blocks have a new hash. Keep sending the original blobs without
+adding a list to the job. Regenerate fixtures from the matching chain.
+
 PR #305 delivers basic Etna acceptance and SGX integration. Etna zkVM guest
 entrypoints and RISC0/SP1 backend integration are a subsequent PR; any existing
 Unzen ELF/provenance refresh is compatibility work for the shared execution

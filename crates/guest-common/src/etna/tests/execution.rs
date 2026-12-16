@@ -4,7 +4,7 @@ use super::*;
 use crate::etna::{verify_blob_range_statement_execution, EtnaBlockExecutionWitness};
 use alethia_reth_block::{
     config::{TaikoEvmConfig, TaikoNextBlockEnvAttributes},
-    derived_block::assemble_filtered_block,
+    derived_block::{assemble_filtered_block, DerivedBlockExecutionOutcome},
     executor::TaikoBlockExecutor,
 };
 use alethia_reth_chainspec::{spec::TaikoDevnetConfigExt, TAIKO_DEVNET};
@@ -14,19 +14,21 @@ use alloy_eips_execution::{
     eip2718::Encodable2718,
     eip2935::{HISTORY_STORAGE_ADDRESS, HISTORY_STORAGE_CODE},
     eip4788::{BEACON_ROOTS_ADDRESS, BEACON_ROOTS_CODE},
+    eip7928::bal::Bal,
 };
 use alloy_primitives::{keccak256, Bytes, TxKind};
 use alloy_signer::SignerSync;
 use alloy_signer_local::PrivateKeySigner;
 use raiko2_primitives::{ExecutionWitness, WitnessHeader, WitnessStateNode};
 use reth_ethereum_primitives::{Block, BlockBody};
-use reth_evm::{block::BlockExecutor, ConfigureEvm};
+use reth_evm::ConfigureEvm;
 use reth_primitives_traits::{RecoveredBlock, SealedHeader, SignerRecoverable};
 use reth_revm::{
     db::{states::bundle_state::BundleRetention, InMemoryDB},
     state::{AccountInfo, Bytecode},
     State,
 };
+use reth_trie_common::{HashedPostState, KeccakKeyHasher};
 use risc0_ethereum_trie::Trie;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -234,6 +236,7 @@ impl ExecutingRange {
             let mut state = State::builder()
                 .with_database(&mut db)
                 .with_bundle_update()
+                .with_bal_builder()
                 .build();
             let env = config.next_evm_env(&sealed, &attrs).unwrap();
             let ctx = config
@@ -241,14 +244,19 @@ impl ExecutingRange {
                 .unwrap();
             let finalized = ctx.finalized_block_zk_gas.clone();
             let evm = config.evm_with_env(&mut state, env);
-            let output = TaikoBlockExecutor::new(
+            // Use the upstream builder's transaction indices and require the exact input list.
+            let committed = TaikoBlockExecutor::new(
                 evm,
                 ctx,
                 config.executor_factory.spec().clone(),
                 config.executor_factory.receipt_builder(),
             )
-            .execute_block(recovered.iter().map(|tx| tx.as_recovered_ref()))
+            .execute_block_with_committed_transactions(
+                recovered.iter().map(|tx| tx.as_recovered_ref()),
+            )
             .unwrap();
+            assert_eq!(committed.committed_transactions, recovered);
+            let output = committed.execution_result;
             assert_eq!(output.receipts.len(), transactions.len());
             if let Some(receipt) = output.receipts.first() {
                 // TARGET always reverts. The ordinary account transfers succeed.
@@ -260,6 +268,8 @@ impl ExecutingRange {
             }
             state.merge_transitions(BundleRetention::Reverts);
             let bundle = state.take_bundle();
+            let bal = Bal::from(state.take_built_alloy_bal().unwrap());
+            bal.validate_gas_limit(attrs.gas_limit).unwrap();
             drop(state);
             // Independently apply real EVM state changes to complete test tries. Production
             // verification still uses the existing sparse witnessed trie and its own mutation.
@@ -308,18 +318,24 @@ impl ExecutingRange {
                 },
                 vec![],
             );
-            // This is assembly only: the strict execute_block above committed the complete list.
             let block = assemble_filtered_block(
                 &config,
                 &sealed,
                 &template,
-                recovered,
-                &output,
-                finalized.load(std::sync::atomic::Ordering::Relaxed),
+                DerivedBlockExecutionOutcome {
+                    committed_transactions: committed.committed_transactions,
+                    execution_result: output,
+                    hashed_state: HashedPostState::from_bundle_state::<KeccakKeyHasher>(
+                        bundle.state(),
+                    ),
+                    block_access_list_hash: Some(bal.compute_hash()),
+                    finalized_block_zk_gas: finalized.load(std::sync::atomic::Ordering::Relaxed),
+                },
                 state_trie.hash_slow(),
             )
             .unwrap();
             assert_eq!(block.header().mix_hash, attrs.prev_randao);
+            assert_eq!(block.header().slot_number, Some(sealed.number + 1));
             fixture.execution = block.header().clone();
             let encoded: Vec<_> = fixture
                 .transactions

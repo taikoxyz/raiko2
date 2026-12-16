@@ -3,7 +3,6 @@
 //! Assembly below is fixture preparation only. Every assertion calls the supplied-block
 //! stateless verifier, which must execute all original transactions without filtering.
 use super::*;
-use alethia_reth_block::{config::TaikoNextBlockEnvAttributes, executor::TaikoBlockExecutor};
 use alethia_reth_chainspec::{TAIKO_DEVNET, spec::TaikoDevnetConfigExt};
 use alloy_consensus::{SignableTransaction, TrieAccount, TxEip1559, constants::KECCAK_EMPTY};
 use alloy_eips::{
@@ -13,8 +12,6 @@ use alloy_eips::{
 use alloy_primitives::{Bytes, TxKind, keccak256};
 use alloy_signer::SignerSync;
 use alloy_signer_local::PrivateKeySigner;
-use reth_evm::block::BlockExecutor;
-use reth_revm::{State, db::states::bundle_state::BundleRetention};
 use risc0_ethereum_trie::Trie;
 
 const ACTIVATION: u64 = 100;
@@ -122,20 +119,11 @@ fn fixture(transactions: Vec<TransactionSigned>, target_code: Bytes) -> (Block, 
         headers: vec![WitnessHeader::from_header(parent.clone())],
         ..Default::default()
     };
-    let attributes = TaikoNextBlockEnvAttributes {
-        timestamp: ACTIVATION,
-        suggested_fee_recipient: Address::with_last_byte(0x44),
-        prev_randao: B256::ZERO,
-        gas_limit: 30_000_000,
-        extra_data: extra_data(),
-        base_fee_per_gas: 25_000_000,
-        parent_beacon_block_root: Some(B256::repeat_byte(0x55)),
-    };
     let sealed_parent = SealedHeader::seal_slow(parent);
-    let recovered = transactions
-        .into_iter()
-        .map(|tx| tx.try_into_recovered().unwrap())
-        .collect::<Vec<_>>();
+    let senders = transactions
+        .iter()
+        .map(|tx| tx.recover_signer().unwrap())
+        .collect();
     let (mut sparse, bytecode) =
         SparseState::new_with_state_pool(&witness, &[], sealed_parent.state_root).unwrap();
     let db = WitnessDatabase::new(
@@ -143,67 +131,44 @@ fn fixture(transactions: Vec<TransactionSigned>, target_code: Bytes) -> (Block, 
         bytecode,
         AncestorHashes::new(0, vec![sealed_parent.hash()]),
     );
-    let mut state = State::builder()
-        .with_database(db)
-        .with_bundle_update()
-        .build();
-    let env = config.next_evm_env(&sealed_parent, &attributes).unwrap();
-    let ctx = config
-        .context_for_next_block(&sealed_parent, attributes.clone())
-        .unwrap();
-    let finalized = ctx.finalized_block_zk_gas.clone();
-    let evm = config.evm_with_env(&mut state, env);
-    let output = TaikoBlockExecutor::new(
-        evm,
-        ctx,
-        config.executor_factory.spec().clone(),
-        config.executor_factory.receipt_builder(),
-    )
-    .execute_block(recovered.iter().map(|tx| tx.as_recovered_ref()))
-    .unwrap();
+    let template = RecoveredBlock::new_unhashed(
+        Block {
+            header: Header {
+                number: 1,
+                timestamp: ACTIVATION,
+                beneficiary: Address::with_last_byte(0x44),
+                gas_limit: 30_000_000,
+                extra_data: extra_data(),
+                base_fee_per_gas: Some(25_000_000),
+                parent_beacon_block_root: Some(B256::repeat_byte(0x55)),
+                ..Default::default()
+            },
+            body: BlockBody {
+                transactions,
+                ..Default::default()
+            },
+        },
+        senders,
+    );
+    let mut output = execute_derived_block(&config, &sealed_parent, &template, db).unwrap();
     assert_eq!(
-        output.receipts.len(),
-        recovered.len(),
+        output.execution_result.receipts.len(),
+        template.body().transactions.len(),
         "fixture preparation must never filter"
     );
-    if let Some(receipt) = output.receipts.first() {
+    if let Some(receipt) = output.execution_result.receipts.first() {
         assert_eq!(
             receipt.status(),
             target_succeeds,
             "fixture must exercise its stated EVM status"
         );
     }
-    state.merge_transitions(BundleRetention::Reverts);
-    let bundle = state.take_bundle();
-    drop(state);
-    let post = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
-    let state_root = sparse.calculate_state_root(post).unwrap();
-    let template = RecoveredBlock::new_unhashed(
-        Block {
-            header: Header {
-                number: 1,
-                timestamp: attributes.timestamp,
-                beneficiary: attributes.suggested_fee_recipient,
-                gas_limit: attributes.gas_limit,
-                extra_data: attributes.extra_data,
-                base_fee_per_gas: Some(attributes.base_fee_per_gas),
-                parent_beacon_block_root: attributes.parent_beacon_block_root,
-                ..Default::default()
-            },
-            body: BlockBody::default(),
-        },
-        vec![],
-    );
-    let assembled = assemble_filtered_block(
-        &config,
-        &sealed_parent,
-        &template,
-        recovered,
-        &output,
-        finalized.load(std::sync::atomic::Ordering::Relaxed),
-        state_root,
-    )
-    .unwrap();
+    let state_root = sparse
+        .calculate_state_root(std::mem::take(&mut output.hashed_state))
+        .unwrap();
+    let assembled =
+        assemble_filtered_block(&config, &sealed_parent, &template, output, state_root).unwrap();
+    assert_eq!(assembled.body().transactions, template.body().transactions);
     (
         Block {
             header: assembled.header().clone(),
@@ -238,6 +203,61 @@ fn etna_strict_replay_accepts_empty_block_with_system_state_changes() {
     );
     let expected = block.header.hash_slow();
     assert_eq!(validate(block, &witness).unwrap(), expected);
+}
+
+#[test]
+fn etna_strict_replay_binds_slot_and_recomputed_system_accesses() {
+    let (block, witness) = fixture(vec![], Bytes::from_static(&[0]));
+    assert_eq!(block.header.slot_number, Some(1));
+    assert!(block.header.block_access_list_hash.is_some());
+    for slot in [None, Some(0), Some(2)] {
+        let mut wrong = block.clone();
+        wrong.header.slot_number = slot;
+        assert!(validate(wrong, &witness).is_err());
+    }
+    let mut missing = block.clone();
+    missing.header.block_access_list_hash = None;
+    assert!(matches!(
+        validate(missing, &witness),
+        Err(StatelessValidationError::ConsensusValidationFailed(
+            ConsensusError::BlockAccessListHashMissing
+        ))
+    ));
+    // Even an empty Etna block has system accesses at index zero.
+    let mut wrong = block;
+    wrong.header.block_access_list_hash = Some(alloy_eips::eip7928::EMPTY_BLOCK_ACCESS_LIST_HASH);
+    assert!(matches!(
+        validate(wrong, &witness),
+        Err(StatelessValidationError::ConsensusValidationFailed(
+            ConsensusError::BlockAccessListHashMismatch(_)
+        ))
+    ));
+}
+
+#[test]
+fn etna_system_accesses_count_against_the_block_gas_limit() {
+    let (mut block, witness) = fixture(vec![], Bytes::from_static(&[0]));
+    // Block-start calls have their own execution budget but no extra BAL allowance.
+    block.header.gas_limit = 5_000;
+    let Err(StatelessValidationError::ConsensusValidationFailed(
+        ConsensusError::BlockAccessListCostMoreThanGasLimit(error),
+    )) = validate(block.clone(), &witness)
+    else {
+        panic!("expected the system accesses to exceed the block limit");
+    };
+    assert_eq!(error.max_items, 2);
+    block.header.gas_limit = error.items * 2_000;
+    assert_eq!(
+        validate(block.clone(), &witness).unwrap(),
+        block.header.hash_slow()
+    );
+    block.header.gas_limit -= 1;
+    assert!(matches!(
+        validate(block, &witness),
+        Err(StatelessValidationError::ConsensusValidationFailed(
+            ConsensusError::BlockAccessListCostMoreThanGasLimit(_)
+        ))
+    ));
 }
 
 #[test]
@@ -353,7 +373,7 @@ fn etna_strict_replay_requires_nonzero_root_at_activation_and_retains_unzen_rule
 fn independent_committed_generation_and_bitmap_drive_staking_state() {
     let (block, witness) = fixture(vec![], Bytes::from_static(&[0]));
     // Fixture staking bytecode stores generation and bitmap. Changing either committed
-    // input while retaining the original post-state must be detected by execution.
+    // input changes the BAL before the verifier reaches the state-root check.
     for offset in [6, 13, 28] {
         let mut changed = block.clone();
         let mut extra = changed.header.extra_data.to_vec();
@@ -362,7 +382,9 @@ fn independent_committed_generation_and_bitmap_drive_staking_state() {
         assert!(
             matches!(
                 validate(changed, &witness),
-                Err(StatelessValidationError::PostStateRootMismatch { .. })
+                Err(StatelessValidationError::ConsensusValidationFailed(
+                    ConsensusError::BlockAccessListHashMismatch(_)
+                ))
             ),
             "committed extraData byte {offset} must alter staking execution state"
         );
@@ -376,7 +398,9 @@ fn independent_committed_beacon_root_drives_system_state() {
     assert!(
         matches!(
             validate(block, &witness),
-            Err(StatelessValidationError::PostStateRootMismatch { .. })
+            Err(StatelessValidationError::ConsensusValidationFailed(
+                ConsensusError::BlockAccessListHashMismatch(_)
+            ))
         ),
         "a different nonzero root must be consumed by EIP-4788"
     );

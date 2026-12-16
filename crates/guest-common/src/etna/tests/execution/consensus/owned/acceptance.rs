@@ -238,6 +238,15 @@ fn native_acceptance_distinguishes_amsterdam_block_gas_from_receipt_gas() {
     let blocks = &fixture.execution.authenticated.range.blocks;
     assert_eq!(blocks[0].execution.gas_used, 15_000);
     assert_eq!(blocks[1].execution.gas_used, state_gas);
+    // Independently encoded EIP-7928 lists: history, beacon roots and staking at index 0,
+    // then sender, beneficiary and recipient at index 1. No zero-share treasury access.
+    let expected = [
+        alloy_primitives::b256!("23af264045b0549ebf0d8d85c3eecccf65033810c47221990fd06b622f151b00"),
+        alloy_primitives::b256!("e0c6aa1c6675726bcd6ec10341cebbff63ef676431b4d9280a6aec804bf312aa"),
+    ];
+    for (block, hash) in blocks.iter().zip(expected) {
+        assert_eq!(block.execution.block_access_list_hash, Some(hash));
+    }
     let sender = blocks[1].transactions[0].recover_signer().unwrap();
     let transfer = alloy_primitives::Log::new(
         ETH_TRANSFER_LOG_ADDRESS,
@@ -283,6 +292,28 @@ fn native_acceptance_distinguishes_amsterdam_block_gas_from_receipt_gas() {
     let error = verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap_err();
     assert!(
         format!("{error:#}").contains("block gas used mismatch"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn native_acceptance_rejects_resigned_wrong_block_access_list_hash() {
+    let mut fixture = fixture_with_context(2, &[]);
+    let (input, source, _) = owned(&fixture, 0);
+    verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap();
+
+    // Even a block without user transactions must record its block-start system accesses.
+    // Recommit and sign a header that incorrectly claims an empty list.
+    let block = &mut fixture.execution.authenticated.range.blocks[1];
+    assert!(block.transactions.is_empty());
+    block.execution.block_access_list_hash =
+        Some(alloy_eips_execution::eip7928::EMPTY_BLOCK_ACCESS_LIST_HASH);
+    fixture.execution.rebind();
+    fixture.seal_consensus(false);
+    let (input, source, _) = owned(&fixture, 0);
+    let error = verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("block access list hash mismatch"),
         "{error:#}"
     );
 }

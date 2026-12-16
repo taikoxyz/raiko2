@@ -653,6 +653,7 @@ mod tests {
     #[tokio::test]
     async fn etna_review_bounded_network_header_and_block_requests_use_distinct_wire_flags()
     -> anyhow::Result<()> {
+        use alloy_primitives::B256;
         use httpmock::{Method::POST, MockServer};
         use serde_json::json;
 
@@ -664,14 +665,25 @@ mod tests {
             &RpcClientConfig::default(),
             16_384,
         )?;
+        // Both the ancestor-only and full-block RPC paths must preserve Amsterdam fields.
         let parent = Header {
             number: 42,
+            base_fee_per_gas: Some(25_000_000),
+            withdrawals_root: Some(B256::ZERO),
+            blob_gas_used: Some(0),
+            excess_blob_gas: Some(0),
+            parent_beacon_block_root: Some(B256::repeat_byte(1)),
+            requests_hash: Some(B256::ZERO),
+            block_access_list_hash: Some(B256::repeat_byte(2)),
+            slot_number: Some(42),
             ..Header::default()
         };
         let child = Header {
             number: 43,
             parent_hash: parent.hash_slow(),
-            ..Header::default()
+            block_access_list_hash: Some(B256::repeat_byte(3)),
+            slot_number: Some(43),
+            ..parent.clone()
         };
         let parent_rpc = AlloyRpcHeader::new(parent.clone());
         let child_rpc: alloy_rpc_types_eth::Block = alloy_rpc_types_eth::Block {

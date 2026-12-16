@@ -1123,6 +1123,10 @@ impl ChainSpec {
             spec.inner.hardforks.insert(alethia_fork, condition);
             if *fork == TaikoFork::Unzen {
                 apply_unzen_eth_forks(spec, condition);
+            } else if *fork == TaikoFork::Etna {
+                spec.inner
+                    .hardforks
+                    .insert(EthereumHardfork::Amsterdam, condition);
             }
         }
     }
@@ -1857,6 +1861,7 @@ mod tests {
 mod etna_schedule_tests {
     use super::*;
     use alethia_reth_chainspec::hardfork::TaikoHardforks;
+    use alloy_hardforks::EthereumHardforks as _;
 
     fn configured(chain_id: u64) -> ChainSpec {
         serde_json::from_value(serde_json::json!({
@@ -1880,6 +1885,8 @@ mod etna_schedule_tests {
         assert!(native.is_unzen_active(0));
         assert!(!native.is_etna_active(99));
         assert!(native.is_etna_active(100));
+        assert!(!native.is_amsterdam_active_at_timestamp(99));
+        assert!(native.is_amsterdam_active_at_timestamp(100));
         for (timestamp, expected) in [(99, SpecId::OSAKA), (100, SpecId::AMSTERDAM)] {
             assert_eq!(config.spec_id(1, timestamp), Some(expected));
             assert_eq!(config.active_fork(1, timestamp).unwrap(), expected);
@@ -1895,6 +1902,7 @@ mod etna_schedule_tests {
         .to_taiko_chain_spec()
         .unwrap();
         assert!(!old.is_etna_active(100));
+        assert!(!old.is_amsterdam_active_at_timestamp(100));
     }
 
     #[test]

@@ -15,11 +15,12 @@ use alethia_reth_consensus::validation::{
 };
 use alethia_reth_primitives::transaction::is_allowed_tx_type;
 use alloy_consensus::{BlockHeader, Header, TxReceipt, proofs, transaction::Recovered};
+use alloy_eips::eip7928::bal::Bal;
 use alloy_primitives::{Address, B256, U256};
 use raiko2_primitives::{
     ExecutionWitness, StatelessValidationError, WitnessHeader, WitnessStateNode,
 };
-use reth_consensus::{Consensus, HeaderValidator};
+use reth_consensus::{Consensus, ConsensusError, HeaderValidator};
 use reth_consensus_common::validation::validate_block_pre_execution;
 use reth_ethereum_consensus::validate_block_post_execution;
 use reth_ethereum_primitives::{Block, BlockBody, Receipt, TransactionSigned};
@@ -520,28 +521,29 @@ where
         SparseState::new_with_state_pool(witness, shared_state_nodes, pre_state_root)?;
 
     let db = WitnessDatabase::new(&trie, bytecode, ancestor_hashes);
-    let execution_outcome = executor
+    let mut execution_outcome = executor
         .execute(evm_config, &parent_header, &derived_block, db)
         .map_err(|err| map_block_execution_error(&err))?;
     ensure_anchor_receipt_success(&execution_outcome.execution_result.receipts)?;
-    let state_root = trie.calculate_state_root(execution_outcome.hashed_state.clone())?;
+    // Assembly consumes the outcome. Retain the post-state and receipts for the caller.
+    let hashed_state = std::mem::take(&mut execution_outcome.hashed_state);
+    let state_root = trie.calculate_state_root(hashed_state.clone())?;
+    let execution_result = execution_outcome.execution_result.clone();
     #[cfg(feature = "mpt-metrics")]
     let mpt_workload_metrics = trie.mpt_workload_metrics();
     let filtered_block = assemble_filtered_block(
         evm_config,
         &parent_header,
         &derived_block,
-        execution_outcome.committed_transactions,
-        &execution_outcome.execution_result,
-        execution_outcome.finalized_block_zk_gas,
+        execution_outcome,
         state_root,
     )
     .map_err(|err| map_block_execution_error(&err))?;
 
     let outcome = FilteredBlockExecutionOutcome {
         filtered_block,
-        execution_result: execution_outcome.execution_result,
-        hashed_state: execution_outcome.hashed_state,
+        execution_result,
+        hashed_state,
     };
 
     validate_block_consensus(chain_spec, &outcome.filtered_block, ancestor_headers)?;
@@ -580,17 +582,25 @@ where
     // Create an in-memory database that will use the reads to validate the block
     let db = WitnessDatabase::new(&trie, bytecode, ancestor_hashes);
 
-    // Execute the block
-    let executor = evm_config.executor(db);
+    // Strict replay executes every committed transaction. Take the BAL before consuming
+    // the executor so post-execution validation compares an independently computed hash.
+    let mut executor = evm_config.executor(db);
     let output = executor
-        .execute(current_block)
+        .execute_one(current_block)
         .map_err(|e| StatelessValidationError::StatelessExecutionFailed(e.to_string()))?;
     if !chain_spec.is_etna_active(current_block.timestamp) {
         ensure_anchor_receipt_success(&output.receipts)?;
     }
 
-    // Post validation checks
-    validate_block_post_execution(current_block, chain_spec, &output, None, None)
+    let bal_hash = if let Some(list) = executor.take_bal() {
+        let bal = Bal::from(list);
+        bal.validate_gas_limit(current_block.gas_limit())
+            .map_err(ConsensusError::from)?;
+        Some(bal.compute_hash())
+    } else {
+        None
+    };
+    validate_block_post_execution(current_block, chain_spec, &output, None, bal_hash)
         .map_err(StatelessValidationError::ConsensusValidationFailed)?;
 
     if !chain_spec.is_etna_active(current_block.timestamp) {
@@ -599,7 +609,8 @@ where
     }
 
     // Compute and check the post state root
-    let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(&output.state.state);
+    let bundle = executor.into_state().take_bundle();
+    let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(&bundle.state);
     let state_root = trie.calculate_state_root(hashed_state)?;
     if state_root != current_block.state_root {
         return Err(StatelessValidationError::PostStateRootMismatch {

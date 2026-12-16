@@ -20,6 +20,7 @@ on:
       - "scripts/zk-gas/**"
       - "zk-gas-vectors.ref"
       - ".github/workflows/zk-gas-vectors.yml"
+      - "!**/*.md"
   push:
     branches: [main]
     paths:

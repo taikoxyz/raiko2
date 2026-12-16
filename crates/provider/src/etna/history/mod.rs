@@ -2,6 +2,7 @@
 
 use alloy_primitives::{B256, U256};
 use etna_core::l1_header::L1HeaderView;
+use futures::{StreamExt, future::join_all, stream};
 use raiko2_primitives::{RaikoError, RaikoResult};
 use raiko2_protocol_etna::{
     input::{AnchorHeaderInput, AnchoredL1Blocks},
@@ -9,6 +10,8 @@ use raiko2_protocol_etna::{
 };
 
 use super::EtnaL1Source;
+
+const PARENT_PREFETCH: usize = 4;
 
 /// Exact statement reference and sorted covered anchors, with authenticated operator limits.
 #[derive(Clone, Debug)]
@@ -102,6 +105,7 @@ async fn collect_segment(
         return Err(fail("intermediate header budget exceeded"));
     }
     let mut parents_only = false;
+    let mut candidates = None;
     while number > lower.number() {
         let distance = number - lower.number();
         let jump = number.saturating_sub(HISTORY_WINDOW).max(lower.number());
@@ -121,6 +125,17 @@ async fn collect_segment(
                     "parent chain exceeds L1 header budget, historical proofs required",
                 ));
             }
+            if !parents_only && distance > PARENT_PREFETCH as u64 {
+                // Finish each batch before a hash-pinned fallback can block polling
+                // other RPCs past their deadlines. join_all preserves height order.
+                candidates = Some(
+                    stream::iter((lower.number() + 1..number).rev())
+                        .map(|height| source.parent_candidate(height))
+                        .chunks(PARENT_PREFETCH)
+                        .then(join_all)
+                        .flat_map(stream::iter),
+                );
+            }
             parents_only = true;
             (number - 1, parent, None)
         };
@@ -135,7 +150,14 @@ async fn collect_segment(
             .max_headers
             .checked_sub(1)
             .ok_or_else(|| fail("intermediate header budget exceeded"))?;
-        let raw_header = source.linked_header(next, expected).await?;
+        let candidate = match &mut candidates {
+            Some(headers) => headers.next().await.flatten(),
+            None => None,
+        };
+        let raw_header = match candidate {
+            Some((selected, result)) if selected == expected => result?,
+            _ => source.linked_header(next, expected).await?,
+        };
         charge(raw_header.len())?;
         let header = L1HeaderView::from_raw(&raw_header).map_err(fail)?;
         if header.number() != next || header.hash() != expected {

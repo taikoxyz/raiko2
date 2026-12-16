@@ -34,6 +34,12 @@ pub trait EtnaL1Source: Send + Sync {
         self.raw_header(number).await.map(Bytes::from)
     }
 
+    /// Speculatively select a parent by height. Only use the result (including errors)
+    /// if the selected hash matches the descendant's parent. Otherwise read by hash.
+    async fn parent_candidate(&self, _number: u64) -> Option<(B256, RaikoResult<Bytes>)> {
+        None
+    }
+
     /// Ordered paths for an EIP-2935 jump. Sources without proof support can only walk parents.
     async fn history_proof(
         &self,
@@ -82,6 +88,21 @@ impl EtnaL1Provider {
             rpc: ReadRpc::new(endpoint, timeout, max_response_bytes)?,
             max_fallback_log_blocks,
         })
+    }
+
+    async fn selected_block(&self, number: u64) -> RaikoResult<(B256, Box<RawValue>)> {
+        let block: Box<RawValue> = self
+            .rpc
+            .request("eth_getBlockByNumber", (U64::from(number), false))
+            .await?;
+        let selected: BlockIdentity = serde_json::from_str(block.get())
+            .map_err(|_| l1_error("malformed L1 block identity"))?;
+        if selected.number != U64::from(number) {
+            return Err(l1_error(format!(
+                "selected block number mismatch at {number}"
+            )));
+        }
+        Ok((selected.hash, block))
     }
 
     // Prefer the original RLP, including any future fork fields. Only re-encode
@@ -167,21 +188,15 @@ fn l1_error(message: impl std::fmt::Display) -> RaikoError {
 #[async_trait::async_trait]
 impl EtnaL1Source for EtnaL1Provider {
     async fn raw_header(&self, number: u64) -> RaikoResult<Vec<u8>> {
-        let block: Box<RawValue> = self
-            .rpc
-            .request("eth_getBlockByNumber", (U64::from(number), false))
-            .await?;
-        let selected: BlockIdentity = serde_json::from_str(block.get())
-            .map_err(|_| l1_error("malformed L1 block identity"))?;
-        if selected.number != U64::from(number) {
-            return Err(l1_error(format!(
-                "selected block number mismatch at {number}"
-            )));
-        }
-        let raw = self
-            .checked_header(number, selected.hash, Some(&block))
-            .await?;
+        let (hash, block) = self.selected_block(number).await?;
+        let raw = self.checked_header(number, hash, Some(&block)).await?;
         Ok(raw.to_vec())
+    }
+
+    async fn parent_candidate(&self, number: u64) -> Option<(B256, RaikoResult<Bytes>)> {
+        // An unavailable height lookup must not prevent a pinned read on the original fork.
+        let (hash, block) = self.selected_block(number).await.ok()?;
+        Some((hash, self.checked_header(number, hash, Some(&block)).await))
     }
 
     async fn linked_header(&self, number: u64, hash: B256) -> RaikoResult<Bytes> {

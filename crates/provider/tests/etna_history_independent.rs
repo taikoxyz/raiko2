@@ -1,13 +1,13 @@
 //! Offline acquisition through the public execution RPC adapter and native verifier.
 #![cfg(feature = "etna-host")]
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use alloy::{consensus::Header, rlp::encode};
-use alloy_primitives::{B256, Bytes, U64, U256, keccak256};
-use etna_core::l1_header::L1HeaderView;
+use alloy_primitives::{Address, B256, Bytes, U64, U256, keccak256};
+use etna_core::{fallback::FallbackKeys, l1_header::L1HeaderView};
 use httpmock::{Method::POST, Mock, MockServer};
-use raiko2_primitives::RaikoError;
+use raiko2_primitives::{ExecutionWitness, RaikoError, RaikoResult};
 use raiko2_protocol_etna::{
     input::AnchoredL1Blocks,
     l1_history::{
@@ -296,6 +296,194 @@ fn reply<'a>(server: &'a MockServer, method: &str, params: &Value, mut body: Val
 
 fn method_not_found() -> Value {
     json!({"error": {"code": -32601, "message": "method unavailable", "data": {}}})
+}
+
+#[tokio::test]
+async fn long_parent_walk_follows_the_pinned_fork_and_charges_each_header_once() {
+    let server = MockServer::start_async().await;
+    let source = provider(&server);
+    let mut chain = vec![raw(0, B256::ZERO)];
+    let mut selections = Vec::new();
+    for number in 1..=5 {
+        let mut header = Header {
+            number,
+            parent_hash: keccak256(chain.last().unwrap()),
+            ..Header::default()
+        };
+        chain.push(encode(&header));
+        // A reorg and a missing height must both preserve hash-pinned access.
+        if number == 3 {
+            header.timestamp = 42;
+        }
+        let hash = keccak256(encode(&header));
+        let mut block = json!(header);
+        block["hash"] = json!(hash);
+        if number == 2 {
+            block = Value::Null;
+        }
+        selections.push(reply(
+            &server,
+            "eth_getBlockByNumber",
+            &json!([U64::from(number), false]),
+            json!({"result":block}),
+        ));
+        if number == 4 {
+            reply(
+                &server,
+                "debug_getRawHeader",
+                &json!([hash]),
+                method_not_found(),
+            );
+        } else if number != 2 {
+            header_mock(&server, &encode(&header));
+        }
+    }
+    let q = raw(6, keccak256(&chain[5]));
+    let mut req = request(&q, vec![chain[0].clone()]);
+    req.limits.max_headers = chain.len() + 1;
+    let probe = proof_mock(
+        &server,
+        &q,
+        &chain[0],
+        mainnet().anchors[0].proof.as_ref().unwrap(),
+        B256::ZERO,
+    );
+    let missing = header_mock(&server, &chain[2]);
+    let reorg = header_mock(&server, &chain[3]);
+    let mut charged = Vec::new();
+    let result = collect_history(&source, &req, |bytes| {
+        charged.push(bytes);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let expected = chain[1..].iter().rev();
+    let hops = &result.anchors[0].intermediates;
+    assert!(hops.iter().all(|hop| hop.proof.is_none()));
+    assert!(
+        hops.iter()
+            .map(|hop| hop.raw_header.as_ref())
+            .eq(expected.clone().map(Vec::as_slice))
+    );
+    assert!(charged.into_iter().eq(expected.map(Vec::len)));
+    for selection in selections {
+        selection.assert();
+    }
+    probe.assert();
+    missing.assert();
+    reorg.assert();
+
+    req.anchor_headers[0] = raw(0, B256::repeat_byte(1));
+    let error = collect_history(&source, &req, |_| Ok(()))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("anchor hash mismatch"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn matching_parent_candidate_propagates_debug_errors_without_retry() {
+    let server = MockServer::start_async().await;
+    let header = Header {
+        number: 4,
+        ..Header::default()
+    };
+    let hash = keccak256(encode(&header));
+    let mut block = json!(header);
+    block["hash"] = json!(hash);
+    let q = raw(5, hash);
+    let anchor = raw(0, B256::ZERO);
+    reply(
+        &server,
+        "eth_getProof",
+        &history_params(&q, &anchor),
+        method_not_found(),
+    );
+    let selected = reply(
+        &server,
+        "eth_getBlockByNumber",
+        &json!(["0x4", false]),
+        json!({"result":block}),
+    );
+    let debug = reply(
+        &server,
+        "debug_getRawHeader",
+        &json!([hash]),
+        json!({"error":{"code":-32000,"message":"header unavailable"}}),
+    );
+    let mut req = request(&q, vec![anchor]);
+    req.limits.max_headers = 6;
+    let error = collect_history(&provider(&server), &req, |_| Ok(()))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("-32000"), "{error}");
+    selected.assert();
+    debug.assert_hits(1);
+}
+
+#[tokio::test]
+async fn parent_prefetch_is_bounded_drained_before_fallback_and_cancellable() {
+    const Q: u64 = 20;
+    struct Pending {
+        in_flight: Arc<()>,
+        first_missing: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl EtnaL1Source for Pending {
+        async fn parent_candidate(&self, number: u64) -> Option<(B256, RaikoResult<Bytes>)> {
+            let _in_flight = self.in_flight.clone();
+            if number == Q - 1 {
+                self.first_missing.notified().await;
+                return None;
+            }
+            std::future::pending().await
+        }
+
+        async fn raw_header(&self, _: u64) -> RaikoResult<Vec<u8>> {
+            panic!("hash-pinned fallback started while other RPCs were still pending")
+        }
+
+        async fn account_witness(
+            &self,
+            _: Address,
+            _: &[B256],
+            _: B256,
+        ) -> RaikoResult<ExecutionWitness> {
+            unreachable!()
+        }
+
+        async fn fallback_keys(
+            &self,
+            _: Address,
+            _: B256,
+            _: B256,
+            _: u64,
+        ) -> RaikoResult<FallbackKeys> {
+            unreachable!()
+        }
+    }
+
+    let source = Pending {
+        in_flight: Arc::new(()),
+        first_missing: tokio::sync::Notify::new(),
+    };
+    let mut req = request(&raw(Q, B256::ZERO), vec![raw(1, B256::ZERO)]);
+    req.limits.max_headers = 20;
+    {
+        let mut walk = std::pin::pin!(collect_history(&source, &req, |_| Ok(())));
+        assert!(futures::poll!(&mut walk).is_pending());
+        assert_eq!(Arc::strong_count(&source.in_flight), 1 + 4);
+
+        // A pinned read here would stop polling the other three requests
+        // and could let their deadlines expire before consuming ready responses.
+        source.first_missing.notify_one();
+        assert!(futures::poll!(&mut walk).is_pending());
+        assert_eq!(Arc::strong_count(&source.in_flight), 1 + 3);
+    }
+    assert_eq!(Arc::strong_count(&source.in_flight), 1);
 }
 
 #[tokio::test]

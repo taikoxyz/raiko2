@@ -22,11 +22,10 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      rust: ${{ steps.filter.outputs.rust }}
+      rust: ${{ github.event_name != 'pull_request' || steps.filter.outputs.rust == 'true' || steps.filter.outputs.workflow == 'true' }}
       guest_artifacts: ${{ steps.filter.outputs.guest_artifacts }}
-      opcode_gas: ${{ steps.filter.outputs.opcode_gas }}
-      zkgas_experiments: ${{ steps.filter.outputs.zkgas_experiments }}
-      workflow: ${{ steps.filter.outputs.workflow }}
+      xtask_inputs: ${{ steps.filter.outputs.xtask_inputs }}
+      zkgas_experiments: ${{ steps.filter.outputs.zkgas_experiments == 'true' || steps.filter.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +33,7 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
+          predicate-quantifier: some-with-excludes
           filters: |
             rust:
               - '**/*.rs'
@@ -46,20 +46,27 @@ jobs:
               - 'guests/**'
               - 'xtask/**'
               - 'config/**'
-              # Guest toolchain Dockerfiles are hashed into the provenance
-              # source fingerprint; without this filter a docker-only change
-              # would skip `all --check` and merge stale provenance.
-              - 'docker/**'
-              # xtask tests read the root Dockerfiles (e.g. the Dockerfile.sgx
-              # pins), so a Dockerfile-only change must still run them.
-              - 'Dockerfile*'
+              - 'tests/fixtures/**'
+              - 'test/guest_inputs/**'
               - 'test.json'
               - 'derivation-vectors.ref'
               - 'justfile'
+              - '!{bin,crates}/*/README.md'
+              - '!crates/*/tests/**/*.md'
+              - '!tests/fixtures/**/*.md'
             guest_artifacts:
               - 'crates/guests/elf/**'
-            opcode_gas:
+            xtask_inputs:
               - 'experiments/opcode-gas/**'
+              - 'config.example.toml'
+              - 'release/providers.toml'
+              - '.github/workflows/release-image.yml'
+              - '.github/workflows/rust-heavy.yml'
+              - 'docker/config.compose.toml'
+              - 'docker/raiko2-sgx-prover.manifest.template'
+              - 'docker/*-toolchain/**'
+              - 'Dockerfile*'
+              - '!experiments/**/*.md'
             zkgas_experiments:
               - 'experiments/etna-pos-workload/**'
               - 'crates/guest-common/src/etna/tests/**'
@@ -69,12 +76,13 @@ jobs:
               - 'experiments/risc0-zkgas/**'
               - 'xtask/src/export_unzen_zk_gas_schedule.rs'
               - 'justfile'
+              - '!experiments/**/*.md'
             workflow:
               - '.github/workflows/ci.yml'
 
   zkgas-experiments:
     needs: changes
-    if: needs.changes.outputs.zkgas_experiments == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.changes.outputs.zkgas_experiments == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -100,7 +108,7 @@ jobs:
 
   rust-fmt:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -121,7 +129,7 @@ jobs:
 
   rust-clippy:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -180,7 +188,7 @@ jobs:
 
   rust-test-foundation:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -249,7 +257,7 @@ jobs:
 
   rust-test-pipeline:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -286,7 +294,7 @@ jobs:
 
   rust-test-runtime:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -376,7 +384,7 @@ jobs:
   # Keep prover and guest-launcher unit tests in the PR gate.
   rust-test-prover:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.guest_artifacts == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.guest_artifacts == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -423,7 +431,7 @@ jobs:
 
   rust-test-xtask:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.guest_artifacts == 'true' || needs.changes.outputs.opcode_gas == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.guest_artifacts == 'true' || needs.changes.outputs.xtask_inputs == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -531,13 +539,17 @@ jobs:
       - rust-test-runtime
       - rust-test-prover
       - rust-test-xtask
-    if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.guest_artifacts == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch')
+    if: >-
+      always() && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true' ||
+      needs.changes.outputs.guest_artifacts == 'true' || needs.changes.outputs.xtask_inputs == 'true')
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - name: verify rust lanes
         env:
-          FULL_RUST_LANES_REQUIRED: ${{ needs.changes.outputs.rust == 'true' || needs.changes.outputs.workflow == 'true' || github.event_name == 'workflow_dispatch' }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          FULL_RUST_LANES_REQUIRED: ${{ needs.changes.outputs.rust }}
+          GUEST_ARTIFACTS: ${{ needs.changes.outputs.guest_artifacts }}
           FMT_RESULT: ${{ needs.rust-fmt.result }}
           CLIPPY_RESULT: ${{ needs.rust-clippy.result }}
           TEST_FOUNDATION_RESULT: ${{ needs.rust-test-foundation.result }}
@@ -546,8 +558,11 @@ jobs:
           TEST_PROVER_RESULT: ${{ needs.rust-test-prover.result }}
           TEST_XTASK_RESULT: ${{ needs.rust-test-xtask.result }}
         run: |
+          test "${CHANGES_RESULT}" = "success"
           test "${TEST_XTASK_RESULT}" = "success"
-          test "${TEST_PROVER_RESULT}" = "success"
+          if [ "${FULL_RUST_LANES_REQUIRED}" = "true" ] || [ "${GUEST_ARTIFACTS}" = "true" ]; then
+            test "${TEST_PROVER_RESULT}" = "success"
+          fi
           if [ "${FULL_RUST_LANES_REQUIRED}" = "true" ]; then
             test "${FMT_RESULT}" = "success"
             test "${CLIPPY_RESULT}" = "success"

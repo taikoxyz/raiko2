@@ -164,8 +164,11 @@ wrap (aggregation) downloads them from SP1's S3 bucket into `/root/.sp1/circuits
 volume over `/root/.sp1` to keep them; it would hide the pinned `sp1-gpu-server`.
 
 Host requirements: x86_64, an NVIDIA driver that supports CUDA 12.8 (R570 or newer), and
-nvidia-container-toolkit. The image needs no GPU to build; the `cuda-image` workflow builds it
-on every relevant PR.
+nvidia-container-toolkit. The image builds without a GPU. On pull requests, the
+[`cuda-image` workflow](../.github/workflows/cuda-image.yml) checks the image recipe, dependency
+pins, CUDA feature wiring, local prover backends and SDK smoke fixtures. Pushes to `main` also
+cover changes to shared crates, binaries, xtask and configuration. You can run the workflow
+manually on any branch.
 
 Publish it from CI with the `Release - runtime image` workflow (`release-image.yml`): dispatch it
 from `main` with `flavor=cuda`, `backend=all` and a new tag. It runs the same xtask entrypoint as

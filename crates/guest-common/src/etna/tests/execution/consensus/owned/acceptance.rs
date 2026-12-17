@@ -68,6 +68,15 @@ fn native_acceptance_verifies_genuine_ranges_and_exports_sgx_request() {
             digest,
             input.range.statement.as_statement().try_digest().unwrap()
         );
+        if count == 1 {
+            export_request(
+                &fixture,
+                &input,
+                &source,
+                digest,
+                "RAIKO2_ETNA_SINGLE_BLOCK_TEST_REQUEST_OUTPUT",
+            );
+        }
         if count == 100 && start == 0 {
             export_request(
                 &fixture,
@@ -404,4 +413,64 @@ fn native_acceptance_rejects_empty_or_wrong_account_carried_inbox_witnesses() {
         let error = verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap_err();
         assert!(format!("{error:#}").contains("Inbox witness"), "{error:#}");
     }
+}
+
+#[test]
+fn sp1_range_binds_verified_statement_to_child_and_rejects_incomplete_context() {
+    use crate::etna::{
+        verify_sp1_range,
+        wire::{
+            Raiko2EtnaExecutionWitness, Raiko2EtnaPayload, Raiko2EtnaRequest,
+            RAIKO2_ETNA_REQUEST_SCHEMA,
+        },
+    };
+    let fixture = fixture_with_context(2, &[]);
+    let (input, data_source, _) = owned(&fixture, 0);
+    let digest = input.range.statement.as_statement().try_digest().unwrap();
+    let child = Address::repeat_byte(0x37);
+    let request = Raiko2EtnaRequest {
+        schema: RAIKO2_ETNA_REQUEST_SCHEMA.to_owned(),
+        payload: Raiko2EtnaPayload {
+            input,
+            data_source,
+            executions: fixture
+                .execution
+                .witnesses
+                .iter()
+                .map(|witness| Raiko2EtnaExecutionWitness {
+                    witness: witness.clone(),
+                    ancestor_headers: witness.headers.clone(),
+                })
+                .collect(),
+            shared_state_nodes: vec![],
+            staking: STAKING,
+            unsettled_limit: parameters().max_uncheckpointed,
+            verifier_address: child,
+            expected_statement_hash: digest,
+        },
+    };
+    let run = |r: &Raiko2EtnaRequest| verify_sp1_range(&serde_json::to_vec(r).unwrap());
+    // Independently encode Solidity's five ABI words, including the zero signer.
+    let mut words = [0u8; 160];
+    words[..12].copy_from_slice(b"VERIFY_PROOF");
+    words[56..64].copy_from_slice(&167_001u64.to_be_bytes());
+    words[76..96].copy_from_slice(child.as_slice());
+    words[96..128].copy_from_slice(digest.as_slice());
+    assert_eq!(run(&request).unwrap(), alloy_primitives::keccak256(words));
+
+    let mut bad = request.clone();
+    bad.schema.push('x');
+    assert!(run(&bad).is_err());
+    bad = request.clone();
+    bad.payload.verifier_address = Address::ZERO;
+    assert!(run(&bad).is_err());
+    bad = request.clone();
+    bad.payload.expected_statement_hash = B256::repeat_byte(1);
+    assert!(run(&bad).is_err());
+    bad = request.clone();
+    bad.payload.unsettled_limit += 1;
+    assert!(run(&bad).is_err());
+    bad = request;
+    bad.payload.input.consensus.required_commits.remove(0);
+    assert!(run(&bad).is_err());
 }

@@ -40,6 +40,39 @@ pub struct Sp1ShastaGuestElves {
     pub aggregation_vk: Arc<[u8]>,
 }
 
+/// Programs and verifying keys for a single Etna range and its recursive wrapper.
+#[derive(Clone, Debug)]
+pub struct Sp1EtnaGuestElves {
+    pub range: Arc<[u8]>,
+    pub aggregation: Arc<[u8]>,
+    pub range_vk: Arc<[u8]>,
+    pub aggregation_vk: Arc<[u8]>,
+}
+
+/// Load the SP1 Etna programs from the configured guest directory.
+///
+/// # Errors
+///
+/// Returns an error if the directory cannot be resolved or any asset is missing.
+pub fn load_sp1_etna_guest_elves() -> io::Result<Sp1EtnaGuestElves> {
+    load_sp1_etna_guest_elves_from_dir(default_guest_elf_dir()?)
+}
+
+/// Load the SP1 Etna programs independently of the Shasta assets.
+///
+/// # Errors
+///
+/// Returns an error if a program or its verifying key cannot be read.
+pub fn load_sp1_etna_guest_elves_from_dir(dir: impl AsRef<Path>) -> io::Result<Sp1EtnaGuestElves> {
+    let dir = dir.as_ref();
+    Ok(Sp1EtnaGuestElves {
+        range: read_guest_file(dir, "sp1_etna_range.elf")?,
+        aggregation: read_guest_file(dir, "sp1_etna_aggregation.elf")?,
+        range_vk: read_guest_file(dir, "sp1_etna_range.vk.bin")?,
+        aggregation_vk: read_guest_file(dir, "sp1_etna_aggregation.vk.bin")?,
+    })
+}
+
 /// Load all Shasta guest ELFs from the default fixed repository/runtime path.
 ///
 /// # Errors
@@ -148,4 +181,41 @@ fn read_guest_file(dir: &Path, filename: &str) -> io::Result<Arc<[u8]>> {
             format!("failed to read guest file {}: {err}", path.display()),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn etna_requires_both_programs_and_keys_without_shasta_assets() -> io::Result<()> {
+        let dir = env::temp_dir().join(format!("etna-assets-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let result = check_etna_assets(&dir);
+        fs::remove_dir_all(&dir)?;
+        result
+    }
+
+    fn check_etna_assets(dir: &Path) -> io::Result<()> {
+        for (i, file) in [
+            "sp1_etna_range.elf",
+            "sp1_etna_aggregation.elf",
+            "sp1_etna_range.vk.bin",
+            "sp1_etna_aggregation.vk.bin",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let err = load_sp1_etna_guest_elves_from_dir(dir).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::NotFound);
+            assert!(err.to_string().contains(file));
+            fs::write(dir.join(file), i.to_string())?;
+        }
+        let loaded = load_sp1_etna_guest_elves_from_dir(dir)?;
+        assert_eq!(&*loaded.range, b"0");
+        assert_eq!(&*loaded.aggregation, b"1");
+        assert_eq!(&*loaded.range_vk, b"2");
+        assert_eq!(&*loaded.aggregation_vk, b"3");
+        Ok(())
+    }
 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -126,6 +127,23 @@ struct PackageSection {
 #[derive(Deserialize)]
 struct BinSection {
     name: String,
+    #[serde(default, rename = "required-features")]
+    required_features: Vec<String>,
+}
+
+// Keep Cargo feature unification in one set of binaries from changing other program VKs.
+fn sp1_build_groups(manifest: &CargoManifest, bench: bool) -> BTreeMap<Vec<String>, Vec<&str>> {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for bin in &manifest.bin {
+        let mut features = bin.required_features.clone();
+        if bench {
+            features.push("bench".to_owned());
+        }
+        features.sort();
+        features.dedup();
+        groups.entry(features).or_default().push(bin.name.as_str());
+    }
+    groups
 }
 
 #[derive(Deserialize)]
@@ -822,57 +840,57 @@ fn build_sp1(root: &Path, bench: bool, sp1_docker_tag: Option<&str>) -> Result<(
         bail!("No [[bin]] targets found in guests/sp1/Cargo.toml");
     }
 
-    println!("[INFO] Building SP1 guest binaries in a single cargo prove invocation...");
+    for (features, binaries) in sp1_build_groups(&manifest, bench) {
+        let mut cmd = Command::new("cargo");
+        cmd.current_dir(root.join("guests/sp1"));
+        clear_host_launcher_profile_overrides(&mut cmd);
+        cmd.arg("prove")
+            .arg("build")
+            .arg("--docker")
+            .arg("--tag")
+            .arg(&sp1_tag)
+            .arg("--ignore-rust-version");
+        if !features.is_empty() {
+            cmd.arg("--features").arg(features.join(","));
+        }
+        for bin in binaries {
+            cmd.arg("--binaries").arg(bin);
+        }
+        cmd.arg("--output-directory")
+            .arg(&export_dir)
+            .arg("--locked")
+            .arg("--workspace-directory")
+            .arg(root);
 
-    let mut cmd = Command::new("cargo");
-    cmd.current_dir(root.join("guests/sp1"));
-    clear_host_launcher_profile_overrides(&mut cmd);
-    cmd.arg("prove")
-        .arg("build")
-        .arg("--docker")
-        .arg("--tag")
-        .arg(&sp1_tag)
-        .arg("--ignore-rust-version");
-    if bench {
-        cmd.arg("--features").arg("bench");
-    }
-    for bin in &manifest.bin {
-        cmd.arg("--binaries").arg(&bin.name);
-    }
-    cmd.arg("--output-directory")
-        .arg(&export_dir)
-        .arg("--locked")
-        .arg("--workspace-directory")
-        .arg(root);
+        let rustflags =
+            env::var("SP1_GUEST_RUSTFLAGS").unwrap_or_else(|_| DEFAULT_SP1_RUSTFLAGS.to_string());
+        cmd.env(SP1_TARGET_RUSTFLAGS_ENV, rustflags);
 
-    let rustflags =
-        env::var("SP1_GUEST_RUSTFLAGS").unwrap_or_else(|_| DEFAULT_SP1_RUSTFLAGS.to_string());
-    cmd.env(SP1_TARGET_RUSTFLAGS_ENV, rustflags);
+        if let Ok(cc) = env::var("SP1_GUEST_CC")
+            && !cc.is_empty()
+        {
+            cmd.env("CC", cc);
+        }
+        if let Ok(cflags) = env::var("SP1_GUEST_CFLAGS")
+            && !cflags.is_empty()
+        {
+            cmd.env("CFLAGS", cflags);
+        }
+        if let Ok(platform) = env::var("DOCKER_DEFAULT_PLATFORM")
+            && !platform.is_empty()
+        {
+            cmd.env("DOCKER_DEFAULT_PLATFORM", platform);
+        }
+        if env::var("MOCK").ok().as_deref() == Some("1") {
+            cmd.env("SP1_PROVER", "mock");
+            println!("[INFO] SP1_PROVER=mock enabled");
+        }
+        if env::var("VERBOSE").ok().as_deref() == Some("1") {
+            println!("[WARN] VERBOSE=1 is ignored by cargo prove build");
+        }
 
-    if let Ok(cc) = env::var("SP1_GUEST_CC")
-        && !cc.is_empty()
-    {
-        cmd.env("CC", cc);
+        util::run(cmd)?;
     }
-    if let Ok(cflags) = env::var("SP1_GUEST_CFLAGS")
-        && !cflags.is_empty()
-    {
-        cmd.env("CFLAGS", cflags);
-    }
-    if let Ok(platform) = env::var("DOCKER_DEFAULT_PLATFORM")
-        && !platform.is_empty()
-    {
-        cmd.env("DOCKER_DEFAULT_PLATFORM", platform);
-    }
-    if env::var("MOCK").ok().as_deref() == Some("1") {
-        cmd.env("SP1_PROVER", "mock");
-        println!("[INFO] SP1_PROVER=mock enabled");
-    }
-    if env::var("VERBOSE").ok().as_deref() == Some("1") {
-        println!("[WARN] VERBOSE=1 is ignored by cargo prove build");
-    }
-
-    util::run(cmd)?;
     let export_started = Instant::now();
     export_sp1_elves(&manifest, &export_dir, &output_dir)?;
 
@@ -976,26 +994,27 @@ fn build_sp1_with_toolchain_image(root: &Path, bench: bool, image: &str) -> Resu
         cmd.arg("-e").arg(format!("CFLAGS={cflags}"));
     }
 
-    let mut script = String::from("set -u\n");
+    let mut script = String::from("set -eu\n");
     if sccache_enabled {
         script.push_str("sccache --zero-stats || true\n");
     }
-    script.push_str("cargo prove build --ignore-rust-version ");
-    if bench {
-        script.push_str("--features bench ");
+    let quote_arg = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+    for (features, binaries) in sp1_build_groups(&manifest, bench) {
+        script.push_str("cargo prove build --ignore-rust-version ");
+        if !features.is_empty() {
+            script.push_str("--features ");
+            script.push_str(&quote_arg(&features.join(",")));
+        }
+        for bin in binaries {
+            script.push_str(" --binaries ");
+            script.push_str(&quote_arg(bin));
+        }
+        script.push_str(" --output-directory ");
+        script.push_str(&quote_arg(&container_export_dir.to_string_lossy()));
+        script.push_str(" --locked --workspace-directory /work\n");
     }
-    for bin in &manifest.bin {
-        script.push_str("--binaries ");
-        script.push_str(&bin.name);
-        script.push(' ');
-    }
-    script.push_str("--output-directory ");
-    script.push_str(container_export_dir.to_string_lossy().as_ref());
-    script.push_str(" --locked --workspace-directory /work\n");
     if sccache_enabled {
-        script.push_str("status=$?\n");
         script.push_str("sccache --show-stats || true\n");
-        script.push_str("exit \"$status\"\n");
     }
 
     cmd.arg(image).arg("sh").arg("-lc").arg(script);
@@ -1268,6 +1287,23 @@ mod tests {
     use clap::Parser;
     use std::collections::BTreeMap;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn etna_features_are_isolated_from_existing_sp1_programs() {
+        let manifest = read_manifest(&repo_root().join("guests/sp1/Cargo.toml")).unwrap();
+        for bench in [false, true] {
+            let groups = sp1_build_groups(&manifest, bench);
+            let mut base = if bench {
+                vec![String::from("bench")]
+            } else {
+                vec![]
+            };
+            assert!(groups[&base].contains(&"sp1-shasta-proposal"));
+            assert!(groups[&base].contains(&"sp1-shasta-aggregation"));
+            base.push(String::from("etna"));
+            assert_eq!(groups[&base], ["sp1-etna-range", "sp1-etna-aggregation"]);
+        }
+    }
 
     #[test]
     fn risc0_toolchain_recipe_matches_managed_builder_tag() {
@@ -2252,6 +2288,7 @@ source = "git+https://github.com/taikoxyz/taiko-mono?rev={rev}{fragment}"
             },
             bin: vec![BinSection {
                 name: "missing-risc0-bin".to_string(),
+                required_features: vec![],
             }],
         };
 

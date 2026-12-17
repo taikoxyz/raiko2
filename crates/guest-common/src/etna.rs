@@ -313,5 +313,12 @@ pub fn verify_blob_range_statement_projection<'a>(
     Ok((projected, digest))
 }
 
+#[cfg(any(test, feature = "etna-wire"))]
+mod sp1;
+#[cfg(any(test, feature = "etna-wire"))]
+pub mod wire;
+#[cfg(any(test, feature = "etna-wire"))]
+pub use sp1::{verify_sp1_range, SP1_ETNA_MAX_BLOCKS};
+
 #[cfg(test)]
 mod tests;

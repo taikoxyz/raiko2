@@ -3801,6 +3801,8 @@ dependencies = [
  "raiko2-protocol-shasta",
  "raiko2-stateless",
  "reth-ethereum-primitives 2.8.1",
+ "serde",
+ "serde_json",
  "tendermint",
 ]
 

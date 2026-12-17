@@ -24,10 +24,9 @@ list during execution, including block-start system accesses at index zero.
 Even empty blocks have a new hash. Keep sending the original blobs without
 adding a list to the job. Regenerate fixtures from the matching chain.
 
-PR #305 delivers basic Etna acceptance and SGX integration. Etna zkVM guest
-entrypoints and RISC0/SP1 backend integration are a subsequent PR; any existing
-Unzen ELF/provenance refresh is compatibility work for the shared execution
-stack and does not make Etna ZK proving available.
+The HTTP route and lander adapter support SGX. For local SP1 execution and
+proving, use the [Etna SP1 guide](etna-sp1.md) with the same v3 packet.
+Keep the SGX and SP1 child verifier addresses separate.
 
 ## Verified devnet deployment
 

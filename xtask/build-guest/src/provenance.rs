@@ -44,8 +44,18 @@ pub(crate) fn guest_source_paths(
     let mut command = MetadataCommand::new();
     command.manifest_path(&manifest_path);
     command.other_options(vec!["--locked".to_string()]);
+    // Fingerprint the union of every built binary's local dependencies.
+    let mut features = BTreeSet::new();
+    if backend == Backend::Sp1 {
+        for bin in crate::read_manifest(&manifest_path)?.bin {
+            features.extend(bin.required_features);
+        }
+    }
     if bench {
-        command.features(CargoOpt::SomeFeatures(vec!["bench".to_string()]));
+        features.insert("bench".to_owned());
+    }
+    if !features.is_empty() {
+        command.features(CargoOpt::SomeFeatures(features.into_iter().collect()));
     }
     let metadata = command
         .exec()

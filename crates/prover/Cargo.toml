@@ -10,7 +10,7 @@ workspace = true
 [dependencies]
 # Workspace dependencies
 raiko2-provider = { workspace = true, default-features = false, optional = true }
-raiko2-guest-common.workspace = true
+raiko2-guest-common = { workspace = true, features = ["etna-wire"] }
 raiko2-primitives = { workspace = true, default-features = false, features = ["kzg-host"] }
 raiko2-primitives-shasta.workspace = true
 raiko2-protocol-shasta.workspace = true
@@ -62,6 +62,11 @@ cuda = ["risc0", "sp1", "risc0-zkvm/cuda", "sp1-sdk/cuda", "dep:rustix", "dep:sp
 name = "prepare_etna_request"
 path = "examples/prepare_etna_request.rs"
 required-features = ["etna-host", "chain-spec-json"]
+
+[[example]]
+name = "prove_etna_sp1"
+path = "examples/prove_etna_sp1.rs"
+required-features = ["etna-host", "chain-spec-json", "sp1"]
 
 [dev-dependencies]
 clap.workspace = true

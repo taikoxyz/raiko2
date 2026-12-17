@@ -59,6 +59,16 @@ yield the expected digest even with no subproof. SP1 checks the deferred
 digest when completing recursion. Require SDK verification of the range
 proof and the wrapped proof before treating the result as verified.
 
+### What the guest establishes
+
+The same acceptance checks apply to the SGX and SP1 paths. A successor's
+embedded commit certifies the preceding block, and the final block needs its
+own certificate. The guest verifies the active set and voting power for each
+required commit. The supplied staking address and unsettled limit must open
+the configuration hash in the statement and in the Inbox state under Q.
+The relation excludes stock Comet app hash, proposer priority and wall-clock
+admission. It assumes L1 checks the parent landing, the public statement and Q.
+
 ## Prove and verify locally
 
 Run the built example with the same arguments and fresh output paths. The
@@ -101,5 +111,19 @@ SP1 remote verifier. The two IDs use different encodings. Check the exact
 pair against independently built guest artifacts before registration.
 The proof is one `SP1_RETH` subproof (verifier ID 6). The lander must
 ABI-encode it as part of a `ComposeVerifier.SubProof[]` in ascending verifier
-ID order with any other required subproofs for the same statement. Verify the result through the configured Inbox before enabling
+ID order with any other required subproofs for the same statement.
+Verify the result through the configured Inbox before enabling
 live submissions. Keep the SGX-only path available while this wiring is pending.
+
+## Hoodi follow-up
+
+This image pins the internal devnet L2 chain ID `167001` and its execution
+profile. Before the Hoodi proof run, check the target L2 chain parameters,
+fork schedule, Inbox layout and any nonzero switch height. Build and register
+the corresponding guest keys if the profile changes. The CLI's L1 chain ID
+flag alone cannot change guest execution rules.
+
+Use the target SP1 child address and one fixed range. Verify the compressed
+proof and final SNARK, then check that a different statement or child is
+rejected by the deployed verifier. Confirm that the Inbox accepts the matching
+landing before enabling the route.

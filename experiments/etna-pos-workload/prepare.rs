@@ -1,6 +1,6 @@
 //! Recover the benchmark context's origin height from the frozen Q-state witness.
 
-#[path = "../../crates/prover/src/remote_prover/protocol/etna.rs"]
+#[path = "../../crates/guest-common/src/etna/wire.rs"]
 mod wire;
 
 use std::{error::Error, fs::File, io::Read};

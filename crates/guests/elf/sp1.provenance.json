@@ -2,8 +2,12 @@
   "schema_version": 1,
   "backend": "sp1",
   "bench": false,
-  "source_fingerprint": "7220c7fe023e2aeb9bb615ac9e6d4fc200267a68abf18cd48efe6738765071f2",
+  "source_fingerprint": "6fa3eaee75157bcd19bbc0eaf96bde075e1f7ff57191b4bafc1510e233235602",
   "artifacts": {
+    "crates/guests/elf/sp1_etna_aggregation.elf": "064e70fa7ee9183dd95cac79d60f0c67b3c8c4faf3d045449c9b36822703c910",
+    "crates/guests/elf/sp1_etna_aggregation.vk.bin": "419e9b8b2fd3464348decfbffc6415fd38425d8a9666834ed0199350143393ab",
+    "crates/guests/elf/sp1_etna_range.elf": "b3c694b51c1ddb680a1c8f6d879c6188dcc5055ee0b8072e41e29025c742e475",
+    "crates/guests/elf/sp1_etna_range.vk.bin": "1921879bd1b7ce4c2a730237fb87cdedffc5cbd2b32972a16129d915e8a67cdd",
     "crates/guests/elf/sp1_opcode_lab.elf": "1b43a89f5bbc7c6a2f2877e544972aa0585bdd83c53064e55b01f8259295167b",
     "crates/guests/elf/sp1_opcode_lab.vk.bin": "254e1b169153704222067793879e243f72d22f05b68e1504183c8195f602a21d",
     "crates/guests/elf/sp1_precompile_lab.elf": "cd210f5f8542844d81ab98fe0a6e77af241877ba44e65110041ba9c8d06c19b1",

@@ -8574,6 +8574,7 @@ dependencies = [
  "reth-revm 2.8.1",
  "reth-trie-common 2.8.1",
  "risc0-ethereum-trie",
+ "serde",
  "serde_json",
  "tendermint",
  "tendermint-proto",

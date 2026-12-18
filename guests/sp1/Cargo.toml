@@ -3,7 +3,16 @@ name = "raiko2-guest-sp1"
 version = "0.1.0"
 edition = "2021"
 
-# Shasta-only binary targets for Raiko V2
+[[bin]]
+name = "sp1-etna-range"
+path = "src/etna_range.rs"
+required-features = ["etna"]
+
+[[bin]]
+name = "sp1-etna-aggregation"
+path = "src/etna_aggregation.rs"
+required-features = ["etna"]
+
 [[bin]]
 name = "sp1-shasta-proposal"
 path = "src/shasta_proposal.rs"
@@ -54,6 +63,7 @@ alloy-primitives = { version = "=1.6.1", default-features = false, features = ["
 
 [features]
 default = []
+etna = ["raiko2-guest-common/etna-wire"]
 bench = ["raiko2-guest-common/bench"]
 
 [patch.crates-io]

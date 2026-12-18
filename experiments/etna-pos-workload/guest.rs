@@ -4,7 +4,7 @@
 mod crypto;
 #[path = "../../guests/sp1/src/sys.rs"]
 mod sys;
-#[path = "../../crates/prover/src/remote_prover/protocol/etna.rs"]
+#[path = "../../crates/guest-common/src/etna/wire.rs"]
 mod wire;
 
 use etna_core::domain::DeploymentDomain;

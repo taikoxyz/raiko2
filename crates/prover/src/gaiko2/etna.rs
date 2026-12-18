@@ -612,6 +612,7 @@ mod tests {
         for (case, expected) in [
             ("schema", "schema"),
             ("obsolete", "schema"),
+            ("v2", "schema"),
             ("previous", "schema"),
             ("wide chain", "chain ID"),
             ("zero verifier", "verifier"),
@@ -637,7 +638,8 @@ mod tests {
             match case {
                 "schema" => request.schema = "raiko2-shasta-request-v1".to_owned(),
                 "obsolete" => request.schema = "raiko2-etna-request-v1".to_owned(),
-                "previous" => request.schema = "raiko2-etna-request-v2".to_owned(),
+                "v2" => request.schema = "raiko2-etna-request-v2".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v3".to_owned(),
                 "wide chain" => {
                     range.statement.l2_chain_id = U256::from(u64::MAX) + U256::ONE;
                     apply_digest(&mut request);

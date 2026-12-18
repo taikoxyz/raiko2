@@ -176,13 +176,13 @@ impl Fixture {
             .timestamp();
         let mut storage = Trie::default();
         let mut words = vec![
-            (U256::from(268), U256::from(range.context.domain.generation)),
+            (U256::from(251), U256::from(range.context.domain.generation)),
             (
-                U256::from(269),
+                U256::from(252),
                 U256::from_be_bytes(config_hash(167_001, STAKING, params.max_uncheckpointed).0),
             ),
-            (U256::from(278), U256::from_be_bytes(fallback.hash().0)),
-            (U256::from(279), minimum),
+            (U256::from(255), U256::from_be_bytes(fallback.hash().0)),
+            (U256::from(256), minimum),
         ];
         words.extend(
             origin_slots(range.context.domain.generation)
@@ -201,7 +201,8 @@ impl Fixture {
                 .map(|(slot, value)| (U256::from_be_bytes(slot.0), value)),
         );
         if complete_context {
-            words.push((U256::from(282), U256::from(1152)));
+            // This fixture runs in generation 2. Generation zero began at S=0 on L1 block 15.
+            words.push((U256::from_be_bytes(origin_slots(0)[1].0), U256::from(15)));
         }
         for &(slot, value) in inbox_overrides {
             if let Some(word) = words.iter_mut().find(|word| word.0 == slot) {
@@ -843,10 +844,10 @@ mod per_block_independent;
 fn native_consensus_rejects_authenticated_l1_storage_contradictions() {
     let origin = origin_slots(2);
     for (slot, value, expected) in [
-        (U256::from(268), U256::from(1), "generation"),
-        (U256::from(269), U256::ZERO, "config"),
-        (U256::from(278), U256::ZERO, "fallback"),
-        (U256::from(279), U256::MAX, "validator"),
+        (U256::from(251), U256::from(1), "generation"),
+        (U256::from(252), U256::ZERO, "config"),
+        (U256::from(255), U256::ZERO, "fallback"),
+        (U256::from(256), U256::MAX, "validator"),
         (U256::from_be_bytes(origin[0].0), U256::from(1), "origin"),
         (U256::from_be_bytes(origin[3].0), U256::ZERO, "fallback"),
     ] {
@@ -946,7 +947,7 @@ fn native_consensus_rejects_configured_staking_different_from_actual_evm_target(
         Candidate::Valid,
         U256::from(1),
         false,
-        Some((U256::from(269), U256::from_be_bytes(committed_config.0))),
+        Some((U256::from(252), U256::from_be_bytes(committed_config.0))),
         U256::from(0x0701),
     );
     fixture.configured_staking = alternate;
@@ -959,7 +960,7 @@ fn native_consensus_rejects_configured_staking_different_from_actual_evm_target(
     let reference = L1HeaderView::from_raw(&range.l1_headers[0]).unwrap();
     let proven = read_storage_batch_with_witness_resources(
         reference.state_root(),
-        &[(range.context.domain.inbox, U256::from(269))],
+        &[(range.context.domain.inbox, U256::from(252))],
         &fixture.l1,
         &[],
     )

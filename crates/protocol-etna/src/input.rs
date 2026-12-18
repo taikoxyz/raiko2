@@ -23,7 +23,7 @@ use crate::{
     statement::{LandInput, LandStatement},
 };
 
-/// Owned fields of the complete 17-word landing statement.
+/// Inputs for the 15-word statement, including the L2 ID and Q height for validation.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LandStatementInput {
@@ -198,7 +198,7 @@ pub struct RangeInput {
 pub struct L1CommitteeInput<W> {
     /// Number matched against an authenticated L1 header, never an independent root.
     pub anchor_number: u64,
-    /// Existing account/storage proof resources for Inbox slots 278 and 279.
+    /// Existing account/storage proof resources for Inbox slots 255 and 256.
     pub witness: W,
     /// Preimage that must match the proven anchor fallback-key hash.
     pub fallback_keys: etna_core::fallback::FallbackKeys,

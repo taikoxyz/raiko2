@@ -1,4 +1,4 @@
-//! Etna v3 witness transport shared by SGX and SP1.
+//! Etna v4 witness transport shared by SGX and SP1.
 
 use alloy_primitives::{Address, B256};
 use raiko2_primitives::{ExecutionWitness, WitnessHeader, WitnessStateNode};
@@ -6,8 +6,8 @@ use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::input::ConsensusRangeInput;
 use serde::{Deserialize, Serialize};
 
-/// Explicit schema: Etna statements do not use the Shasta carry-data relation.
-pub const RAIKO2_ETNA_REQUEST_SCHEMA: &str = "raiko2-etna-request-v3";
+/// v4 binds the 15-word landing digest and the compact Inbox storage layout.
+pub const RAIKO2_ETNA_REQUEST_SCHEMA: &str = "raiko2-etna-request-v4";
 
 /// Maximum serialized request size accepted for Etna proving.
 pub const RAIKO2_ETNA_MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;

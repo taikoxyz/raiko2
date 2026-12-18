@@ -70,7 +70,7 @@ fn origin_slots_use_generation_mapping_and_checked_wrapping_offsets() {
     let slots = origin_slots(3);
     let mut encoded = [0u8; 64];
     encoded[..32].copy_from_slice(&U256::from(3).to_be_bytes::<32>());
-    encoded[32..].copy_from_slice(&U256::from(290).to_be_bytes::<32>());
+    encoded[32..].copy_from_slice(&U256::from(258).to_be_bytes::<32>());
     assert_eq!(slots[0], keccak256(encoded));
     assert_eq!(
         U256::from_be_bytes(slots[4].0),
@@ -104,4 +104,29 @@ fn origin_timing_enforces_canonical_widths_and_shared_generation_bounds() {
         words[4] = invalid;
         assert!(authenticate_origin(&words, 7, &keys).is_err());
     }
+}
+
+#[test]
+fn reference_opens_the_start_once_and_rejects_missing_or_extra_words() {
+    let zero = origin_slots(0);
+    assert_eq!(reference_origin_slots(0), zero);
+    let current = origin_slots(3);
+    let slots = reference_origin_slots(3);
+    assert_eq!(slots[..5], current);
+    assert_eq!(slots[5..], zero[..2]);
+
+    let mut words = [U256::ZERO; 7];
+    words[0] = U256::from(42);
+    words[1] = U256::from(70);
+    words[5] = U256::from(12);
+    words[6] = U256::from(32);
+    assert_eq!(reference_origin(0, &words[..5]).unwrap().1, 42);
+    assert_eq!(reference_origin(3, &words).unwrap().1, 12);
+    assert!(reference_origin(0, &words).is_err());
+    assert!(reference_origin(3, &words[..5]).is_err());
+    assert!(reference_origin(3, &words[..6]).is_err());
+    words[1] = U256::ZERO;
+    assert!(reference_origin(0, &words[..5]).is_err());
+    words[1] = U256::from(UINT48_MAX) + U256::ONE;
+    assert!(reference_origin(0, &words[..5]).is_err());
 }

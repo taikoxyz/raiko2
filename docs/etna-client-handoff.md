@@ -7,12 +7,12 @@ native acceptance and submits to SGX. The client composes the returned raw SGX
 proof for its existing lander. See the [HTTP contract](API.md#etna-range-tasks)
 and [PR #305](https://github.com/taikoxyz/raiko2/pull/305).
 
-Use the [lander adapter](https://github.com/taikoxyz/taiko-mono/blob/0eecec150b1db241b4ed3ee817e3c6ae2e09d27d/packages/taiko-client-rs/crates/lander/src/raiko2.rs)
-with the [matching Inbox](https://github.com/taikoxyz/taiko-mono/blob/02902929f554038564e4bc53e51cad74210aa78e/packages/protocol/contracts/layer1/etna/impl/EtnaInbox.sol).
-The compact schema name remains v1. Regenerate older jobs and proofs because the
-landing digest, cut leaves and envelope changed. Drain old tasks before upgrading
-the lander, host and Etna SGX service together. The internal packet and task
-policy now use v3. The host fetches [execution-layer ancestry](etna-client-integration.md#l1-ancestry-profile)
+Match the lander to the [15-word Inbox](https://github.com/taikoxyz/taiko-mono/blob/06ebf6ae51ac768090c25e0dcef4144b78c8b717/packages/protocol/contracts/layer1/etna/impl/EtnaInbox.sol#L590-L605)
+before enabling requests. The [prior adapter](https://github.com/taikoxyz/taiko-mono/blob/35ee3bfa65277a9cf33118d99146a969ac79eaa3/packages/taiko-client-rs/crates/lander/src/raiko2.rs)
+illustrates the v1 compact job shape, but that lander computes the old digest.
+This layout requires a devnet reset. Drain old tasks and upgrade the lander,
+host and Etna SGX service together. Regenerate all jobs and proofs. The internal
+packet and task policy now use v4. The host fetches [execution-layer ancestry](etna-client-integration.md#l1-ancestry-profile)
 for the caller's Q. Remove the old `[prover.etna].beacon_rpc` and `--beacon-rpc` options.
 
 Use the [Amsterdam client](https://github.com/taikoxyz/taiko-mono/pull/22280)
@@ -25,12 +25,12 @@ Even empty blocks have a new hash. Keep sending the original blobs without
 adding a list to the job. Regenerate fixtures from the matching chain.
 
 The HTTP route and lander adapter support SGX. For local SP1 execution and
-proving, use the [Etna SP1 guide](etna-sp1.md) with the same v3 packet.
+proving, use the [Etna SP1 guide](etna-sp1.md) with the same v4 packet.
 Keep the SGX and SP1 child verifier addresses separate.
 
 ## Verified devnet deployment
 
-This December 3 snapshot predates the 17-word statement. Verify the deployment
+This December 3 snapshot predates the 15-word statement. Verify the deployment
 and register the matching SGX build before using the new profile.
 
 | Setting | Observed value |
@@ -105,9 +105,22 @@ addresses, hashes and byte strings as `0x`-prefixed fixed-width hex, including
 leading zeros. Preserve full-width ABI words. The covered interval is `(p,h]`
 with `p < h`, uint48 heights and exactly `h - p - 1` strictly interior leaves in
 height order. Each leaf is `keccak256(abi.encode(height, elHash, cometHash))`.
-The 17-word statement preimage is 544 bytes. Omit both FI cursor fields.
-Even zero-valued legacy fields fail admission. See the client
-[statement and cut encoding](https://github.com/taikoxyz/taiko-mono/blob/0eecec150b1db241b4ed3ee817e3c6ae2e09d27d/packages/taiko-client-rs/crates/lander/src/statement.rs).
+Compute `cutHash = keccak256(concat(leaves))`. A single block has no interior
+leaves, so hash the empty byte string. The statement preimage contains 15 ABI
+words (480 bytes) in this order.
+
+```text
+TAIKO_ETNA_LAND_V1, l1ChainId, inbox, generation, parentHeight, parentHash,
+parentCometHash, configHash, lastHeight, lastBlockHash, lastCometHash,
+lastStateRoot, l1ReferenceBlockHash, blobHashesHash, cutHash
+```
+
+The tag is a right-padded bytes32. Keep `l2_chain_id` and
+`input.l1_reference_block_number` in the job. The guest verifies them through
+the config hash and the reference header respectively. Omit both FI cursor
+fields. Even zero-valued legacy fields fail admission. Check the
+[contract vectors](https://github.com/taikoxyz/taiko-mono/blob/06ebf6ae51ac768090c25e0dcef4144b78c8b717/testdata/etna_vectors/vectors.json#L728-L782)
+before submitting jobs.
 
 ### Submit and poll
 
@@ -167,7 +180,7 @@ For an in-process Rust adapter, feature `etna-host` exposes
 [`remote_prover::prepare_etna_request`](../crates/prover/src/remote_prover/etna_host.rs)
 with explicit sources, policy and SGX child. It returns `Raiko2EtnaRequest`.
 The CLI adds native acceptance and `Gaiko2Prover::prove_etna_request` for SGX.
-Only the complete `raiko2-etna-request-v3` packet is accepted by `POST /prove/etna`.
+Only the complete `raiko2-etna-request-v4` packet is accepted by `POST /prove/etna`.
 The main service hosts the compact entry at `POST /v4/proof/etna`.
 [HTTP contract](API.md#etna-range-tasks)
 

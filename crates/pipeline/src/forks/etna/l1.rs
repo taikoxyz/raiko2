@@ -4,24 +4,19 @@ use std::collections::BTreeMap;
 
 use alloy_primitives::{Address, B256, U256};
 use etna_core::{
-    fallback::FallbackKeys,
-    l1_header::L1HeaderView,
-    params::{UINT48_MAX, config_hash},
-    types::OriginRecord,
+    fallback::FallbackKeys, l1_header::L1HeaderView, params::config_hash, types::OriginRecord,
 };
 use raiko2_guest_common::etna::EtnaAcceptancePolicy;
 use raiko2_primitives::{ExecutionWitness, RaikoResult};
 use raiko2_protocol_etna::{
-    anchor::ANCHOR_INBOX_SLOTS,
-    consensus::{authenticate_origin, origin_slots},
+    anchor::{ANCHOR_INBOX_SLOTS, COMMITTEE_INBOX_SLOTS, REFERENCE_INBOX_SLOTS},
+    consensus::{authenticate_origin, reference_origin, reference_origin_slots},
     input::{L1CommitteeInput, LandStatementInput},
 };
 use raiko2_provider::etna::EtnaL1Source;
 use raiko2_stateless::read_storage_batch_with_witness_resources;
 
 use super::resources::{EtnaRange, ResourceBudget, preflight};
-
-const REFERENCE_INBOX_SLOTS: [u64; 3] = [268, 269, 272];
 
 pub(super) struct ReferenceWitness {
     pub(super) header: Vec<u8>,
@@ -53,7 +48,7 @@ pub(super) async fn collect_reference(
     let slots: Vec<_> = REFERENCE_INBOX_SLOTS
         .into_iter()
         .map(slot)
-        .chain(origin_slots(range.generation))
+        .chain(reference_origin_slots(range.generation))
         .collect();
     let inbox = policy.chain.inbox;
     let (witness, values) = read_inbox(source, &view, inbox, &slots, budget).await?;
@@ -76,17 +71,9 @@ pub(super) async fn collect_reference(
         ));
     }
 
-    let genesis = values[2];
-    if !(genesis >> 96usize).is_zero() {
-        return Err(preflight(
-            "reference Inbox",
-            "noncanonical genesis origin word",
-        ));
-    }
-    let genesis_height = (genesis & U256::from(UINT48_MAX)).to::<u64>();
-    let origin_words: [U256; 5] = values[REFERENCE_INBOX_SLOTS.len()..]
-        .try_into()
-        .map_err(|_| preflight("reference Inbox", "incorrect origin word count"))?;
+    let (origin_words, genesis_height) =
+        reference_origin(range.generation, &values[REFERENCE_INBOX_SLOTS.len()..])
+            .map_err(|err| preflight("reference Inbox start", err))?;
     let origin_height = u64::try_from(origin_words[0])
         .ok()
         .filter(|&height| height <= range.parent)
@@ -108,7 +95,7 @@ pub(super) async fn collect_reference(
         B256::from(origin_words[3]),
     )
     .await?;
-    let origin = authenticate_origin(&origin_words, origin_height, &origin_keys)
+    let origin = authenticate_origin(origin_words, origin_height, &origin_keys)
         .map_err(|err| preflight("reference Inbox origin", err))?;
     Ok(ReferenceWitness {
         header,
@@ -192,7 +179,7 @@ pub(super) async fn collect_anchors(
         let (slots, key_index) = if ordinary {
             (ANCHOR_INBOX_SLOTS.map(slot).to_vec(), 3)
         } else {
-            (vec![slot(278), slot(279)], 0)
+            (COMMITTEE_INBOX_SLOTS.map(slot).to_vec(), 0)
         };
         let (witness, words) = read_inbox(source, &view, inbox, &slots, budget).await?;
         let hash = B256::from(words[key_index]);
@@ -400,10 +387,10 @@ mod tests {
         let make_proof = |number, slots| {
             let mut storage = Trie::default();
             storage.insert(
-                keccak256(slot(278)),
+                keccak256(slot(255)),
                 alloy_rlp::encode(U256::from_be_bytes(keys.hash().0)),
             );
-            storage.insert(keccak256(slot(279)), alloy_rlp::encode(U256::from(number)));
+            storage.insert(keccak256(slot(256)), alloy_rlp::encode(U256::from(number)));
             let mut state = Trie::default();
             state.insert(
                 keccak256(inbox),
@@ -440,9 +427,9 @@ mod tests {
                 },
             )
         };
-        let (parent_root, parent_proof) = make_proof(90, vec![slot(278), slot(279)]);
+        let (parent_root, parent_proof) = make_proof(90, vec![slot(255), slot(256)]);
         let (covered_root, covered_proof) =
-            make_proof(94, [268, 270, 271, 278, 279, 293].map(slot).to_vec());
+            make_proof(94, [251, 253, 254, 255, 256, 260].map(slot).to_vec());
         let source = Anchors {
             inbox,
             proofs: BTreeMap::from([(90, parent_proof), (94, covered_proof)]),

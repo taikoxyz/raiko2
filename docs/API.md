@@ -33,8 +33,10 @@ The JSON body has the two fields below.
 | `job` | Compact [EtnaHostRequest](etna-client-handoff.md#compact-job-json) using schema `raiko2-etna-host-request-v1` |
 
 The lander keeps the v1 schema tag and supplies a six-field `statement.input`.
-Compute the digest over the 17 ABI words and the cuts over height, EL hash and
-Comet hash. Both former forced-inclusion fields are rejected even when zero.
+Compute the digest over the [15 ABI words](etna-client-handoff.md#compact-job-json).
+Supply the L2 chain ID and Q height so the guest can check them against the
+configuration and reference header. Hash the ordered, concatenated cut leaves
+with Keccak-256. Both former forced-inclusion fields are rejected even when zero.
 Regenerate legacy jobs before resubmitting.
 
 The route checks the same `prover.submit` ACL and rate limit as proposal
@@ -82,7 +84,7 @@ starting the new host. The separate Shasta blob configuration remains unchanged.
 ## Etna SGX development endpoint
 
 The dedicated SGX backend exposes `POST /prove/etna` only under
-`serve --fork etna`. It accepts the complete `raiko2-etna-request-v3` witness
+`serve --fork etna`. It accepts the complete `raiko2-etna-request-v4` witness
 packet produced by host preflight and returns `raiko2-proof-v1`. The host's
 `[prover.etna].max_blocks` and the backend's `serve --etna-max-blocks N` or
 `RAIKO2_SGX_ETNA_MAX_BLOCKS=N` are separate limits. Both default to 64, and

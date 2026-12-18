@@ -35,10 +35,14 @@ sol! {
 }
 
 /// Inputs to the Etna landing statement for the complete proof range.
+///
+/// The caller verifies the L2 chain ID against the config hash and the
+/// reference number against the header committed by the reference hash.
+/// Only the two hashes enter the statement for these values.
 pub struct LandStatement<'a> {
     /// L1 chain ID of the deployment.
     pub l1_chain_id: U256,
-    /// L2 chain ID of the deployment.
+    /// L2 chain ID authenticated through the deployment's config hash.
     pub l2_chain_id: U256,
     /// L1 Etna Inbox address.
     pub inbox: Address,
@@ -48,7 +52,7 @@ pub struct LandStatement<'a> {
     pub parent_hash: B256,
     /// `CometBFT` block hash at the proof origin.
     pub parent_comet_hash: B256,
-    /// Hash in authenticated Inbox slot 269, opened with [`config_hash`] under ENC-A-36.
+    /// Authenticated Inbox commitment opened with [`config_hash`] under ENC-A-36.
     pub config_hash: B256,
     /// The corresponding Etna Inbox landing input.
     pub input: LandInput,
@@ -104,16 +108,15 @@ impl LandStatement<'_> {
         Ok(())
     }
 
-    /// Encodes the raw 17-word ENC-A-35 preimage without checking range or cut count.
+    /// Encodes the raw 15-word ENC-A-35 preimage without checking range or cut count.
     ///
     /// Use [`Self::try_digest`] for runtime statement inputs.
     #[must_use]
-    pub fn preimage(&self) -> [u8; 544] {
+    pub fn preimage(&self) -> [u8; 480] {
         let input = &self.input;
         let encoded = (
             B256::right_padding_from(b"TAIKO_ETNA_LAND_V1"),
             self.l1_chain_id,
-            self.l2_chain_id,
             self.inbox,
             self.generation,
             input.parent_height,
@@ -124,18 +127,12 @@ impl LandStatement<'_> {
             input.last_block_hash,
             input.last_comet_hash,
             input.last_state_root,
-            input.l1_reference_block_number,
             self.l1_reference_block_hash,
             hash_packed_words(self.blob_hashes),
-            cut_hash(
-                self.generation,
-                input.parent_height,
-                input.last_height,
-                self.cut_leaves,
-            ),
+            cut_hash(self.cut_leaves),
         )
             .abi_encode_params();
-        let mut preimage = [0; 544];
+        let mut preimage = [0; 480];
         preimage.copy_from_slice(&encoded);
         preimage
     }
@@ -158,21 +155,11 @@ pub fn cut_leaf(height: U256, block_hash: B256, comet_hash: B256) -> B256 {
 
 /// Computes the raw ENC-A-30 commitment to the supplied leaves in slice order.
 ///
-/// This accepts any range and leaf count. Callers derive one authenticated leaf
-/// per strictly interior height in increasing order. A range of one block uses
-/// an empty slice. Use [`LandStatement::try_digest`] for runtime statements.
+/// The enclosing statement commits the generation and range. A one-block
+/// range uses the Keccak-256 hash of the empty byte string.
 #[must_use]
-pub fn cut_hash(generation: U256, parent_height: U256, last_height: U256, leaves: &[B256]) -> B256 {
-    keccak256(
-        (
-            B256::right_padding_from(b"ETNA_LAND_CUTS_V1"),
-            generation,
-            parent_height,
-            last_height,
-            hash_packed_words(leaves),
-        )
-            .abi_encode_params(),
-    )
+pub fn cut_hash(leaves: &[B256]) -> B256 {
+    hash_packed_words(leaves)
 }
 
 fn hash_packed_words(words: &[B256]) -> B256 {

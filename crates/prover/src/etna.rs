@@ -40,7 +40,7 @@ impl EtnaSpec {
     /// Identifies the reviewed profile and proof domain independently of transport endpoints.
     #[must_use]
     pub fn policy_hash(policy: &EtnaAcceptancePolicy, verifier: Address, l1_genesis: B256) -> B256 {
-        let mut bytes = b"raiko2-etna-devnet-v3".to_vec();
+        let mut bytes = b"raiko2-etna-devnet-v4".to_vec();
         bytes.extend_from_slice(l1_genesis.as_slice());
         bytes.extend_from_slice(&policy.chain.l1_chain_id.to_be_bytes::<32>());
         bytes.extend_from_slice(&policy.chain.l2_chain_id.to_be_bytes());

@@ -22,13 +22,12 @@ headers independently and reject three- and four-field envelopes.
 ## Etna landing ABI vectors
 
 `land-client.hex` contains the unmodified `land_statements[1].preimage` split into ABI words.
-The [client](https://github.com/taikoxyz/taiko-mono/blob/0eecec150b1db241b4ed3ee817e3c6ae2e09d27d/testdata/etna_vectors/vectors.json)
-and [contract](https://github.com/taikoxyz/taiko-mono/blob/02902929f554038564e4bc53e51cad74210aa78e/testdata/etna_vectors/vectors.json)
-share Git blob `b43011be368b228891fe779248b35a9c1dda8214`.
-The test reconstructs the eleven interior leaves at heights 7 through 17 from
-`cuts.table` and compares the entire preimage and digest to the published values.
+The [schema 13 contract vectors](https://github.com/taikoxyz/taiko-mono/blob/06ebf6ae51ac768090c25e0dcef4144b78c8b717/testdata/etna_vectors/vectors.json)
+cover a genesis parent and a nonzero parent. The test reconstructs the interior
+leaves at heights 1 through 17 and 7 through 17, checks both digests and compares
+the full nonzero-parent preimage with the published bytes.
 
 `land-input.hex` and `land-statement.hex` are synthetic wide-integer vectors for the
-six-word input and seventeen-word statement. They exercise full ABI widths independently
+six-word input and fifteen-word statement. They exercise full ABI widths independently
 of range validity. Three-word cut leaves and the corresponding hashes in
 `land_statement.rs` were calculated using big-endian ABI words and PyCryptodome Keccak-256.

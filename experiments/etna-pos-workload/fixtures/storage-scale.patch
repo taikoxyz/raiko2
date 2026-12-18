@@ -354,8 +354,8 @@
              self.originals.push(raw.encode_to_vec());
 --- a/crates/guest-common/src/etna/tests/execution/consensus/owned/acceptance.rs
 +++ b/crates/guest-common/src/etna/tests/execution/consensus/owned/acceptance.rs
-@@ -374,3 +374,52 @@
-         assert!(format!("{error:#}").contains("Inbox witness"), "{error:#}");
+@@ -393,7 +393,56 @@
+         );
      }
  }
 +
@@ -407,3 +407,7 @@
 +    );
 +    export_request(&fixture, &input, &source, digest, "ETNA_BENCH_OUTPUT");
 +}
+
+ #[test]
+ fn native_acceptance_rejects_empty_or_wrong_account_carried_inbox_witnesses() {
+     for bad_account in [false, true] {

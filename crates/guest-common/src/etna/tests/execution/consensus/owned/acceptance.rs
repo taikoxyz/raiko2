@@ -3,6 +3,10 @@ use super::*;
 use crate::etna::{etna_devnet_config, verify_range_input_acceptance, EtnaAcceptancePolicy};
 
 fn fixture_with_context(count: usize, overrides: &[(U256, U256)]) -> Fixture {
+    fixture_in_generation(count, overrides, 2)
+}
+
+fn fixture_in_generation(count: usize, overrides: &[(U256, U256)], generation: u64) -> Fixture {
     Fixture::with_fixture_parameters(
         count,
         Candidate::Valid,
@@ -10,7 +14,10 @@ fn fixture_with_context(count: usize, overrides: &[(U256, U256)]) -> Fixture {
         false,
         overrides,
         U256::from(0x0701),
-        Some(4),
+        Some(FixtureContext {
+            generation,
+            interval: 4,
+        }),
     )
 }
 fn policy(input: &ConsensusRangeInput<ExecutionWitness>) -> EtnaAcceptancePolicy {
@@ -42,8 +49,17 @@ fn verify_acceptance(
 
 #[test]
 fn native_acceptance_verifies_genuine_ranges_and_exports_sgx_request() {
-    for (count, start) in [(1, 0), (2, 0), (3, 0), (4, 2), (100, 0)] {
-        let fixture = fixture_with_context(count, &[]);
+    // At a fresh start both the generation counter and S have zero-valued MPT
+    // openings. The L1 start block must still be present in generation zero.
+    for (generation, count, start) in [
+        (0, 1, 0),
+        (2, 1, 0),
+        (2, 2, 0),
+        (2, 3, 0),
+        (2, 4, 2),
+        (2, 100, 0),
+    ] {
+        let fixture = fixture_in_generation(count, &[], generation);
         let (input, source, context) = owned(&fixture, start);
         if count != 100 {
             assert!(
@@ -68,7 +84,7 @@ fn native_acceptance_verifies_genuine_ranges_and_exports_sgx_request() {
             digest,
             input.range.statement.as_statement().try_digest().unwrap()
         );
-        if count == 1 {
+        if generation == 0 {
             export_request(
                 &fixture,
                 &input,
@@ -203,7 +219,10 @@ fn native_acceptance_enforces_the_immutable_generation_age_at_its_boundary() {
             false,
             &[(age_slot, U256::from(7200))],
             U256::from(0x0701),
-            Some(age),
+            Some(FixtureContext {
+                generation: 2,
+                interval: age,
+            }),
         );
         let (input, source, context) = owned(&fixture, 0);
         verify_owned(&fixture, 0, &input, &source, &context, &parameters()).unwrap();

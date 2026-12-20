@@ -16,19 +16,21 @@ applies to those captures.
 
 ## Current Etna landing format
 
-This branch targets [Etna #22535](https://github.com/taikoxyz/taiko-mono/pull/22535)
-and the [Inbox at 06ebf6ae](https://github.com/taikoxyz/taiko-mono/blob/06ebf6ae51ac768090c25e0dcef4144b78c8b717/packages/protocol/contracts/layer1/etna/impl/EtnaInbox.sol#L590-L605).
+Raiko2 targets the [merged Etna Inbox](https://github.com/taikoxyz/taiko-mono/blob/2b0a23fc86206d80e86ce432fcce9276f3d5cd1a/packages/protocol/contracts/layer1/etna/impl/EtnaInbox.sol#L565-L581).
 The 15-word statement binds the L2 chain ID through `configHash` and the Q height
 through the hash of Q's header. The caller still supplies both values. The guest
 checks both openings before accepting the digest. The six-field `LandInput`
 and three-word cut leaves retain their layouts. The final word is Keccak-256 of
 the concatenated leaves in height order, including the empty string for one block.
-The [older lander](https://github.com/taikoxyz/taiko-mono/blob/35ee3bfa65277a9cf33118d99146a969ac79eaa3/packages/taiko-client-rs/crates/lander/src/statement.rs)
-computes a different digest. Use a matching client and a fresh devnet deployment.
+The [matching lander](https://github.com/taikoxyz/taiko-mono/blob/8829e46586ac1a39de834cf1d8988ba0c1abda40/packages/taiko-client-rs/crates/lander/src/statement.rs)
+computes the same digest. Discard jobs prepared for the earlier layout.
 
 The compact schema tag stays v1. Omit the old forced-inclusion heads and
 regenerate jobs from the new two-item `[block, anchor]` envelopes. The DA
-codec remains V6. Each cut hashes the interior height, EL hash and Comet hash.
+codec remains V6. [ENC-A-21a](https://github.com/taikoxyz/taiko-mono/blob/6bfde5a18785a7c64e676ac121e5a5471f2da851/packages/protocol/docs/etna/SPEC.md#L749-L754)
+limits the entire anchor item to 262,144 bytes, including its outer RLP list
+header. Check this limit before decoding the witness, independently of the
+envelope size. Each cut hashes the interior height, EL hash and Comet hash.
 The host derives no FI cursors. The shared blob source must have its legacy
 `is_forced_inclusion` flag clear.
 

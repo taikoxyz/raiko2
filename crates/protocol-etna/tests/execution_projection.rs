@@ -360,6 +360,45 @@ fn two_field_envelope_preserves_original_anchor_span() {
 }
 
 #[test]
+fn bounds_complete_anchor_list_including_its_rlp_header() {
+    let mut fixture = Fixture::new(&[]);
+    let item = execution_item(&fixture.execution_header, &[]);
+    for size in [262_144, 262_145] {
+        // Both lists have four-byte headers. Each 0x01 is a separate one-byte RLP node.
+        let witness = list(&[&vec![0x01; size - 8]]);
+        let anchor = list(&[&witness]);
+        assert_eq!(anchor.len(), size);
+        fixture.seal_envelope(envelope(&[&item, &anchor]));
+        fixture.context.max_envelope_bytes = fixture.comet_transactions[0].len();
+        if size == 262_144 {
+            assert_eq!(
+                fixture.verify(&[]).unwrap().anchor_witness(),
+                Some(witness.as_slice())
+            );
+        } else {
+            assert!(matches!(
+                fixture.verify(&[]),
+                Err(ProjectionError::AnchorItemSize)
+            ));
+        }
+    }
+}
+
+#[test]
+fn rejects_oversized_anchor_before_decoding_witness_framing() {
+    let mut fixture = Fixture::new(&[]);
+    let item = execution_item(&fixture.execution_header, &[]);
+    // Many one-byte strings in place of a single witness list would otherwise fail RLP decoding.
+    let anchor = list(&[&vec![0x01; 300_000]]);
+    fixture.seal_envelope(envelope(&[&item, &anchor]));
+    fixture.context.max_envelope_bytes = fixture.comet_transactions[0].len();
+    assert!(matches!(
+        fixture.verify(&[]),
+        Err(ProjectionError::AnchorItemSize)
+    ));
+}
+
+#[test]
 fn rejects_superseded_three_field_envelopes_even_with_empty_third_field() {
     let mut fixture = Fixture::new(&[]);
     let item = execution_item(&fixture.execution_header, &[]);

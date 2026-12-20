@@ -24,6 +24,7 @@ use tendermint::Hash;
 
 const ENVELOPE_VERSION: u8 = 6;
 const MAX_EXECUTION_ITEM_BYTES: usize = 124_000;
+const MAX_ANCHOR_ITEM_BYTES: usize = 262_144;
 
 /// Deployment and chain position independently authenticated by the caller.
 #[derive(Clone, Copy, Debug)]
@@ -145,6 +146,9 @@ pub enum ProjectionError {
     /// The full original execution item exceeds the protocol byte limit.
     #[error("original execution item exceeds the Etna byte limit")]
     ExecutionItemSize,
+    /// The complete anchor list, including its RLP header, exceeds the protocol byte limit.
+    #[error("original anchor item exceeds the Etna byte limit")]
+    AnchorItemSize,
     /// The execution header has a different parent from the expected identity.
     #[error("execution parent differs from expected parent")]
     ExecutionParent,
@@ -350,7 +354,11 @@ fn list_item<'a>(bytes: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Projectio
 }
 
 fn optional_witness<'a>(bytes: &mut &'a [u8]) -> Result<Option<&'a [u8]>, ProjectionError> {
-    let mut wrapper = RlpHeader::decode_bytes(bytes, true)?;
+    // ENC-A-21a counts the outer list header before any witness fields are decoded.
+    let (anchor_item, mut wrapper) = list_item(bytes)?;
+    if anchor_item.len() > MAX_ANCHOR_ITEM_BYTES {
+        return Err(ProjectionError::AnchorItemSize);
+    }
     if wrapper.is_empty() {
         return Ok(None);
     }

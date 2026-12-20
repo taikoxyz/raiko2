@@ -22,7 +22,7 @@ headers independently and reject three- and four-field envelopes.
 ## Etna landing ABI vectors
 
 `land-client.hex` contains the unmodified `land_statements[1].preimage` split into ABI words.
-The [schema 13 contract vectors](https://github.com/taikoxyz/taiko-mono/blob/06ebf6ae51ac768090c25e0dcef4144b78c8b717/testdata/etna_vectors/vectors.json)
+The [schema 13 contract vectors](https://github.com/taikoxyz/taiko-mono/blob/2b0a23fc86206d80e86ce432fcce9276f3d5cd1a/testdata/etna_vectors/vectors.json)
 cover a genesis parent and a nonzero parent. The test reconstructs the interior
 leaves at heights 1 through 17 and 7 through 17, checks both digests and compares
 the full nonzero-parent preimage with the published bytes.

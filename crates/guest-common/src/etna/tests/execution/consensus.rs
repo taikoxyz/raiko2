@@ -122,6 +122,11 @@ enum Candidate {
     FullWidthHeight,
 }
 
+struct FixtureContext {
+    generation: u64,
+    interval: u64,
+}
+
 struct Fixture {
     configured_staking: Address,
     execution: ExecutingRange,
@@ -164,12 +169,13 @@ impl Fixture {
         missing: bool,
         inbox_overrides: &[(U256, U256)],
         seat_word: U256,
-        context_interval: Option<u64>,
+        context: Option<FixtureContext>,
     ) -> Self {
-        let complete_context = context_interval.is_some();
+        let complete_context = context.is_some();
         let fallback = keys();
         let params = parameters();
-        let mut range = RangeFixture::new(1);
+        let mut range =
+            RangeFixture::with_generation(1, context.as_ref().map_or(2, |c| c.generation));
         let inbox = range.context.domain.inbox;
         let anchor_timestamp = etna_core::l1_header::L1HeaderView::from_raw(&range.l1_headers[0])
             .unwrap()
@@ -200,8 +206,8 @@ impl Fixture {
                 ])
                 .map(|(slot, value)| (U256::from_be_bytes(slot.0), value)),
         );
-        if complete_context {
-            // This fixture runs in generation 2. Generation zero began at S=0 on L1 block 15.
+        if complete_context && range.context.domain.generation != 0 {
+            // Recovery opens the original deployment start separately at Q.
             words.push((U256::from_be_bytes(origin_slots(0)[1].0), U256::from(15)));
         }
         for &(slot, value) in inbox_overrides {
@@ -258,7 +264,7 @@ impl Fixture {
             });
         }
         range.context.max_blocks = count;
-        if let Some(interval) = context_interval {
+        if let Some(FixtureContext { interval, .. }) = context {
             for (index, block) in range.blocks.iter_mut().enumerate() {
                 block.execution.timestamp =
                     anchor_timestamp + u64::try_from(index).unwrap() * interval;

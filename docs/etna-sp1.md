@@ -8,7 +8,7 @@ without submitting it to SGX, then pass its filename as `ETNA_PACKET`.
 ## Reproduce a single-block check
 
 For a synthetic chain with genuine execution, MPT witnesses and signatures,
-export the single-block test packet from the repository root. These addresses
+export the first block of generation zero from the repository root. These addresses
 only apply to the fixture.
 
 ```bash

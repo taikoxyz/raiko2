@@ -336,22 +336,11 @@ fn expected_digest(statement: &LandStatement<'_>) -> B256 {
     let packed_hash =
         |hashes: &[B256]| keccak256(hashes.iter().flat_map(|hash| hash.0).collect::<Vec<_>>()).0;
     let input = &statement.input;
-    let cut_hash = keccak256(
-        [
-            label(b"ETNA_LAND_CUTS_V1"),
-            integer(statement.generation),
-            integer(input.parent_height),
-            integer(input.last_height),
-            packed_hash(statement.cut_leaves),
-        ]
-        .concat(),
-    );
 
     keccak256(
         [
             label(b"TAIKO_ETNA_LAND_V1"),
             integer(statement.l1_chain_id),
-            integer(statement.l2_chain_id),
             address(statement.inbox),
             integer(statement.generation),
             integer(input.parent_height),
@@ -362,10 +351,9 @@ fn expected_digest(statement: &LandStatement<'_>) -> B256 {
             input.last_block_hash.0,
             input.last_comet_hash.0,
             input.last_state_root.0,
-            integer(input.l1_reference_block_number),
             statement.l1_reference_block_hash.0,
             packed_hash(statement.blob_hashes),
-            cut_hash.0,
+            packed_hash(statement.cut_leaves),
         ]
         .concat(),
     )

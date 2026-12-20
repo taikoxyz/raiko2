@@ -26,6 +26,7 @@ use etna_core::{
 use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
+    anchor::{COMMITTEE_INBOX_SLOTS, REFERENCE_INBOX_SLOTS},
     consensus::{authenticate_origin, derive_signers, origin_slots},
     coverage::{verify_required_native_commits, CoverageContext, ExpectedValidatorSets},
     range::{RangeBlock, RangeProjectionContext},
@@ -56,7 +57,7 @@ pub struct L1CommitteeWitness<'a> {
     pub anchor_number: u64,
     /// Existing account/storage proof nodes; cached witness headers convey no authority.
     pub witness: &'a ExecutionWitness,
-    /// Preimage that must open the proven slot 278.
+    /// Preimage that must open the proven slot 255.
     pub fallback_keys: &'a FallbackKeys,
 }
 
@@ -183,10 +184,9 @@ pub fn verify_blob_range_statement_consensus(
         "Etna configuration preimage mismatch"
     );
     let reference = L1HeaderView::from_raw(l1_anchor_proof.reference_header)?;
-    let mut reference_slots = vec![
-        (context.domain.inbox, U256::from(268)),
-        (context.domain.inbox, U256::from(269)),
-    ];
+    let mut reference_slots = REFERENCE_INBOX_SLOTS
+        .map(|slot| (context.domain.inbox, U256::from(slot)))
+        .to_vec();
     reference_slots.extend(
         origin_slots(context.domain.generation)
             .map(|slot| (context.domain.inbox, U256::from_be_bytes(slot.0))),
@@ -559,10 +559,7 @@ fn authenticate_governance<'a>(
         );
         let values = read_storage_batch_with_witness_resources(
             root,
-            &[
-                (context.domain.inbox, U256::from(278)),
-                (context.domain.inbox, U256::from(279)),
-            ],
+            &COMMITTEE_INBOX_SLOTS.map(|slot| (context.domain.inbox, U256::from(slot))),
             resource.witness,
             shared,
         )?;
@@ -598,8 +595,8 @@ mod tests {
     ) -> (B256, ExecutionWitness) {
         let mut storage = Trie::default();
         for (slot, value) in [
-            (278, U256::from_be_bytes(fallback.hash().0)),
-            (279, U256::from(minimum)),
+            (255, U256::from_be_bytes(fallback.hash().0)),
+            (256, U256::from(minimum)),
         ] {
             storage.insert(
                 keccak256(B256::from(U256::from(slot))),

@@ -16,7 +16,8 @@ use etna_core::{
 use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
-    consensus::{authenticate_origin, origin_slots},
+    anchor::CONTEXT_INBOX_SLOTS,
+    consensus::{authenticate_origin, reference_origin, reference_origin_slots},
     input::ConsensusRangeInput,
     l1_history::L1HistoryLimits,
     range::RangeProjectionContext,
@@ -170,27 +171,20 @@ pub fn verify_range_input_acceptance(
     );
     // Only Q is read before the native composer: its identity is already the statement's exact
     // public reference. No p-anchor alternative is used to bootstrap ordinary context authority.
-    let mut slots = vec![(policy.chain.inbox, U256::from(272))];
-    slots.extend(
-        origin_slots(generation).map(|slot| (policy.chain.inbox, U256::from_be_bytes(slot.0))),
-    );
+    let slots: Vec<_> = reference_origin_slots(generation)
+        .into_iter()
+        .map(|slot| (policy.chain.inbox, U256::from_be_bytes(slot.0)))
+        .collect();
     let words = read_storage_batch_with_witness_resources(
         reference.state_root(),
         &slots,
         &input.consensus.reference_state,
         shared_state_nodes,
     )?;
-    ensure!(
-        (words[0] >> 96usize).is_zero(),
-        "noncanonical Etna genesis height/L1 origin word"
-    );
-    let mask = U256::from(UINT48_MAX);
-    let genesis_height = protocol_u48(words[0] & mask, "genesis height")?;
-    let l1_0 = protocol_u48((words[0] >> 48usize) & mask, "genesis L1 origin")?;
-    let origin_words: [U256; 5] = words[1..].try_into().context("Etna origin word count")?;
+    let (origin_words, genesis_height) = reference_origin(generation, &words)?;
     let origin_height = protocol_u48(origin_words[0], "generation origin height")?;
     let origin = authenticate_origin(
-        &origin_words,
+        origin_words,
         origin_height,
         &input.consensus.origin_fallback_keys,
     )?;
@@ -198,16 +192,6 @@ pub fn verify_range_input_acceptance(
         reference.number() >= origin.l1_number,
         "Etna reference precedes L1 origin"
     );
-    ensure!(
-        origin_height >= genesis_height && origin.l1_number >= l1_0,
-        "Etna generation origin precedes deployment start"
-    );
-    if generation == 0 {
-        ensure!(
-            origin_height == genesis_height && origin.l1_number == l1_0,
-            "Etna generation-zero origin differs from deployment start"
-        );
-    }
     let context = RangeProjectionContext {
         domain: DeploymentDomain {
             l1_chain_id: statement.l1_chain_id,
@@ -362,11 +346,7 @@ fn authenticated_anchor_contexts(
             .context("missing ordinary Etna anchor storage witness")?;
         let words = read_storage_batch_with_witness_resources(
             header.state_root(),
-            &[
-                (inbox, U256::from(268)),
-                (inbox, U256::from(270)),
-                (inbox, U256::from(293)),
-            ],
+            &CONTEXT_INBOX_SLOTS.map(|slot| (inbox, U256::from(slot))),
             &resource.witness,
             shared,
         )?;

@@ -16,17 +16,26 @@ applies to those captures.
 
 ## Current Etna landing format
 
-The [lander](https://github.com/taikoxyz/taiko-mono/blob/0eecec150b1db241b4ed3ee817e3c6ae2e09d27d/packages/taiko-client-rs/crates/lander/src/statement.rs)
-and [Inbox](https://github.com/taikoxyz/taiko-mono/blob/02902929f554038564e4bc53e51cad74210aa78e/packages/protocol/contracts/layer1/etna/impl/EtnaInbox.sol)
-commit to a 17-word statement, a six-word `LandInput` and three-word cuts.
+Raiko2 targets the [merged Etna Inbox](https://github.com/taikoxyz/taiko-mono/blob/2b0a23fc86206d80e86ce432fcce9276f3d5cd1a/packages/protocol/contracts/layer1/etna/impl/EtnaInbox.sol#L565-L581).
+The 15-word statement binds the L2 chain ID through `configHash` and the Q height
+through the hash of Q's header. The caller still supplies both values. The guest
+checks both openings before accepting the digest. The six-field `LandInput`
+and three-word cut leaves retain their layouts. The final word is Keccak-256 of
+the concatenated leaves in height order, including the empty string for one block.
+The [matching lander](https://github.com/taikoxyz/taiko-mono/blob/8829e46586ac1a39de834cf1d8988ba0c1abda40/packages/taiko-client-rs/crates/lander/src/statement.rs)
+computes the same digest. Discard jobs prepared for the earlier layout.
+
 The compact schema tag stays v1. Omit the old forced-inclusion heads and
 regenerate jobs from the new two-item `[block, anchor]` envelopes. The DA
-codec remains V6. Each cut hashes the interior height, EL hash and Comet hash.
+codec remains V6. [ENC-A-21a](https://github.com/taikoxyz/taiko-mono/blob/6bfde5a18785a7c64e676ac121e5a5471f2da851/packages/protocol/docs/etna/SPEC.md#L749-L754)
+limits the entire anchor item to 262,144 bytes, including its outer RLP list
+header. Check this limit before decoding the witness, independently of the
+envelope size. Each cut hashes the interior height, EL hash and Comet hash.
 The host derives no FI cursors. The shared blob source must have its legacy
 `is_forced_inclusion` flag clear.
 
 The internal-devnet HTTP path uses SGX. The [local SP1 prover](etna-sp1.md)
-uses the same v3 packet and the dedicated Etna programs. Existing
+uses the same v4 packet and the dedicated Etna programs. Existing
 `shasta` API and pipeline names cover the Unzen path. Etna reuses its execution,
 witness, signer, quote and response infrastructure with an explicit Etna request
 because the statement and consensus inputs differ.
@@ -38,7 +47,11 @@ not a frozen release or a deployed verifier claim.
 The shared `etna-core` revision `0eecec150` uses five generation origin words.
 The fifth holds only `maxAnchorAge` in the low 48 bits, at least 1,152 seconds.
 The guest rejects reserved high bits, including the former paired timing
-encoding. Later changes to mutable slot 282 cannot change this age limit.
+encoding. Each generation snapshots the implementation's immutable age limit.
+At Q the host and guest open the generation and config hash in slots 251 and
+252 and the current generation's five words in mapping 258. After recovery
+they also open the first two words of generation zero for S and its L1 block.
+A zero L1 block means the deployment start has yet to be written.
 
 The deployment records below refer to earlier devnet snapshots. The host
 still checks the configured genesis because L1 chain ID 32382 has survived
@@ -107,10 +120,10 @@ needed. Intermediate roots are never accepted from the host on their own.
   edges, or 1,022 when an anchor repeats Q. At 12 seconds per block that
   covers about 3.4 hours. Long gaps require working historical proofs and
   initialized slots. Q's landing freshness remains a separate L1 check.
-- Drain v1/v2 backend work. Remove `[prover.etna].beacon_rpc` and the diagnostic
+- Drain backend work through v3 before upgrading. Remove `[prover.etna].beacon_rpc` and the diagnostic
   `--beacon-rpc` flag. Upgrade lander, host and Etna SGX service together.
-  The internal packet is `raiko2-etna-request-v3` and the task policy domain
-  is `raiko2-etna-devnet-v3`. A route probe cannot distinguish packet versions.
+  The internal packet is `raiko2-etna-request-v4` and the task policy domain
+  is `raiko2-etna-devnet-v4`. A route probe cannot distinguish packet versions.
   The response frame is unchanged. Regenerate jobs and proofs for the new digest.
 - The dated SSZ and SGX captures below document the earlier v1 path.
   The new [mainnet fixture](../crates/protocol-etna/tests/fixtures/l1-history/README.md)
@@ -292,7 +305,7 @@ is rejected. The generic acceptance verifier supports trusted switch profiles.
 `POST /prove/etna` accepts `Raiko2EtnaRequest` from
 `crates/prover/src/remote_prover/protocol/etna.rs`:
 
-- `schema`: `raiko2-etna-request-v3`.
+- `schema`: `raiko2-etna-request-v4`.
 - `payload.input`: `ConsensusRangeInput<ExecutionWitness>`; original blocks,
   statements, native commits, fallback lists, parent bootstrap and state proofs.
 - `payload.data_source`: existing `InputDataSource`, including original ordered
@@ -341,8 +354,8 @@ Requests must pass complete DA, L1 ancestry, EVM, QC and context verification, i
 origin, per-anchor generation/checkpoint/U/rules, exact timestamp, anchor age,
 fixed gas/mix hash and applicable switch-start checks, before key/quote access.
 Carried anchor `inboxWitness` bytes must prove exactly six ordered storage
-slots under the anchor root (`268, 270, 271, 278, 279, 293`). Slot 281 is
-reserved. A parent-only committee opening still uses slots 278 and 279.
+slots under the anchor root (`251, 253, 254, 255, 256, 260`).
+A parent-only committee opening uses slots 255 and 256.
 The statement's domain, retained parent record and canonical Q identity are also
 bound by L1's recomputed public input. Raiko2 does not add a second RPC approval
 of those public words, collect QCs, choose Q or submit transactions.

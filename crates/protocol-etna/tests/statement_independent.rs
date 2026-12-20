@@ -29,31 +29,41 @@ fn statement() -> LandStatementInput {
 fn independent_every_public_statement_field_is_bound() {
     let original = statement();
     let digest = original.as_statement().try_digest().unwrap();
-    for index in 0..16 {
+    for index in 0..14 {
         let mut changed = statement();
         match index {
             0 => changed.l1_chain_id += U256::ONE,
-            1 => changed.l2_chain_id += U256::ONE,
-            2 => changed.inbox = Address::ZERO,
-            3 => changed.generation += U256::ONE,
-            4 => changed.input.parent_height += U256::ONE,
-            5 => changed.parent_hash = B256::ZERO,
-            6 => changed.parent_comet_hash = B256::ZERO,
-            7 => changed.config_hash = B256::ZERO,
-            8 => changed.input.last_height += U256::ONE,
-            9 => changed.input.last_block_hash = B256::ZERO,
-            10 => changed.input.last_comet_hash = B256::ZERO,
-            11 => changed.input.last_state_root = B256::ZERO,
-            12 => changed.input.l1_reference_block_number += U256::ONE,
-            13 => changed.l1_reference_block_hash = B256::ZERO,
-            14 => changed.blob_hashes.swap(0, 1),
-            15 => changed.cut_leaves.swap(0, 1),
+            1 => changed.inbox = Address::ZERO,
+            2 => changed.generation += U256::ONE,
+            3 => changed.input.parent_height += U256::ONE,
+            4 => changed.parent_hash = B256::ZERO,
+            5 => changed.parent_comet_hash = B256::ZERO,
+            6 => changed.config_hash = B256::ZERO,
+            7 => changed.input.last_height += U256::ONE,
+            8 => changed.input.last_block_hash = B256::ZERO,
+            9 => changed.input.last_comet_hash = B256::ZERO,
+            10 => changed.input.last_state_root = B256::ZERO,
+            11 => changed.l1_reference_block_hash = B256::ZERO,
+            12 => changed.blob_hashes.swap(0, 1),
+            13 => changed.cut_leaves.swap(0, 1),
             _ => unreachable!(),
         }
         // Shape changes intentionally use the raw commitment: shape validity is
         // a separate invariant and cannot mask an omitted commitment word here.
         assert_ne!(changed.as_statement().digest(), digest, "field {index}");
     }
+}
+
+#[test]
+fn chain_and_reference_numbers_are_indirect_commitments() {
+    let mut input = statement();
+    let digest = input.as_statement().try_digest().unwrap();
+
+    // Raw encoding only. The guest must check both openings separately.
+    input.l2_chain_id += U256::ONE;
+    assert_eq!(input.as_statement().try_digest().unwrap(), digest);
+    input.input.l1_reference_block_number += U256::ONE;
+    assert_eq!(input.as_statement().try_digest().unwrap(), digest);
 }
 
 #[test]
@@ -69,6 +79,8 @@ fn independent_owned_conversion_preserves_every_word_and_list_order() {
     let encoded = serde_json::to_vec(&converted).unwrap();
     let decoded: LandStatementInput = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(decoded.as_statement().preimage(), borrowed.preimage());
+    assert_eq!(decoded.l2_chain_id, original.l2_chain_id);
+    assert_eq!(decoded.input, original.input);
 }
 
 #[test]
@@ -82,7 +94,7 @@ fn independent_empty_and_nonempty_blob_lists_remain_distinct() {
     );
     // Empty ordered lists use keccak256 of empty bytes, not ABI array framing.
     assert_eq!(
-        &empty.as_statement().preimage()[15 * 32..16 * 32],
+        &empty.as_statement().preimage()[13 * 32..14 * 32],
         b256!("c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470").as_slice(),
     );
 }

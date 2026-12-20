@@ -122,6 +122,11 @@ enum Candidate {
     FullWidthHeight,
 }
 
+struct FixtureContext {
+    generation: u64,
+    interval: u64,
+}
+
 struct Fixture {
     configured_staking: Address,
     execution: ExecutingRange,
@@ -164,25 +169,26 @@ impl Fixture {
         missing: bool,
         inbox_overrides: &[(U256, U256)],
         seat_word: U256,
-        context_interval: Option<u64>,
+        context: Option<FixtureContext>,
     ) -> Self {
-        let complete_context = context_interval.is_some();
+        let complete_context = context.is_some();
         let fallback = keys();
         let params = parameters();
-        let mut range = RangeFixture::new(1);
+        let mut range =
+            RangeFixture::with_generation(1, context.as_ref().map_or(2, |c| c.generation));
         let inbox = range.context.domain.inbox;
         let anchor_timestamp = etna_core::l1_header::L1HeaderView::from_raw(&range.l1_headers[0])
             .unwrap()
             .timestamp();
         let mut storage = Trie::default();
         let mut words = vec![
-            (U256::from(268), U256::from(range.context.domain.generation)),
+            (U256::from(251), U256::from(range.context.domain.generation)),
             (
-                U256::from(269),
+                U256::from(252),
                 U256::from_be_bytes(config_hash(167_001, STAKING, params.max_uncheckpointed).0),
             ),
-            (U256::from(278), U256::from_be_bytes(fallback.hash().0)),
-            (U256::from(279), minimum),
+            (U256::from(255), U256::from_be_bytes(fallback.hash().0)),
+            (U256::from(256), minimum),
         ];
         words.extend(
             origin_slots(range.context.domain.generation)
@@ -200,8 +206,9 @@ impl Fixture {
                 ])
                 .map(|(slot, value)| (U256::from_be_bytes(slot.0), value)),
         );
-        if complete_context {
-            words.push((U256::from(282), U256::from(1152)));
+        if complete_context && range.context.domain.generation != 0 {
+            // Recovery opens the original deployment start separately at Q.
+            words.push((U256::from_be_bytes(origin_slots(0)[1].0), U256::from(15)));
         }
         for &(slot, value) in inbox_overrides {
             if let Some(word) = words.iter_mut().find(|word| word.0 == slot) {
@@ -257,7 +264,7 @@ impl Fixture {
             });
         }
         range.context.max_blocks = count;
-        if let Some(interval) = context_interval {
+        if let Some(FixtureContext { interval, .. }) = context {
             for (index, block) in range.blocks.iter_mut().enumerate() {
                 block.execution.timestamp =
                     anchor_timestamp + u64::try_from(index).unwrap() * interval;
@@ -843,10 +850,10 @@ mod per_block_independent;
 fn native_consensus_rejects_authenticated_l1_storage_contradictions() {
     let origin = origin_slots(2);
     for (slot, value, expected) in [
-        (U256::from(268), U256::from(1), "generation"),
-        (U256::from(269), U256::ZERO, "config"),
-        (U256::from(278), U256::ZERO, "fallback"),
-        (U256::from(279), U256::MAX, "validator"),
+        (U256::from(251), U256::from(1), "generation"),
+        (U256::from(252), U256::ZERO, "config"),
+        (U256::from(255), U256::ZERO, "fallback"),
+        (U256::from(256), U256::MAX, "validator"),
         (U256::from_be_bytes(origin[0].0), U256::from(1), "origin"),
         (U256::from_be_bytes(origin[3].0), U256::ZERO, "fallback"),
     ] {
@@ -946,7 +953,7 @@ fn native_consensus_rejects_configured_staking_different_from_actual_evm_target(
         Candidate::Valid,
         U256::from(1),
         false,
-        Some((U256::from(269), U256::from_be_bytes(committed_config.0))),
+        Some((U256::from(252), U256::from_be_bytes(committed_config.0))),
         U256::from(0x0701),
     );
     fixture.configured_staking = alternate;
@@ -959,7 +966,7 @@ fn native_consensus_rejects_configured_staking_different_from_actual_evm_target(
     let reference = L1HeaderView::from_raw(&range.l1_headers[0]).unwrap();
     let proven = read_storage_batch_with_witness_resources(
         reference.state_root(),
-        &[(range.context.domain.inbox, U256::from(269))],
+        &[(range.context.domain.inbox, U256::from(252))],
         &fixture.l1,
         &[],
     )

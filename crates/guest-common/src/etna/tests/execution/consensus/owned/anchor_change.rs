@@ -131,7 +131,7 @@ fn owned_consensus_uses_h_anchor_when_h_plus_one_changes_authenticated_governanc
         assert_eq!(header.number(), 18 + u64::try_from(index).unwrap());
         let values = read_storage_batch_with_witness_resources(
             header.state_root(),
-            &[(input.range.statement.inbox, U256::from(279))],
+            &[(input.range.statement.inbox, U256::from(256))],
             &input.consensus.anchors[index].witness,
             &[],
         )

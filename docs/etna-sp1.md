@@ -2,13 +2,13 @@
 
 This offline path covers one contiguous internal devnet range. The HTTP
 endpoint and the lander still use SGX. The caller chooses the range, the L1
-reference Q and the ordered blobs. [Prepare a v3 packet](etna-client-handoff.md)
+reference Q and the ordered blobs. [Prepare a v4 packet](etna-client-handoff.md)
 without submitting it to SGX, then pass its filename as `ETNA_PACKET`.
 
 ## Reproduce a single-block check
 
 For a synthetic chain with genuine execution, MPT witnesses and signatures,
-export the single-block test packet from the repository root. These addresses
+export the first block of generation zero from the repository root. These addresses
 only apply to the fixture.
 
 ```bash
@@ -99,6 +99,12 @@ SHA-256 of the exact journal. Its own 32-byte journal is
 
 Use the Etna output fields when configuring a dedicated SP1 child.
 The Shasta registration helper targets other programs.
+
+The v4 Inbox migration also changes the Shasta proposal SP1 key and RISC Zero
+image ID because those programs link shared guest code. Both Shasta aggregation
+identifiers stay the same. Before deploying a build for Unzen, compare the
+proposal identifiers with the verifier configuration. A matching execution
+journal alone cannot establish verifier acceptance.
 
 | Field | Required value |
 | --- | --- |

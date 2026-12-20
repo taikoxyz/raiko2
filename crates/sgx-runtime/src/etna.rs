@@ -203,6 +203,7 @@ pub(crate) mod independent_tests {
         for mutation in [
             "schema",
             "obsolete",
+            "v2",
             "previous",
             "wide_chain",
             "zero_statement",
@@ -213,7 +214,8 @@ pub(crate) mod independent_tests {
             match mutation {
                 "schema" => request.schema = "raiko2-shasta-request-v1".to_owned(),
                 "obsolete" => request.schema = "raiko2-etna-request-v1".to_owned(),
-                "previous" => request.schema = "raiko2-etna-request-v2".to_owned(),
+                "v2" => request.schema = "raiko2-etna-request-v2".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v3".to_owned(),
                 "wide_chain" => {
                     request.payload.input.range.statement.l2_chain_id = U256::ONE << 64usize;
                 }

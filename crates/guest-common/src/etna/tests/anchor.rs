@@ -19,9 +19,9 @@ fn encode_fields(fields: &[Vec<u8>]) -> Vec<u8> {
 fn genuine_anchor_account_and_exact_ordered_storage_paths_verify() {
     let inbox = Address::repeat_byte(0x11);
     let words = [
-        (U256::from(268), U256::from(2)),
-        (U256::from(278), U256::MAX),
-        (U256::from(293), U256::from(3) | (U256::from(7) << 48)),
+        (U256::from(251), U256::from(2)),
+        (U256::from(255), U256::MAX),
+        (U256::from(260), U256::from(3) | (U256::from(7) << 48)),
     ];
     let (root, raw) = inbox_fixture(inbox, &words);
     let values = verify_anchor_inbox_witness(&raw, inbox, root).unwrap();
@@ -34,7 +34,7 @@ fn genuine_anchor_account_and_exact_ordered_storage_paths_verify() {
                 .unwrap_or_default()
         );
     }
-    assert_eq!(ANCHOR_INBOX_SLOTS, [268, 270, 271, 278, 279, 293]);
+    assert_eq!(ANCHOR_INBOX_SLOTS, [251, 253, 254, 255, 256, 260]);
     assert!(verify_anchor_inbox_witness(&raw, inbox, B256::ZERO).is_err());
 }
 
@@ -136,7 +136,7 @@ fn anchor_absence_path_rejects_unused_descendants_after_mismatching_extension() 
     use alloy_primitives::keccak256;
     use alloy_trie::Nibbles;
     let inbox = Address::repeat_byte(0x11);
-    let target = Nibbles::unpack(keccak256(B256::from(U256::from(268))));
+    let target = Nibbles::unpack(keccak256(B256::from(U256::from(251))));
     let first = (1000u64..)
         .find(|slot| {
             Nibbles::unpack(keccak256(B256::from(U256::from(*slot)))).get(0) != target.get(0)

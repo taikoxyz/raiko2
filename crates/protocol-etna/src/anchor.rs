@@ -6,8 +6,30 @@ use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use alloy_rlp::{Decodable, Header};
 use alloy_trie::{EMPTY_ROOT_HASH, Nibbles, proof::verify_proof};
 
+const GENERATION: u64 = 251;
+const CHECKPOINT: u64 = 253;
+const FALLBACK_KEYS_HASH: u64 = 255;
+const MIN_TOTAL_STAKE: u64 = 256;
+const RULES_SCHEDULE: u64 = 260;
+
+/// Generation and deployment configuration at Q, before the generation mapping proofs.
+pub const REFERENCE_INBOX_SLOTS: [u64; 2] = [GENERATION, 252];
+
+/// Governance inputs used even for a parent-only anchor.
+pub const COMMITTEE_INBOX_SLOTS: [u64; 2] = [FALLBACK_KEYS_HASH, MIN_TOTAL_STAKE];
+
+/// Acceptance checks read generation, checkpoint height and rules from an ordinary anchor.
+pub const CONTEXT_INBOX_SLOTS: [u64; 3] = [GENERATION, CHECKPOINT, RULES_SCHEDULE];
+
 /// Required anchor Inbox slots, in their committed wire order.
-pub const ANCHOR_INBOX_SLOTS: [u64; 6] = [268, 270, 271, 278, 279, 293];
+pub const ANCHOR_INBOX_SLOTS: [u64; 6] = [
+    GENERATION,
+    CHECKPOINT,
+    CHECKPOINT + 1,
+    FALLBACK_KEYS_HASH,
+    MIN_TOTAL_STAKE,
+    RULES_SCHEDULE,
+];
 
 /// A carried anchor does not satisfy the canonical `AccountWitness` layout.
 #[derive(Debug, thiserror::Error)]

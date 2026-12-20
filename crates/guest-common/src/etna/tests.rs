@@ -397,6 +397,10 @@ struct RangeFixture {
 
 impl RangeFixture {
     fn new(count: usize) -> Self {
+        Self::with_generation(count, 2)
+    }
+
+    fn with_generation(count: usize, generation: u64) -> Self {
         let stock_block = hex::decode(
             include_str!("../../../protocol-etna/tests/fixtures/first-block.hex").trim(),
         )
@@ -409,7 +413,7 @@ impl RangeFixture {
             l1_chain_id: U256::from(1),
             l2_chain_id: U256::from(167_001),
             inbox: Address::repeat_byte(0x11),
-            generation: 2,
+            generation,
         };
         let parent = Header {
             number: 17,
@@ -422,7 +426,9 @@ impl RangeFixture {
         let l1_headers = fixture_l1_headers(count);
         for (index, raw_l1) in l1_headers.iter().enumerate().take(count) {
             let height = parent.number + u64::try_from(index).unwrap() + 1;
-            let mut extra_data = hex!("6400000000000200000000000000000000000000000000000000000000");
+            let mut extra_data = [0u8; 29];
+            extra_data[0] = 100;
+            extra_data[1..7].copy_from_slice(&generation.to_be_bytes()[2..]);
             extra_data[7..13].copy_from_slice(&height.to_be_bytes()[2..]);
 
             // The fixture is a legacy transaction, whose network encoding is its original RLP.

@@ -3,6 +3,10 @@ use super::*;
 use crate::etna::{etna_devnet_config, verify_range_input_acceptance, EtnaAcceptancePolicy};
 
 fn fixture_with_context(count: usize, overrides: &[(U256, U256)]) -> Fixture {
+    fixture_in_generation(count, overrides, 2)
+}
+
+fn fixture_in_generation(count: usize, overrides: &[(U256, U256)], generation: u64) -> Fixture {
     Fixture::with_fixture_parameters(
         count,
         Candidate::Valid,
@@ -10,7 +14,10 @@ fn fixture_with_context(count: usize, overrides: &[(U256, U256)]) -> Fixture {
         false,
         overrides,
         U256::from(0x0701),
-        Some(4),
+        Some(FixtureContext {
+            generation,
+            interval: 4,
+        }),
     )
 }
 fn policy(input: &ConsensusRangeInput<ExecutionWitness>) -> EtnaAcceptancePolicy {
@@ -42,8 +49,17 @@ fn verify_acceptance(
 
 #[test]
 fn native_acceptance_verifies_genuine_ranges_and_exports_sgx_request() {
-    for (count, start) in [(1, 0), (2, 0), (3, 0), (4, 2), (100, 0)] {
-        let fixture = fixture_with_context(count, &[]);
+    // At a fresh start both the generation counter and S have zero-valued MPT
+    // openings. The L1 start block must still be present in generation zero.
+    for (generation, count, start) in [
+        (0, 1, 0),
+        (2, 1, 0),
+        (2, 2, 0),
+        (2, 3, 0),
+        (2, 4, 2),
+        (2, 100, 0),
+    ] {
+        let fixture = fixture_in_generation(count, &[], generation);
         let (input, source, context) = owned(&fixture, start);
         if count != 100 {
             assert!(
@@ -68,7 +84,7 @@ fn native_acceptance_verifies_genuine_ranges_and_exports_sgx_request() {
             digest,
             input.range.statement.as_statement().try_digest().unwrap()
         );
-        if count == 1 {
+        if generation == 0 {
             export_request(
                 &fixture,
                 &input,
@@ -99,7 +115,7 @@ fn export_request(
     if let Some(path) = std::env::var_os(output_env) {
         let executions = fixture.execution.witnesses.iter().map(|witness| serde_json::json!({"witness": witness, "ancestor_headers": witness.headers})).collect::<Vec<_>>();
         let request = serde_json::json!({
-            "schema": "raiko2-etna-request-v3",
+            "schema": crate::etna::wire::RAIKO2_ETNA_REQUEST_SCHEMA,
             "payload": {
                 "input": input, "data_source": source, "executions": executions,
                 "shared_state_nodes": [], "staking": STAKING,
@@ -132,10 +148,10 @@ fn native_acceptance_rejects_proven_context_words_after_valid_native_composition
     .timestamp();
     let origin = origin_slots(2);
     for (slot, value, expected) in [
-        (U256::from(270), U256::from(2), "checkpoint"),
-        (U256::from(293), U256::from(1) << 48, "ruleset"),
+        (U256::from(253), U256::from(2), "checkpoint"),
+        (U256::from(260), U256::from(1) << 48, "ruleset"),
         (
-            U256::from(293),
+            U256::from(260),
             U256::from(anchor - 1) << 144,
             "planned stop",
         ),
@@ -165,25 +181,33 @@ fn native_acceptance_rejects_proven_context_words_after_valid_native_composition
     }
 }
 
-/// A later slot-282 write must not change the timing fixed by this generation's origin.
+/// The generation-0 record is independent of the active recovery generation.
 #[test]
-fn native_acceptance_uses_immutable_origin_timing_instead_of_q_slot_282() {
-    let age_slot = U256::from_be_bytes(origin_slots(2)[4].0);
-    for mutable in [U256::ZERO, U256::MAX, U256::from(1151), U256::from(7200)] {
+fn native_acceptance_requires_the_deployment_start_at_q() {
+    let start = origin_slots(0);
+    for (slot, value) in [
+        (start[1], U256::ZERO),     // Missing start.
+        (start[1], U256::from(19)), // After this generation's L1 origin.
+        (start[0], U256::ONE),      // After this generation's L2 origin.
+        (start[0], U256::ONE << 48),
+    ] {
         let fixture = fixture_with_context(
-            2,
-            &[(age_slot, U256::from(1152)), (U256::from(282), mutable)],
+            1,
+            &[
+                (U256::from_be_bytes(slot.0), value),
+                // The former packed start word cannot stand in for the mapping proof.
+                (U256::from(272), U256::from(15) << 48),
+            ],
         );
         let (input, source, _) = owned(&fixture, 0);
-        let result = verify_acceptance(&fixture, 0, &input, &source, &policy(&input));
+        let error = verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap_err();
         assert!(
-            result.is_ok(),
-            "mutable slot 282 must be irrelevant: {result:#?}"
+            format!("{error:#}").contains("invalid generation origin record"),
+            "{error:#}"
         );
     }
 }
 
-/// Valid mutable settings must not impose a stricter limit than the fixed generation policy.
 #[test]
 fn native_acceptance_enforces_the_immutable_generation_age_at_its_boundary() {
     let age_slot = U256::from_be_bytes(origin_slots(2)[4].0);
@@ -195,7 +219,10 @@ fn native_acceptance_enforces_the_immutable_generation_age_at_its_boundary() {
             false,
             &[(age_slot, U256::from(7200))],
             U256::from(0x0701),
-            Some(age),
+            Some(FixtureContext {
+                generation: 2,
+                interval: age,
+            }),
         );
         let (input, source, context) = owned(&fixture, 0);
         verify_owned(&fixture, 0, &input, &source, &context, &parameters()).unwrap();
@@ -209,9 +236,8 @@ fn native_acceptance_enforces_the_immutable_generation_age_at_its_boundary() {
     }
 }
 
-/// Valid mutable settings cannot repair a malformed immutable generation timing word.
 #[test]
-fn native_acceptance_rejects_invalid_origin_timing_even_if_slot_282_is_valid() {
+fn native_acceptance_rejects_invalid_origin_timing() {
     let age_slot = U256::from_be_bytes(origin_slots(2)[4].0);
     for invalid in [
         U256::ZERO,
@@ -250,8 +276,8 @@ fn native_acceptance_distinguishes_amsterdam_block_gas_from_receipt_gas() {
     // Independently encoded EIP-7928 lists: history, beacon roots and staking at index 0,
     // then sender, beneficiary and recipient at index 1. No zero-share treasury access.
     let expected = [
-        alloy_primitives::b256!("23af264045b0549ebf0d8d85c3eecccf65033810c47221990fd06b622f151b00"),
-        alloy_primitives::b256!("e0c6aa1c6675726bcd6ec10341cebbff63ef676431b4d9280a6aec804bf312aa"),
+        alloy_primitives::b256!("71fac9f6e9e5a832037522932be5b95c4a2a97b1ee35f70e450a38bacb3741f7"),
+        alloy_primitives::b256!("0d3b006ec406b04761606427a5e420284666e8067ac52ba2255976dfbb6f47d4"),
     ];
     for (block, hash) in blocks.iter().zip(expected) {
         assert_eq!(block.execution.block_access_list_hash, Some(hash));
@@ -355,6 +381,8 @@ fn native_acceptance_binds_statement_reference_policy_and_actual_state_nodes() {
     let fixture = fixture_with_context(2, &[]);
     for mutation in [
         "Q",
+        "Q height",
+        "L2 chain",
         "parent",
         "deployment",
         "origin_nodes",
@@ -365,6 +393,8 @@ fn native_acceptance_binds_statement_reference_policy_and_actual_state_nodes() {
         let mut accepted = policy(&input);
         match mutation {
             "Q" => input.range.statement.l1_reference_block_hash = B256::ZERO,
+            "Q height" => input.range.statement.input.l1_reference_block_number += U256::ONE,
+            "L2 chain" => input.range.statement.l2_chain_id += U256::ONE,
             "parent" => input.range.statement.parent_hash = B256::ZERO,
             "deployment" => accepted.chain.inbox = Address::with_last_byte(0x77),
             "origin_nodes" => input.consensus.reference_state.state.clear(),
@@ -382,9 +412,9 @@ fn native_acceptance_binds_statement_reference_policy_and_actual_state_nodes() {
 }
 
 #[test]
-fn native_acceptance_ignores_reserved_slot_281_for_carried_and_inherited_anchors() {
+fn native_acceptance_ignores_recovery_nonce_for_carried_and_inherited_anchors() {
     for (count, start) in [(1, 0), (2, 1)] {
-        let fixture = fixture_with_context(count, &[(U256::from(281), U256::MAX)]);
+        let fixture = fixture_with_context(count, &[(U256::from(259), U256::MAX)]);
         let (input, source, _) = owned(&fixture, start);
         let digest = verify_acceptance(&fixture, start, &input, &source, &policy(&input)).unwrap();
         assert_eq!(
@@ -459,7 +489,7 @@ fn sp1_range_binds_verified_statement_to_child_and_rejects_incomplete_context() 
     assert_eq!(run(&request).unwrap(), alloy_primitives::keccak256(words));
 
     let mut bad = request.clone();
-    bad.schema.push('x');
+    bad.schema = "raiko2-etna-request-v3".to_owned();
     assert!(run(&bad).is_err());
     bad = request.clone();
     bad.payload.verifier_address = Address::ZERO;

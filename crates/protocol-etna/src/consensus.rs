@@ -28,14 +28,53 @@ pub enum ConsensusError {
     Validators,
 }
 
-/// The five consecutive Inbox origin words at mapping slot 290 for this generation.
+/// The five consecutive Inbox origin words at mapping slot 258 for this generation.
 #[must_use]
 pub fn origin_slots(generation: u64) -> [B256; 5] {
     let mut preimage = [0u8; 64];
     preimage[..32].copy_from_slice(&U256::from(generation).to_be_bytes::<32>());
-    preimage[32..].copy_from_slice(&U256::from(290).to_be_bytes::<32>());
+    preimage[32..].copy_from_slice(&U256::from(258).to_be_bytes::<32>());
     let base = U256::from_be_bytes(keccak256(preimage).0);
     core::array::from_fn(|offset| B256::from(base.wrapping_add(U256::from(offset))))
+}
+
+/// Q opens the current origin plus S and `L1_0` from generation zero after recovery.
+/// During generation zero the five current words already include both start fields.
+#[must_use]
+pub fn reference_origin_slots(generation: u64) -> alloc::vec::Vec<B256> {
+    let mut slots = origin_slots(generation).to_vec();
+    if generation != 0 {
+        slots.extend_from_slice(&origin_slots(0)[..2]);
+    }
+    slots
+}
+
+/// Reads the current origin and the deployment start height S from Q's ordered openings.
+///
+/// # Errors
+/// Rejects a missing start record (zero L1 block), an invalid width or length, or an origin
+/// preceding the deployment start. The caller authenticates the rest with [`authenticate_origin`].
+pub fn reference_origin(
+    generation: u64,
+    words: &[U256],
+) -> Result<(&[U256; 5], u64), ConsensusError> {
+    let (current, extra) = words
+        .split_first_chunk::<5>()
+        .ok_or(ConsensusError::Origin)?;
+    let (height, number) = match (generation, extra) {
+        (0, []) => (current[0], current[1]),
+        (1.., [height, number]) => (*height, *number),
+        _ => return Err(ConsensusError::Origin),
+    };
+    if number.is_zero()
+        || height > current[0]
+        || number > current[1]
+        || current[0] > U256::from(UINT48_MAX)
+        || current[1] > U256::from(UINT48_MAX)
+    {
+        return Err(ConsensusError::Origin);
+    }
+    Ok((current, height.to::<u64>()))
 }
 
 /// Checks a proven origin record and its fallback preimage against the range's generation origin.
@@ -63,7 +102,7 @@ pub fn authenticate_origin(
     if fallback.hash() != fallback_keys_hash {
         return Err(ConsensusError::FallbackHash);
     }
-    // The generation fixes its own age limit independently of later changes to Inbox slot 282.
+    // The generation snapshots the Inbox implementation's immutable age limit at creation.
     let max_anchor_age = narrow(words[4])
         .filter(|age| *age >= MIN_MAX_ANCHOR_AGE)
         .ok_or(ConsensusError::Origin)?;
@@ -79,7 +118,7 @@ pub fn authenticate_origin(
 /// Applies the authoritative shared-core decision to the complete authenticated snapshot.
 ///
 /// # Errors
-/// Rejects a fallback list that does not open the deciding anchor's slot 278, and native sets
+/// Rejects a fallback list that does not open the deciding anchor's slot 255, and native sets
 /// that cannot satisfy the canonical key/address/power constraints. An unusable candidate is
 /// ordinary fallback, including a stale full-width height or malformed high record bits.
 pub fn derive_signers(

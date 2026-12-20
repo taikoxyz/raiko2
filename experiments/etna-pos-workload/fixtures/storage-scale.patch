@@ -239,10 +239,10 @@
      Valid,
      Stale,
      Invalid,
-@@ -167,7 +180,27 @@
-         context_interval: Option<u64>,
+@@ -172,8 +185,28 @@
+         context: Option<FixtureContext>,
      ) -> Self {
-         let complete_context = context_interval.is_some();
+         let complete_context = context.is_some();
 -        let fallback = keys();
 +        let mut signers = Vec::new();
 +        let (fallback, scale) = if let Candidate::StorageScale(case) = candidate {
@@ -266,7 +266,8 @@
 +            (keys(), None)
 +        };
          let params = parameters();
-         let mut range = RangeFixture::new(1);
+         let mut range =
+             RangeFixture::with_generation(1, context.as_ref().map_or(2, |c| c.generation));
          let inbox = range.context.domain.inbox;
 @@ -281,7 +314,7 @@
          let fallback_set = Validators::from_members(&fallback.validator_set()).unwrap();
@@ -377,7 +378,7 @@
 +        false,
 +        &[],
 +        U256::from(0x0701),
-+        Some(4),
++        Some(FixtureContext { generation: 2, interval: 4 }),
 +    );
 +    let (input, source, _) = owned(&fixture, 0);
 +    let digest = verify_acceptance(&fixture, 0, &input, &source, &policy(&input)).unwrap();

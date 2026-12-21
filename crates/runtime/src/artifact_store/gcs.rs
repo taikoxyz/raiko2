@@ -1,5 +1,5 @@
 use super::{
-    CANONICAL_PREFLIGHT_SCHEMA_V1, CanonicalPreflightDeleteResult, CanonicalPreflightDescriptor,
+    CANONICAL_PREFLIGHT_SCHEMA_V2, CanonicalPreflightDeleteResult, CanonicalPreflightDescriptor,
     CanonicalPreflightKeyV1, CanonicalPreflightObject, CanonicalPreflightPutResult,
     CanonicalPreflightStore, ExactDeleteResult, ProofArtifactConflict, ProofArtifactContentMissing,
     ProofArtifactDeleteResult, ProofArtifactDescriptor, ProofArtifactKey, ProofArtifactObject,
@@ -346,7 +346,7 @@ impl GcsProofArtifactStore {
 
     fn validate_canonical_preflight_key(key: &CanonicalPreflightKeyV1) -> Result<()> {
         anyhow::ensure!(
-            key.schema == CANONICAL_PREFLIGHT_SCHEMA_V1,
+            key.schema == CANONICAL_PREFLIGHT_SCHEMA_V2,
             "unsupported canonical preflight key schema {}",
             key.schema
         );

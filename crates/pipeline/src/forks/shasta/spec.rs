@@ -2,8 +2,8 @@ use super::checkpoint_verify::verify_guest_input_checkpoint_against_l2_rpc;
 use super::host_l2_chain_spec_from_context;
 use super::manifest::ShastaManifestBuilder;
 use super::preflight_cache::{
-    CANONICAL_PREFLIGHT_SCHEMA_V1, CanonicalPreflightKeyV1, CanonicalPreflightLocatorKeyV1,
-    CanonicalPreflightLocatorV1, CanonicalShastaManifestV1, CanonicalShastaPreflightV1,
+    CANONICAL_PREFLIGHT_SCHEMA_V2, CanonicalPreflightKeyV1, CanonicalPreflightLocatorKeyV1,
+    CanonicalPreflightLocatorV1, CanonicalShastaManifestV1, CanonicalShastaPreflightV2,
     CanonicalStatelessInputV1, PreflightCoordinator, chain_rules_fingerprint,
     proposal_event_digest,
 };
@@ -16,22 +16,19 @@ use alloy_consensus::{
     Header,
     transaction::{SignerRecoverable, Transaction as _},
 };
-use alloy_primitives::{Address, B256, Bytes, U256};
+use alloy_primitives::{Address, B256, Bytes};
 use alloy_rlp::{Encodable, Header as RlpHeader};
-use alloy_sol_types::{SolCall, sol};
 use futures::{StreamExt, stream};
 use raiko2_guest_common::prove_shasta_proposal;
 use raiko2_primitives::{
     ChainSpec, ExecutionWitness, PreflightRpcClientConfig, ProofContext, ProofType, RaikoError,
-    RaikoResult, StatelessInput, SupportedChainSpecs, WitnessStateNode,
+    RaikoResult, StatelessInput, SupportedChainSpecs, WitnessHeader,
     chain_spec::{ForkCondition, ForkId, TaikoFork},
-    shasta_checkpoint_storage_slots, storage_slot_key,
 };
 use raiko2_primitives_shasta::{
-    AnchorSourceSpan, GuestInput, build_proof_carry_data_with_chain_spec,
-    instance::SHASTA_PROPOSAL_ID_MAX, should_bypass_stalled_anchor_linkage,
-    validate_anchor_progression, validate_source_aware_anchor_progression,
-    verify_proposal_mode_blob_usage,
+    AnchorCheckpoint, AnchorSourceSpan, GuestInput, ParentAnchorProof,
+    build_proof_carry_data_with_chain_spec, inherited_anchor_count,
+    instance::SHASTA_PROPOSAL_ID_MAX, verify_proposal_mode_blob_usage,
 };
 use raiko2_protocol::ManifestChainSpec;
 use raiko2_protocol_shasta::shasta::{
@@ -42,8 +39,7 @@ use raiko2_protocol_shasta::shasta::{
     manifest::BlockManifest,
     prepare_source_manifest_with_max_blocks,
 };
-use raiko2_provider::{Provider, RpcClientConfig, StorageProofTargets};
-use raiko2_stateless::read_parent_storage_with_witness_resources;
+use raiko2_provider::{Provider, RpcClientConfig};
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -51,17 +47,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tracing::{info, warn};
-
-sol! {
-    #[derive(Debug)]
-    struct AnchorV4Checkpoint {
-        uint48 blockNumber;
-        bytes32 blockHash;
-        bytes32 stateRoot;
-    }
-
-    function anchorV4(AnchorV4Checkpoint _checkpoint) external;
-}
 
 const DEFAULT_PREFLIGHT_CHUNK_SIZE: usize = 8;
 const DEFAULT_PREFLIGHT_CHUNK_CONCURRENCY: usize = 6;
@@ -258,7 +243,7 @@ fn canonical_preflight_locator_key(
     let chain_rules_fingerprint = chain_rules_fingerprint(l1_chain_spec, l2_chain_spec)
         .map_err(|error| RaikoError::Serialization(error.to_string()))?;
     Ok(CanonicalPreflightLocatorKeyV1 {
-        schema: CANONICAL_PREFLIGHT_SCHEMA_V1,
+        schema: CANONICAL_PREFLIGHT_SCHEMA_V2,
         blob_proof_type,
         l1_chain_id: ctx.request.l1_chain_id,
         l2_chain_id: ctx.request.l2_chain_id,
@@ -306,7 +291,7 @@ async fn resolve_canonical_preflight_locator<P: Provider>(
         .map_err(|error| RaikoError::Serialization(error.to_string()))?;
     Ok(CanonicalPreflightLocatorV1 {
         key: CanonicalPreflightKeyV1 {
-            schema: CANONICAL_PREFLIGHT_SCHEMA_V1,
+            schema: CANONICAL_PREFLIGHT_SCHEMA_V2,
             blob_proof_type: locator_key.blob_proof_type,
             l1_chain_id: locator_key.l1_chain_id,
             l2_chain_id: locator_key.l2_chain_id,
@@ -502,7 +487,7 @@ async fn build_canonical_preflight_for_locator<P: Provider>(
     provider: &P,
     chain_spec: &ChainSpec,
     locator: &CanonicalPreflightLocatorV1,
-) -> RaikoResult<CanonicalShastaPreflightV1> {
+) -> RaikoResult<CanonicalShastaPreflightV2> {
     build_canonical_preflight_from_parts(
         ctx,
         provider,
@@ -521,7 +506,7 @@ async fn build_canonical_preflight_from_parts<P: Provider>(
     block_numbers: &[u64],
     expected_proposal_id: u64,
     proposal_event: ShastaEventData,
-) -> RaikoResult<CanonicalShastaPreflightV1> {
+) -> RaikoResult<CanonicalShastaPreflightV2> {
     let first_block_no = block_numbers.first().copied().ok_or_else(|| {
         RaikoError::Preflight("cannot build Shasta preflight without blocks".to_string())
     })?;
@@ -534,15 +519,18 @@ async fn build_canonical_preflight_from_parts<P: Provider>(
     ensure_unzen_preflight_blocks(chain_spec, &blocks)?;
     let mut manifest =
         build_preflight_manifest(ctx, provider, chain_spec, &blocks, proposal_event).await?;
-    let parent_block =
-        fetch_preflight_parent_block_for_tx_lists(provider, &manifest, &blocks).await?;
+    let parent_block = if manifest.proposal_event.proposal.sources.is_empty() {
+        None
+    } else {
+        Some(fetch_preflight_parent_block(provider, first_block_no).await?)
+    };
     let source_data =
         derive_preflight_source_data(chain_spec, &manifest, parent_block.as_ref(), &blocks)?;
     let tx_lists = derive_preflight_tx_lists(source_data.as_ref(), &blocks)?;
     let canonical_block_matches_manifest = source_data
         .as_ref()
         .is_some_and(|data| executed_transactions_match_manifest(&blocks, &data.manifest_blocks));
-    hydrate_shasta_l1_headers(
+    let inherited_checkpoints = hydrate_shasta_l1_headers(
         provider,
         chain_spec.chain_id,
         &blocks,
@@ -558,7 +546,7 @@ async fn build_canonical_preflight_from_parts<P: Provider>(
         tx_list_count = tx_lists.as_ref().map(Vec::len).unwrap_or_default(),
         "derived shasta tx-list witness inputs"
     );
-    let mut witnesses = fetch_preflight_witnesses(
+    let witnesses = fetch_preflight_witnesses(
         provider,
         chain_spec,
         ctx.request.proposal_id,
@@ -569,17 +557,6 @@ async fn build_canonical_preflight_from_parts<P: Provider>(
         },
     )
     .await?;
-    hydrate_shasta_parent_checkpoint_witness(
-        provider,
-        chain_spec,
-        &blocks,
-        &manifest,
-        source_data
-            .as_ref()
-            .map(|source_data| source_data.source_spans.as_slice()),
-        &mut witnesses,
-    )
-    .await?;
     info!(
         proposal_id = ctx.request.proposal_id,
         witness_count = witnesses.len(),
@@ -588,16 +565,39 @@ async fn build_canonical_preflight_from_parts<P: Provider>(
         "shasta tx-list witnesses ready"
     );
     validate_block_range(&witnesses, expected_proposal_id)?;
-    Ok(build_canonical_preflight(manifest, witnesses))
+    let parent_anchor_proof = if inherited_checkpoints.is_empty() {
+        None
+    } else {
+        let parent = match parent_block {
+            Some(parent) => parent,
+            None => fetch_preflight_parent_block(provider, first_block_no).await?,
+        };
+        Some(build_parent_anchor_proof(
+            &parent,
+            &witnesses[0],
+            manifest
+                .prover_data
+                .last_anchor_block_number
+                .unwrap_or_default(),
+            &inherited_checkpoints,
+        )?)
+    };
+    Ok(build_canonical_preflight(
+        manifest,
+        witnesses,
+        parent_anchor_proof,
+    ))
 }
 
 fn build_canonical_preflight(
     manifest: raiko2_protocol_shasta::TaikoManifest,
     witnesses: Vec<StatelessInput>,
-) -> CanonicalShastaPreflightV1 {
+    parent_anchor_proof: Option<ParentAnchorProof>,
+) -> CanonicalShastaPreflightV2 {
     let mut input = GuestInput {
         taiko: manifest,
         witnesses,
+        parent_anchor_proof,
         proof_carry_data: raiko2_protocol_shasta::shasta::ProofCarryData::default(),
         proposal_ancestor_headers: Vec::new(),
         proposal_state_nodes: Vec::new(),
@@ -606,8 +606,8 @@ fn build_canonical_preflight(
     canonicalize_guest_input(&input)
 }
 
-pub(crate) fn canonicalize_guest_input(input: &GuestInput) -> CanonicalShastaPreflightV1 {
-    CanonicalShastaPreflightV1 {
+pub(crate) fn canonicalize_guest_input(input: &GuestInput) -> CanonicalShastaPreflightV2 {
+    CanonicalShastaPreflightV2 {
         manifest: CanonicalShastaManifestV1 {
             proposal_id: input.taiko.proposal_id,
             l1_header: input.taiko.l1_header.clone(),
@@ -627,11 +627,12 @@ pub(crate) fn canonicalize_guest_input(input: &GuestInput) -> CanonicalShastaPre
             .collect(),
         proposal_ancestor_headers: input.proposal_ancestor_headers.clone(),
         proposal_state_nodes: input.proposal_state_nodes.clone(),
+        parent_anchor_proof: input.parent_anchor_proof.clone(),
     }
 }
 
 pub(crate) fn materialize_guest_input(
-    core: &CanonicalShastaPreflightV1,
+    core: &CanonicalShastaPreflightV2,
     ctx: &ProofContext,
     trusted_chain_spec: &ChainSpec,
     proof_type: ProofType,
@@ -644,7 +645,22 @@ pub(crate) fn materialize_guest_input(
         )));
     }
 
-    let mut input = GuestInput {
+    let mut input = guest_input_from_core(
+        core,
+        trusted_chain_spec,
+        ShastaManifestBuilder::parse_prover_data(ctx)?,
+    );
+    input.proof_carry_data =
+        build_proof_carry_data_with_chain_spec(&input, proof_type, trusted_chain_spec)?;
+    Ok(input)
+}
+
+fn guest_input_from_core(
+    core: &CanonicalShastaPreflightV2,
+    trusted_chain_spec: &ChainSpec,
+    prover_data: raiko2_protocol_shasta::TaikoProverData,
+) -> GuestInput {
+    GuestInput {
         taiko: raiko2_protocol_shasta::TaikoManifest {
             proposal_id: core.manifest.proposal_id,
             l1_header: core.manifest.l1_header.clone(),
@@ -654,7 +670,7 @@ pub(crate) fn materialize_guest_input(
                 chain_id: trusted_chain_spec.chain_id,
                 is_taiko: trusted_chain_spec.is_taiko,
             },
-            prover_data: ShastaManifestBuilder::parse_prover_data(ctx)?,
+            prover_data,
             blob_proof_type: core.manifest.blob_proof_type,
             data_sources: core.manifest.data_sources.clone(),
             l1_ancestor_headers: core.manifest.l1_ancestor_headers.clone(),
@@ -672,10 +688,8 @@ pub(crate) fn materialize_guest_input(
         proof_carry_data: raiko2_protocol_shasta::shasta::ProofCarryData::default(),
         proposal_ancestor_headers: core.proposal_ancestor_headers.clone(),
         proposal_state_nodes: core.proposal_state_nodes.clone(),
-    };
-    input.proof_carry_data =
-        build_proof_carry_data_with_chain_spec(&input, proof_type, trusted_chain_spec)?;
-    Ok(input)
+        parent_anchor_proof: core.parent_anchor_proof.clone(),
+    }
 }
 
 fn preflight_chunk_size() -> usize {
@@ -876,171 +890,6 @@ fn collect_preflight_account_targets(tx_list: Option<&Bytes>) -> RaikoResult<Vec
     targets.sort_unstable();
     targets.dedup();
     Ok(targets)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ParentCheckpointValidationScope {
-    All,
-    ForcedPrefix(usize),
-}
-
-fn parent_checkpoint_validation_scope(
-    anchor_block_numbers: &[u64],
-    source_spans: Option<&[AnchorSourceSpan]>,
-    last_anchor_block_number: u64,
-    origin_block_number: u64,
-    chain_id: u64,
-) -> RaikoResult<Option<ParentCheckpointValidationScope>> {
-    if should_bypass_stalled_anchor_linkage(
-        anchor_block_numbers,
-        last_anchor_block_number,
-        origin_block_number,
-        chain_id,
-    ) {
-        return Ok(Some(ParentCheckpointValidationScope::All));
-    }
-
-    let Some(source_spans) = source_spans else {
-        return Ok(None);
-    };
-    let plan = validate_source_aware_anchor_progression(
-        anchor_block_numbers,
-        source_spans,
-        last_anchor_block_number,
-        origin_block_number,
-        chain_id,
-    )
-    .map_err(RaikoError::Preflight)?;
-    if plan.requires_parent_checkpoint {
-        Ok(Some(ParentCheckpointValidationScope::ForcedPrefix(
-            plan.l1_header_anchor_start_index,
-        )))
-    } else {
-        Ok(None)
-    }
-}
-
-async fn fetch_parent_checkpoint_witness_nodes<P: Provider>(
-    provider: &P,
-    witness_block_number: u64,
-    checkpoint_store: Address,
-    checkpoint_block_number: u64,
-) -> RaikoResult<Vec<WitnessStateNode>> {
-    let block_numbers = [witness_block_number];
-    let (block_hash_slot, state_root_slot) =
-        shasta_checkpoint_storage_slots(checkpoint_block_number);
-    let targets: StorageProofTargets = vec![vec![(
-        checkpoint_store,
-        vec![
-            storage_slot_key(block_hash_slot),
-            storage_slot_key(state_root_slot),
-        ],
-    )]];
-    let mut checkpoint_witness_nodes = retry_shasta_preflight_operation(
-        "fetch shasta parent checkpoint storage proof",
-        || async {
-            provider
-                .batch_storage_proof_witnesses(&block_numbers, &targets)
-                .await
-        },
-    )
-    .await?;
-    if checkpoint_witness_nodes.len() != 1 {
-        return Err(RaikoError::Provider(format!(
-            "provider returned {} checkpoint proof witness batches for 1 requested block",
-            checkpoint_witness_nodes.len()
-        )));
-    }
-    let nodes = checkpoint_witness_nodes.remove(0);
-    if nodes.is_empty() {
-        return Err(RaikoError::Provider(
-            "provider returned no checkpoint proof witness nodes for Shasta parent checkpoint"
-                .to_string(),
-        ));
-    }
-    Ok(nodes)
-}
-
-async fn hydrate_shasta_parent_checkpoint_witness<P: Provider>(
-    provider: &P,
-    chain_spec: &ChainSpec,
-    blocks: &[reth_ethereum_primitives::Block],
-    manifest: &raiko2_protocol_shasta::TaikoManifest,
-    source_spans: Option<&[AnchorSourceSpan]>,
-    witnesses: &mut [StatelessInput],
-) -> RaikoResult<()> {
-    let proposal = &manifest.proposal_event.proposal;
-    let origin_block_number = proposal.originBlockNumber.to::<u64>();
-    let anchor_checkpoints = blocks
-        .iter()
-        .map(decode_anchor_checkpoint)
-        .collect::<RaikoResult<Vec<_>>>()?;
-    let anchor_block_numbers = anchor_checkpoints
-        .iter()
-        .map(|checkpoint| checkpoint.block_number)
-        .collect::<Vec<_>>();
-    let last_anchor_block_number = manifest
-        .prover_data
-        .last_anchor_block_number
-        .unwrap_or_default();
-    let Some(validation_scope) = parent_checkpoint_validation_scope(
-        &anchor_block_numbers,
-        source_spans,
-        last_anchor_block_number,
-        origin_block_number,
-        chain_spec.chain_id,
-    )?
-    else {
-        return Ok(());
-    };
-
-    let checkpoint_store = chain_spec.checkpoint_store_contract.ok_or_else(|| {
-        RaikoError::InvalidRequestConfig(
-            "chain_spec.checkpoint_store_contract required for stalled Shasta anchor validation"
-                .to_string(),
-        )
-    })?;
-    let first_witness = witnesses.first_mut().ok_or_else(|| {
-        RaikoError::Preflight(
-            "cannot hydrate Shasta checkpoint proof without witnesses".to_string(),
-        )
-    })?;
-    let nodes = fetch_parent_checkpoint_witness_nodes(
-        provider,
-        first_witness.block.header.number,
-        checkpoint_store,
-        last_anchor_block_number,
-    )
-    .await?;
-    first_witness.witness.state.extend(nodes);
-    first_witness.witness.state = ExecutionWitness::canonicalize_state_nodes(std::mem::take(
-        &mut first_witness.witness.state,
-    ));
-    let parent_checkpoint =
-        parent_checkpoint_from_witness(chain_spec, first_witness, last_anchor_block_number)?;
-    match validation_scope {
-        ParentCheckpointValidationScope::All => {
-            validate_anchor_checkpoints_match_parent(
-                &anchor_checkpoints,
-                &parent_checkpoint,
-                "anchor checkpoint",
-            )?;
-        }
-        ParentCheckpointValidationScope::ForcedPrefix(forced_prefix_len) => {
-            let forced_checkpoints =
-                anchor_checkpoints.get(..forced_prefix_len).ok_or_else(|| {
-                    RaikoError::Preflight(format!(
-                        "invalid forced inclusion anchor checkpoint range {forced_prefix_len}"
-                    ))
-                })?;
-            validate_anchor_checkpoints_match_parent(
-                forced_checkpoints,
-                &parent_checkpoint,
-                "forced inclusion anchor checkpoint",
-            )?;
-        }
-    }
-    Ok(())
 }
 
 async fn fetch_preflight_chunk<P: Provider>(
@@ -1244,36 +1093,19 @@ fn derive_preflight_tx_lists(
         .map(Some)
 }
 
-async fn fetch_preflight_parent_block_for_tx_lists<P: Provider>(
+async fn fetch_preflight_parent_block<P: Provider>(
     provider: &P,
-    manifest: &raiko2_protocol_shasta::TaikoManifest,
-    blocks: &[reth_ethereum_primitives::Block],
-) -> RaikoResult<Option<reth_ethereum_primitives::Block>> {
-    if manifest.proposal_event.proposal.sources.is_empty() {
-        return Ok(None);
-    }
-    let first_block = blocks.first().ok_or_else(|| {
-        RaikoError::Preflight("cannot fetch Shasta tx-list parent without blocks".to_string())
+    first_block_number: u64,
+) -> RaikoResult<reth_ethereum_primitives::Block> {
+    let number = first_block_number.checked_sub(1).ok_or_else(|| {
+        RaikoError::Preflight("cannot fetch Shasta parent for block 0".to_string())
     })?;
-    let parent_block_number = first_block.header.number.checked_sub(1).ok_or_else(|| {
-        RaikoError::Preflight("cannot derive Shasta tx-list parent for block 0".to_string())
-    })?;
-    let parent_blocks =
-        retry_shasta_preflight_operation("fetch shasta tx-list parent block", || async {
-            let requested = [parent_block_number];
-            let parent_blocks = provider.batch_blocks(&requested).await?;
-            validate_fetched_block_numbers(&requested, &parent_blocks)?;
-            Ok(parent_blocks)
+    fetch_preflight_blocks(provider, &[number])
+        .await?
+        .pop()
+        .ok_or_else(|| {
+            RaikoError::Preflight(format!("provider returned no Shasta parent block {number}"))
         })
-        .await?;
-    parent_blocks.into_iter().next().map_or_else(
-        || {
-            Err(RaikoError::Preflight(format!(
-                "provider returned no Shasta tx-list parent block {parent_block_number}"
-            )))
-        },
-        |block| Ok(Some(block)),
-    )
 }
 
 fn shasta_fork_timestamp_for_chain_spec(chain_spec: &ChainSpec) -> RaikoResult<u64> {
@@ -1453,13 +1285,6 @@ const fn proof_type_from_context(ctx: &ProofContext) -> ProofType {
     ctx.request.proof_type
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct AnchorCheckpoint {
-    block_number: u64,
-    block_hash: B256,
-    state_root: B256,
-}
-
 fn decode_anchor_checkpoint(
     block: &reth_ethereum_primitives::Block,
 ) -> RaikoResult<AnchorCheckpoint> {
@@ -1469,100 +1294,53 @@ fn decode_anchor_checkpoint(
             block.header.number
         ))
     })?;
-    let input = anchor_tx.input();
-    if !input.starts_with(&anchorV4Call::SELECTOR) {
+    AnchorCheckpoint::decode(anchor_tx.input(), block.header.number)
+        .map_err(|err| RaikoError::Preflight(format!("{err:#}")))
+}
+
+fn build_parent_anchor_proof(
+    parent: &reth_ethereum_primitives::Block,
+    first: &StatelessInput,
+    last_anchor_block_number: u64,
+    checkpoints: &[AnchorCheckpoint],
+) -> RaikoResult<ParentAnchorProof> {
+    if parent.header.hash_slow() != first.block.header.parent_hash {
         return Err(RaikoError::Preflight(format!(
-            "block {} first transaction is not anchorV4",
-            block.header.number
+            "Shasta parent block hash mismatch at block {}",
+            parent.header.number
         )));
     }
-
-    // Use validate so non-canonical uint48 ABI padding is rejected (driver parity).
-    let decoded = anchorV4Call::abi_decode_validate(input).map_err(|err| {
-        RaikoError::Preflight(format!(
-            "failed to decode anchorV4 calldata for block {}: {err}",
-            block.header.number
-        ))
-    })?;
-
-    Ok(AnchorCheckpoint {
-        block_number: decoded._checkpoint.blockNumber.to::<u64>(),
-        block_hash: decoded._checkpoint.blockHash,
-        state_root: decoded._checkpoint.stateRoot,
-    })
-}
-
-fn storage_word_as_b256(word: U256) -> B256 {
-    B256::from(word.to_be_bytes::<32>())
-}
-
-fn parent_checkpoint_from_witness(
-    chain_spec: &ChainSpec,
-    first_witness: &StatelessInput,
-    block_number: u64,
-) -> RaikoResult<AnchorCheckpoint> {
-    let checkpoint_store = chain_spec.checkpoint_store_contract.ok_or_else(|| {
-        RaikoError::InvalidRequestConfig(
-            "chain_spec.checkpoint_store_contract required for Shasta parent checkpoint validation"
-                .to_string(),
-        )
-    })?;
-    let (block_hash_slot, state_root_slot) = shasta_checkpoint_storage_slots(block_number);
-    let block_hash = storage_word_as_b256(
-        read_parent_storage_with_witness_resources(
-            checkpoint_store,
-            block_hash_slot,
-            &first_witness.witness,
-            &first_witness.witness.headers,
-            &[],
-        )
-        .map_err(|err| {
-            RaikoError::Preflight(format!(
-                "failed to read parent CheckpointStore blockHash: {err}"
-            ))
-        })?,
-    );
-    let state_root = storage_word_as_b256(
-        read_parent_storage_with_witness_resources(
-            checkpoint_store,
-            state_root_slot,
-            &first_witness.witness,
-            &first_witness.witness.headers,
-            &[],
-        )
-        .map_err(|err| {
-            RaikoError::Preflight(format!(
-                "failed to read parent CheckpointStore stateRoot: {err}"
-            ))
-        })?,
-    );
-    if block_hash == B256::ZERO {
+    let witness_parent = first
+        .witness
+        .headers
+        .iter()
+        .max_by_key(|header| header.number)
+        .and_then(WitnessHeader::full_header);
+    if witness_parent != Some(&parent.header) {
         return Err(RaikoError::Preflight(
-            "parent CheckpointStore blockHash is zero".to_string(),
+            "Shasta witness is missing the matching full parent header".to_string(),
         ));
     }
-    if state_root == B256::ZERO {
-        return Err(RaikoError::Preflight(
-            "parent CheckpointStore stateRoot is zero".to_string(),
-        ));
+    let (root, proof) = ParentAnchorProof::build(&parent.body.transactions).map_err(|err| {
+        RaikoError::Preflight(format!("failed to build parent anchor proof: {err}"))
+    })?;
+    if root != parent.header.transactions_root {
+        return Err(RaikoError::Preflight(format!(
+            "Shasta parent transactions root mismatch: expected {}, got {root}",
+            parent.header.transactions_root,
+        )));
     }
-
-    Ok(AnchorCheckpoint {
-        block_number,
-        block_hash,
-        state_root,
-    })
-}
-
-fn validate_anchor_checkpoints_match_parent(
-    checkpoints: &[AnchorCheckpoint],
-    parent_checkpoint: &AnchorCheckpoint,
-    label: &str,
-) -> RaikoResult<()> {
+    let parent_checkpoint = decode_anchor_checkpoint(parent)?;
+    if parent_checkpoint.block_number != last_anchor_block_number {
+        return Err(RaikoError::Preflight(format!(
+            "parent anchor block number mismatch: expected {last_anchor_block_number}, got {}",
+            parent_checkpoint.block_number,
+        )));
+    }
     for checkpoint in checkpoints {
-        if checkpoint != parent_checkpoint {
+        if checkpoint != &parent_checkpoint {
             return Err(RaikoError::Preflight(format!(
-                "{label} ({}, {:?}, {:?}) does not match parent checkpoint ({}, {:?}, {:?})",
+                "inherited anchor checkpoint ({}, {:?}, {:?}) does not match parent checkpoint ({}, {:?}, {:?})",
                 checkpoint.block_number,
                 checkpoint.block_hash,
                 checkpoint.state_root,
@@ -1572,92 +1350,17 @@ fn validate_anchor_checkpoints_match_parent(
             )));
         }
     }
-    Ok(())
+    Ok(proof)
 }
 
-async fn hydrate_stalled_shasta_origin_header<P: Provider>(
-    provider: &P,
-    origin_block_number: u64,
-    origin_block_hash: B256,
-    manifest: &mut raiko2_protocol_shasta::TaikoManifest,
-) -> RaikoResult<()> {
-    let origin_headers =
-        retry_shasta_preflight_operation("fetch shasta origin l1 header", || async {
-            provider.batch_l1_headers(&[origin_block_number]).await
-        })
-        .await?;
-    if origin_headers.len() != 1 {
-        return Err(RaikoError::Preflight(format!(
-            "provider returned {} origin L1 headers for 1 requested block",
-            origin_headers.len()
-        )));
-    }
-    let origin_header = origin_headers.into_iter().next().ok_or_else(|| {
-        RaikoError::Preflight("provider returned no origin L1 header".to_string())
-    })?;
-    if origin_header.number != origin_block_number {
-        return Err(RaikoError::Preflight(format!(
-            "origin L1 header number mismatch: expected {}, got {}",
-            origin_block_number, origin_header.number
-        )));
-    }
-    if origin_header.hash_slow() != origin_block_hash {
-        return Err(RaikoError::Preflight(format!(
-            "proposal origin block hash mismatch: expected {:?}, got {:?}",
-            origin_block_hash,
-            origin_header.hash_slow()
-        )));
-    }
-    manifest.l1_header = origin_header;
-    manifest.l1_ancestor_headers.clear();
-    Ok(())
-}
-
-fn l1_header_anchor_checkpoints<'a>(
-    anchor_checkpoints: &'a [AnchorCheckpoint],
-    anchor_block_numbers: &[u64],
-    source_spans: Option<&[AnchorSourceSpan]>,
-    last_anchor_block_number: u64,
-    origin_block_number: u64,
-    chain_id: u64,
-) -> RaikoResult<&'a [AnchorCheckpoint]> {
-    let l1_header_anchor_start_index = if let Some(source_spans) = source_spans {
-        validate_source_aware_anchor_progression(
-            anchor_block_numbers,
-            source_spans,
-            last_anchor_block_number,
-            origin_block_number,
-            chain_id,
-        )
-        .map_err(RaikoError::Preflight)?
-        .l1_header_anchor_start_index
-    } else {
-        validate_anchor_progression(
-            anchor_block_numbers,
-            last_anchor_block_number,
-            origin_block_number,
-            chain_id,
-        )
-        .map_err(RaikoError::Preflight)?;
-        0
-    };
-
-    anchor_checkpoints
-        .get(l1_header_anchor_start_index..)
-        .ok_or_else(|| {
-            RaikoError::Preflight(format!(
-                "invalid Shasta anchor start index {l1_header_anchor_start_index}"
-            ))
-        })
-}
-
+/// Fetch L1 headers and return the checkpoints that must match the parent anchor.
 async fn hydrate_shasta_l1_headers<P: Provider>(
     provider: &P,
     chain_id: u64,
     blocks: &[reth_ethereum_primitives::Block],
     manifest: &mut raiko2_protocol_shasta::TaikoManifest,
     source_spans: Option<&[AnchorSourceSpan]>,
-) -> RaikoResult<()> {
+) -> RaikoResult<Vec<AnchorCheckpoint>> {
     let proposal = &manifest.proposal_event.proposal;
     let origin_block_number = proposal.originBlockNumber.to::<u64>();
     if proposal.originBlockHash == B256::ZERO {
@@ -1666,49 +1369,26 @@ async fn hydrate_shasta_l1_headers<P: Provider>(
         ));
     }
 
-    let anchor_checkpoints = blocks
+    let mut anchor_checkpoints = blocks
         .iter()
         .map(decode_anchor_checkpoint)
         .collect::<RaikoResult<Vec<_>>>()?;
-    let anchor_block_numbers = anchor_checkpoints
-        .iter()
-        .map(|checkpoint| checkpoint.block_number)
-        .collect::<Vec<_>>();
-    let last_anchor_block_number = manifest
-        .prover_data
-        .last_anchor_block_number
-        .unwrap_or_default();
-    let bypass_stalled_anchor_linkage = should_bypass_stalled_anchor_linkage(
-        &anchor_block_numbers,
-        last_anchor_block_number,
-        origin_block_number,
-        chain_id,
-    );
-    if bypass_stalled_anchor_linkage {
-        return hydrate_stalled_shasta_origin_header(
-            provider,
-            origin_block_number,
-            proposal.originBlockHash,
-            manifest,
-        )
-        .await;
-    }
-    let header_anchor_checkpoints = l1_header_anchor_checkpoints(
+    let inherited_count = inherited_anchor_count(
         &anchor_checkpoints,
-        &anchor_block_numbers,
         source_spans,
-        last_anchor_block_number,
+        manifest
+            .prover_data
+            .last_anchor_block_number
+            .unwrap_or_default(),
         origin_block_number,
         chain_id,
-    )?;
-    let min_anchor_block_number = header_anchor_checkpoints
-        .iter()
-        .map(|checkpoint| checkpoint.block_number)
-        .min()
-        .ok_or_else(|| {
-            RaikoError::Preflight("cannot derive Shasta anchor checkpoints".to_string())
-        })?;
-    let first_required_header_block_number = min_anchor_block_number.max(last_anchor_block_number);
+    )
+    .map_err(RaikoError::Preflight)?;
+    let header_anchor_checkpoints = &anchor_checkpoints[inherited_count..];
+    // Progression is nondecreasing. A stalled proposal only needs the origin header.
+    let first_required_header_block_number = header_anchor_checkpoints
+        .first()
+        .map_or(origin_block_number, |checkpoint| checkpoint.block_number);
     let l1_block_numbers =
         (first_required_header_block_number..=origin_block_number).collect::<Vec<_>>();
     let l1_headers = retry_shasta_preflight_operation("fetch shasta l1 headers", || async {
@@ -1741,8 +1421,13 @@ async fn hydrate_shasta_l1_headers<P: Provider>(
     }
 
     manifest.l1_header = origin_header;
-    manifest.l1_ancestor_headers = l1_headers;
-    Ok(())
+    manifest.l1_ancestor_headers = if header_anchor_checkpoints.is_empty() {
+        Vec::new()
+    } else {
+        l1_headers
+    };
+    anchor_checkpoints.truncate(inherited_count);
+    Ok(anchor_checkpoints)
 }
 
 fn validate_l1_headers(
@@ -2031,7 +1716,7 @@ pub(crate) fn validate_materialized_carry(
 }
 
 pub(crate) fn validate_canonical_preflight(
-    core: &CanonicalShastaPreflightV1,
+    core: &CanonicalShastaPreflightV2,
     key: &CanonicalPreflightKeyV1,
     chain_spec: &ChainSpec,
 ) -> RaikoResult<()> {
@@ -2051,39 +1736,15 @@ pub(crate) fn validate_canonical_preflight(
             })
         })
         .transpose()?;
-    let mut input = GuestInput {
-        taiko: raiko2_protocol_shasta::TaikoManifest {
-            proposal_id: core.manifest.proposal_id,
-            l1_header: core.manifest.l1_header.clone(),
-            proposal_event: core.manifest.proposal_event.clone(),
-            chain_spec: ManifestChainSpec {
-                name: chain_spec.name.clone(),
-                chain_id: chain_spec.chain_id,
-                is_taiko: chain_spec.is_taiko,
-            },
-            prover_data: raiko2_protocol_shasta::TaikoProverData {
-                checkpoint,
-                last_anchor_block_number: Some(key.last_anchor_block_number),
-                ..Default::default()
-            },
-            blob_proof_type: core.manifest.blob_proof_type,
-            data_sources: core.manifest.data_sources.clone(),
-            l1_ancestor_headers: core.manifest.l1_ancestor_headers.clone(),
+    let mut input = guest_input_from_core(
+        core,
+        chain_spec,
+        raiko2_protocol_shasta::TaikoProverData {
+            checkpoint,
+            last_anchor_block_number: Some(key.last_anchor_block_number),
+            ..Default::default()
         },
-        witnesses: core
-            .witnesses
-            .iter()
-            .map(|witness| StatelessInput {
-                block: witness.block.clone(),
-                chain_spec: chain_spec.clone(),
-                witness: witness.witness.clone(),
-                accounts: witness.accounts.clone(),
-            })
-            .collect(),
-        proof_carry_data: raiko2_protocol_shasta::shasta::ProofCarryData::default(),
-        proposal_ancestor_headers: core.proposal_ancestor_headers.clone(),
-        proposal_state_nodes: core.proposal_state_nodes.clone(),
-    };
+    );
     input.proof_carry_data = build_verifier_neutral_canonical_carry(&input, chain_spec)?;
     validate_materialized_canonical_data(&input, chain_spec)
 }
@@ -2161,11 +1822,11 @@ fn build_verifier_neutral_canonical_carry(
 }
 
 fn validate_canonical_preflight_key_binding(
-    core: &CanonicalShastaPreflightV1,
+    core: &CanonicalShastaPreflightV2,
     key: &CanonicalPreflightKeyV1,
     chain_spec: &ChainSpec,
 ) -> RaikoResult<()> {
-    if key.schema != CANONICAL_PREFLIGHT_SCHEMA_V1 {
+    if key.schema != CANONICAL_PREFLIGHT_SCHEMA_V2 {
         return Err(RaikoError::Preflight(format!(
             "unsupported canonical preflight schema {}",
             key.schema
@@ -2321,39 +1982,38 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        AnchorCheckpoint, AnchorSourceSpan, AnchorV4Checkpoint, CANONICAL_PREFLIGHT_SCHEMA_V1,
-        CanonicalPreflightKeyV1, Preflight, ShastaSpec, TAIKO_GOLDEN_TOUCH_ADDRESS, anchorV4Call,
-        canonical_preflight_locator_key, canonicalize_guest_input, has_internal_manifest_override,
-        materialize_guest_input, proposal_event_digest, validate_canonical_preflight,
-        validate_l1_headers, validate_materialized_carry,
+        AnchorCheckpoint, CANONICAL_PREFLIGHT_SCHEMA_V2, CanonicalPreflightKeyV1, Preflight,
+        ShastaSpec, TAIKO_GOLDEN_TOUCH_ADDRESS, canonical_preflight_locator_key,
+        canonicalize_guest_input, has_internal_manifest_override, materialize_guest_input,
+        proposal_event_digest, validate_canonical_preflight, validate_l1_headers,
+        validate_materialized_carry,
     };
     use alethia_reth_chainspec::{
         TAIKO_HOODI, TAIKO_MAINNET,
         hardfork::{TaikoHardfork as AlethiaTaikoHardfork, TaikoHardforks as _},
     };
     use alloy_consensus::{Header, SignableTransaction, TxEip1559, transaction::SignerRecoverable};
-    use alloy_eips::eip4844::{BYTES_PER_BLOB, Blob};
-    use alloy_hardforks::ForkCondition as AlethiaForkCondition;
-    use alloy_primitives::{
-        Address, B256, Bytes, KECCAK256_EMPTY, Signature, TxKind, U256, keccak256, map::AddressMap,
+    use alloy_eips::{
+        eip2718::Encodable2718,
+        eip4844::{BYTES_PER_BLOB, Blob},
     };
+    use alloy_hardforks::ForkCondition as AlethiaForkCondition;
+    use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, map::AddressMap};
     use alloy_sol_types::SolCall;
     use alloy_trie::TrieAccount;
     use raiko2_primitives::{
         ChainSpec, ExecutionWitness, L2BlockRange, ProofContext, ProofRequest, ProofType,
         ProverConfig, RaikoError, RaikoResult, ShastaRequest, StatelessInput, SupportedChainSpecs,
-        WitnessHeader, WitnessStateNode,
+        WitnessHeader,
         chain_spec::{ForkCondition, ForkId, TaikoFork},
-        shasta_checkpoint_storage_slots, storage_slot_key,
     };
-    use raiko2_primitives_shasta::GuestInput;
+    use raiko2_primitives_shasta::{AnchorV4Checkpoint, GuestInput, anchorV4Call};
     use raiko2_protocol::{BlobProofType, InputDataSource};
     use raiko2_protocol_shasta::shasta::{
         BlobCoder, BlobSlice, DerivationSource, ShastaEventData,
         manifest::{BlockManifest, DerivationSourceManifest},
     };
-    use raiko2_provider::{Provider, StorageProofTargets};
-    use risc0_ethereum_trie::Trie;
+    use raiko2_provider::Provider;
     use std::{
         collections::BTreeMap,
         sync::{
@@ -2365,13 +2025,13 @@ mod tests {
     use crate::{NativeBackend, PipelineKey};
 
     fn canonical_key_for_core(
-        core: &super::CanonicalShastaPreflightV1,
+        core: &super::CanonicalShastaPreflightV2,
         chain_spec: &ChainSpec,
     ) -> CanonicalPreflightKeyV1 {
         let first = core.witnesses.first().expect("canonical witness");
         let last = core.witnesses.last().expect("canonical witness");
         CanonicalPreflightKeyV1 {
-            schema: CANONICAL_PREFLIGHT_SCHEMA_V1,
+            schema: CANONICAL_PREFLIGHT_SCHEMA_V2,
             blob_proof_type: core.manifest.blob_proof_type,
             l1_chain_id: 32_382,
             l2_chain_id: chain_spec.chain_id,
@@ -2394,11 +2054,12 @@ mod tests {
     struct TestProvider {
         block: reth_ethereum_primitives::Block,
         blocks: Vec<reth_ethereum_primitives::Block>,
-        parent_block: reth_ethereum_primitives::Block,
+        parent_block: Option<reth_ethereum_primitives::Block>,
+        parent_block_calls: Arc<AtomicUsize>,
         proposal_event: ShastaEventData,
         l1_headers: Vec<Header>,
         data_sources: Vec<InputDataSource>,
-        witnesses: Arc<Mutex<Vec<ExecutionWitness>>>,
+        witness_parent: Option<WitnessHeader>,
         witness_failures: Arc<AtomicUsize>,
         witness_calls: Arc<AtomicUsize>,
         tx_list_witness_supported: bool,
@@ -2406,18 +2067,15 @@ mod tests {
         tx_list_witness_calls: Arc<AtomicUsize>,
         tx_list_witness_inputs: Arc<Mutex<Vec<Bytes>>>,
         account_inputs: Arc<Mutex<Vec<Vec<Address>>>>,
-        storage_proof_inputs: Arc<Mutex<StorageProofTargets>>,
-        storage_witness_nodes: Arc<Mutex<Vec<Vec<WitnessStateNode>>>>,
     }
 
     impl TestProvider {
         fn configured_witnesses(&self, count: usize) -> Vec<ExecutionWitness> {
-            let witnesses = self.witnesses.lock().expect("witnesses lock").clone();
-            if witnesses.is_empty() {
-                vec![ExecutionWitness::default(); count]
-            } else {
-                witnesses
+            let mut witnesses = vec![ExecutionWitness::default(); count];
+            if let Some(parent) = &self.witness_parent {
+                witnesses[0].headers.push(parent.clone());
             }
+            witnesses
         }
     }
 
@@ -2429,17 +2087,18 @@ mod tests {
         ) -> RaikoResult<Vec<reth_ethereum_primitives::Block>> {
             Ok(blocks
                 .iter()
-                .map(|block_number| {
-                    if *block_number == self.parent_block.header.number {
+                .filter_map(|block_number| {
+                    if Some(*block_number) == self.block.header.number.checked_sub(1) {
+                        self.parent_block_calls.fetch_add(1, Ordering::SeqCst);
                         self.parent_block.clone()
-                    } else if let Some(block) = self
-                        .blocks
-                        .iter()
-                        .find(|block| block.header.number == *block_number)
-                    {
-                        block.clone()
                     } else {
-                        self.block.clone()
+                        Some(
+                            self.blocks
+                                .iter()
+                                .find(|block| block.header.number == *block_number)
+                                .unwrap_or(&self.block)
+                                .clone(),
+                        )
                     }
                 })
                 .collect())
@@ -2452,22 +2111,6 @@ mod tests {
         ) -> RaikoResult<Vec<AddressMap<TrieAccount>>> {
             *self.account_inputs.lock().expect("account inputs lock") = accounts.to_vec();
             Ok(vec![AddressMap::default(); accounts.len()])
-        }
-
-        async fn batch_storage_proof_witnesses(
-            &self,
-            _blocks: &[u64],
-            targets: &StorageProofTargets,
-        ) -> RaikoResult<Vec<Vec<WitnessStateNode>>> {
-            *self
-                .storage_proof_inputs
-                .lock()
-                .expect("storage proof inputs lock") = targets.clone();
-            Ok(self
-                .storage_witness_nodes
-                .lock()
-                .expect("storage witness nodes lock")
-                .clone())
         }
 
         async fn batch_witnesses(&self, _blocks: &[u64]) -> RaikoResult<Vec<ExecutionWitness>> {
@@ -2649,68 +2292,6 @@ mod tests {
             stateRoot: anchor_state_root,
         }));
         block
-    }
-
-    fn parent_checkpoint_state_witness(
-        checkpoint_store: Address,
-        checkpoint: AnchorCheckpoint,
-    ) -> (B256, Vec<WitnessStateNode>) {
-        let (block_hash_slot, state_root_slot) =
-            shasta_checkpoint_storage_slots(checkpoint.block_number);
-        let mut checkpoint_storage_trie = Trie::default();
-        checkpoint_storage_trie.insert(
-            keccak256(B256::from(block_hash_slot.to_be_bytes::<32>())),
-            alloy_rlp::encode(U256::from_be_slice(checkpoint.block_hash.as_slice())),
-        );
-        checkpoint_storage_trie.insert(
-            keccak256(B256::from(state_root_slot.to_be_bytes::<32>())),
-            alloy_rlp::encode(U256::from_be_slice(checkpoint.state_root.as_slice())),
-        );
-
-        let mut state_trie = Trie::default();
-        state_trie.insert(
-            keccak256(checkpoint_store),
-            alloy_rlp::encode(TrieAccount {
-                nonce: 0,
-                balance: U256::ZERO,
-                storage_root: checkpoint_storage_trie.hash_slow(),
-                code_hash: KECCAK256_EMPTY,
-            }),
-        );
-
-        let state_root = state_trie.hash_slow();
-        let state_nodes = state_trie
-            .rlp_nodes()
-            .into_iter()
-            .chain(checkpoint_storage_trie.rlp_nodes())
-            .map(WitnessStateNode::from_bytes)
-            .collect();
-        (
-            state_root,
-            ExecutionWitness::canonicalize_state_nodes(state_nodes),
-        )
-    }
-
-    fn stateless_input_with_parent_checkpoint(
-        chain_spec: &ChainSpec,
-        checkpoint: AnchorCheckpoint,
-    ) -> StatelessInput {
-        let checkpoint_store = chain_spec
-            .checkpoint_store_contract
-            .expect("checkpoint store");
-        let (parent_state_root, _) = parent_checkpoint_state_witness(checkpoint_store, checkpoint);
-        let parent_header = Header {
-            state_root: parent_state_root,
-            ..Default::default()
-        };
-        StatelessInput {
-            chain_spec: chain_spec.clone(),
-            witness: ExecutionWitness {
-                headers: vec![WitnessHeader::from_header(parent_header)],
-                ..Default::default()
-            },
-            ..Default::default()
-        }
     }
 
     fn sample_context(
@@ -2930,11 +2511,12 @@ mod tests {
         TestProvider {
             block,
             blocks: Vec::new(),
-            parent_block,
+            parent_block: Some(parent_block),
+            parent_block_calls: Arc::new(AtomicUsize::new(0)),
             proposal_event,
             l1_headers: vec![origin_header],
             data_sources: Vec::new(),
-            witnesses: Arc::new(Mutex::new(Vec::new())),
+            witness_parent: None,
             witness_failures: Arc::new(AtomicUsize::new(0)),
             witness_calls: Arc::new(AtomicUsize::new(0)),
             tx_list_witness_supported: true,
@@ -2942,10 +2524,6 @@ mod tests {
             tx_list_witness_calls: Arc::new(AtomicUsize::new(0)),
             tx_list_witness_inputs: Arc::new(Mutex::new(Vec::new())),
             account_inputs: Arc::new(Mutex::new(Vec::new())),
-            storage_proof_inputs: Arc::new(Mutex::new(Vec::new())),
-            storage_witness_nodes: Arc::new(Mutex::new(vec![vec![WitnessStateNode::from_bytes(
-                Bytes::from_static(&[0xc1, 0x80]),
-            )]])),
         }
     }
 
@@ -3355,8 +2933,9 @@ mod tests {
             provider.clone(),
         );
 
-        let _input = spec.preflight(&ctx, &provider).await.expect("preflight");
+        let input = spec.preflight(&ctx, &provider).await.expect("preflight");
 
+        assert!(input.parent_anchor_proof.is_none());
         assert_eq!(provider.witness_calls.load(Ordering::SeqCst), 0);
         assert_eq!(provider.tx_list_witness_calls.load(Ordering::SeqCst), 1);
         let tx_lists = provider
@@ -4005,425 +3584,279 @@ mod tests {
 
         assert_eq!(input.taiko.l1_ancestor_headers.len(), 1);
         assert_eq!(input.taiko.l1_header.number, 10);
+        assert!(input.parent_anchor_proof.is_none());
+        assert_eq!(provider.parent_block_calls.load(Ordering::SeqCst), 0);
+    }
+
+    fn set_parent_transactions(
+        provider: &mut TestProvider,
+        transactions: Vec<reth_ethereum_primitives::TransactionSigned>,
+    ) {
+        let parent = provider.parent_block.as_mut().expect("parent");
+        parent.header.number = provider.block.header.number - 1;
+        parent.header.timestamp = provider.block.header.timestamp - 1;
+        parent.header.gas_limit = provider.block.header.gas_limit;
+        parent.header.transactions_root =
+            alloy_consensus::proofs::calculate_transaction_root(&transactions);
+        parent.body.transactions = transactions;
+        provider.witness_parent = Some(WitnessHeader::from_header(parent.header.clone()));
+        provider.block.header.parent_hash = parent.header.hash_slow();
+        if let Some(first) = provider.blocks.first_mut() {
+            first.header.parent_hash = provider.block.header.parent_hash;
+        }
+    }
+
+    fn set_inherited_parent(provider: &mut TestProvider, tx_count: usize) {
+        let mut transactions = vec![provider.block.body.transactions[0].clone()];
+        transactions.resize(tx_count, sample_derived_tx());
+        set_parent_transactions(provider, transactions);
+    }
+
+    fn stalled_proposal() -> (TestProvider, ProofContext) {
+        let mut provider = sample_provider();
+        provider.block.header.number = 10;
+        let origin = sample_l1_header(200, B256::repeat_byte(0x99));
+        provider.proposal_event.proposal.originBlockNumber = origin.number.try_into().unwrap();
+        provider.proposal_event.proposal.originBlockHash = origin.hash_slow();
+        // Only the origin is available. The inherited anchor at L1 height 10 is outside the window.
+        provider.l1_headers = vec![origin];
+        let mut ctx = sample_context(42, 201, 10);
+        ctx.request.l2_block_range = Some(L2BlockRange { start: 10, end: 10 });
+        let mut chain_spec = super::chain_spec_from_context(&ctx).expect("chain spec");
+        chain_spec.checkpoint_store_contract = None;
+        ctx.preflight.resolved_l2_chain_spec = Some(chain_spec);
+        (provider, ctx)
+    }
+
+    fn forced_prefix_proposal() -> (TestProvider, ProofContext) {
+        let mut provider = sample_provider();
+        let timestamp = alethia_hoodi_unzen_timestamp();
+        provider.l1_headers = sample_l1_header_chain(200, 205);
+        let normal_anchor = &provider.l1_headers[0];
+        let origin = provider.l1_headers.last().expect("origin");
+        let mut forced = sample_block(42, 7, B256::repeat_byte(0x07), B256::repeat_byte(0x17));
+        forced.header.gas_limit = 30_000_000;
+        for i in 0..4 {
+            forced.header.number = 10 + i;
+            forced.header.timestamp = timestamp + i;
+            provider.blocks.push(forced.clone());
+        }
+        provider.block = provider.blocks[0].clone();
+        let mut normal = sample_block(
+            42,
+            normal_anchor.number,
+            normal_anchor.hash_slow(),
+            normal_anchor.state_root,
+        );
+        normal.header.number = 14;
+        normal.header.timestamp = timestamp + 4;
+        normal.header.gas_limit = 30_000_000;
+        let proposal = &mut provider.proposal_event.proposal;
+        proposal.originBlockNumber = origin.number.try_into().unwrap();
+        proposal.originBlockHash = origin.hash_slow();
+        proposal.timestamp = normal.header.timestamp.try_into().unwrap();
+        // Each empty forced source derives one default block before the blob-backed normal source.
+        proposal.sources = vec![
+            DerivationSource {
+                isForcedInclusion: true,
+                ..Default::default()
+            };
+            4
+        ];
+        proposal.sources.push(DerivationSource {
+            isForcedInclusion: false,
+            blobSlice: blob_backed_shasta_slice(),
+        });
+        provider.data_sources = vec![
+            InputDataSource {
+                is_forced_inclusion: true,
+                ..Default::default()
+            };
+            4
+        ];
+        let normal_manifest = DerivationSourceManifest {
+            blocks: vec![BlockManifest {
+                timestamp: normal.header.timestamp,
+                coinbase: normal.header.beneficiary,
+                anchor_block_number: normal_anchor.number,
+                gas_limit: normal.header.gas_limit,
+                transactions: Vec::new(),
+            }],
+        };
+        provider.data_sources.push(InputDataSource {
+            tx_data_from_blob: vec![encode_kona_blob(
+                &normal_manifest
+                    .encode_and_compress()
+                    .expect("encode normal manifest"),
+            )],
+            ..Default::default()
+        });
+        provider.blocks.push(normal);
+        let mut ctx = sample_context(42, 206, 7);
+        ctx.request.l2_block_range = Some(L2BlockRange { start: 10, end: 14 });
+        (provider, ctx)
+    }
+
+    async fn run_preflight(provider: &TestProvider, ctx: &ProofContext) -> RaikoResult<GuestInput> {
+        ShastaSpec::new(
+            PipelineKey::ShastaNative,
+            (),
+            NativeBackend,
+            provider.clone(),
+        )
+        .preflight(ctx, provider)
+        .await
+    }
+
+    fn assert_parent_proof(provider: &TestProvider, input: &GuestInput) {
+        assert_eq!(provider.parent_block_calls.load(Ordering::SeqCst), 1);
+        let parent = provider.parent_block.as_ref().expect("parent");
+        let proof = input
+            .parent_anchor_proof
+            .as_ref()
+            .expect("parent anchor proof");
+        assert_eq!(
+            proof.transaction.as_ref(),
+            parent.body.transactions[0].encoded_2718()
+        );
+        proof
+            .verify(parent.header.transactions_root)
+            .expect("parent proof");
+        assert_eq!(
+            input.proof_carry_data.transition_input.parent_block_hash,
+            parent.header.hash_slow()
+        );
+        assert!(input.proposal_state_nodes.is_empty());
     }
 
     #[tokio::test]
     async fn preflight_bypasses_stalled_anchor_linkage() {
-        let mut provider = sample_provider();
-        let l1_headers = sample_l1_header_chain(10, 200);
-        let anchor_header = l1_headers.first().expect("anchor header").clone();
-        let origin_header = l1_headers.last().expect("origin header").clone();
-        provider.block = sample_block(
-            42,
-            anchor_header.number,
-            anchor_header.hash_slow(),
-            anchor_header.state_root,
-        );
-        provider.proposal_event.proposal.originBlockNumber =
-            origin_header.number.try_into().expect("fits in uint48");
-        provider.proposal_event.proposal.originBlockHash = origin_header.hash_slow();
-        provider.l1_headers = l1_headers;
-        let ctx = sample_context(42, 201, 10);
-        let chain_spec = super::chain_spec_from_context(&ctx).expect("chain spec");
-        let parent_checkpoint = AnchorCheckpoint {
-            block_number: anchor_header.number,
-            block_hash: anchor_header.hash_slow(),
-            state_root: anchor_header.state_root,
-        };
-        let checkpoint_store = chain_spec
-            .checkpoint_store_contract
-            .expect("checkpoint store");
-        let (_, parent_checkpoint_nodes) =
-            parent_checkpoint_state_witness(checkpoint_store, parent_checkpoint);
-        *provider
-            .storage_witness_nodes
-            .lock()
-            .expect("storage witness nodes lock") = vec![parent_checkpoint_nodes];
-        *provider.witnesses.lock().expect("witnesses lock") =
-            vec![stateless_input_with_parent_checkpoint(&chain_spec, parent_checkpoint).witness];
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
-
-        let input = spec.preflight(&ctx, &provider).await.expect("preflight");
-
-        assert!(input.taiko.l1_ancestor_headers.is_empty());
-        assert_eq!(input.taiko.l1_header.number, origin_header.number);
-        let (block_hash_slot, state_root_slot) =
-            shasta_checkpoint_storage_slots(anchor_header.number);
-        assert_eq!(
-            *provider
-                .storage_proof_inputs
-                .lock()
-                .expect("storage proof inputs lock"),
-            vec![vec![(
-                checkpoint_store,
-                vec![
-                    storage_slot_key(block_hash_slot),
-                    storage_slot_key(state_root_slot)
-                ]
-            )]]
-        );
-    }
-
-    #[tokio::test]
-    #[allow(clippy::too_many_lines)]
-    async fn preflight_derives_forced_prefix_from_sources_then_normal_anchor_catchup() {
-        let mut provider = sample_provider();
-        let parent_anchor_block_number = 7;
-        let parent_checkpoint = AnchorCheckpoint {
-            block_number: parent_anchor_block_number,
-            block_hash: B256::from([0x07; 32]),
-            state_root: B256::from([0x17; 32]),
-        };
-        let l1_headers = sample_l1_header_chain(200, 205);
-        let normal_anchor_header = l1_headers.first().expect("normal anchor header").clone();
-        let origin_header = l1_headers.last().expect("origin header").clone();
-        let mut forced_block = sample_block(
-            42,
-            parent_checkpoint.block_number,
-            parent_checkpoint.block_hash,
-            parent_checkpoint.state_root,
-        );
-        let unzen_timestamp = alethia_hoodi_unzen_timestamp();
-        forced_block.header.number = 1;
-        forced_block.header.timestamp = unzen_timestamp;
-        forced_block.header.gas_limit = 30_000_000;
-        let mut normal_block = sample_block(
-            42,
-            normal_anchor_header.number,
-            normal_anchor_header.hash_slow(),
-            normal_anchor_header.state_root,
-        );
-        normal_block.header.number = 2;
-        normal_block.header.timestamp = unzen_timestamp + 1;
-        normal_block.header.gas_limit = 30_000_000;
-        provider.block = forced_block.clone();
-        provider.blocks = vec![forced_block, normal_block.clone()];
-        provider.parent_block.header.number = 0;
-        provider.parent_block.header.timestamp = unzen_timestamp.saturating_sub(1);
-        provider.parent_block.header.gas_limit = 30_000_000;
-        provider.proposal_event.proposal.originBlockNumber =
-            origin_header.number.try_into().expect("fits in uint48");
-        provider.proposal_event.proposal.originBlockHash = origin_header.hash_slow();
-        provider.proposal_event.proposal.timestamp = normal_block
-            .header
-            .timestamp
-            .try_into()
-            .expect("fits in uint48");
-        provider.proposal_event.proposal.sources = vec![
-            DerivationSource {
-                isForcedInclusion: true,
-                blobSlice: BlobSlice {
-                    blobHashes: Vec::new(),
-                    offset: 0usize.try_into().expect("fits in uint24"),
-                    timestamp: 0u64.try_into().expect("fits in uint48"),
-                },
-            },
-            DerivationSource {
-                isForcedInclusion: false,
-                blobSlice: blob_backed_shasta_slice(),
-            },
-        ];
-        let normal_manifest = DerivationSourceManifest {
-            blocks: vec![BlockManifest {
-                timestamp: normal_block.header.timestamp,
-                coinbase: normal_block.header.beneficiary,
-                anchor_block_number: normal_anchor_header.number,
-                gas_limit: normal_block.header.gas_limit,
-                transactions: Vec::new(),
-            }],
-        };
-        provider.data_sources = vec![
-            // The forced source stays the legitimate empty shape (no blob hashes, no payload):
-            // it derives the default manifest instead of decoding host-supplied bytes.
-            InputDataSource {
-                is_forced_inclusion: true,
-                ..Default::default()
-            },
-            InputDataSource {
-                tx_data_from_blob: vec![encode_kona_blob(
-                    &normal_manifest
-                        .encode_and_compress()
-                        .expect("encode normal manifest"),
-                )],
-                is_forced_inclusion: false,
-                ..Default::default()
-            },
-        ];
-        provider.l1_headers = l1_headers;
-        let ctx = {
-            let mut ctx = sample_context(42, 205, parent_anchor_block_number);
-            ctx.request.l2_block_range = Some(L2BlockRange { start: 1, end: 2 });
-            ctx
-        };
-        let chain_spec = super::chain_spec_from_context(&ctx).expect("chain spec");
-        let checkpoint_store = chain_spec
-            .checkpoint_store_contract
-            .expect("checkpoint store");
-        let (_, parent_checkpoint_nodes) =
-            parent_checkpoint_state_witness(checkpoint_store, parent_checkpoint);
-        *provider
-            .storage_witness_nodes
-            .lock()
-            .expect("storage witness nodes lock") = vec![parent_checkpoint_nodes];
-        *provider.witnesses.lock().expect("witnesses lock") = vec![
-            stateless_input_with_parent_checkpoint(&chain_spec, parent_checkpoint).witness,
-            ExecutionWitness::default(),
-        ];
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
-
-        let input = spec.preflight(&ctx, &provider).await.expect("preflight");
-
-        assert_eq!(input.witnesses.len(), 2);
-        assert_eq!(input.taiko.l1_ancestor_headers.len(), 6);
-        assert_eq!(input.taiko.l1_ancestor_headers[0].number, 200);
-        assert_eq!(input.taiko.l1_header.number, origin_header.number);
-        assert_eq!(input.taiko.data_sources.len(), 2);
-        let tx_lists = provider
-            .tx_list_witness_inputs
-            .lock()
-            .expect("tx list witness inputs lock");
-        assert_eq!(tx_lists.len(), 2);
-        let (block_hash_slot, state_root_slot) =
-            shasta_checkpoint_storage_slots(parent_anchor_block_number);
-        assert_eq!(
-            *provider
-                .storage_proof_inputs
-                .lock()
-                .expect("storage proof inputs lock"),
-            vec![vec![(
-                checkpoint_store,
-                vec![
-                    storage_slot_key(block_hash_slot),
-                    storage_slot_key(state_root_slot)
-                ]
-            )]]
-        );
-    }
-
-    #[tokio::test]
-    #[allow(clippy::too_many_lines)]
-    async fn preflight_accepts_forced_prefix_then_normal_anchor_catchup() {
-        let mut provider = sample_provider();
-        let parent_anchor_block_number = 7;
-        let parent_checkpoint = AnchorCheckpoint {
-            block_number: parent_anchor_block_number,
-            block_hash: B256::from([0x07; 32]),
-            state_root: B256::from([0x17; 32]),
-        };
-        let l1_headers = sample_l1_header_chain(200, 205);
-        let normal_anchor_header = l1_headers.first().expect("normal anchor header").clone();
-        let origin_header = l1_headers.last().expect("origin header").clone();
-        let mut blocks = Vec::new();
-        for index in 0_u64..5 {
-            let (anchor_number, anchor_hash, anchor_state_root) = if index < 4 {
-                (
-                    parent_anchor_block_number,
-                    B256::from([0x07; 32]),
-                    B256::from([0x17; 32]),
-                )
-            } else {
-                (
-                    normal_anchor_header.number,
-                    normal_anchor_header.hash_slow(),
-                    normal_anchor_header.state_root,
-                )
-            };
-            let mut block = sample_block(42, anchor_number, anchor_hash, anchor_state_root);
-            block.header.number = 1 + index;
-            blocks.push(block);
+        for tx_count in [1, 127, 128, 129] {
+            let (mut provider, ctx) = stalled_proposal();
+            set_inherited_parent(&mut provider, tx_count);
+            let input = run_preflight(&provider, &ctx)
+                .await
+                .expect("stalled preflight");
+            assert!(input.taiko.l1_ancestor_headers.is_empty());
+            assert_eq!(input.taiko.l1_header.number, 200);
+            assert_parent_proof(&provider, &input);
         }
-        let source_spans = [
-            AnchorSourceSpan {
-                is_forced_inclusion: true,
-                block_count: 1,
-            },
-            AnchorSourceSpan {
-                is_forced_inclusion: true,
-                block_count: 1,
-            },
-            AnchorSourceSpan {
-                is_forced_inclusion: true,
-                block_count: 1,
-            },
-            AnchorSourceSpan {
-                is_forced_inclusion: true,
-                block_count: 1,
-            },
-            AnchorSourceSpan {
-                is_forced_inclusion: false,
-                block_count: 1,
-            },
-        ];
-        provider.l1_headers = l1_headers;
-        provider.proposal_event.proposal.originBlockNumber =
-            origin_header.number.try_into().expect("fits in uint48");
-        provider.proposal_event.proposal.originBlockHash = origin_header.hash_slow();
-        let mut manifest = raiko2_protocol_shasta::TaikoManifest {
-            proposal_event: provider.proposal_event.clone(),
-            prover_data: raiko2_protocol::TaikoProverData {
-                last_anchor_block_number: Some(parent_anchor_block_number),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+    }
 
-        super::hydrate_shasta_l1_headers(
-            &provider,
-            167_013,
-            &blocks,
-            &mut manifest,
-            Some(&source_spans),
-        )
-        .await
-        .expect("mixed forced/normal anchors should hydrate L1 headers");
+    #[tokio::test]
+    async fn preflight_derives_forced_prefix_from_sources_then_normal_anchor_catchup() {
+        for tx_count in [1, 127, 128, 129] {
+            let (mut provider, ctx) = forced_prefix_proposal();
+            set_inherited_parent(&mut provider, tx_count);
+            let input = run_preflight(&provider, &ctx)
+                .await
+                .expect("forced preflight");
+            assert_eq!(input.witnesses.len(), 5);
+            assert_eq!(
+                chain_numbers(&input.taiko.l1_ancestor_headers),
+                vec![200, 201, 202, 203, 204, 205]
+            );
+            assert_eq!(input.taiko.l1_header.number, 205);
+            assert_eq!(input.taiko.data_sources.len(), 5);
+            assert_eq!(provider.tx_list_witness_inputs.lock().unwrap().len(), 5);
+            assert_parent_proof(&provider, &input);
+        }
+    }
 
-        assert_eq!(
-            manifest
-                .l1_ancestor_headers
-                .iter()
-                .map(|header| header.number)
-                .collect::<Vec<_>>(),
-            vec![200, 201, 202, 203, 204, 205]
-        );
-        assert_eq!(manifest.l1_header.number, origin_header.number);
-
-        let ctx = sample_context(42, 205, parent_anchor_block_number);
+    #[tokio::test]
+    async fn inherited_parent_proof_survives_canonical_cache_roundtrip() {
+        let (mut provider, ctx) = stalled_proposal();
+        set_inherited_parent(&mut provider, 129);
+        let input = run_preflight(&provider, &ctx).await.expect("preflight");
+        let encoded = bincode::serialize(&canonicalize_guest_input(&input)).expect("cache");
+        let core = bincode::deserialize(&encoded).expect("read cache");
         let chain_spec = super::chain_spec_from_context(&ctx).expect("chain spec");
-        let checkpoint_store = chain_spec
-            .checkpoint_store_contract
-            .expect("checkpoint store");
-        let (_, parent_checkpoint_nodes) =
-            parent_checkpoint_state_witness(checkpoint_store, parent_checkpoint);
-        *provider
-            .storage_witness_nodes
-            .lock()
-            .expect("storage witness nodes lock") = vec![parent_checkpoint_nodes];
-        let mut witnesses = vec![stateless_input_with_parent_checkpoint(
-            &chain_spec,
-            parent_checkpoint,
-        )];
-        super::hydrate_shasta_parent_checkpoint_witness(
-            &provider,
-            &chain_spec,
-            &blocks,
-            &manifest,
-            Some(&source_spans),
-            &mut witnesses,
-        )
-        .await
-        .expect("forced prefix should request parent checkpoint proof");
+        let restored = materialize_guest_input(&core, &ctx, &chain_spec, ProofType::Native)
+            .expect("materialize");
+        assert_eq!(restored.parent_anchor_proof, input.parent_anchor_proof);
+        assert_parent_proof(&provider, &restored);
+    }
 
-        let (block_hash_slot, state_root_slot) =
-            shasta_checkpoint_storage_slots(parent_anchor_block_number);
-        assert_eq!(
-            *provider
-                .storage_proof_inputs
-                .lock()
-                .expect("storage proof inputs lock"),
-            vec![vec![(
-                checkpoint_store,
-                vec![
-                    storage_slot_key(block_hash_slot),
-                    storage_slot_key(state_root_slot)
-                ]
-            )]]
+    #[tokio::test]
+    async fn preflight_rejects_wrong_or_missing_parent() {
+        let (mut provider, ctx) = stalled_proposal();
+        set_inherited_parent(&mut provider, 1);
+        provider.parent_block = None;
+        assert!(matches!(
+            run_preflight(&provider, &ctx).await,
+            Err(RaikoError::InvalidRequestConfig(_))
+        ));
+
+        let (mut provider, ctx) = stalled_proposal();
+        set_inherited_parent(&mut provider, 1);
+        provider.block.header.parent_hash = B256::ZERO;
+        let err = run_preflight(&provider, &ctx)
+            .await
+            .expect_err("parent hash");
+        assert!(
+            matches!(err, RaikoError::Preflight(msg) if msg.contains("parent block hash mismatch"))
         );
+
+        let (mut provider, ctx) = stalled_proposal();
+        set_inherited_parent(&mut provider, 1);
+        provider.witness_parent = None;
+        let err = run_preflight(&provider, &ctx)
+            .await
+            .expect_err("missing parent header");
+        assert!(
+            matches!(err, RaikoError::Preflight(msg) if msg.contains("matching full parent header"))
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_rejects_parent_transactions_that_disagree_with_header() {
+        let (mut provider, ctx) = stalled_proposal();
+        set_inherited_parent(&mut provider, 1);
+        provider
+            .parent_block
+            .as_mut()
+            .unwrap()
+            .body
+            .transactions
+            .push(sample_derived_tx());
+        let err = run_preflight(&provider, &ctx)
+            .await
+            .expect_err("wrong root");
+        assert!(
+            matches!(err, RaikoError::Preflight(msg) if msg.contains("transactions root mismatch"))
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_rejects_missing_or_wrong_parent_anchor() {
+        let (mut provider, ctx) = stalled_proposal();
+        let wrong_number = sample_block(41, 9, B256::repeat_byte(0x07), B256::repeat_byte(0x17));
+        for (transactions, expected) in [
+            (vec![], "no anchor transaction"),
+            (vec![sample_derived_tx()], "not anchorV4"),
+            (
+                wrong_number.body.transactions,
+                "parent anchor block number mismatch",
+            ),
+        ] {
+            set_parent_transactions(&mut provider, transactions);
+            let err = run_preflight(&provider, &ctx).await.expect_err(expected);
+            assert!(matches!(err, RaikoError::Preflight(msg) if msg.contains(expected)));
+        }
     }
 
     #[tokio::test]
     async fn preflight_rejects_forced_prefix_parent_checkpoint_mismatch() {
-        let mut provider = sample_provider();
-        let parent_anchor_block_number = 7;
-        let parent_checkpoint = AnchorCheckpoint {
-            block_number: parent_anchor_block_number,
-            block_hash: B256::from([0x07; 32]),
-            state_root: B256::from([0x17; 32]),
-        };
-        let wrong_forced_checkpoint = AnchorCheckpoint {
-            block_number: parent_anchor_block_number,
-            block_hash: B256::from([0x99; 32]),
-            state_root: parent_checkpoint.state_root,
-        };
-        let l1_headers = sample_l1_header_chain(200, 205);
-        let normal_anchor_header = l1_headers.first().expect("normal anchor header").clone();
-        let origin_header = l1_headers.last().expect("origin header").clone();
-        let mut blocks = vec![sample_block(
-            42,
-            wrong_forced_checkpoint.block_number,
-            wrong_forced_checkpoint.block_hash,
-            wrong_forced_checkpoint.state_root,
-        )];
-        blocks[0].header.number = 1;
-        let mut normal_block = sample_block(
-            42,
-            normal_anchor_header.number,
-            normal_anchor_header.hash_slow(),
-            normal_anchor_header.state_root,
-        );
-        normal_block.header.number = 2;
-        blocks.push(normal_block);
-        let source_spans = [
-            AnchorSourceSpan {
-                is_forced_inclusion: true,
-                block_count: 1,
-            },
-            AnchorSourceSpan {
-                is_forced_inclusion: false,
-                block_count: 1,
-            },
-        ];
-        provider.l1_headers = l1_headers;
-        provider.proposal_event.proposal.originBlockNumber =
-            origin_header.number.try_into().expect("fits in uint48");
-        provider.proposal_event.proposal.originBlockHash = origin_header.hash_slow();
-        let manifest = raiko2_protocol_shasta::TaikoManifest {
-            proposal_event: provider.proposal_event.clone(),
-            prover_data: raiko2_protocol::TaikoProverData {
-                last_anchor_block_number: Some(parent_anchor_block_number),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let ctx = sample_context(42, 205, parent_anchor_block_number);
-        let chain_spec = super::chain_spec_from_context(&ctx).expect("chain spec");
-        let checkpoint_store = chain_spec
-            .checkpoint_store_contract
-            .expect("checkpoint store");
-        let (_, parent_checkpoint_nodes) =
-            parent_checkpoint_state_witness(checkpoint_store, parent_checkpoint);
-        *provider
-            .storage_witness_nodes
-            .lock()
-            .expect("storage witness nodes lock") = vec![parent_checkpoint_nodes];
-        let mut witnesses = vec![stateless_input_with_parent_checkpoint(
-            &chain_spec,
-            parent_checkpoint,
-        )];
-
-        let err = super::hydrate_shasta_parent_checkpoint_witness(
-            &provider,
-            &chain_spec,
-            &blocks,
-            &manifest,
-            Some(&source_spans),
-            &mut witnesses,
-        )
-        .await
-        .expect_err("forced prefix checkpoint mismatch should fail in preflight");
-
+        let (mut provider, ctx) = forced_prefix_proposal();
+        set_inherited_parent(&mut provider, 1);
+        // Only the final forced block differs. A check of the first inherited anchor would pass.
+        provider.blocks[3].body =
+            sample_block(42, 7, B256::repeat_byte(0x99), B256::repeat_byte(0x17)).body;
+        let err = run_preflight(&provider, &ctx)
+            .await
+            .expect_err("forced prefix mismatch");
         assert!(
-            err.to_string()
-                .contains("forced inclusion anchor checkpoint")
+            matches!(err, RaikoError::Preflight(msg) if msg.contains("does not match parent checkpoint"))
         );
     }
 

@@ -13,7 +13,8 @@ use raiko2_primitives::{
     ChainSpec, ExecutionWitness, Proof, StatelessInput, WitnessHeader, WitnessStateNode,
 };
 use raiko2_primitives_shasta::{
-    GuestInput, instance::build_shasta_commitment_from_proof_carry_data_vec, proof_carry_from_proof,
+    GuestInput, ParentAnchorProof, instance::build_shasta_commitment_from_proof_carry_data_vec,
+    proof_carry_from_proof,
 };
 use raiko2_protocol_shasta::TaikoManifest;
 use raiko2_protocol_shasta::{libhash::hash_shasta_subproof_input, shasta::ProofCarryData};
@@ -43,6 +44,8 @@ pub struct Raiko2ShastaGuestInput {
     pub taiko: TaikoManifest,
     pub proposal_ancestor_headers: Vec<WitnessHeader>,
     pub proposal_state_nodes: Vec<WitnessStateNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_anchor_proof: Option<ParentAnchorProof>,
     pub proof_carry_data: ProofCarryData,
 }
 
@@ -96,6 +99,7 @@ impl From<Raiko2ShastaGuestInput> for GuestInput {
             taiko: value.taiko,
             proposal_ancestor_headers: value.proposal_ancestor_headers,
             proposal_state_nodes: value.proposal_state_nodes,
+            parent_anchor_proof: value.parent_anchor_proof,
             proof_carry_data: value.proof_carry_data,
         }
     }

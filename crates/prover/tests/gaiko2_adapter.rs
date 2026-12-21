@@ -35,6 +35,27 @@ fn fixture_guest_input() -> GuestInput {
 }
 
 #[test]
+fn parent_anchor_proof_survives_guest_and_remote_encodings() {
+    let vector: serde_json::Value = serde_json::from_str(include_str!(
+        "../../guest-common/tests/fixtures/parent_anchor_proof.json"
+    ))
+    .unwrap();
+    let mut input = fixture_guest_input();
+    input.parent_anchor_proof =
+        Some(serde_json::from_value(vector["parent_anchor_proof"].clone()).unwrap());
+    let encoded = bincode::serialize(&input).unwrap();
+    let decoded: GuestInput = bincode::deserialize(&encoded).unwrap();
+    let packet = build_shasta_packet(&decoded).unwrap();
+    let json = serde_json::to_value(&packet).unwrap();
+    assert_eq!(
+        json["payload"]["guest_input"]["parent_anchor_proof"],
+        vector["parent_anchor_proof"]
+    );
+    let restored: GuestInput = packet.payload.guest_input.into();
+    assert_eq!(restored.parent_anchor_proof, input.parent_anchor_proof);
+}
+
+#[test]
 fn adapter_projects_guest_input_into_execution_packet() {
     let input = fixture_guest_input();
     let packet = build_shasta_packet(&input).expect("build packet");

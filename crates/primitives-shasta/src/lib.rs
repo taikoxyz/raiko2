@@ -9,10 +9,12 @@ mod blob;
 mod fixture;
 mod input;
 pub mod instance;
+mod parent_anchor;
 mod proof;
 
 pub use anchor::{
-    AnchorSourceSpan, SourceAwareAnchorPlan, anchor_max_offset_for_chain,
+    AnchorCheckpoint, AnchorSourceSpan, AnchorV4Checkpoint, SourceAwareAnchorPlan,
+    anchor_max_offset_for_chain, anchorV4Call, inherited_anchor_count,
     should_bypass_stalled_anchor_linkage, validate_anchor_progression,
     validate_source_aware_anchor_progression,
 };
@@ -28,6 +30,7 @@ pub use input::{
     proposal_ancestor_header_window, roll_proposal_ancestor_headers,
     roll_proposal_ancestor_headers_in_place,
 };
+pub use parent_anchor::ParentAnchorProof;
 pub use proof::{
     build_proof_carry_data_from_witness_spec, build_proof_carry_data_with_chain_spec,
     decode_proof_carry_data, decode_proof_carry_data_opt, encode_proof_carry_data,

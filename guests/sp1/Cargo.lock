@@ -3857,8 +3857,11 @@ name = "raiko2-primitives-shasta"
 version = "0.1.0"
 dependencies = [
  "alloy-consensus 2.5.0",
+ "alloy-eips 2.5.0",
  "alloy-primitives 1.6.1",
+ "alloy-rlp",
  "alloy-sol-types",
+ "alloy-trie 0.9.8",
  "anyhow",
  "raiko2-primitives",
  "raiko2-protocol",

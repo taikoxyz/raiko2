@@ -36,6 +36,17 @@ under `payload.guest_input`. The witness entries are expanded replay blocks so t
 need to reconstruct compact shared witness pools. The legacy replay-packet proposal shape is removed.
 The aggregate request remains v1.
 
+For an inherited forced-inclusion prefix or a stalled anchor outside the L1 header window,
+`payload.guest_input.parent_anchor_proof` carries the parent's transaction at index 0. The
+`transaction` field contains its EIP-2718 bytes. The `proof_nodes` array contains the RLP trie
+nodes in root-to-leaf order. Both use `0x`-prefixed hex strings. Other proposals omit the field.
+
+Verify the transaction at key `0x80` against the parent header's `transactionsRoot`. Match the
+canonical `anchorV4` checkpoint against the verified parent anchor number and every inherited
+checkpoint. The [shared test vector](../crates/guest-common/tests/fixtures/parent_anchor_proof.json)
+comes from gaiko2's 129-transaction fixture. Upgrade both provers and register their replacement
+images before either SignalService starts writing root-only checkpoints.
+
 Update request schema validation in:
 
 - `internal/prover/validate.go`

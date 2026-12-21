@@ -15,22 +15,20 @@ use alloy_consensus::{
     transaction::{SignerRecoverable, Transaction as _},
     BlockHeader as _, Header,
 };
+use alloy_eips_execution::eip2718::Decodable2718;
 use alloy_primitives::{Address, B256, U256};
-use alloy_sol_types::{sol, SolCall};
 use anyhow::{ensure, Context, Result};
 use raiko2_primitives::{
-    builtin_taiko_chain_spec, shasta_checkpoint_storage_slots, shasta_checkpoint_store_address,
-    shasta_taiko_l2_address, StatelessInput, WitnessHeader,
+    builtin_taiko_chain_spec, shasta_taiko_l2_address, StatelessInput, WitnessHeader,
 };
 use raiko2_primitives_shasta::{
+    inherited_anchor_count,
     instance::{
         build_shasta_commitment_from_proof_carry_data_vec, fits_shasta_uint48,
         shasta_aggregation_output, shasta_zk_aggregation_output, SHASTA_PROPOSAL_ID_MAX,
     },
-    proposal_ancestor_header_window, should_bypass_stalled_anchor_linkage,
-    validate_anchor_progression, validate_source_aware_anchor_progression,
-    verify_proposal_mode_blob_usage, AnchorSourceSpan, GuestInput, ShastaZkAggregationGuestInput,
-    ANCESTOR_HEADER_WINDOW_LIMIT,
+    proposal_ancestor_header_window, verify_proposal_mode_blob_usage, AnchorCheckpoint,
+    AnchorSourceSpan, GuestInput, ShastaZkAggregationGuestInput, ANCESTOR_HEADER_WINDOW_LIMIT,
 };
 use raiko2_protocol_shasta::libhash::{hash_proposal, hash_shasta_subproof_input};
 use raiko2_protocol_shasta::shasta::{
@@ -46,17 +44,6 @@ use std::sync::Arc;
 use taiko_client_protocol::FixedKSigner;
 
 const ANCHOR_BLOCK_STATE_SLOT: u64 = 256;
-
-sol! {
-    #[derive(Debug)]
-    struct AnchorV4Checkpoint {
-        uint48 blockNumber;
-        bytes32 blockHash;
-        bytes32 stateRoot;
-    }
-
-    function anchorV4(AnchorV4Checkpoint _checkpoint) external;
-}
 
 pub struct TaikoRuntime {
     pub chain_spec: Arc<TaikoChainSpec>,
@@ -92,51 +79,18 @@ impl TaikoRuntime {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct DecodedAnchorCheckpoint {
-    block_number: u64,
-    block_hash: B256,
-    state_root: B256,
-}
-
 fn validate_supported_chain_id(chain_id: u64) -> Result<()> {
     builtin_taiko_chain_spec(chain_id)?;
     Ok(())
 }
 
-fn decode_anchor_checkpoint(
-    block: &reth_ethereum_primitives::Block,
-) -> Result<DecodedAnchorCheckpoint> {
+fn decode_anchor_checkpoint(block: &reth_ethereum_primitives::Block) -> Result<AnchorCheckpoint> {
     let anchor_tx = block
         .body
         .transactions()
         .next()
         .context("missing anchor transaction")?;
-    let input = anchor_tx.input();
-    ensure!(
-        input.starts_with(&anchorV4Call::SELECTOR),
-        "block {} first transaction is not anchorV4",
-        block.header.number
-    );
-
-    // Use validate so non-canonical uint48 ABI padding is rejected (driver parity).
-    let decoded = anchorV4Call::abi_decode_validate(input).with_context(|| {
-        format!(
-            "failed to decode anchorV4 calldata for block {}",
-            block.header.number
-        )
-    })?;
-    ensure!(
-        input.as_ref() == decoded.abi_encode().as_slice(),
-        "block {} anchor transaction calldata must use canonical anchorV4 encoding",
-        block.header.number
-    );
-
-    Ok(DecodedAnchorCheckpoint {
-        block_number: decoded._checkpoint.blockNumber.to::<u64>(),
-        block_hash: decoded._checkpoint.blockHash,
-        state_root: decoded._checkpoint.stateRoot,
-    })
+    AnchorCheckpoint::decode(anchor_tx.input(), block.header.number)
 }
 
 // Proposal authenticity is anchored exclusively by the on-chain ring-buffer check (`Inbox.prove`
@@ -147,24 +101,13 @@ fn decode_anchor_checkpoint(
 // change must add a second anchor here.
 fn validate_l1_anchor_linkage(
     guest_input: &GuestInput,
-    anchor_checkpoints: &[DecodedAnchorCheckpoint],
+    anchor_checkpoints: &[AnchorCheckpoint],
     parent_anchor_block_number: u64,
     source_spans: Option<&[AnchorSourceSpan]>,
-    read_parent: &mut impl for<'a> FnMut(ShastaParentStorageRead<'a>) -> Result<U256>,
 ) -> Result<()> {
     let proposal = &guest_input.taiko.proposal_event.proposal;
     let origin_block_number = proposal.originBlockNumber.to::<u64>();
     let origin_block_hash = proposal.originBlockHash;
-    let anchor_block_numbers = anchor_checkpoints
-        .iter()
-        .map(|checkpoint| checkpoint.block_number)
-        .collect::<Vec<_>>();
-    let bypass_stalled_anchor_linkage = should_bypass_stalled_anchor_linkage(
-        &anchor_block_numbers,
-        parent_anchor_block_number,
-        origin_block_number,
-        guest_input.taiko.chain_spec.chain_id,
-    );
     ensure!(
         guest_input.taiko.l1_header.number == origin_block_number,
         "taiko.l1_header.number mismatch: expected {}, got {}",
@@ -187,72 +130,27 @@ fn validate_l1_anchor_linkage(
         guest_input.taiko.l1_header.timestamp
     );
 
-    if bypass_stalled_anchor_linkage {
-        let parent_checkpoint = verified_parent_shasta_checkpoint(
-            guest_input,
-            parent_anchor_block_number,
-            read_parent,
-        )?;
-        for checkpoint in anchor_checkpoints {
+    let inherited_count = inherited_anchor_count(
+        anchor_checkpoints,
+        source_spans,
+        parent_anchor_block_number,
+        origin_block_number,
+        guest_input.taiko.chain_spec.chain_id,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let (inherited, header_anchor_checkpoints) = anchor_checkpoints.split_at(inherited_count);
+    if !inherited.is_empty() {
+        let parent_checkpoint = parent_anchor_checkpoint(guest_input, parent_anchor_block_number)?;
+        for checkpoint in inherited {
             ensure!(
                 checkpoint == &parent_checkpoint,
-                "anchor checkpoint ({}, {:?}, {:?}) does not match parent checkpoint ({}, {:?}, {:?})",
-                checkpoint.block_number,
-                checkpoint.block_hash,
-                checkpoint.state_root,
-                parent_checkpoint.block_number,
-                parent_checkpoint.block_hash,
-                parent_checkpoint.state_root
+                "inherited anchor checkpoint {checkpoint:?} does not match parent checkpoint {parent_checkpoint:?}"
             );
         }
+    }
+    if header_anchor_checkpoints.is_empty() {
         return Ok(());
     }
-
-    let l1_header_anchor_start_index = if let Some(source_spans) = source_spans {
-        let plan = validate_source_aware_anchor_progression(
-            &anchor_block_numbers,
-            source_spans,
-            parent_anchor_block_number,
-            origin_block_number,
-            guest_input.taiko.chain_spec.chain_id,
-        )
-        .map_err(anyhow::Error::msg)?;
-        if plan.requires_parent_checkpoint {
-            let parent_checkpoint = verified_parent_shasta_checkpoint(
-                guest_input,
-                parent_anchor_block_number,
-                read_parent,
-            )?;
-            let forced_checkpoints = anchor_checkpoints
-                .get(..plan.l1_header_anchor_start_index)
-                .context("invalid forced anchor checkpoint range")?;
-            for checkpoint in forced_checkpoints {
-                ensure!(
-                    checkpoint == &parent_checkpoint,
-                    "forced inclusion anchor checkpoint ({}, {:?}, {:?}) does not match parent checkpoint ({}, {:?}, {:?})",
-                    checkpoint.block_number,
-                    checkpoint.block_hash,
-                    checkpoint.state_root,
-                    parent_checkpoint.block_number,
-                    parent_checkpoint.block_hash,
-                    parent_checkpoint.state_root
-                );
-            }
-        }
-        plan.l1_header_anchor_start_index
-    } else {
-        validate_anchor_progression(
-            &anchor_block_numbers,
-            parent_anchor_block_number,
-            origin_block_number,
-            guest_input.taiko.chain_spec.chain_id,
-        )
-        .map_err(anyhow::Error::msg)?;
-        0
-    };
-    let header_anchor_checkpoints = anchor_checkpoints
-        .get(l1_header_anchor_start_index..)
-        .context("invalid L1 header anchor checkpoint range")?;
 
     let mut checkpoint_index = 0usize;
     let headers = guest_input.taiko.l1_ancestor_headers.iter().map(|header| {
@@ -331,57 +229,39 @@ fn anchor_block_number_from_storage_word(word: U256) -> u64 {
     u64::from_be_bytes(value)
 }
 
-fn storage_word_as_b256(word: U256) -> B256 {
-    B256::from(word.to_be_bytes::<32>())
-}
-
-fn verified_parent_shasta_checkpoint(
+fn parent_anchor_checkpoint(
     guest_input: &GuestInput,
-    block_number: u64,
-    read_parent: &mut impl for<'a> FnMut(ShastaParentStorageRead<'a>) -> Result<U256>,
-) -> Result<DecodedAnchorCheckpoint> {
-    let first_witness = guest_input
-        .witnesses
-        .first()
-        .context("GuestInput must contain least one witness")?;
-    let checkpoint_store = shasta_checkpoint_store_address(first_witness.chain_spec.chain_id)
-        .context("failed to derive CheckpointStore address")?;
-    let ancestor_headers = initial_proposal_ancestor_headers(guest_input)?;
-    let (block_hash_slot, state_root_slot) = shasta_checkpoint_storage_slots(block_number);
-    let block_hash = storage_word_as_b256(
-        read_parent(ShastaParentStorageRead {
-            address: checkpoint_store,
-            slot: block_hash_slot,
-            witness: &first_witness.witness,
-            ancestor_headers: &ancestor_headers,
-            shared_state_nodes: guest_input.proposal_state_nodes(),
-        })
-        .context("failed to read parent CheckpointStore blockHash")?,
-    );
-    let state_root = storage_word_as_b256(
-        read_parent(ShastaParentStorageRead {
-            address: checkpoint_store,
-            slot: state_root_slot,
-            witness: &first_witness.witness,
-            ancestor_headers: &ancestor_headers,
-            shared_state_nodes: guest_input.proposal_state_nodes(),
-        })
-        .context("failed to read parent CheckpointStore stateRoot")?,
-    );
+    parent_anchor_block_number: u64,
+) -> Result<AnchorCheckpoint> {
+    let proof = guest_input
+        .parent_anchor_proof
+        .as_ref()
+        .context("missing parent anchor proof")?;
+    let headers = initial_proposal_ancestor_headers(guest_input)?;
+    let parent = headers
+        .last()
+        .and_then(WitnessHeader::full_header)
+        .context("missing full parent header for anchor proof")?;
     ensure!(
-        block_hash != B256::ZERO,
-        "parent CheckpointStore blockHash is zero"
+        parent.hash_slow()
+            == guest_input
+                .proof_carry_data
+                .transition_input
+                .parent_block_hash,
+        "parent anchor proof header does not match parent block hash"
     );
+    proof.verify(parent.transactions_root)?;
+    // The parent proof already checked the signer. Only the committed calldata is needed here.
+    let tx = reth_ethereum_primitives::TransactionSigned::decode_2718_exact(&proof.transaction)
+        .context("invalid parent anchor transaction envelope")?;
+    let checkpoint = AnchorCheckpoint::decode(tx.input(), parent.number)?;
     ensure!(
-        state_root != B256::ZERO,
-        "parent CheckpointStore stateRoot is zero"
+        checkpoint.block_number == parent_anchor_block_number,
+        "parent checkpoint number {} does not match verified parent anchor {}",
+        checkpoint.block_number,
+        parent_anchor_block_number
     );
-
-    Ok(DecodedAnchorCheckpoint {
-        block_number,
-        block_hash,
-        state_root,
-    })
+    Ok(checkpoint)
 }
 
 fn verified_parent_anchor_block_number(
@@ -538,7 +418,7 @@ fn validate_anchor_transaction_common(
     stateless_input: &StatelessInput,
     chain_spec: &TaikoChainSpec,
     anchor_signer: &FixedKSigner,
-) -> Result<DecodedAnchorCheckpoint> {
+) -> Result<AnchorCheckpoint> {
     let block = &stateless_input.block;
     let anchor_tx = block
         .body
@@ -1023,7 +903,6 @@ where
         &anchor_checkpoints,
         parent_anchor_block_number,
         source_spans,
-        &mut read_parent,
     )?;
     let first_parent_block_hash = first_parent_block_hash.expect("checked");
     let last_block_number = last_block_number.expect("checked");
@@ -1263,11 +1142,15 @@ mod tests {
     use alloy_primitives::{keccak256, Address, Signature, TxKind, U256};
     use alloy_signer::SignerSync;
     use alloy_signer_local::PrivateKeySigner;
+    use alloy_sol_types::SolCall;
     use raiko2_primitives::ProofType;
     use raiko2_primitives::{
         ChainSpec, ExecutionWitness, StatelessInput, SupportedChainSpecs, WitnessStateNode,
     };
-    use raiko2_primitives_shasta::build_proof_carry_data_from_witness_spec;
+    use raiko2_primitives_shasta::{
+        anchorV4Call, build_proof_carry_data_from_witness_spec, AnchorV4Checkpoint,
+        ParentAnchorProof,
+    };
     use raiko2_protocol_shasta::libhash::hash_shasta_subproof_input;
     use raiko2_protocol_shasta::TaikoManifest;
     use risc0_ethereum_trie::Trie;
@@ -1439,25 +1322,11 @@ mod tests {
     fn parent_anchor_state_witness(
         anchor_address: Address,
         anchor_block_number: u64,
-        checkpoint_store: Address,
-        checkpoint: DecodedAnchorCheckpoint,
     ) -> (B256, Vec<WitnessStateNode>) {
         let mut storage_trie = Trie::default();
         storage_trie.insert(
             keccak256(B256::from(U256::from(ANCHOR_BLOCK_STATE_SLOT))),
             alloy_rlp::encode(U256::from(anchor_block_number)),
-        );
-
-        let (block_hash_slot, state_root_slot) =
-            shasta_checkpoint_storage_slots(checkpoint.block_number);
-        let mut checkpoint_storage_trie = Trie::default();
-        checkpoint_storage_trie.insert(
-            keccak256(B256::from(block_hash_slot.to_be_bytes::<32>())),
-            alloy_rlp::encode(U256::from_be_slice(checkpoint.block_hash.as_slice())),
-        );
-        checkpoint_storage_trie.insert(
-            keccak256(B256::from(state_root_slot.to_be_bytes::<32>())),
-            alloy_rlp::encode(U256::from_be_slice(checkpoint.state_root.as_slice())),
         );
 
         let mut state_trie = Trie::default();
@@ -1470,22 +1339,11 @@ mod tests {
                 code_hash: KECCAK_EMPTY,
             }),
         );
-        state_trie.insert(
-            keccak256(checkpoint_store),
-            alloy_rlp::encode(TrieAccount {
-                nonce: 0,
-                balance: U256::ZERO,
-                storage_root: checkpoint_storage_trie.hash_slow(),
-                code_hash: KECCAK_EMPTY,
-            }),
-        );
-
         let state_root = state_trie.hash_slow();
         let state_nodes = state_trie
             .rlp_nodes()
             .into_iter()
             .chain(storage_trie.rlp_nodes())
-            .chain(checkpoint_storage_trie.rlp_nodes())
             .map(WitnessStateNode::from_bytes)
             .collect();
         (
@@ -1494,34 +1352,34 @@ mod tests {
         )
     }
 
-    fn replace_parent_checkpoint(
-        guest_input: &mut GuestInput,
-        checkpoint: DecodedAnchorCheckpoint,
-    ) {
-        let chain_spec = &guest_input.witnesses[0].chain_spec;
-        let anchor_address = chain_spec
-            .l2_contract
-            .expect("test chain spec must define Anchor address");
-        let checkpoint_store = chain_spec
-            .checkpoint_store_contract
-            .expect("test chain spec must define checkpoint store address");
-        let (parent_state_root, parent_state_nodes) = parent_anchor_state_witness(
-            anchor_address,
-            TEST_PARENT_ANCHOR_BLOCK_NUMBER,
-            checkpoint_store,
-            checkpoint,
-        );
-        let mut parent_header = guest_input.witnesses[0].witness.headers[0]
-            .header
-            .as_ref()
-            .expect("parent header")
+    fn bind_parent_proof(input: &mut GuestInput, root: B256, proof: ParentAnchorProof) {
+        let mut header = input
+            .proposal_ancestor_headers
+            .last()
+            .unwrap()
+            .full_header()
+            .unwrap()
             .clone();
-        parent_header.state_root = parent_state_root;
-        let parent_witness_header = WitnessHeader::from_header(parent_header.clone());
-        guest_input.proposal_ancestor_headers = vec![parent_witness_header.clone()];
-        guest_input.witnesses[0].witness.headers = vec![parent_witness_header];
-        guest_input.witnesses[0].witness.state = parent_state_nodes;
-        guest_input.witnesses[0].block.header.parent_hash = parent_header.hash_slow();
+        header.transactions_root = root;
+        let parent = WitnessHeader::from_header(header);
+        input.witnesses[0].block.header.parent_hash = parent.hash;
+        input.witnesses[0].witness.headers = vec![parent.clone()];
+        input.proposal_ancestor_headers = vec![parent];
+        input.parent_anchor_proof = Some(proof);
+        input.proof_carry_data =
+            build_proof_carry_data_from_witness_spec(input, ProofType::Native).unwrap();
+    }
+
+    fn bind_parent_transactions(
+        input: &mut GuestInput,
+        txs: &[reth_ethereum_primitives::TransactionSigned],
+    ) {
+        let (root, proof) = ParentAnchorProof::build(txs).unwrap();
+        assert_eq!(
+            root,
+            alloy_consensus::proofs::calculate_transaction_root(txs)
+        );
+        bind_parent_proof(input, root, proof);
     }
 
     fn guest_input_with_single_block() -> GuestInput {
@@ -1529,21 +1387,9 @@ mod tests {
         let anchor_address = chain_spec
             .l2_contract
             .expect("test chain spec must define Anchor address");
-        let checkpoint_store = chain_spec
-            .checkpoint_store_contract
-            .expect("test chain spec must define checkpoint store address");
         let l1_header = sample_l1_header(TEST_PARENT_ANCHOR_BLOCK_NUMBER, B256::from([0x66; 32]));
-        let parent_checkpoint = DecodedAnchorCheckpoint {
-            block_number: l1_header.number,
-            block_hash: l1_header.hash_slow(),
-            state_root: l1_header.state_root,
-        };
-        let (parent_state_root, parent_state_nodes) = parent_anchor_state_witness(
-            anchor_address,
-            TEST_PARENT_ANCHOR_BLOCK_NUMBER,
-            checkpoint_store,
-            parent_checkpoint,
-        );
+        let (parent_state_root, parent_state_nodes) =
+            parent_anchor_state_witness(anchor_address, TEST_PARENT_ANCHOR_BLOCK_NUMBER);
         let parent_header = alloy_consensus::Header {
             number: TEST_SHASTA_BLOCK_NUMBER - 1,
             timestamp: u64::MAX / 2 - 1,
@@ -2012,31 +1858,65 @@ mod tests {
         );
     }
 
+    fn stalled_anchor_input() -> GuestInput {
+        let mut input = guest_input_with_single_block();
+        let origin = sample_l1_header(600, B256::from([0x77; 32]));
+        input.taiko.l1_ancestor_headers.clear();
+        input.taiko.proposal_event.proposal.originBlockNumber = origin.number.try_into().unwrap();
+        input.taiko.proposal_event.proposal.originBlockHash = origin.hash_slow();
+        input.taiko.l1_header = origin;
+        let txs = input.witnesses[0].block.body.transactions.clone();
+        bind_parent_transactions(&mut input, &txs);
+        input
+    }
+
     #[test]
-    fn accepts_stalled_anchor_linkage_with_empty_l1_ancestor_headers() {
-        let mut guest_input = guest_input_with_single_block();
-        let origin_header = sample_l1_header(600, B256::from([0x77; 32]));
-        guest_input.taiko.l1_header = origin_header.clone();
-        guest_input.taiko.l1_ancestor_headers.clear();
-        guest_input.taiko.prover_data.last_anchor_block_number = Some(7);
-        guest_input.taiko.proposal_event.proposal.originBlockNumber =
-            origin_header.number.try_into().expect("fits in uint48");
-        guest_input.taiko.proposal_event.proposal.originBlockHash = origin_header.hash_slow();
-        guest_input.proof_carry_data =
-            build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
-                .expect("build carry data");
+    fn accepts_stalled_anchor_for_different_parent_trie_depths() {
+        let mut input = stalled_anchor_input();
+        let first = input.witnesses[0].block.body.transactions[0].clone();
+        for count in [1, 2, 127, 128, 129] {
+            let mut txs = vec![first.clone()];
+            for nonce in 1..count {
+                let mut tx = unsigned_anchor_tx(&base_checkpoint(), test_anchor_address());
+                tx.nonce = nonce;
+                tx.input = Default::default();
+                txs.push(golden_touch_sign(tx));
+            }
+            bind_parent_transactions(&mut input, &txs);
+            assert_eq!(
+                prove_identity(&input).unwrap(),
+                hash_shasta_subproof_input(&input.proof_carry_data)
+            );
+        }
+    }
 
-        let subproof_input_hash = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect("stalled anchor should validate against parent checkpoint");
-
+    #[test]
+    fn verifies_gaiko2_parent_anchor_vector() {
+        #[derive(serde::Deserialize)]
+        struct Vector {
+            transactions_root: B256,
+            parent_anchor_proof: ParentAnchorProof,
+            block_number: u64,
+            block_hash: B256,
+            state_root: B256,
+        }
+        let vector: Vector =
+            serde_json::from_str(include_str!("../tests/fixtures/parent_anchor_proof.json"))
+                .unwrap();
+        let mut input = guest_input_with_single_block();
+        bind_parent_proof(
+            &mut input,
+            vector.transactions_root,
+            vector.parent_anchor_proof,
+        );
+        let checkpoint = parent_anchor_checkpoint(&input, vector.block_number).unwrap();
         assert_eq!(
-            subproof_input_hash,
-            hash_shasta_subproof_input(&guest_input.proof_carry_data)
+            checkpoint,
+            AnchorCheckpoint {
+                block_number: vector.block_number,
+                block_hash: vector.block_hash,
+                state_root: vector.state_root,
+            }
         );
     }
 
@@ -2090,78 +1970,66 @@ mod tests {
     }
 
     #[test]
-    fn rejects_stalled_anchor_missing_parent_checkpoint() {
-        let mut guest_input = guest_input_with_single_block();
-        let origin_header = sample_l1_header(600, B256::from([0x77; 32]));
-        guest_input.taiko.l1_header = origin_header.clone();
-        guest_input.taiko.l1_ancestor_headers.clear();
-        guest_input.taiko.prover_data.last_anchor_block_number = Some(7);
-        guest_input.taiko.proposal_event.proposal.originBlockNumber =
-            origin_header.number.try_into().expect("fits in uint48");
-        guest_input.taiko.proposal_event.proposal.originBlockHash = origin_header.hash_slow();
-        replace_parent_checkpoint(
-            &mut guest_input,
-            DecodedAnchorCheckpoint {
-                block_number: TEST_PARENT_ANCHOR_BLOCK_NUMBER,
-                block_hash: B256::ZERO,
-                state_root: B256::ZERO,
-            },
-        );
-        guest_input.proof_carry_data =
-            build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
-                .expect("build carry data");
+    fn stalled_anchor_requires_proof_against_committed_parent() {
+        let mut input = stalled_anchor_input();
+        let proof = input.parent_anchor_proof.take().unwrap();
+        assert_guest_rejects(input.clone(), "missing parent anchor proof");
 
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect_err("stalled anchor without parent checkpoint should fail");
+        bind_parent_proof(&mut input, B256::ZERO, proof);
+        assert_guest_rejects(input, "invalid parent anchor transaction proof");
 
+        let mut input = stalled_anchor_input();
+        input.proof_carry_data.transition_input.parent_block_hash = B256::ZERO;
+        let err = prove_identity(&input).unwrap_err();
         assert!(error_chain_contains(
             &err,
-            "parent CheckpointStore blockHash is zero"
+            "parent anchor proof header does not match"
         ));
     }
 
     #[test]
-    fn rejects_stalled_anchor_checkpoint_state_root_mismatch() {
-        let mut guest_input = guest_input_with_single_block();
-        let parent_checkpoint =
-            decode_anchor_checkpoint(&guest_input.witnesses[0].block).expect("fixture anchor");
-        let origin_header = sample_l1_header(600, B256::from([0x77; 32]));
-        guest_input.taiko.l1_header = origin_header.clone();
-        guest_input.taiko.l1_ancestor_headers.clear();
-        guest_input.taiko.prover_data.last_anchor_block_number =
-            Some(parent_checkpoint.block_number);
-        guest_input.taiko.proposal_event.proposal.originBlockNumber =
-            origin_header.number.try_into().expect("fits in uint48");
-        guest_input.taiko.proposal_event.proposal.originBlockHash = origin_header.hash_slow();
-        guest_input.witnesses[0].block.body.transactions = vec![anchor_tx(&AnchorV4Checkpoint {
-            blockNumber: parent_checkpoint
-                .block_number
-                .try_into()
-                .expect("fits in uint48"),
-            blockHash: parent_checkpoint.block_hash,
-            stateRoot: B256::from([0xFE; 32]),
-        })];
-        guest_input.proof_carry_data =
-            build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
-                .expect("build carry data");
+    fn rejects_noncanonical_parent_anchor_or_wrong_transaction_zero() {
+        let mut input = stalled_anchor_input();
+        let anchor = input.witnesses[0].block.body.transactions[0].clone();
+        let mut tx = unsigned_anchor_tx(&base_checkpoint(), test_anchor_address());
+        let mut data = tx.input.to_vec();
+        data.push(0);
+        tx.input = data.into();
+        bind_parent_transactions(&mut input, &[golden_touch_sign(tx.clone())]);
+        assert_guest_rejects(input.clone(), "canonical anchorV4 encoding");
 
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
+        tx.input = Default::default();
+        bind_parent_transactions(&mut input, &[golden_touch_sign(tx), anchor]);
+        assert_guest_rejects(input, "first transaction is not anchorV4");
+    }
+
+    #[test]
+    fn stalled_anchor_checks_every_parent_checkpoint_field() {
+        let mut input = stalled_anchor_input();
+        let checkpoint = decode_anchor_checkpoint(&input.witnesses[0].block).unwrap();
+        let valid = AnchorV4Checkpoint {
+            blockNumber: checkpoint.block_number.try_into().unwrap(),
+            blockHash: checkpoint.block_hash,
+            stateRoot: checkpoint.state_root,
+        };
+        let mut changed = valid.clone();
+        changed.blockNumber += alloy_primitives::aliases::U48::from(1);
+        bind_parent_transactions(&mut input, &[anchor_tx(&changed)]);
+        assert_guest_rejects(input.clone(), "does not match verified parent anchor");
+
+        for changed in [
+            AnchorV4Checkpoint {
+                blockHash: B256::ZERO,
+                ..valid.clone()
             },
-        )
-        .expect_err("forged stalled anchor state root should fail");
-
-        assert!(error_chain_contains(
-            &err,
-            "does not match parent checkpoint"
-        ));
+            AnchorV4Checkpoint {
+                stateRoot: B256::ZERO,
+                ..valid
+            },
+        ] {
+            bind_parent_transactions(&mut input, &[anchor_tx(&changed)]);
+            assert_guest_rejects(input.clone(), "does not match parent checkpoint");
+        }
     }
 
     #[test]
@@ -2605,7 +2473,7 @@ mod tests {
     /// Known-good guest input whose anchor checkpoint sits at the parent anchor but the origin is
     /// only a few blocks ahead — within the anchor offset window, so the stalled-bypass does NOT
     /// apply and `validate_l1_anchor_linkage` runs the full `l1_ancestor_headers` linkage path
-    /// (contiguity, parent-hash, origin pinning). A far-ahead origin would take the checkpoint-store
+    /// (contiguity, parent-hash, origin pinning). A far-ahead origin would take the inherited-anchor
     /// bypass path instead and skip these checks.
     fn linked_chain_input() -> GuestInput {
         let mut guest_input = guest_input_with_single_block();
@@ -2646,7 +2514,7 @@ mod tests {
         let headers = sample_l1_header_chain(200, 205);
         let normal_header = headers.first().expect("normal anchor header").clone();
         let origin_header = headers.last().expect("origin header").clone();
-        let normal_checkpoint = DecodedAnchorCheckpoint {
+        let normal_checkpoint = AnchorCheckpoint {
             block_number: normal_header.number,
             block_hash: normal_header.hash_slow(),
             state_root: normal_header.state_root,
@@ -2686,12 +2554,13 @@ mod tests {
             origin_header.number.try_into().expect("fits in uint48");
         guest_input.taiko.proposal_event.proposal.originBlockHash = origin_header.hash_slow();
 
+        let parent_txs = guest_input.witnesses[0].block.body.transactions.clone();
+        bind_parent_transactions(&mut guest_input, &parent_txs);
         validate_l1_anchor_linkage(
             &guest_input,
             &anchor_checkpoints,
             parent_checkpoint.block_number,
             Some(&source_spans),
-            &mut default_parent_storage_reader,
         )
         .expect("forced prefix should validate against parent checkpoint");
     }

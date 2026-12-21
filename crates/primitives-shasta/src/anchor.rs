@@ -1,5 +1,55 @@
 //! Shared Shasta anchor validation helpers.
 
+use alloy_primitives::B256;
+use alloy_sol_types::{SolCall, sol};
+use anyhow::{Context, ensure};
+
+sol! {
+    #[derive(Debug)]
+    struct AnchorV4Checkpoint {
+        uint48 blockNumber;
+        bytes32 blockHash;
+        bytes32 stateRoot;
+    }
+
+    function anchorV4(AnchorV4Checkpoint _checkpoint) external;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AnchorCheckpoint {
+    pub block_number: u64,
+    pub block_hash: B256,
+    pub state_root: B256,
+}
+
+impl AnchorCheckpoint {
+    /// Decode the canonical anchorV4 calldata from the first transaction of an L2 block.
+    ///
+    /// # Errors
+    /// Rejects the wrong selector, invalid ABI padding and trailing data.
+    pub fn decode(input: &[u8], block_number: u64) -> anyhow::Result<Self> {
+        ensure!(
+            input.starts_with(&anchorV4Call::SELECTOR),
+            "block {block_number} first transaction is not anchorV4"
+        );
+
+        // Use validate so non-canonical uint48 ABI padding is rejected (driver parity).
+        let decoded = anchorV4Call::abi_decode_validate(input).with_context(|| {
+            format!("failed to decode anchorV4 calldata for block {block_number}")
+        })?;
+        ensure!(
+            input == decoded.abi_encode().as_slice(),
+            "block {block_number} anchor transaction calldata must use canonical anchorV4 encoding"
+        );
+
+        Ok(Self {
+            block_number: decoded._checkpoint.blockNumber.to::<u64>(),
+            block_hash: decoded._checkpoint.blockHash,
+            state_root: decoded._checkpoint.stateRoot,
+        })
+    }
+}
+
 const ANCHOR_MAX_OFFSET: u64 = 128;
 const MAINNET_ANCHOR_MAX_OFFSET: u64 = 512;
 const TAIKO_MAINNET_CHAIN_ID: u64 = 167_000;
@@ -34,6 +84,39 @@ pub struct SourceAwareAnchorPlan {
     /// Anchor checkpoint instead.
     pub l1_header_anchor_start_index: usize,
     pub requires_parent_checkpoint: bool,
+}
+
+/// Count the checkpoints to verify against parent transaction zero.
+/// The remaining checkpoints must be verified against L1 ancestor headers.
+///
+/// # Errors
+/// Rejects invalid source spans and anchor progression.
+pub fn inherited_anchor_count(
+    checkpoints: &[AnchorCheckpoint],
+    source_spans: Option<&[AnchorSourceSpan]>,
+    parent_anchor: u64,
+    origin: u64,
+    chain_id: u64,
+) -> Result<usize, String> {
+    let numbers = checkpoints
+        .iter()
+        .map(|cp| cp.block_number)
+        .collect::<Vec<_>>();
+    if should_bypass_stalled_anchor_linkage(&numbers, parent_anchor, origin, chain_id) {
+        return Ok(checkpoints.len());
+    }
+    if let Some(spans) = source_spans {
+        let plan = validate_source_aware_anchor_progression(
+            &numbers,
+            spans,
+            parent_anchor,
+            origin,
+            chain_id,
+        )?;
+        return Ok(plan.l1_header_anchor_start_index);
+    }
+    validate_anchor_progression(&numbers, parent_anchor, origin, chain_id)?;
+    Ok(0)
 }
 
 /// Return true when old raiko's stalled-anchor linkage bypass applies.

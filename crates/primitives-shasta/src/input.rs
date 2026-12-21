@@ -1,5 +1,6 @@
 //! Shasta input types for guest programs.
 
+use crate::ParentAnchorProof;
 use alloy_consensus::Header;
 use alloy_primitives::map::{B256Map, B256Set};
 use alloy_primitives::{Address, B256};
@@ -25,6 +26,8 @@ pub struct GuestInput {
     pub proposal_state_nodes: Vec<WitnessStateNode>,
     /// Carry data required by proposal proof verification.
     pub proof_carry_data: ProofCarryData,
+    /// Parent transaction zero, required only for inherited anchor checkpoints.
+    pub parent_anchor_proof: Option<ParentAnchorProof>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -37,6 +40,8 @@ struct GuestInputSerde {
     proposal_state_nodes: Vec<WitnessStateNode>,
     #[serde(default)]
     proof_carry_data: ProofCarryData,
+    #[serde(default)]
+    parent_anchor_proof: Option<ParentAnchorProof>,
 }
 
 impl GuestInput {
@@ -207,6 +212,7 @@ impl From<GuestInputSerde> for GuestInput {
             proposal_ancestor_headers: value.proposal_ancestor_headers,
             proposal_state_nodes: value.proposal_state_nodes,
             proof_carry_data: value.proof_carry_data,
+            parent_anchor_proof: value.parent_anchor_proof,
         };
         if !input.proposal_ancestor_headers.is_empty() {
             input.proposal_ancestor_headers =
@@ -231,6 +237,7 @@ impl Serialize for GuestInput {
             proposal_ancestor_headers: self.initial_proposal_ancestor_headers(),
             proposal_state_nodes: Vec::new(),
             proof_carry_data: self.proof_carry_data.clone(),
+            parent_anchor_proof: self.parent_anchor_proof.clone(),
         };
         let (proposal_state_nodes, witness_state_indices) = self.initial_proposal_state_pool();
         guest_input.proposal_state_nodes = proposal_state_nodes;

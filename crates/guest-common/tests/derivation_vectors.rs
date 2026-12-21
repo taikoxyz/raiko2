@@ -22,7 +22,7 @@ use alloy_primitives::{
     aliases::{U24, U48},
     hex, keccak256, Address, Bytes, TxKind, B256, U256,
 };
-use alloy_sol_types::{sol, SolCall};
+use alloy_sol_types::SolCall;
 use anyhow::{bail, ensure, Context, Result};
 use raiko2_guest_common::{
     prove_shasta_proposal_with_reconstructor_and_parent_reader, ShastaBlockReconstruction,
@@ -30,10 +30,10 @@ use raiko2_guest_common::{
 };
 use raiko2_primitives::{
     blob::{blob_to_commitment, commitment_to_version_hash, util::blob_to_proof_of_equivalence},
-    builtin_taiko_chain_spec, shasta_checkpoint_storage_slots, shasta_checkpoint_store_address,
-    shasta_taiko_l2_address, StatelessInput, SupportedChainSpecs, WitnessHeader,
+    builtin_taiko_chain_spec, shasta_taiko_l2_address, StatelessInput, SupportedChainSpecs,
+    WitnessHeader,
 };
-use raiko2_primitives_shasta::GuestInput;
+use raiko2_primitives_shasta::{anchorV4Call, AnchorV4Checkpoint, GuestInput, ParentAnchorProof};
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_shasta::{
     libhash::hash_proposal,
@@ -59,16 +59,6 @@ const MODEL_CASES: usize = 214;
 const ANCHOR_BLOCK_STATE_SLOT: u64 = 256;
 const BASE_FEE: u64 = 1;
 const MAX_L1_CHAIN: u64 = 100_000;
-
-sol! {
-    struct AnchorV4Checkpoint {
-        uint48 blockNumber;
-        bytes32 blockHash;
-        bytes32 stateRoot;
-    }
-
-    function anchorV4(AnchorV4Checkpoint _checkpoint) external;
-}
 
 /// Why the guest refuses a case that the driver derivation still defines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -623,7 +613,15 @@ fn validate_plan(case: &Case, chain: &Chain, sources: &Sources, expected: &Value
     let l1 = L1Headers::new(low, origin)?;
     let origin_header = l1.get(origin);
 
+    let parent_anchor = case.parent.anchor_block_number;
+    let parent_tx = anchor_transaction(
+        case.chain_id,
+        chain.anchor_gas_limit(case.parent.block_number),
+        l1.checkpoint(parent_anchor)?,
+    )?;
+    let (transactions_root, parent_anchor_proof) = ParentAnchorProof::build(&[parent_tx])?;
     let parent_header = Header {
+        transactions_root,
         number: case.parent.block_number,
         timestamp: case.parent.timestamp,
         gas_limit: case.parent.gas_limit,
@@ -694,6 +692,7 @@ fn validate_plan(case: &Case, chain: &Chain, sources: &Sources, expected: &Value
             ..Default::default()
         },
         proposal_ancestor_headers: vec![parent_witness.clone()],
+        parent_anchor_proof: Some(parent_anchor_proof),
         ..Default::default()
     };
     input.taiko.chain_spec.chain_id = case.chain_id;
@@ -717,22 +716,12 @@ fn validate_plan(case: &Case, chain: &Chain, sources: &Sources, expected: &Value
     input.taiko.proposal_event.proposal = proposal;
 
     let anchor_address = shasta_taiko_l2_address(case.chain_id)?;
-    let checkpoint_store = shasta_checkpoint_store_address(case.chain_id)?;
-    let parent_anchor = case.parent.anchor_block_number;
-    let parent_checkpoint = l1.checkpoint(parent_anchor)?;
-    let (hash_slot, root_slot) = shasta_checkpoint_storage_slots(parent_anchor);
     let read_parent = |read: ShastaParentStorageRead<'_>| -> Result<U256> {
         match (read.address, read.slot) {
             (address, slot)
                 if address == anchor_address && slot == U256::from(ANCHOR_BLOCK_STATE_SLOT) =>
             {
                 Ok(U256::from(parent_anchor))
-            }
-            (address, slot) if address == checkpoint_store && slot == hash_slot => {
-                Ok(U256::from_be_bytes(parent_checkpoint.blockHash.0))
-            }
-            (address, slot) if address == checkpoint_store && slot == root_slot => {
-                Ok(U256::from_be_bytes(parent_checkpoint.stateRoot.0))
             }
             (address, slot) => bail!("unexpected parent storage read {address} slot {slot}"),
         }

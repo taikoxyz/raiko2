@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use raiko2_primitives::{
     ChainSpec, ExecutionWitness, L2BlockRange, ShastaCheckpoint, WitnessHeader, WitnessStateNode,
 };
+use raiko2_primitives_shasta::ParentAnchorProof;
 use raiko2_protocol::{BlobProofType, InputDataSource};
 use raiko2_protocol_shasta::shasta::ShastaEventData;
 use reth_ethereum_primitives::Block;
@@ -18,7 +19,7 @@ use std::collections::BTreeMap;
 ///
 /// Bump this value whenever cached output from an older host implementation may no longer be a
 /// valid candidate for the current derivation, witness, canonicalization, or validation rules.
-pub const CANONICAL_PREFLIGHT_SCHEMA_V1: u16 = 1;
+pub const CANONICAL_PREFLIGHT_SCHEMA_V2: u16 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanonicalPreflightKeyV1 {
@@ -69,11 +70,12 @@ pub struct CanonicalShastaManifestV1 {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct CanonicalShastaPreflightV1 {
+pub struct CanonicalShastaPreflightV2 {
     pub manifest: CanonicalShastaManifestV1,
     pub witnesses: Vec<CanonicalStatelessInputV1>,
     pub proposal_ancestor_headers: Vec<WitnessHeader>,
     pub proposal_state_nodes: Vec<WitnessStateNode>,
+    pub parent_anchor_proof: Option<ParentAnchorProof>,
 }
 
 /// Returns a deterministic digest of the normalized Shasta proposal event.
@@ -205,7 +207,7 @@ mod header_vec_bincode_compat {
 #[cfg(test)]
 mod tests {
     use super::{
-        CANONICAL_PREFLIGHT_SCHEMA_V1, CanonicalPreflightKeyV1, CanonicalShastaPreflightV1,
+        CANONICAL_PREFLIGHT_SCHEMA_V2, CanonicalPreflightKeyV1, CanonicalShastaPreflightV2,
         chain_rules_fingerprint,
     };
     use alloy_primitives::{Address, B256};
@@ -217,7 +219,7 @@ mod tests {
 
     fn cache_key() -> CanonicalPreflightKeyV1 {
         CanonicalPreflightKeyV1 {
-            schema: CANONICAL_PREFLIGHT_SCHEMA_V1,
+            schema: CANONICAL_PREFLIGHT_SCHEMA_V2,
             blob_proof_type: BlobProofType::ProofOfEquivalence,
             l1_chain_id: 1,
             l2_chain_id: 167_001,
@@ -359,9 +361,9 @@ mod tests {
 
     #[test]
     fn canonical_core_has_stable_binary_roundtrip() {
-        let core = CanonicalShastaPreflightV1::default();
+        let core = CanonicalShastaPreflightV2::default();
         let bytes = bincode::serialize(&core).expect("encode");
-        let decoded: CanonicalShastaPreflightV1 = bincode::deserialize(&bytes).expect("decode");
+        let decoded: CanonicalShastaPreflightV2 = bincode::deserialize(&bytes).expect("decode");
         assert_eq!(bytes, bincode::serialize(&decoded).expect("re-encode"));
     }
 }

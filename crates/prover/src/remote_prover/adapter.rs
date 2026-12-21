@@ -41,6 +41,7 @@ pub fn build_shasta_packet(input: &GuestInput) -> RaikoResult<Raiko2ShastaReques
                 taiko: input.taiko.clone(),
                 proposal_ancestor_headers,
                 proposal_state_nodes: input.proposal_state_nodes.clone(),
+                parent_anchor_proof: input.parent_anchor_proof.clone(),
                 proof_carry_data: input.proof_carry_data.clone(),
             },
         },

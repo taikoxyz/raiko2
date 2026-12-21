@@ -2,7 +2,7 @@ use super::*;
 use alloy_primitives::B256;
 use raiko2_pipeline::PipelineKey;
 use raiko2_pipeline::forks::shasta::preflight_cache::{
-    CANONICAL_PREFLIGHT_SCHEMA_V1, CanonicalPreflightDeleteResult, CanonicalPreflightKeyV1,
+    CANONICAL_PREFLIGHT_SCHEMA_V2, CanonicalPreflightDeleteResult, CanonicalPreflightKeyV1,
     CanonicalPreflightPutResult, CanonicalPreflightStore,
 };
 use raiko2_primitives::{L2BlockRange, ShastaCheckpoint};
@@ -309,7 +309,7 @@ fn key() -> ProofArtifactKey {
 
 fn canonical_preflight_key() -> CanonicalPreflightKeyV1 {
     CanonicalPreflightKeyV1 {
-        schema: CANONICAL_PREFLIGHT_SCHEMA_V1,
+        schema: CANONICAL_PREFLIGHT_SCHEMA_V2,
         blob_proof_type: Default::default(),
         l1_chain_id: 32_382,
         l2_chain_id: 167_001,
@@ -365,7 +365,7 @@ async fn canonical_preflight_publication_roundtrips_and_reuses_identical_content
         bytes
     );
     let object_name = store.canonical_preflight_object_name(&key)?;
-    assert!(object_name.contains("/preflights/v1/"));
+    assert!(object_name.contains("/preflights/v2/"));
     assert!(object_name.ends_with(&format!("{:x}.preflight.bincode", key.digest()?)));
     assert_ne!(
         store.canonical_preflight_version_prefix(key.schema),
@@ -600,7 +600,7 @@ async fn gcs_canonical_preflight_rejects_unknown_schema_before_delete_fences() -
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(transport)?;
     let mut key = canonical_preflight_key();
-    key.schema = CANONICAL_PREFLIGHT_SCHEMA_V1 + 1;
+    key.schema = CANONICAL_PREFLIGHT_SCHEMA_V2 + 1;
     let descriptor = CanonicalPreflightDescriptor {
         key_digest: B256::ZERO,
         content_hash: "unused".to_string(),

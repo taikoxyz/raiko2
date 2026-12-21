@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use raiko2_pipeline::{
     PipelineKey, PipelineRoute,
     forks::shasta::preflight_cache::{
-        CANONICAL_PREFLIGHT_SCHEMA_V1, CanonicalPreflightDeleteResult,
+        CANONICAL_PREFLIGHT_SCHEMA_V2, CanonicalPreflightDeleteResult,
         CanonicalPreflightDescriptor, CanonicalPreflightKeyV1, CanonicalPreflightObject,
         CanonicalPreflightPutResult, CanonicalPreflightStore,
     },
@@ -316,7 +316,7 @@ impl MemoryProofArtifactStore {
 
     fn validate_canonical_preflight_key(key: &CanonicalPreflightKeyV1) -> Result<()> {
         anyhow::ensure!(
-            key.schema == CANONICAL_PREFLIGHT_SCHEMA_V1,
+            key.schema == CANONICAL_PREFLIGHT_SCHEMA_V2,
             "unsupported canonical preflight key schema {}",
             key.schema
         );
@@ -726,7 +726,7 @@ mod tests {
     use raiko2_pipeline::{
         PipelineKey,
         forks::shasta::preflight_cache::{
-            CANONICAL_PREFLIGHT_SCHEMA_V1, CanonicalPreflightDeleteResult, CanonicalPreflightKeyV1,
+            CANONICAL_PREFLIGHT_SCHEMA_V2, CanonicalPreflightDeleteResult, CanonicalPreflightKeyV1,
             CanonicalPreflightPutResult, CanonicalPreflightStore,
         },
     };
@@ -744,7 +744,7 @@ mod tests {
 
     fn preflight_key() -> CanonicalPreflightKeyV1 {
         CanonicalPreflightKeyV1 {
-            schema: CANONICAL_PREFLIGHT_SCHEMA_V1,
+            schema: CANONICAL_PREFLIGHT_SCHEMA_V2,
             blob_proof_type: Default::default(),
             l1_chain_id: 32_382,
             l2_chain_id: 167_001,
@@ -843,7 +843,7 @@ mod tests {
     async fn memory_canonical_preflight_rejects_unknown_schema() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "preflight-schema".into())?;
         let mut key = preflight_key();
-        key.schema = CANONICAL_PREFLIGHT_SCHEMA_V1 + 1;
+        key.schema = CANONICAL_PREFLIGHT_SCHEMA_V2 + 1;
         let descriptor = CanonicalPreflightDescriptor {
             key_digest: key.digest()?,
             content_hash: content_hash(b"canonical"),

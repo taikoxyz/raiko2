@@ -40,7 +40,7 @@ use artifact_store::{
 use artifact_store::{ProofObjectStore, RuntimeStateStore, RuntimeStoreScope};
 use futures::{StreamExt, stream};
 #[cfg(test)]
-use raiko2_pipeline::forks::shasta::preflight_cache::CANONICAL_PREFLIGHT_SCHEMA_V1;
+use raiko2_pipeline::forks::shasta::preflight_cache::CANONICAL_PREFLIGHT_SCHEMA_V2;
 use raiko2_pipeline::forks::shasta::preflight_cache::{
     CanonicalPreflightDeleteResult, CanonicalPreflightDescriptor, CanonicalPreflightKeyV1,
     CanonicalPreflightObject, CanonicalPreflightPutResult,
@@ -4473,7 +4473,7 @@ mod tests {
 
     fn canonical_preflight_test_key(proposal_id: u64) -> CanonicalPreflightKeyV1 {
         CanonicalPreflightKeyV1 {
-            schema: CANONICAL_PREFLIGHT_SCHEMA_V1,
+            schema: CANONICAL_PREFLIGHT_SCHEMA_V2,
             blob_proof_type: Default::default(),
             l1_chain_id: 1,
             l2_chain_id: 167_001,

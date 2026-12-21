@@ -5,7 +5,7 @@ use alethia_reth_chainspec::{
     hardfork::TaikoHardfork as AlethiaTaikoHardfork, spec::TaikoDevnetConfigExt,
 };
 use alloy_hardforks::{EthereumHardfork, ForkCondition as AlethiaForkCondition};
-use alloy_primitives::{Address, B256, BlockNumber, ChainId, U256, keccak256, map::HashMap, uint};
+use alloy_primitives::{Address, BlockNumber, ChainId, U256, map::HashMap, uint};
 use anyhow::{Result, anyhow, bail, ensure};
 use reth_chainspec::{ChainSpec as RethChainSpec, HOODI as RETH_HOODI, MAINNET as RETH_MAINNET};
 use reth_revm::primitives::hardfork::SpecId;
@@ -18,38 +18,8 @@ const DEFAULT_CHAIN_SPECS: &str = include_str!("../../../config/chain_spec_list_
 #[cfg(not(feature = "chain-spec-json"))]
 const DEFAULT_CHAIN_SPECS: &str = "[]";
 
-/// Storage slot of the checkpoint mapping in the deployed Taiko L2 legacy, single-level
-/// `CheckpointStore` layout.
-///
-/// This value describes the contracts deployed on the supported L2 networks. It must not be
-/// derived from the current L1 `SignalService` source: that contract is a different deployment
-/// version with a different storage layout.
-pub const SHASTA_SIGNAL_SERVICE_CHECKPOINTS_SLOT: u64 = 254;
 const SHASTA_TAIKO_L2_ADDRESS_SUFFIX: &str = "10001";
 const SHASTA_CHECKPOINT_STORE_ADDRESS_SUFFIX: &str = "5";
-
-/// Returns the `blockHash` and `stateRoot` storage slots for `block_number` in the deployed Taiko
-/// L2 legacy, single-level checkpoint mapping.
-///
-/// The formula is Solidity's slot calculation for that deployed L2 layout. The current L1
-/// `SignalService` source is not authoritative for this calculation because it belongs to a
-/// different contract version and layout.
-#[must_use]
-pub fn shasta_checkpoint_storage_slots(block_number: u64) -> (U256, U256) {
-    let mut encoded = [0u8; 64];
-    encoded[..32].copy_from_slice(&U256::from(block_number).to_be_bytes::<32>());
-    encoded[32..]
-        .copy_from_slice(&U256::from(SHASTA_SIGNAL_SERVICE_CHECKPOINTS_SLOT).to_be_bytes::<32>());
-
-    let block_hash_slot = U256::from_be_slice(keccak256(encoded).as_slice());
-    let state_root_slot = block_hash_slot + U256::from(1);
-    (block_hash_slot, state_root_slot)
-}
-
-#[must_use]
-pub fn storage_slot_key(slot: U256) -> B256 {
-    B256::from(slot.to_be_bytes::<32>())
-}
 
 /// Returns the built-in Alethia Taiko runtime chain spec for a supported Taiko chain ID.
 ///

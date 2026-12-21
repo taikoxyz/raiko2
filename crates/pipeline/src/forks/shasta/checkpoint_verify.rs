@@ -233,6 +233,7 @@ mod tests {
             },
             proposal_ancestor_headers: Vec::new(),
             proposal_state_nodes: Vec::new(),
+            parent_anchor_proof: None,
         }
     }
 

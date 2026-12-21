@@ -303,7 +303,7 @@ range still needs the correct compiled deployment constants; an absent profile
 is rejected. The generic acceptance verifier supports trusted switch profiles.
 
 `POST /prove/etna` accepts `Raiko2EtnaRequest` from
-`crates/prover/src/remote_prover/protocol/etna.rs`:
+`crates/guest-common/src/etna/wire.rs`:
 
 - `schema`: `raiko2-etna-request-v4`.
 - `payload.input`: `ConsensusRangeInput<ExecutionWitness>`; original blocks,

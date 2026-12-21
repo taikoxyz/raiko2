@@ -48,6 +48,13 @@ require_gramine_app() {
 }
 
 run_prover() {
+    if [[ ${1:-} == "serve" ]]; then
+        exec "${RAIKO2_SGX_APP_DIR}/raiko2-sgx-service" \
+            --mode "$RAIKO2_SGX_MODE" \
+            --config-dir "$RAIKO2_SGX_CONFIG_DIR" \
+            --secret-dir "$RAIKO2_SGX_SECRET_DIR" \
+            "$@"
+    fi
     if [[ "$RAIKO2_SGX_MODE" == "native" ]]; then
         exec "$RAIKO2_SGX_BIN" \
             --mode native \

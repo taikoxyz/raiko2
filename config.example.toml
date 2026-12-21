@@ -56,6 +56,8 @@ compute_units_per_second = 1000
 
 [runtime]
 environment = "development"
+# Rotate this namespace after draining the host when replacing an SGX signer or
+# instance ID. All lanes share this cache domain. See docs/operations.md.
 namespace = "raiko2-development"
 # Terminal task metadata is retained for six hours by default. Artifact cleanup is ownership-driven.
 terminal_task_ttl_secs = 21600

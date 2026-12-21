@@ -72,6 +72,7 @@ services:
   raiko2-sgx:
     <<: *raiko2-sgx-common
     container_name: raiko2-sgx
+    stop_grace_period: 40s
     ports:
       - "${RAIKO2_SGX_PUBLIC_PORT:-9090}:8080"
     healthcheck:

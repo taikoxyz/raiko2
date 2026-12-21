@@ -4,16 +4,16 @@
 mod crypto;
 #[path = "../../guests/sp1/src/sys.rs"]
 mod sys;
-#[path = "../../crates/guest-common/src/etna/wire.rs"]
-mod wire;
 
 use etna_core::domain::DeploymentDomain;
+use raiko2_guest_common::etna::wire::{
+    Raiko2EtnaRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA,
+};
 use raiko2_guest_common::etna::{
-    ConsensusParameters, EtnaAcceptancePolicy, EtnaBlockExecutionWitness, etna_devnet_config,
-    verify_range_input_acceptance, verify_range_input_consensus, verify_range_input_execution,
+    etna_devnet_config, verify_range_input_acceptance, verify_range_input_consensus,
+    verify_range_input_execution, ConsensusParameters, EtnaAcceptancePolicy,
 };
 use raiko2_protocol_etna::range::RangeProjectionContext;
-use wire::{RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest};
 
 sp1_zkvm::entrypoint!(main);
 
@@ -70,14 +70,7 @@ fn main() {
         max_block_bytes: policy.max_block_bytes,
         max_commit_bytes: policy.max_commit_bytes,
     };
-    let execution_witnesses: Vec<_> = payload
-        .executions
-        .iter()
-        .map(|resource| EtnaBlockExecutionWitness {
-            witness: &resource.witness,
-            ancestor_headers: &resource.ancestor_headers,
-        })
-        .collect();
+    let execution_witnesses = payload.execution_witnesses();
 
     // Preserve identical common setup even for the control and acceptance
     // modes, which do not consume the explicit baseline context.
@@ -95,8 +88,7 @@ fn main() {
             &input.range,
             &payload.data_source,
             &context,
-            &execution_witnesses,
-            &payload.shared_state_nodes,
+            execution_witnesses,
             policy.history_limits,
             &config,
         ),
@@ -104,8 +96,7 @@ fn main() {
             input,
             &payload.data_source,
             &context,
-            &execution_witnesses,
-            &payload.shared_state_nodes,
+            execution_witnesses,
             policy.history_limits,
             &config,
             &parameters,
@@ -113,8 +104,7 @@ fn main() {
         2 => verify_range_input_acceptance(
             input,
             &payload.data_source,
-            &execution_witnesses,
-            &payload.shared_state_nodes,
+            execution_witnesses,
             &config,
             &policy,
         ),

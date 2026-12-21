@@ -3,7 +3,7 @@
 use super::{
     etna_devnet_config, verify_range_input_acceptance,
     wire::{Raiko2EtnaRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA},
-    EtnaAcceptancePolicy, EtnaBlockExecutionWitness,
+    EtnaAcceptancePolicy,
 };
 use alloy_primitives::{Address, B256};
 use anyhow::{ensure, Context, Result};
@@ -13,7 +13,7 @@ use raiko2_protocol_shasta::libhash::hash_public_input;
 /// docs/etna-client-handoff.md. L1 independently enforces its current limit.
 pub const SP1_ETNA_MAX_BLOCKS: usize = 120;
 
-/// Verify one v4 request and return its SP1 child verifier public input.
+/// Verify one v5 request and return its SP1 child verifier public input.
 ///
 /// The child address is bound into the output. L1 must recompute this value
 /// using its own verifier address and the actual landing statement.
@@ -51,19 +51,10 @@ pub fn verify_sp1_range(bytes: &[u8]) -> Result<B256> {
         payload.unsettled_limit,
         SP1_ETNA_MAX_BLOCKS,
     );
-    let witnesses = payload
-        .executions
-        .iter()
-        .map(|execution| EtnaBlockExecutionWitness {
-            witness: &execution.witness,
-            ancestor_headers: &execution.ancestor_headers,
-        })
-        .collect::<Vec<_>>();
     let digest = verify_range_input_acceptance(
         &payload.input,
         &payload.data_source,
-        &witnesses,
-        &payload.shared_state_nodes,
+        payload.execution_witnesses(),
         &config,
         &policy,
     )?;

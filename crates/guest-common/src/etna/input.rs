@@ -2,7 +2,7 @@
 
 use super::{
     verify_blob_range_statement_consensus, verify_blob_range_statement_execution,
-    ConsensusParameters, ConsensusWitness, EtnaBlockExecutionWitness, L1CommitteeWitness,
+    ConsensusParameters, ConsensusWitness, EtnaExecutionWitnesses, L1CommitteeWitness,
     ParentConsensusWitness,
 };
 use alethia_reth_block::config::TaikoEvmConfig;
@@ -17,7 +17,7 @@ use etna_core::{
     l1_header::L1HeaderView,
     params::MAX_SET_MEMBERS,
 };
-use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
+use raiko2_primitives::ExecutionWitness;
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
     input::{ConsensusRangeInput, RangeInput},
@@ -35,20 +35,18 @@ use reth_ethereum_primitives::TransactionSigned;
 ///
 /// # Errors
 /// Returns an error for caller budgets, malformed/noncanonical transactions or a component failure.
-#[allow(clippy::too_many_arguments)]
 pub fn verify_range_input_execution(
     input: &RangeInput,
     source: &InputDataSource,
     context: &RangeProjectionContext,
-    execution_witnesses: &[EtnaBlockExecutionWitness<'_>],
-    shared_state_nodes: &[WitnessStateNode],
+    execution_witnesses: EtnaExecutionWitnesses<'_>,
     limits: L1HistoryLimits,
     config: &TaikoEvmConfig,
 ) -> Result<B256> {
     with_decoded_range(
         input,
         context,
-        execution_witnesses.len(),
+        execution_witnesses.blocks.len(),
         limits,
         |blocks, proof| {
             verify_blob_range_statement_execution(
@@ -59,7 +57,6 @@ pub fn verify_range_input_execution(
                 &input.parent_execution_header,
                 proof,
                 execution_witnesses,
-                shared_state_nodes,
                 config,
             )
         },
@@ -83,18 +80,16 @@ pub fn verify_range_input_execution(
 /// # Errors
 /// Returns an error for malformed/canonicality/count/budget violations, invalid parent set
 /// metadata, or any failure in the existing state-authenticated native consensus composer.
-#[allow(clippy::too_many_arguments)]
 pub fn verify_range_input_consensus(
     input: &ConsensusRangeInput<ExecutionWitness>,
     source: &InputDataSource,
     context: &RangeProjectionContext,
-    execution_witnesses: &[EtnaBlockExecutionWitness<'_>],
-    shared_state_nodes: &[WitnessStateNode],
+    execution_witnesses: EtnaExecutionWitnesses<'_>,
     limits: L1HistoryLimits,
     config: &TaikoEvmConfig,
     parameters: &ConsensusParameters,
 ) -> Result<B256> {
-    validate_range_counts(&input.range, context, execution_witnesses.len())?;
+    validate_range_counts(&input.range, context, execution_witnesses.blocks.len())?;
     let consensus = &input.consensus;
     ensure!(
         consensus.original_blocks.len() == input.range.blocks.len(),
@@ -189,7 +184,7 @@ pub fn verify_range_input_consensus(
     with_decoded_range(
         &input.range,
         context,
-        execution_witnesses.len(),
+        execution_witnesses.blocks.len(),
         limits,
         |blocks, proof| {
             verify_blob_range_statement_consensus(
@@ -200,7 +195,6 @@ pub fn verify_range_input_consensus(
                 &input.range.parent_execution_header,
                 proof,
                 execution_witnesses,
-                shared_state_nodes,
                 config,
                 parameters,
                 witness,

@@ -68,7 +68,7 @@ export CARGO_TARGET_RISCV64IM_SUCCINCT_ZKVM_ELF_RUSTFLAGS='-C passes=lower-atomi
 export CC_riscv64im_succinct_zkvm_elf='riscv64-unknown-elf-gcc -specs=picolibc.specs'
 export CXX_riscv64im_succinct_zkvm_elf='riscv64-unknown-elf-g++ -specs=picolibcpp.specs'
 export AR_riscv64im_succinct_zkvm_elf=riscv64-unknown-elf-ar
-cargo prove build --ignore-rust-version --binaries sp1-etna-workload \
+cargo prove build --ignore-rust-version --features etna --binaries sp1-etna-workload \
     --output-directory /output --locked --workspace-directory /work
 ```
 
@@ -82,9 +82,9 @@ See [the existing SP1 recipe](../../xtask/build-guest/src/lib.rs).
 
 ## Prepare and verify a sample
 
-Decompress the fixture to a fresh file and verify its plaintext SHA-256 against
-[the manifest](fixtures/genuine-two-blocks.manifest.json). Recheck the exact
-native digest with the existing
+Use a fresh [v5 packet](../../docs/etna-sp1.md) for current runs. The
+[archived fixture](fixtures/genuine-two-blocks.manifest.json) requires its
+original revision. Recheck the exact native digest with the existing
 [`verify_etna_request` example](../../crates/sgx-runtime/examples/verify_etna_request.rs).
 The same block budget goes to all four modes. `prepare.rs` reads and verifies
 the origin storage witness under the statement's exact Q header and prints the
@@ -102,13 +102,12 @@ rustc --edition 2024 -L "dependency=$sdk_deps" \
 
 For `prepare.rs`, use `-L dependency` and matching `--extern` rlibs from the
 same SDK-free native verification build graph for `alloy_primitives`,
-`etna_core`, `raiko2_primitives`, `raiko2_protocol`, `raiko2_protocol_etna`,
-`raiko2_stateless`, `serde` and `serde_json`. Keep `prepare.rs` in this
-experiment directory, so it can import the existing wire DTO by source path.
+`etna_core`, `raiko2_guest_common` with `etna-wire`, `raiko2_protocol_etna`,
+`raiko2_stateless` and `serde_json`.
 The preparer and native acceptance are outside the VM measurements.
 
 ```sh
-gzip -dc "$experiment/fixtures/genuine-two-blocks.json.gz" > "$packet"
+packet="$ETNA_PACKET"
 max_blocks=100
 "$native_verify" --request "$packet" --max-blocks "$max_blocks" \
     --l1-chain-id "$l1_chain_id" --inbox "$inbox"

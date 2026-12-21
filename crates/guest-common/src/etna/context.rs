@@ -1,6 +1,6 @@
 //! Deterministic Etna acceptance context for the native PoC.
 
-use super::{verify_range_input_consensus, ConsensusParameters, EtnaBlockExecutionWitness};
+use super::{verify_range_input_consensus, ConsensusParameters, EtnaExecutionWitnesses};
 use alethia_reth_block::config::TaikoEvmConfig;
 use alethia_reth_chainspec::{spec::TaikoDevnetConfigExt, TAIKO_DEVNET};
 use alloy_consensus::Header;
@@ -131,15 +131,14 @@ pub fn etna_devnet_config(chain_id: u64, first_timestamp: u64) -> Result<TaikoEv
 /// # Errors
 /// Rejects any native component, trusted-policy, public-word, origin/storage, timestamp/age,
 /// generation/backpressure, supported-rules/stop, gas/mix-hash or switch-implementation failure.
-#[allow(clippy::too_many_arguments)]
 pub fn verify_range_input_acceptance(
     input: &ConsensusRangeInput<ExecutionWitness>,
     source: &InputDataSource,
-    execution_witnesses: &[EtnaBlockExecutionWitness<'_>],
-    shared_state_nodes: &[WitnessStateNode],
+    execution_witnesses: EtnaExecutionWitnesses<'_>,
     config: &TaikoEvmConfig,
     policy: &EtnaAcceptancePolicy,
 ) -> Result<B256> {
+    let shared_state_nodes = execution_witnesses.shared_state_nodes;
     policy.chain.validate()?;
     ensure!(
         !input.range.blocks.is_empty() && input.range.blocks.len() <= policy.max_blocks,
@@ -220,7 +219,6 @@ pub fn verify_range_input_acceptance(
         source,
         &context,
         execution_witnesses,
-        shared_state_nodes,
         policy.history_limits,
         config,
         &parameters,
@@ -262,7 +260,8 @@ pub fn verify_range_input_acceptance(
             !policy.signal_service_proxy.is_zero(),
             "missing trusted L2 SignalService proxy address"
         );
-        let witness = execution_witnesses
+        let execution = execution_witnesses
+            .blocks
             .first()
             .context("missing Etna switch-start witness")?;
         let values = read_storage_batch_with_witness_resources(
@@ -277,7 +276,7 @@ pub fn verify_range_input_acceptance(
                     U256::from_be_bytes(IMPLEMENTATION_SLOT.0),
                 ),
             ],
-            witness.witness,
+            &execution.witness,
             shared_state_nodes,
         )?;
         verify_implementation_word(values[0], switch.signal_service_implementation)?;

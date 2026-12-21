@@ -330,7 +330,8 @@ impl Fixture {
         code.extend_from_slice(&[0x55, 0x60, 100, 0x7f]);
         code.extend_from_slice(snapshot_total_stake_slot().as_slice());
         code.extend_from_slice(&[0x55, 0]);
-        let execution = ExecutingRange::from_range(range, Some(code.into()), &staking_storage);
+        let execution =
+            ExecutingRange::from_range(range, Some(code.into()), &staking_storage, vec![]);
         let candidate_set = if minimum > U256::from(100)
             || matches!(
                 candidate,
@@ -461,13 +462,7 @@ impl Fixture {
             consensus_parameters.staking,
             consensus_parameters.max_uncheckpointed,
         );
-        let resources: Vec<_> = self.execution.witnesses[start..]
-            .iter()
-            .map(|witness| EtnaBlockExecutionWitness {
-                witness,
-                ancestor_headers: &witness.headers,
-            })
-            .collect();
+        let resources = self.execution.resources(start);
         let anchor = [L1CommitteeWitness {
             anchor_number: 18,
             witness: &self.l1,
@@ -494,8 +489,7 @@ impl Fixture {
             &statement,
             parent,
             range.l1_proof(&openings),
-            &resources,
-            &[],
+            resources,
             &config(),
             &consensus_parameters,
             ConsensusWitness {
@@ -612,28 +606,10 @@ fn native_consensus_rejects_underquorum_missing_flags_and_authenticates_inherite
 }
 
 #[test]
-fn native_consensus_rejects_missing_untouched_l2_proof_material_and_false_cached_roots() {
+fn native_consensus_rejects_missing_interior_l2_state() {
     let mut fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
-    let witness = &mut fixture.execution.witnesses[1];
-    // Removing all state is sufficient to establish fail-closed behavior. The batch-reader test
-    // separately removes only the untouched storage subtree while retaining the account proof.
-    witness.state.clear();
-    for header in &mut witness.headers {
-        header.hash = B256::ZERO;
-        header.number = 0;
-    }
+    fixture.execution.witnesses[1].witness.state.clear();
     assert!(fixture.verify().is_err());
-    let mut fixture = Fixture::new(2, Candidate::Valid, U256::from(1), false);
-    for witness in &mut fixture.execution.witnesses {
-        for header in &mut witness.headers {
-            header.hash = B256::ZERO;
-            header.number = u64::MAX;
-        }
-    }
-    assert!(
-        fixture.verify().is_ok(),
-        "cached metadata cannot substitute state-root authority"
-    );
 }
 
 // Append to guest-common/src/etna/tests/execution/consensus.rs.

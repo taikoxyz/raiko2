@@ -77,9 +77,10 @@ server errors retry the same encoded request within that deadline.
 Etna readiness checks the configured backend's existing proof-route capability
 without submitting a proof. The probe accepts the route's idle method response
 or its canonical busy response, and rejects a healthy Shasta-only backend. It
-does not check the backend schema version. Drain old tasks and upgrade the host
-and Etna SGX backend together. Remove `beacon_rpc` from `[prover.etna]` before
-starting the new host. The separate Shasta blob configuration remains unchanged.
+does not check the backend schema version. Drain tasks using v4 packets and upgrade
+the host and Etna SGX backend together. The compact job and landing digest are
+unchanged. Remove `beacon_rpc` from `[prover.etna]` before starting the new host.
+The separate Shasta blob configuration remains unchanged.
 
 ## SGX provider HTTP limits
 
@@ -102,9 +103,12 @@ See [worker rollout](operations.md#switching-sgx-workers) for signer changes.
 ## Etna SGX development endpoint
 
 The dedicated SGX backend exposes `POST /prove/etna` only under
-`serve --fork etna`. It accepts the complete `raiko2-etna-request-v4` witness
-packet produced by host preflight and returns `raiko2-proof-v1`. The host's
-`[prover.etna].max_blocks` and the backend's `serve --etna-max-blocks N` or
+`serve --fork etna`. It accepts the complete `raiko2-etna-request-v5` witness
+packet produced by host preflight and returns `raiko2-proof-v1`. The host
+sends the [initial L2 history](etna-client-integration.md#http-boundary)
+once per range.
+
+The host's `[prover.etna].max_blocks` and the backend's `serve --etna-max-blocks N` or
 `RAIKO2_SGX_ETNA_MAX_BLOCKS=N` are separate limits. Both default to 64, and
 the backend CLI overrides its environment setting. Set both explicitly for
 a 100-block run. The backend retains its 64 MiB packet limit, a 30-second

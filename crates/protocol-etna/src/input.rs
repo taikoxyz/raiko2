@@ -243,7 +243,7 @@ pub struct ConsensusInput<W> {
 
 /// Owned range plus its native committee, original-body and certificate proof resources.
 ///
-/// Existing block execution witnesses and shared-node pools remain separate caller arguments.
+/// The caller supplies block execution witnesses, ancestor headers and shared nodes separately.
 /// The guest instantiates `W` with the existing execution-witness type; serialization conveys
 /// no authority. Encoded input bytes must be capped before deserializing this transport.
 #[derive(Clone, Debug, Serialize, Deserialize)]

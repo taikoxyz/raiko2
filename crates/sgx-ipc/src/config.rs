@@ -5,7 +5,18 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, ensure};
 use clap::{Args, ValueEnum};
 
-use crate::bootstrap::load_registered_instance_ids;
+/// Public registration metadata keyed by fork.
+pub type RegisteredInstanceIds = std::collections::BTreeMap<String, u64>;
+
+/// Read public registration metadata when there is no CLI override.
+///
+/// # Errors
+/// Fails if the mapping is absent or malformed.
+pub fn load_registered_instance_ids(config_dir: &Path) -> Result<RegisteredInstanceIds> {
+    let path = config_dir.join(REGISTERED_INFO_FILENAME);
+    let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+    serde_json::from_slice(&bytes).with_context(|| format!("decode {}", path.display()))
+}
 
 /// Bootstrap metadata filename.
 pub const BOOTSTRAP_INFO_FILENAME: &str = "bootstrap.json";
@@ -221,8 +232,6 @@ mod tests {
         DEFAULT_NATIVE_INSTANCE_ID, GlobalOpts, RuntimeMode, ServeOpts, default_config_dir,
         default_secret_dir, resolve_service_config,
     };
-    use crate::bootstrap::save_registered_instance_ids;
-
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!(
             "raiko2-sgx-runtime-config-{name}-{}",
@@ -485,12 +494,9 @@ mod tests {
     #[test]
     fn resolve_service_config_uses_registered_fork_mapping() {
         let config_dir = temp_dir("registered");
-        save_registered_instance_ids(
-            &config_dir,
-            &std::collections::BTreeMap::from([
-                ("shasta".to_string(), 3_131_899_904),
-                ("CustomFork".to_string(), 42),
-            ]),
+        std::fs::write(
+            config_dir.join(super::REGISTERED_INFO_FILENAME),
+            br#"{"shasta":3131899904,"CustomFork":42}"#,
         )
         .expect("save mapping");
         let global_opts = GlobalOpts {

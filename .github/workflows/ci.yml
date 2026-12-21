@@ -40,6 +40,7 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
+              - 'scripts/regression/sgx-split.sh'
               - 'crates/**'
               - '!crates/guests/elf/**'
               - 'bin/**'
@@ -184,7 +185,10 @@ jobs:
         run: cargo clippy --locked -p raiko2-engine --no-default-features -- -D warnings
 
       - name: clippy SGX runtime
-        run: cargo clippy --locked -p raiko2-sgx-runtime --all-targets -- -D warnings
+        run: >
+          cargo clippy --locked -p raiko2-sgx-runtime -p raiko2-sgx-ipc
+          -p raiko2-sgx-prover -p raiko2-sgx-service -p raiko2-remote-protocol
+          --all-targets -- -D warnings
 
   rust-test-foundation:
     needs: changes
@@ -331,10 +335,11 @@ jobs:
       - name: test engine core
         run: cargo test -p raiko2-engine --no-default-features
 
-      # The SGX service disables prover defaults, so this exercises the complete
-      # native Etna HTTP/signature path without RISC0/SP1 SDK artifact downloads.
+      # The HTTP service and native worker run without RISC0/SP1 SDK artifacts.
       - name: test SGX runtime
-        run: cargo test --locked -p raiko2-sgx-runtime --all-targets
+        run: >
+          cargo test --locked -p raiko2-sgx-runtime -p raiko2-sgx-ipc
+          -p raiko2-sgx-service -p raiko2-sgx-prover --all-targets
 
       - name: export genuine Etna request fixture
         env:
@@ -350,13 +355,7 @@ jobs:
       - name: verify generated Etna request through SGX HTTP
         env:
           RAIKO2_ETNA_TEST_REQUEST_OUTPUT: ${{ runner.temp }}/etna-request.json
-        run: |
-          set -o pipefail
-          cargo test --locked -p raiko2-sgx-runtime \
-            etna::generated_fixture_independent_tests::independent_generated_etna_request_verifies_and_signs_through_native_http \
-            -- --ignored --exact --nocapture 2>&1 | tee "${RUNNER_TEMP}/etna-http.log"
-          # An exact filter that matches zero tests must fail this evidence gate.
-          grep -E '^test result: ok\. 1 passed; 0 failed;' "${RUNNER_TEMP}/etna-http.log"
+        run: bash scripts/regression/sgx-split.sh
 
       - name: verify deciding-anchor regression kills H-plus-one mutant
         run: |

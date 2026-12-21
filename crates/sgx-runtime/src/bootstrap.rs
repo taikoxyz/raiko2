@@ -1,6 +1,6 @@
 //! Bootstrap artifact generation and persistence.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{fs, path::Path};
 
 use alloy_primitives::{Address, keccak256};
 use anyhow::{Context, Result};
@@ -13,8 +13,7 @@ use crate::{
     tee::{GramineProvider, NativeProvider, TeeProvider},
 };
 
-/// Registered instance ids keyed by fork name.
-pub type RegisteredInstanceIds = BTreeMap<String, u64>;
+pub use crate::config::{RegisteredInstanceIds, load_registered_instance_ids};
 
 /// Persisted SGX bootstrap metadata used for registration and prove responses.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -120,15 +119,6 @@ pub fn save_registered_instance_ids(
     instance_ids: &RegisteredInstanceIds,
 ) -> Result<()> {
     write_json(&config_dir.join(REGISTERED_INFO_FILENAME), instance_ids)
-}
-
-/// Load registered instance ids from disk.
-///
-/// # Errors
-///
-/// Returns an error when the registered instance id file cannot be read or decoded.
-pub fn load_registered_instance_ids(config_dir: &Path) -> Result<RegisteredInstanceIds> {
-    read_json(&config_dir.join(REGISTERED_INFO_FILENAME))
 }
 
 fn generate_secret_key() -> SecretKey {

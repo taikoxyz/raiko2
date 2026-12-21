@@ -8749,6 +8749,7 @@ dependencies = [
  "raiko2-protocol-shasta",
  "raiko2-provider",
  "raiko2-remote-poller",
+ "raiko2-remote-protocol",
  "reqwest 0.12.28",
  "reth-ethereum-primitives 2.8.1",
  "risc0-binfmt",
@@ -8758,7 +8759,6 @@ dependencies = [
  "rustix 1.1.4",
  "serde",
  "serde_json",
- "serde_with",
  "sp1-cuda",
  "sp1-primitives",
  "sp1-sdk",
@@ -8842,6 +8842,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "raiko2-remote-protocol"
+version = "0.1.0"
+dependencies = [
+ "alloy-consensus 2.5.0",
+ "alloy-primitives",
+ "raiko2-guest-common",
+ "raiko2-primitives",
+ "raiko2-primitives-shasta",
+ "raiko2-protocol-shasta",
+ "reth-ethereum-primitives 2.8.1",
+ "serde",
+ "serde_with",
+]
+
+[[package]]
 name = "raiko2-runtime"
 version = "0.1.0"
 dependencies = [
@@ -8864,12 +8879,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "raiko2-sgx-ipc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "raiko2-sgx-prover"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "raiko2-sgx-ipc",
  "raiko2-sgx-runtime",
+ "raiko2-sgx-service",
  "serde_json",
  "tokio",
  "tracing-subscriber 0.3.23",
@@ -8881,7 +8908,6 @@ version = "0.1.0"
 dependencies = [
  "alloy-primitives",
  "anyhow",
- "axum 0.8.9",
  "clap",
  "getrandom 0.3.4",
  "hex",
@@ -8890,14 +8916,32 @@ dependencies = [
  "raiko2-primitives",
  "raiko2-primitives-shasta",
  "raiko2-protocol-shasta",
- "raiko2-prover",
+ "raiko2-remote-protocol",
+ "raiko2-sgx-ipc",
  "reth-ethereum-primitives 2.8.1",
  "secp256k1 0.30.0",
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "raiko2-sgx-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum 0.8.9",
+ "bytes",
+ "clap",
+ "futures",
+ "mime",
+ "raiko2-sgx-ipc",
+ "serde_json",
+ "tokio",
  "tower 0.5.3",
  "tracing",
+ "tracing-subscriber 0.3.23",
 ]
 
 [[package]]

@@ -14,7 +14,7 @@ use raiko2_guest_common::etna::{
     EtnaAcceptancePolicy, EtnaBlockExecutionWitness, etna_devnet_config,
     verify_range_input_acceptance,
 };
-use raiko2_prover::remote_prover::protocol::{RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest};
+use raiko2_remote_protocol::{RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest};
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 

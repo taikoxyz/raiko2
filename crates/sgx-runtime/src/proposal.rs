@@ -2,7 +2,7 @@
 
 use raiko2_guest_common::prove_shasta_proposal;
 use raiko2_protocol_shasta::libhash::hash_shasta_subproof_input;
-use raiko2_prover::remote_prover::protocol::{
+use raiko2_remote_protocol::{
     RAIKO2_SHASTA_REQUEST_SCHEMA, Raiko2ProofResponse, Raiko2ShastaRequest,
 };
 
@@ -14,11 +14,10 @@ use crate::{
 pub(crate) fn prove_request<P: TeeProvider>(
     provider: &P,
     instance_id: u32,
-    request: &Raiko2ShastaRequest,
+    request: Raiko2ShastaRequest,
 ) -> Result<Raiko2ProofResponse, RequestFailure> {
-    validate_schema(request)?;
-    let guest_input: raiko2_primitives_shasta::GuestInput =
-        request.payload.guest_input.clone().into();
+    validate_schema(&request)?;
+    let guest_input: raiko2_primitives_shasta::GuestInput = request.payload.guest_input.into();
     validate_request(&guest_input)?;
     let input_hash = prove_shasta_proposal(&guest_input).map_err(|err| {
         RequestFailure::invalid_request(format!("invalid raiko2-sgx GuestInput: {err}"))
@@ -65,7 +64,7 @@ fn validate_request(
 mod tests {
     use alloy_primitives::Address;
     use raiko2_protocol_shasta::shasta::ProofCarryData;
-    use raiko2_prover::remote_prover::protocol::{
+    use raiko2_remote_protocol::{
         RAIKO2_SHASTA_REQUEST_SCHEMA, Raiko2ReplayBlock, Raiko2ShastaGuestInput,
         Raiko2ShastaPayload, Raiko2ShastaRequest,
     };
@@ -128,7 +127,7 @@ mod tests {
             ..Default::default()
         }];
 
-        let err = prove_request(&provider, 9, &request).expect_err("chain id mismatch");
+        let err = prove_request(&provider, 9, request).expect_err("chain id mismatch");
         assert!(err.to_string().contains("chain_id mismatch"));
     }
 
@@ -140,7 +139,7 @@ mod tests {
         };
         let request = request_fixture();
 
-        let err = prove_request(&provider, 9, &request).expect_err("invalid guest input");
+        let err = prove_request(&provider, 9, request).expect_err("invalid guest input");
 
         assert!(
             err.to_string()

@@ -8,7 +8,7 @@ use raiko2_protocol_shasta::{
     libhash::hash_shasta_subproof_input,
     shasta::{Commitment, ProofCarryData},
 };
-use raiko2_prover::remote_prover::protocol::{
+use raiko2_remote_protocol::{
     RAIKO2_SHASTA_AGGREGATE_REQUEST_SCHEMA, Raiko2ProofResponse, Raiko2ShastaAggregateRequest,
 };
 use secp256k1::{
@@ -207,7 +207,7 @@ mod tests {
     use raiko2_primitives::Proof;
     use raiko2_primitives_shasta::encode_proof_carry_data;
     use raiko2_protocol_shasta::{libhash::hash_shasta_subproof_input, shasta::ProofCarryData};
-    use raiko2_prover::remote_prover::protocol::{
+    use raiko2_remote_protocol::{
         RAIKO2_PROOF_RESPONSE_SCHEMA, RAIKO2_SHASTA_AGGREGATE_REQUEST_SCHEMA, Raiko2AggregateProof,
         Raiko2ProofStatus, Raiko2ShastaAggregatePayload, Raiko2ShastaAggregateRequest,
     };

@@ -5,7 +5,7 @@ use alethia_reth_block::config::TaikoEvmConfig;
 use alethia_reth_chainspec::hardfork::TaikoHardforks;
 use alloy_consensus::Header;
 use alloy_eips_execution::eip2718::{Decodable2718, Encodable2718};
-use alloy_primitives::{B256, U256};
+use alloy_primitives::{Bytes, B256, U256};
 use anyhow::{ensure, Context, Result};
 use raiko2_primitives::{ExecutionWitness, WitnessHeader, WitnessStateNode};
 use raiko2_primitives_shasta::{proposal_ancestor_header_window, ANCESTOR_HEADER_WINDOW_LIMIT};
@@ -15,7 +15,7 @@ use raiko2_protocol_etna::{
     range::{RangeBlock, RangeProjectionContext},
     statement::LandStatement,
 };
-use raiko2_stateless::validate_block_with_witness_resources;
+use raiko2_stateless::{validate_block_with_pooled_witness, BlockWitness, WitnessCodePool};
 use reth_ethereum_primitives::{Block, BlockBody, TransactionSigned};
 
 /// A single block's execution witness in an Etna range.
@@ -28,6 +28,8 @@ use reth_ethereum_primitives::{Block, BlockBody, TransactionSigned};
 pub struct Raiko2EtnaExecutionWitness {
     /// State and code only. The range supplies the full ancestor history.
     pub witness: ExecutionWitness,
+    /// Indices into the range code pool, in this block's original witness order.
+    pub code_indices: Vec<u32>,
 }
 
 /// Strict execution resources shared by one projected Etna range.
@@ -40,6 +42,8 @@ pub struct EtnaExecutionWitnesses<'a> {
     pub ancestor_headers: &'a [Header],
     /// State nodes shared across execution and consensus witnesses.
     pub shared_state_nodes: &'a [WitnessStateNode],
+    /// Raw bytecodes authenticated by the code hashes read from each block's state.
+    pub shared_codes: &'a [Bytes],
 }
 
 /// Authenticates the Etna projection and strictly executes every matched block.
@@ -169,6 +173,15 @@ fn replay_projected_blocks(
         "Etna ancestor history must be contiguous and linked to the authenticated parent"
     );
 
+    ensure!(
+        execution_witnesses.shared_codes.is_empty()
+            || execution_witnesses
+                .blocks
+                .iter()
+                .all(|b| b.witness.codes.is_empty()),
+        "Etna cannot mix pooled and inline execution codes"
+    );
+    let code_pool = WitnessCodePool::new(execution_witnesses.shared_codes)?;
     let chain_spec = config.chain_spec();
     for ((block, projection), execution) in
         blocks.iter().zip(projected).zip(execution_witnesses.blocks)
@@ -190,11 +203,15 @@ fn replay_projected_blocks(
                 withdrawals: Some(Default::default()),
             },
         };
-        let verified_hash = validate_block_with_witness_resources(
+        let verified_hash = validate_block_with_pooled_witness(
             supplied,
-            &execution.witness,
+            BlockWitness {
+                witness: &execution.witness,
+                shared_state_nodes: execution_witnesses.shared_state_nodes,
+                code_pool: &code_pool,
+                code_indices: &execution.code_indices,
+            },
             proposal_ancestor_header_window(&ancestors),
-            execution_witnesses.shared_state_nodes,
             chain_spec,
             config,
         )

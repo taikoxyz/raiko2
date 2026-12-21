@@ -115,7 +115,7 @@ fn range_request(
 ) -> Raiko2EtnaRequest {
     let start = fixture.execution.witnesses.len() - input.range.blocks.len();
     let resources = fixture.execution.resources(start);
-    Raiko2EtnaRequest {
+    let mut request = Raiko2EtnaRequest {
         schema: RAIKO2_ETNA_REQUEST_SCHEMA.to_owned(),
         payload: Raiko2EtnaPayload {
             input,
@@ -123,12 +123,15 @@ fn range_request(
             executions: resources.blocks.to_vec(),
             ancestor_headers: resources.ancestor_headers.to_vec(),
             shared_state_nodes: resources.shared_state_nodes.to_vec(),
+            shared_codes: Vec::new(),
             staking: STAKING,
             unsettled_limit: parameters().max_uncheckpointed,
             verifier_address,
             expected_statement_hash: digest,
         },
-    }
+    };
+    request.payload.compact_execution_codes().unwrap();
+    request
 }
 
 fn export_request(
@@ -468,6 +471,76 @@ fn native_acceptance_rejects_empty_or_wrong_account_carried_inbox_witnesses() {
 }
 
 #[test]
+fn pooled_code_is_available_only_to_blocks_that_reference_it() {
+    use crate::etna::verify_sp1_range;
+
+    let fixture = fixture_with_context(3, &[]);
+    let (input, source, _) = owned(&fixture, 1);
+    let digest = input.range.statement.as_statement().try_digest().unwrap();
+    let request = range_request(&fixture, input, source, digest, Address::repeat_byte(0x37));
+    let run = |r: &Raiko2EtnaRequest| verify_sp1_range(&serde_json::to_vec(r).unwrap());
+    let expected = run(&request).unwrap();
+    let pool = &request.payload.shared_codes;
+    assert!(!pool.is_empty());
+    let mut inline = request.clone();
+    inline.payload.shared_codes.clear();
+    for (block, original) in inline
+        .payload
+        .executions
+        .iter_mut()
+        .zip(&fixture.execution.witnesses[1..])
+    {
+        assert!(block.witness.codes.is_empty());
+        block.witness.codes = std::mem::take(&mut block.code_indices)
+            .into_iter()
+            .map(|index| pool[index as usize].clone())
+            .collect();
+        assert_eq!(block.witness.codes, original.witness.codes);
+    }
+    assert_eq!(run(&inline).unwrap(), expected);
+    assert!(
+        serde_json::to_vec(&request).unwrap().len() < serde_json::to_vec(&inline).unwrap().len()
+    );
+
+    let mut bad = request.clone();
+    assert!(bad.payload.compact_execution_codes().is_err());
+    bad.payload.executions[1].code_indices.push(u32::MAX);
+    assert!(format!("{:#}", run(&bad).unwrap_err()).contains("code index out of bounds"));
+    bad = request.clone();
+    bad.payload.executions[1].code_indices.clear();
+    assert!(
+        run(&bad).is_err(),
+        "the first block's code must not leak into the second"
+    );
+    bad = request.clone();
+    bad.payload.shared_codes[0] = Bytes::from_static(&[0xef, 0x01]);
+    assert!(format!("{:#}", run(&bad).unwrap_err()).contains("invalid witness bytecode"));
+    bad = request.clone();
+    bad.payload.shared_codes.fill(Bytes::from_static(&[0]));
+    assert!(
+        run(&bad).is_err(),
+        "the account's code hash must still match"
+    );
+    bad = request.clone();
+    bad.payload.executions[1]
+        .witness
+        .codes
+        .push(pool[0].clone());
+    assert!(run(&bad).is_err());
+
+    for (i, block) in inline.payload.executions.iter_mut().enumerate() {
+        block.witness.codes = vec![Bytes::from(vec![i as u8; 128])];
+    }
+    let before = serde_json::to_vec(&inline).unwrap();
+    inline.payload.compact_execution_codes().unwrap();
+    assert_eq!(
+        before,
+        serde_json::to_vec(&inline).unwrap(),
+        "no duplicate code"
+    );
+}
+
+#[test]
 fn sp1_range_binds_verified_statement_to_child_and_rejects_incomplete_context() {
     use crate::etna::verify_sp1_range;
     let fixture = fixture_with_context(3, &[]);
@@ -485,7 +558,7 @@ fn sp1_range_binds_verified_statement_to_child_and_rejects_incomplete_context() 
     assert_eq!(run(&request).unwrap(), alloy_primitives::keccak256(words));
 
     let mut bad = request.clone();
-    bad.schema = "raiko2-etna-request-v4".to_owned();
+    bad.schema = "raiko2-etna-request-v5".to_owned();
     assert!(run(&bad).is_err());
     bad = request.clone();
     bad.payload.ancestor_headers.clear();

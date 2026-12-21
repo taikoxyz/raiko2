@@ -1,7 +1,7 @@
 #[cfg(feature = "mpt-metrics")]
 use crate::MptWorkloadMetrics;
 use crate::{
-    sparse::SparseState,
+    sparse::{SparseState, WitnessCodePool},
     trie::StatelessTrie,
     witness_db::{AncestorHashes, WitnessDatabase},
 };
@@ -117,12 +117,15 @@ pub fn validate_block_with_witness_resources(
     chain_spec: &Arc<TaikoChainSpec>,
     config: &TaikoEvmConfig,
 ) -> Result<B256, StatelessValidationError> {
-    ensure_unzen_active(chain_spec, block.header.timestamp)?;
-    stateless_validation_with_trie::<SparseState>(
+    validate_block_with_pooled_witness(
         block,
-        witness,
+        BlockWitness {
+            witness,
+            shared_state_nodes,
+            code_pool: &WitnessCodePool::default(),
+            code_indices: &[],
+        },
         ancestor_headers,
-        shared_state_nodes,
         chain_spec,
         config,
     )
@@ -566,8 +569,7 @@ where
 
 fn execute_block<T>(
     current_block: &RecoveredBlock<Block>,
-    witness: &ExecutionWitness,
-    shared_state_nodes: &[WitnessStateNode],
+    resources: BlockWitness<'_>,
     chain_spec: &TaikoChainSpec,
     evm_config: &TaikoEvmConfig,
     ancestor_hashes: AncestorHashes,
@@ -577,7 +579,15 @@ where
     T: StatelessTrie,
 {
     // First verify that the pre-state reads are correct
-    let (mut trie, bytecode) = T::new_with_state_pool(witness, shared_state_nodes, pre_state_root)?;
+    let (mut trie, mut bytecode) = T::new_with_state_pool(
+        resources.witness,
+        resources.shared_state_nodes,
+        pre_state_root,
+    )?;
+    // Restrict lookup to this block, even when adjacent blocks use the same code pool.
+    resources
+        .code_pool
+        .add_to_block(resources.code_indices, &mut bytecode)?;
 
     // Create an in-memory database that will use the reads to validate the block
     let db = WitnessDatabase::new(&trie, bytecode, ancestor_hashes);
@@ -623,23 +633,27 @@ where
     Ok(current_block.hash())
 }
 
-// Performs stateless validation of a block using a custom `StatelessTrie` implementation.
-//
-// This is a generic version of `stateless_validation` that allows users to provide their own
-// implementation of the `StatelessTrie` for custom trie backends or optimizations.
-//
-// See `stateless_validation` for detailed documentation of the validation process.
-fn stateless_validation_with_trie<T>(
+/// The witness and the range resources available to one block.
+#[derive(Clone, Copy)]
+pub struct BlockWitness<'a> {
+    pub witness: &'a ExecutionWitness,
+    pub shared_state_nodes: &'a [WitnessStateNode],
+    pub code_pool: &'a WitnessCodePool,
+    pub code_indices: &'a [u32],
+}
+
+/// Validate a supplied block with its own view of the shared state and bytecode.
+///
+/// # Errors
+/// Rejects invalid witness references, consensus violations and execution mismatches.
+pub fn validate_block_with_pooled_witness(
     current_block: Block,
-    witness: &ExecutionWitness,
+    resources: BlockWitness<'_>,
     ancestor_headers: &[WitnessHeader],
-    shared_state_nodes: &[WitnessStateNode],
     chain_spec: &Arc<TaikoChainSpec>,
     evm_config: &TaikoEvmConfig,
-) -> Result<B256, StatelessValidationError>
-where
-    T: StatelessTrie,
-{
+) -> Result<B256, StatelessValidationError> {
+    ensure_unzen_active(chain_spec, current_block.header.timestamp)?;
     let current_block = decode_recovered_block(current_block)?;
 
     // Validate block against pre-execution consensus rules
@@ -656,10 +670,9 @@ where
     // block.
     let pre_state_root = determine_pre_state_root(ancestor_headers)?;
 
-    execute_block::<T>(
+    execute_block::<SparseState>(
         &current_block,
-        witness,
-        shared_state_nodes,
+        resources,
         chain_spec.as_ref(),
         evm_config,
         ancestor_hashes,

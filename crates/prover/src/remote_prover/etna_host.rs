@@ -61,7 +61,10 @@ pub async fn prepare_etna_request(
     .await?;
     let executions = witnesses
         .into_iter()
-        .map(|witness| Raiko2EtnaExecutionWitness { witness })
+        .map(|witness| Raiko2EtnaExecutionWitness {
+            witness,
+            code_indices: Vec::new(),
+        })
         .collect();
     let mut request = Raiko2EtnaRequest {
         schema: RAIKO2_ETNA_REQUEST_SCHEMA.to_owned(),
@@ -71,6 +74,7 @@ pub async fn prepare_etna_request(
             executions,
             ancestor_headers,
             shared_state_nodes: Vec::new(),
+            shared_codes: Vec::new(),
             staking: policy.chain.staking,
             unsettled_limit: policy.chain.unsettled_limit,
             verifier_address,
@@ -80,6 +84,10 @@ pub async fn prepare_etna_request(
     run_preflight_cpu(&ETNA_PREFLIGHT_CPU, move || {
         request.payload.shared_state_nodes =
             compact_execution_state(&mut request.payload.executions)?;
+        request
+            .payload
+            .compact_execution_codes()
+            .map_err(|err| RaikoError::Preflight(format!("Etna code pool: {err}")))?;
         // Count the actual wire bytes without allocating a second copy of the packet.
         serde_json::to_writer(PacketLimit(RAIKO2_ETNA_MAX_REQUEST_BYTES), &request).map_err(
             |err| RaikoError::Preflight(format!("Etna backend request encoding: {err}")),
@@ -221,6 +229,7 @@ mod tests {
 
     fn execution(state: Vec<WitnessStateNode>) -> Raiko2EtnaExecutionWitness {
         Raiko2EtnaExecutionWitness {
+            code_indices: Vec::new(),
             witness: ExecutionWitness {
                 state: ExecutionWitness::canonicalize_state_nodes(state),
                 ..Default::default()

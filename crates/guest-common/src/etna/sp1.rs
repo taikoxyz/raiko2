@@ -13,7 +13,7 @@ use raiko2_protocol_shasta::libhash::hash_public_input;
 /// docs/etna-client-handoff.md. L1 independently enforces its current limit.
 pub const SP1_ETNA_MAX_BLOCKS: usize = 120;
 
-/// Verify one v5 request and return its SP1 child verifier public input.
+/// Verify one v6 request and return its SP1 child verifier public input.
 ///
 /// The child address is bound into the output. L1 must recompute this value
 /// using its own verifier address and the actual landing statement.

@@ -6,7 +6,7 @@ use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256};
 use etna_core::{domain::DeploymentDomain, extra_data::ExtraData, params::UINT48_MAX};
 use raiko2_guest_common::etna::EtnaAcceptancePolicy;
-use raiko2_primitives::{ExecutionWitness, RaikoError, RaikoResult, WitnessHeader};
+use raiko2_primitives::{ExecutionWitness, RaikoError, RaikoResult};
 use raiko2_protocol_etna::{
     input::{ConsensusInput, ConsensusRangeInput, LandStatementInput, RangeBlockInput, RangeInput},
     range::{RangeBlock, RangeProjectionContext, verify_range_statement_projection},
@@ -42,8 +42,8 @@ pub struct EtnaHostResources {
     pub input: ConsensusRangeInput<ExecutionWitness>,
     /// Inline execution witness per covered block.
     pub witnesses: Vec<ExecutionWitness>,
-    /// Ordered ancestor windows for those same blocks.
-    pub ancestor_headers: Vec<Vec<WitnessHeader>>,
+    /// Headers preceding the range parent in the first BLOCKHASH window, oldest first.
+    pub ancestor_headers: Vec<Header>,
 }
 
 pub(super) struct EtnaRange {

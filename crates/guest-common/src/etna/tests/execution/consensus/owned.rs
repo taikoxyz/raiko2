@@ -99,19 +99,12 @@ fn verify_owned(
     context: &RangeProjectionContext,
     params: &ConsensusParameters,
 ) -> anyhow::Result<B256> {
-    let resources = fixture.execution.witnesses[start..]
-        .iter()
-        .map(|witness| EtnaBlockExecutionWitness {
-            witness,
-            ancestor_headers: &witness.headers,
-        })
-        .collect::<Vec<_>>();
+    let resources = fixture.execution.resources(start);
     verify_range_input_consensus(
         input,
         source,
         context,
-        &resources,
-        &[],
+        resources,
         L1HistoryLimits {
             max_headers: 131_072,
             max_proof_nodes: 128,
@@ -335,30 +328,24 @@ fn independent_owned_bootstrap_presence_depends_on_authenticated_origin() {
 fn independent_owned_external_execution_resources_are_complete_and_positional() {
     let fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
     let (input, source, context) = owned(&fixture, 0);
-    let resources: Vec<_> = fixture
-        .execution
-        .witnesses
-        .iter()
-        .map(|witness| EtnaBlockExecutionWitness {
-            witness,
-            ancestor_headers: &witness.headers,
-        })
-        .collect();
+    let resources = fixture.execution.resources(0);
     let limits = L1HistoryLimits {
         max_headers: 131_072,
         max_proof_nodes: 128,
     };
-    for supplied in [
-        resources[..2].to_vec(),
-        vec![resources[0], resources[1], resources[2], resources[2]],
-        vec![resources[1], resources[0], resources[2]],
-    ] {
+    let mut extra = resources.blocks.to_vec();
+    extra.push(extra[2].clone());
+    let mut reordered = resources.blocks.to_vec();
+    reordered.swap(0, 1);
+    for blocks in [&resources.blocks[..2], &extra, &reordered] {
         assert!(verify_range_input_consensus(
             &input,
             &source,
             &context,
-            &supplied,
-            &[],
+            EtnaExecutionWitnesses {
+                blocks,
+                ..resources
+            },
             limits,
             &config(),
             &parameters()

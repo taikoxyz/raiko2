@@ -4,8 +4,7 @@ use std::io::{self, Write};
 
 use alloy_primitives::Address;
 use raiko2_guest_common::etna::{
-    EtnaAcceptancePolicy, EtnaBlockExecutionWitness, etna_devnet_config,
-    verify_range_input_acceptance,
+    EtnaAcceptancePolicy, etna_devnet_config, verify_range_input_acceptance,
 };
 use raiko2_pipeline::forks::etna::{EtnaHostResources, collect_etna_host_resources};
 use raiko2_primitives::{RaikoError, RaikoResult, WitnessStateNode};
@@ -62,11 +61,7 @@ pub async fn prepare_etna_request(
     .await?;
     let executions = witnesses
         .into_iter()
-        .zip(ancestor_headers)
-        .map(|(witness, ancestor_headers)| Raiko2EtnaExecutionWitness {
-            witness,
-            ancestor_headers,
-        })
+        .map(|witness| Raiko2EtnaExecutionWitness { witness })
         .collect();
     let mut request = Raiko2EtnaRequest {
         schema: RAIKO2_ETNA_REQUEST_SCHEMA.to_owned(),
@@ -74,6 +69,7 @@ pub async fn prepare_etna_request(
             input,
             data_source,
             executions,
+            ancestor_headers,
             shared_state_nodes: Vec::new(),
             staking: policy.chain.staking,
             unsettled_limit: policy.chain.unsettled_limit,
@@ -150,6 +146,9 @@ pub fn verify_native_etna_request(
     let invalid = |error: &dyn std::fmt::Display| {
         RaikoError::InvalidRequestConfig(format!("native Etna acceptance failed: {error}"))
     };
+    if request.schema != RAIKO2_ETNA_REQUEST_SCHEMA {
+        return Err(invalid(&"unsupported Etna request schema"));
+    }
     let payload = &request.payload;
     let first = payload
         .input
@@ -159,19 +158,10 @@ pub fn verify_native_etna_request(
         .ok_or_else(|| invalid(&"empty range"))?;
     let config = etna_devnet_config(policy.chain.l2_chain_id, first.execution_header.timestamp)
         .map_err(|error| invalid(&error))?;
-    let witnesses = payload
-        .executions
-        .iter()
-        .map(|resource| EtnaBlockExecutionWitness {
-            witness: &resource.witness,
-            ancestor_headers: &resource.ancestor_headers,
-        })
-        .collect::<Vec<_>>();
     let digest = verify_range_input_acceptance(
         &payload.input,
         &payload.data_source,
-        &witnesses,
-        &payload.shared_state_nodes,
+        payload.execution_witnesses(),
         &config,
         policy,
     )
@@ -235,7 +225,6 @@ mod tests {
                 state: ExecutionWitness::canonicalize_state_nodes(state),
                 ..Default::default()
             },
-            ancestor_headers: Vec::new(),
         }
     }
 

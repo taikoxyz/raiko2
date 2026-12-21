@@ -1,7 +1,7 @@
 use super::*;
 use alloy_primitives::{Address, B256, Bytes, U256, map::AddressMap};
 use alloy_trie::TrieAccount;
-use raiko2_primitives::WitnessStateNode;
+use raiko2_primitives::{WitnessHeader, WitnessStateNode};
 use raiko2_protocol_etna::statement::LandInput;
 use raiko2_provider::AccountProofWitnessNodes;
 
@@ -200,15 +200,11 @@ async fn collects_exact_caller_selected_range_and_full_ancestry() {
     assert_eq!(result.parent_header.hash_slow(), statement.parent_hash);
     assert_eq!(result.blocks, provider.blocks[256..]);
     assert_eq!(result.witnesses.len(), 2);
-    assert_eq!(result.ancestor_headers.len(), 2);
-    for (index, ancestors) in result.ancestor_headers.iter().enumerate() {
-        assert_eq!(ancestors.len(), 256);
-        for (ancestor, source) in ancestors.iter().zip(&provider.blocks[index..index + 256]) {
-            assert_eq!(ancestor.full_header(), Some(&source.header));
-            assert_eq!(ancestor.hash, source.header.hash_slow());
-        }
-
-        let witness = &result.witnesses[index];
+    assert_eq!(result.ancestor_headers.len(), 255);
+    for (ancestor, source) in result.ancestor_headers.iter().zip(&provider.blocks) {
+        assert_eq!(ancestor, &source.header);
+    }
+    for (index, witness) in result.witnesses.iter().enumerate() {
         assert_eq!(witness.codes, provider.witnesses[index].codes);
         assert_eq!(witness.keys, provider.witnesses[index].keys);
         assert!(witness.headers.is_empty());
@@ -241,17 +237,7 @@ async fn uses_genesis_prefix_without_requesting_execution_at_genesis() {
 
     assert_eq!(result.parent_header, provider.blocks[0].header);
     assert_eq!(result.blocks, provider.blocks[1..]);
-    let heights = result
-        .ancestor_headers
-        .iter()
-        .map(|headers| {
-            headers
-                .iter()
-                .map(|header| header.number)
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(heights, vec![vec![0], vec![0, 1]]);
+    assert!(result.ancestor_headers.is_empty());
 }
 
 #[tokio::test]
@@ -423,7 +409,8 @@ async fn metered_collection_stops_before_requesting_the_next_header_batch() {
 async fn etna_review_full_blocks_are_fetched_only_for_covered_heights() {
     let (mut provider, statement) = fixture(45, 300, 302);
     provider.block_reads = Some(std::sync::Mutex::new(Vec::new()));
-    let mut budget = ResourceBudget::new(1 << 20);
+    let header_bytes: usize = provider.blocks.iter().map(|b| b.header.length()).sum();
+    let mut budget = ResourceBudget::new(header_bytes + 4096);
     let result = collect_execution(
         &provider,
         &statement,
@@ -433,9 +420,9 @@ async fn etna_review_full_blocks_are_fetched_only_for_covered_heights() {
     )
     .await
     .unwrap();
-    assert_eq!(result.ancestor_headers[0].len(), 256);
-    assert_eq!(result.ancestor_headers[0].first().unwrap().number, 45);
-    assert_eq!(result.ancestor_headers[1].last().unwrap().number, 301);
+    assert_eq!(result.ancestor_headers.len(), 255);
+    assert_eq!(result.ancestor_headers.first().unwrap().number, 45);
+    assert_eq!(result.ancestor_headers.last().unwrap().number, 299);
     assert_eq!(
         provider.block_reads.unwrap().into_inner().unwrap(),
         [vec![301, 302]],

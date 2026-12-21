@@ -1,15 +1,14 @@
 //! Recover the benchmark context's origin height from the frozen Q-state witness.
 
-#[path = "../../crates/guest-common/src/etna/wire.rs"]
-mod wire;
-
 use std::{error::Error, fs::File, io::Read};
 
 use alloy_primitives::U256;
 use etna_core::l1_header::L1HeaderView;
+use raiko2_guest_common::etna::wire::{
+    Raiko2EtnaRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA,
+};
 use raiko2_protocol_etna::consensus::{authenticate_origin, origin_slots};
 use raiko2_stateless::read_storage_batch_with_witness_resources;
-use wire::{RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let path = std::env::args_os().nth(1).ok_or("usage: prepare PACKET")?;

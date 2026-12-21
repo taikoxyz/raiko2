@@ -3,15 +3,13 @@
 use alloy_consensus::Header;
 use alloy_primitives::U256;
 use alloy_rlp::Encodable;
-use raiko2_primitives::{
-    ExecutionWitness, RaikoError, RaikoResult, WitnessHeader, WitnessStateNode,
-};
+use raiko2_primitives::{ExecutionWitness, RaikoError, RaikoResult, WitnessStateNode};
+use raiko2_primitives_shasta::ANCESTOR_HEADER_WINDOW_LIMIT;
 use raiko2_protocol_etna::input::LandStatementInput;
 use raiko2_provider::{Provider, StorageProofTargets};
 use reth_ethereum_primitives::Block;
 
 const UINT48_MAX: u64 = (1 << 48) - 1;
-const BLOCK_HASH_HISTORY: u16 = 256;
 
 const METERED_BLOCK_BATCH: usize = 32;
 const METERED_WITNESS_BATCH: usize = 8;
@@ -59,8 +57,8 @@ pub struct EtnaExecutionResources {
     pub blocks: Vec<Block>,
     /// Flat execution witness per covered block.
     pub witnesses: Vec<ExecutionWitness>,
-    /// Full ancestor window per covered block, oldest first.
-    pub ancestor_headers: Vec<Vec<WitnessHeader>>,
+    /// Headers preceding `parent_header` in the first BLOCKHASH window, oldest first.
+    pub ancestor_headers: Vec<Header>,
 }
 
 /// Collects the execution resources for a caller-selected Etna range.
@@ -113,53 +111,34 @@ pub(super) async fn collect_execution(
     }
 
     let first_execution_height = parent.to::<u64>() + 1;
-    let first_ancestor = first_execution_height.saturating_sub(u64::from(BLOCK_HASH_HISTORY));
+    let first_ancestor = first_execution_height.saturating_sub(ANCESTOR_HEADER_WINDOW_LIMIT as u64);
     let heights = (first_ancestor..=last.to::<u64>()).collect::<Vec<_>>();
     let covered_start = heights.len() - block_count;
     let execution_heights = &heights[covered_start..];
     let ancestor_heights = &heights[..covered_start];
-    let ancestors =
+    let mut ancestor_headers =
         collect_ancestor_headers(provider, ancestor_heights, budget.as_deref_mut()).await?;
     let blocks = collect_blocks(provider, execution_heights, budget.as_deref_mut()).await?;
-    let headers = validate_header_window(
+    validate_header_window(
+        statement,
         &heights,
-        ancestors
+        ancestor_headers
             .iter()
             .chain(blocks.iter().map(|block| &block.header)),
     )?;
 
-    let origin = &headers[covered_start - 1];
-    if origin.hash != statement.parent_hash {
-        return Err(RaikoError::Preflight(format!(
-            "Etna origin execution hash mismatch at height {parent}"
-        )));
-    }
-    if headers[headers.len() - 1].hash != statement.input.last_block_hash {
-        return Err(RaikoError::Preflight(format!(
-            "Etna terminal execution hash mismatch at height {last}"
-        )));
-    }
     if blocks[blocks.len() - 1].header.state_root != statement.input.last_state_root {
         return Err(RaikoError::Preflight(format!(
             "Etna terminal state root mismatch at height {last}"
         )));
     }
 
-    let mut ancestor_headers = Vec::with_capacity(block_count);
-    for index in covered_start..headers.len() {
-        let window = &headers[index.saturating_sub(usize::from(BLOCK_HASH_HISTORY))..index];
-        if let Some(budget) = budget.as_deref_mut() {
-            for header in window {
-                if let Some(header) = header.full_header() {
-                    budget.charge(header.length(), "ancestor header window")?;
-                }
-            }
-        }
-        ancestor_headers.push(window.to_vec());
-    }
+    let parent_header = ancestor_headers.pop().ok_or_else(|| {
+        RaikoError::Preflight("Etna execution parent header is missing".to_owned())
+    })?;
     let witnesses = collect_witnesses(provider, execution_heights, storage_targets, budget).await?;
     Ok(EtnaExecutionResources {
-        parent_header: ancestors[covered_start - 1].clone(),
+        parent_header,
         blocks,
         witnesses,
         ancestor_headers,
@@ -279,10 +258,12 @@ fn require_batch_len(kind: &str, actual: usize, expected: usize) -> RaikoResult<
 }
 
 fn validate_header_window<'a>(
+    statement: &LandStatementInput,
     heights: &[u64],
     window: impl Iterator<Item = &'a Header>,
-) -> RaikoResult<Vec<WitnessHeader>> {
-    let mut headers: Vec<WitnessHeader> = Vec::with_capacity(heights.len());
+) -> RaikoResult<()> {
+    let parent = statement.input.parent_height.to::<u64>();
+    let mut previous_hash = None;
     for (&height, header) in heights.iter().zip(window) {
         if header.number != height {
             return Err(RaikoError::Preflight(format!(
@@ -290,16 +271,26 @@ fn validate_header_window<'a>(
                 header.number
             )));
         }
-        if let Some(parent) = headers.last()
-            && parent.hash != header.parent_hash
-        {
+        if previous_hash.is_some_and(|hash| hash != header.parent_hash) {
             return Err(RaikoError::Preflight(format!(
                 "Etna execution parent hash mismatch at height {height}"
             )));
         }
-        headers.push(WitnessHeader::from_header(header.clone()));
+        let hash = header.hash_slow();
+        if height == parent && hash != statement.parent_hash {
+            return Err(RaikoError::Preflight(format!(
+                "Etna origin execution hash mismatch at height {parent}"
+            )));
+        }
+        previous_hash = Some(hash);
     }
-    Ok(headers)
+    if previous_hash != Some(statement.input.last_block_hash) {
+        return Err(RaikoError::Preflight(format!(
+            "Etna terminal execution hash mismatch at height {}",
+            statement.input.last_height
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

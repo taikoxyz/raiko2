@@ -1,6 +1,6 @@
 //! State-authenticated native committee, range-QC and LastCommit miss-bitmap composition.
 
-use super::{verify_blob_range_statement_execution, EtnaBlockExecutionWitness, L1AnchorProof};
+use super::{verify_blob_range_statement_execution, EtnaExecutionWitnesses, L1AnchorProof};
 use alethia_reth_block::config::TaikoEvmConfig;
 use alethia_reth_chainspec::spec::TaikoExecutorSpec;
 use alloy_consensus::Header;
@@ -124,8 +124,7 @@ pub fn verify_blob_range_statement_consensus(
     statement: &LandStatement<'_>,
     parent_execution_header: &Header,
     l1_anchor_proof: L1AnchorProof<'_>,
-    execution_witnesses: &[EtnaBlockExecutionWitness<'_>],
-    shared_state_nodes: &[WitnessStateNode],
+    execution_witnesses: EtnaExecutionWitnesses<'_>,
     config: &TaikoEvmConfig,
     parameters: &ConsensusParameters,
     consensus: ConsensusWitness<'_>,
@@ -168,7 +167,6 @@ pub fn verify_blob_range_statement_consensus(
         parent_execution_header,
         l1_anchor_proof,
         execution_witnesses,
-        shared_state_nodes,
         config,
     )?;
     // The existing strict relation has now established every full EL header/root in this range.
@@ -191,6 +189,7 @@ pub fn verify_blob_range_statement_consensus(
         origin_slots(context.domain.generation)
             .map(|slot| (context.domain.inbox, U256::from_be_bytes(slot.0))),
     );
+    let shared_state_nodes = execution_witnesses.shared_state_nodes;
     let values = read_storage_batch_with_witness_resources(
         reference.state_root(),
         &reference_slots,
@@ -268,7 +267,7 @@ pub fn verify_blob_range_statement_consensus(
         let values = read_storage_batch_with_witness_resources(
             state_header.state_root,
             &requests,
-            execution_witnesses[index].witness,
+            &execution_witnesses.blocks[index].witness,
             shared_state_nodes,
         )?;
         let seats = &values[if read_snapshot {

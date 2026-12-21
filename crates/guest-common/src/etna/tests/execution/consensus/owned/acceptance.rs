@@ -1,6 +1,13 @@
 //! Complete retained-context PoC controls use real EVM execution, MPT roots and native QCs.
 use super::*;
-use crate::etna::{etna_devnet_config, verify_range_input_acceptance, EtnaAcceptancePolicy};
+use crate::etna::{
+    etna_devnet_config, verify_range_input_acceptance,
+    wire::{
+        Raiko2EtnaPayload, Raiko2EtnaRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES,
+        RAIKO2_ETNA_REQUEST_SCHEMA,
+    },
+    EtnaAcceptancePolicy,
+};
 
 fn fixture_with_context(count: usize, overrides: &[(U256, U256)]) -> Fixture {
     fixture_in_generation(count, overrides, 2)
@@ -36,15 +43,9 @@ fn verify_acceptance(
     source: &InputDataSource,
     policy: &EtnaAcceptancePolicy,
 ) -> anyhow::Result<B256> {
-    let resources = fixture.execution.witnesses[start..]
-        .iter()
-        .map(|witness| EtnaBlockExecutionWitness {
-            witness,
-            ancestor_headers: &witness.headers,
-        })
-        .collect::<Vec<_>>();
+    let resources = fixture.execution.resources(start);
     let config = etna_devnet_config(167_001, input.range.blocks[0].execution_header.timestamp)?;
-    verify_range_input_acceptance(input, source, &resources, &[], &config, policy)
+    verify_range_input_acceptance(input, source, resources, &config, policy)
 }
 
 #[test]
@@ -105,6 +106,31 @@ fn native_acceptance_verifies_genuine_ranges_and_exports_sgx_request() {
     }
 }
 
+fn range_request(
+    fixture: &Fixture,
+    input: ConsensusRangeInput<ExecutionWitness>,
+    data_source: InputDataSource,
+    digest: B256,
+    verifier_address: Address,
+) -> Raiko2EtnaRequest {
+    let start = fixture.execution.witnesses.len() - input.range.blocks.len();
+    let resources = fixture.execution.resources(start);
+    Raiko2EtnaRequest {
+        schema: RAIKO2_ETNA_REQUEST_SCHEMA.to_owned(),
+        payload: Raiko2EtnaPayload {
+            input,
+            data_source,
+            executions: resources.blocks.to_vec(),
+            ancestor_headers: resources.ancestor_headers.to_vec(),
+            shared_state_nodes: resources.shared_state_nodes.to_vec(),
+            staking: STAKING,
+            unsettled_limit: parameters().max_uncheckpointed,
+            verifier_address,
+            expected_statement_hash: digest,
+        },
+    }
+}
+
 fn export_request(
     fixture: &Fixture,
     input: &ConsensusRangeInput<ExecutionWitness>,
@@ -113,20 +139,16 @@ fn export_request(
     output_env: &str,
 ) {
     if let Some(path) = std::env::var_os(output_env) {
-        let executions = fixture.execution.witnesses.iter().map(|witness| serde_json::json!({"witness": witness, "ancestor_headers": witness.headers})).collect::<Vec<_>>();
-        let request = serde_json::json!({
-            "schema": crate::etna::wire::RAIKO2_ETNA_REQUEST_SCHEMA,
-            "payload": {
-                "input": input, "data_source": source, "executions": executions,
-                "shared_state_nodes": [], "staking": STAKING,
-                "unsettled_limit": parameters().max_uncheckpointed,
-                "verifier_address": Address::with_last_byte(0x99),
-                "expected_statement_hash": digest,
-            }
-        });
+        let request = range_request(
+            fixture,
+            input.clone(),
+            source.clone(),
+            digest,
+            Address::with_last_byte(0x99),
+        );
         let bytes = serde_json::to_vec(&request).unwrap();
         assert!(
-            bytes.len() < 64 * 1024 * 1024,
+            bytes.len() < RAIKO2_ETNA_MAX_REQUEST_BYTES,
             "fixture exceeds Etna HTTP body cap"
         );
         eprintln!(
@@ -267,7 +289,7 @@ fn native_acceptance_distinguishes_amsterdam_block_gas_from_receipt_gas() {
     let charged = state_gas + 21_000;
     range.blocks[0].transactions = vec![signed_call(0, 15_000, recipient, U256::ZERO)];
     range.blocks[1].transactions = vec![signed_call(1, charged, recipient, U256::ONE)];
-    fixture.execution = ExecutingRange::from_range(range, Some(code), &storage);
+    fixture.execution = ExecutingRange::from_range(range, Some(code), &storage, vec![]);
     fixture.seal_consensus(false);
 
     let blocks = &fixture.execution.authenticated.range.blocks;
@@ -447,38 +469,12 @@ fn native_acceptance_rejects_empty_or_wrong_account_carried_inbox_witnesses() {
 
 #[test]
 fn sp1_range_binds_verified_statement_to_child_and_rejects_incomplete_context() {
-    use crate::etna::{
-        verify_sp1_range,
-        wire::{
-            Raiko2EtnaExecutionWitness, Raiko2EtnaPayload, Raiko2EtnaRequest,
-            RAIKO2_ETNA_REQUEST_SCHEMA,
-        },
-    };
-    let fixture = fixture_with_context(2, &[]);
-    let (input, data_source, _) = owned(&fixture, 0);
+    use crate::etna::verify_sp1_range;
+    let fixture = fixture_with_context(3, &[]);
+    let (input, data_source, _) = owned(&fixture, 1);
     let digest = input.range.statement.as_statement().try_digest().unwrap();
     let child = Address::repeat_byte(0x37);
-    let request = Raiko2EtnaRequest {
-        schema: RAIKO2_ETNA_REQUEST_SCHEMA.to_owned(),
-        payload: Raiko2EtnaPayload {
-            input,
-            data_source,
-            executions: fixture
-                .execution
-                .witnesses
-                .iter()
-                .map(|witness| Raiko2EtnaExecutionWitness {
-                    witness: witness.clone(),
-                    ancestor_headers: witness.headers.clone(),
-                })
-                .collect(),
-            shared_state_nodes: vec![],
-            staking: STAKING,
-            unsettled_limit: parameters().max_uncheckpointed,
-            verifier_address: child,
-            expected_statement_hash: digest,
-        },
-    };
+    let request = range_request(&fixture, input, data_source, digest, child);
     let run = |r: &Raiko2EtnaRequest| verify_sp1_range(&serde_json::to_vec(r).unwrap());
     // Independently encode Solidity's five ABI words, including the zero signer.
     let mut words = [0u8; 160];
@@ -489,7 +485,23 @@ fn sp1_range_binds_verified_statement_to_child_and_rejects_incomplete_context() 
     assert_eq!(run(&request).unwrap(), alloy_primitives::keccak256(words));
 
     let mut bad = request.clone();
-    bad.schema = "raiko2-etna-request-v3".to_owned();
+    bad.schema = "raiko2-etna-request-v4".to_owned();
+    assert!(run(&bad).is_err());
+    bad = request.clone();
+    bad.payload.ancestor_headers.clear();
+    assert!(run(&bad).is_err());
+    bad = request.clone();
+    bad.payload.ancestor_headers[0].state_root = B256::ZERO;
+    assert!(run(&bad).is_err());
+    bad = request.clone();
+    bad.payload.executions[1]
+        .witness
+        .headers
+        .push(WitnessHeader::from_header(
+            request.payload.input.range.blocks[0]
+                .execution_header
+                .clone(),
+        ));
     assert!(run(&bad).is_err());
     bad = request.clone();
     bad.payload.verifier_address = Address::ZERO;

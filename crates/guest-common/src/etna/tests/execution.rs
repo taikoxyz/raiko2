@@ -1,7 +1,9 @@
 //! Offline end-to-end composition fixtures. Blocks use genuine EVM execution and MPT roots;
 //! Comet/DA/L1-history context is synthetic and does not authenticate a real committee or QC.
 use super::*;
-use crate::etna::{verify_blob_range_statement_execution, EtnaBlockExecutionWitness};
+use crate::etna::{
+    verify_blob_range_statement_execution, EtnaExecutionWitnesses, Raiko2EtnaExecutionWitness,
+};
 use alethia_reth_block::{
     config::{TaikoEvmConfig, TaikoNextBlockEnvAttributes},
     derived_block::{assemble_filtered_block, DerivedBlockExecutionOutcome},
@@ -64,7 +66,8 @@ fn signed_call(nonce: u64, gas_limit: u64, to: Address, value: U256) -> Transact
 
 struct ExecutingRange {
     authenticated: AuthenticatedRangeFixture,
-    witnesses: Vec<ExecutionWitness>,
+    witnesses: Vec<Raiko2EtnaExecutionWitness>,
+    headers: Vec<Header>,
 }
 
 impl ExecutingRange {
@@ -78,13 +81,14 @@ impl ExecutingRange {
                 );
             }
         }
-        Self::from_range(range, None, &[])
+        Self::from_range(range, None, &[], vec![])
     }
 
     fn from_range(
         mut range: RangeFixture,
         staking_code: Option<Bytes>,
         staking_storage: &[(U256, U256)],
+        mut headers: Vec<Header>,
     ) -> Self {
         let config = config();
         let count = range.blocks.len();
@@ -163,18 +167,24 @@ impl ExecutingRange {
                 code_hash: info.code_hash,
             }),
         );
+        for header in &headers {
+            db.cache
+                .block_hashes
+                .insert(U256::from(header.number), header.hash_slow());
+        }
         range.parent = Header {
-            number: 0,
+            number: headers.len().try_into().unwrap(),
+            parent_hash: headers.last().map_or(B256::ZERO, Header::hash_slow),
             timestamp: first_timestamp.checked_sub(1).unwrap(),
             gas_limit: block_gas_limit,
             base_fee_per_gas: Some(25_000_000),
             state_root: state_trie.hash_slow(),
             ..Default::default()
         };
-        let mut headers = vec![WitnessHeader::from_header(range.parent.clone())];
+        headers.push(range.parent.clone());
         let mut witnesses = Vec::new();
         for (index, fixture) in range.blocks.iter_mut().enumerate() {
-            let parent = headers.last().unwrap().full_header().unwrap().clone();
+            let parent = headers.last().unwrap().clone();
             let mut nodes = state_trie.rlp_nodes();
             for storage in storage_tries.values() {
                 nodes.extend(storage.rlp_nodes());
@@ -185,7 +195,6 @@ impl ExecutingRange {
                     .map(WitnessStateNode::from_bytes)
                     .collect(),
                 codes: codes.clone(),
-                headers: headers.clone(),
                 ..Default::default()
             });
             let parent_block_time = if parent.number == 0 {
@@ -233,6 +242,9 @@ impl ExecutingRange {
                 .map(|tx| tx.try_into_recovered().unwrap())
                 .collect::<Vec<_>>();
             let sealed = SealedHeader::seal_slow(parent);
+            db.cache
+                .block_hashes
+                .insert(U256::from(sealed.number), sealed.hash());
             let mut state = State::builder()
                 .with_database(&mut db)
                 .with_bundle_update()
@@ -349,11 +361,11 @@ impl ExecutingRange {
             let encoded_refs: Vec<_> = encoded.iter().map(Vec::as_slice).collect();
             fixture.item = list(&[&alloy_rlp::encode(&fixture.execution), &list(&encoded_refs)]);
             fixture.comet.header.height = fixture.execution.number.try_into().unwrap();
-            headers.push(WitnessHeader::from_header(fixture.execution.clone()));
+            headers.push(fixture.execution.clone());
         }
-        range.context.origin_height = 0;
-        range.context.parent_height = 0;
-        range.context.last_height = u64::try_from(count).unwrap();
+        range.context.origin_height = range.parent.number;
+        range.context.parent_height = range.parent.number;
+        range.context.last_height = range.parent.number + u64::try_from(count).unwrap();
         range.context.parent_el_hash = range.parent.hash_slow();
         range.context.last_el_hash = range.blocks.last().unwrap().execution.hash_slow();
         range.reseal();
@@ -367,7 +379,20 @@ impl ExecutingRange {
                 source,
                 hashes,
             },
-            witnesses,
+            witnesses: witnesses
+                .into_iter()
+                .map(|witness| Raiko2EtnaExecutionWitness { witness })
+                .collect(),
+            headers,
+        }
+    }
+
+    fn resources(&self, start: usize) -> EtnaExecutionWitnesses<'_> {
+        let parent = usize::try_from(self.authenticated.range.parent.number).unwrap() + start;
+        EtnaExecutionWitnesses {
+            blocks: &self.witnesses[start..],
+            ancestor_headers: &self.headers[parent.saturating_sub(255)..parent],
+            shared_state_nodes: &[],
         }
     }
 
@@ -396,22 +421,18 @@ impl ExecutingRange {
     }
 
     fn verify(&self) -> anyhow::Result<B256> {
-        self.verify_with_config(&config())
+        self.verify_with(&config(), self.resources(0))
     }
 
-    fn verify_with_config(&self, execution_config: &TaikoEvmConfig) -> anyhow::Result<B256> {
+    fn verify_with(
+        &self,
+        execution_config: &TaikoEvmConfig,
+        resources: EtnaExecutionWitnesses<'_>,
+    ) -> anyhow::Result<B256> {
         let fixture = &self.authenticated;
         let range = &fixture.range;
         let leaves = range.cut_leaves();
         let statement = range.statement(&fixture.hashes, &leaves);
-        let witnesses: Vec<_> = self
-            .witnesses
-            .iter()
-            .map(|witness| EtnaBlockExecutionWitness {
-                witness,
-                ancestor_headers: &witness.headers,
-            })
-            .collect();
         verify_blob_range_statement_execution(
             &fixture.source,
             &range.inputs(),
@@ -419,128 +440,10 @@ impl ExecutingRange {
             &statement,
             &range.parent,
             range.l1_proof(&range.openings(&range.l1_headers)),
-            &witnesses,
-            &[],
+            resources,
             execution_config,
         )
     }
-}
-
-#[test]
-fn native_etna_normalizes_overlapping_ancestors_once_per_range() {
-    let fixture = ExecutingRange::new(2, true);
-    let range = &fixture.authenticated.range;
-    let leaves = range.cut_leaves();
-    let statement = range.statement(&fixture.authenticated.hashes, &leaves);
-    let expected_digest = statement.try_digest().unwrap();
-
-    // Each invocation hashes the initial genesis header. The second window can reuse that
-    // header and the verified first block's header without hashing either a second time.
-    for _ in 0..2 {
-        let (result, hashes) = verify_with_ancestor_hash_count(&fixture);
-        assert_eq!(result.unwrap(), expected_digest);
-        assert_eq!(hashes, 1, "ancestor normalization hash calls per range");
-    }
-}
-
-#[test]
-fn native_etna_ignores_forged_ancestor_metadata_on_cache_misses_and_hits() {
-    let mut fixture = ExecutingRange::new(2, false);
-    let expected_digest = fixture.verify().unwrap();
-    for witness in &mut fixture.witnesses {
-        for header in &mut witness.headers {
-            header.number = u64::MAX;
-            header.timestamp = u64::MAX;
-            header.parent_hash = B256::repeat_byte(0xfc);
-            header.hash = B256::repeat_byte(0xfd);
-        }
-    }
-
-    let (result, hashes) = verify_with_ancestor_hash_count(&fixture);
-    assert_eq!(result.unwrap(), expected_digest);
-    assert_eq!(hashes, 1, "only full headers identify cache entries");
-}
-
-#[test]
-fn native_etna_rehashes_a_changed_nonparent_ancestor_at_the_same_height() {
-    let mut fixture = ExecutingRange::new(2, false);
-    let ancestor = &mut fixture.witnesses[1].headers[0];
-    let original = ancestor.full_header().unwrap().clone();
-    let mutations = [
-        Header {
-            state_root: B256::repeat_byte(0xf1),
-            ..original.clone()
-        },
-        Header {
-            timestamp: original.timestamp - 1,
-            ..original.clone()
-        },
-        Header {
-            extra_data: Bytes::from_static(&[0xf2]),
-            ..original
-        },
-    ];
-    for changed in mutations {
-        // Keep every supplied metadata field, including the hash that would validate this chain.
-        fixture.witnesses[1].headers[0].header = Some(changed);
-        let (result, hashes) = verify_with_ancestor_hash_count(&fixture);
-        let error = result.unwrap_err();
-        assert!(
-            error.to_string().contains("strict Etna execution"),
-            "{error:#}"
-        );
-        assert_eq!(hashes, 2, "the substituted full header must be rehashed");
-    }
-}
-
-fn verify_with_ancestor_hash_count(fixture: &ExecutingRange) -> (anyhow::Result<B256>, usize) {
-    use crate::etna::execution::ANCESTOR_HEADER_HASHES;
-
-    ANCESTOR_HEADER_HASHES.set(0);
-    let result = fixture.verify();
-    (result, ANCESTOR_HEADER_HASHES.get())
-}
-
-#[test]
-fn native_etna_rejects_invalid_later_ancestor_windows() {
-    use raiko2_stateless::StatelessValidationError;
-
-    let mut fixture = ExecutingRange::new(2, false);
-    let ancestors = fixture.witnesses[1].headers.clone();
-    let [genesis, parent] = ancestors.as_slice() else {
-        panic!("expected genesis and one verified block");
-    };
-    for (window, expected_error) in [
-        (vec![], "witness parent"),
-        (vec![parent.clone(), genesis.clone()], "witness parent"),
-        (
-            vec![genesis.clone().into_compact(), parent.clone()],
-            "requires full ancestor headers",
-        ),
-    ] {
-        fixture.witnesses[1].headers = window;
-        let error = fixture.verify().unwrap_err();
-        assert!(error.to_string().contains(expected_error), "{error:#}");
-    }
-    fixture.witnesses[1].headers = vec![parent.clone()];
-    let error = fixture.verify().unwrap_err();
-    assert!(
-        matches!(
-            error.downcast_ref(),
-            Some(StatelessValidationError::MissingAncestorHeader)
-        ),
-        "{error:#}"
-    );
-
-    fixture.witnesses[1].headers = vec![genesis.clone(), genesis.clone(), parent.clone()];
-    let error = fixture.verify().unwrap_err();
-    assert!(
-        matches!(
-            error.downcast_ref(),
-            Some(StatelessValidationError::InvalidAncestorChain)
-        ),
-        "{error:#}"
-    );
 }
 
 #[test]
@@ -556,18 +459,129 @@ fn native_etna_executes_authenticated_empty_and_full_two_block_ranges() {
     }
 }
 
-#[test]
-fn native_etna_rejects_an_alternate_first_or_interior_witness_parent() {
-    for index in [0, 1] {
-        let mut fixture = ExecutingRange::new(2, true);
-        let witness_parent = fixture.witnesses[index].headers.last_mut().unwrap();
-        let original_hash = witness_parent.hash;
-        let mut header = witness_parent.full_header().unwrap().clone();
-        header.state_root = B256::repeat_byte(0xf1);
-        *witness_parent = WitnessHeader::from_header_with_hash(header, original_hash);
-        let error = fixture.verify().unwrap_err();
-        assert!(error.to_string().contains("witness parent"), "{error:?}");
+fn range_after_history(
+    heights: impl IntoIterator<Item = u64>,
+    code: Option<Bytes>,
+) -> ExecutingRange {
+    let mut parent_hash = B256::ZERO;
+    let headers = heights
+        .into_iter()
+        .map(|number| {
+            let header = Header {
+                number,
+                parent_hash,
+                timestamp: number * 4,
+                ..Header::default()
+            };
+            parent_hash = header.hash_slow();
+            header
+        })
+        .collect();
+    let mut range = RangeFixture::new(2);
+    for (index, block) in range.blocks.iter_mut().enumerate() {
+        block.transactions.clear();
+        block.execution.timestamp = 2000 + u64::try_from(index).unwrap() * 4;
+        block.execution.gas_limit = 30_000_000;
     }
+    ExecutingRange::from_range(range, code, &[], headers)
+}
+
+#[test]
+fn native_etna_rolls_the_full_blockhash_window_after_each_verified_block() {
+    let store_oldest_and_latest_blockhashes = Bytes::from_static(&[
+        0x61, 1, 0, 0x43, 0x03, 0x40, 0x60, 0, 0x55, 0x60, 1, 0x43, 0x03, 0x40, 0x60, 1, 0x55, 0,
+    ]);
+    let fixture = range_after_history(0..256, Some(store_oldest_and_latest_blockhashes));
+    let input = fixture.input();
+    let first_state = raiko2_stateless::read_storage_batch_with_witness_resources(
+        input.blocks[0].execution_header.state_root,
+        &[(STAKING, U256::ZERO), (STAKING, U256::ONE)],
+        &fixture.witnesses[1].witness,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(B256::from(first_state[0]), fixture.headers[1].hash_slow());
+    assert_eq!(
+        B256::from(first_state[1]),
+        input.parent_execution_header.hash_slow()
+    );
+    assert_eq!(
+        fixture.verify_input(&input).unwrap(),
+        input.statement.as_statement().try_digest().unwrap()
+    );
+}
+
+#[test]
+fn native_etna_requires_exact_history_even_without_blockhash() {
+    for parent_height in [0, 3, 255, 256] {
+        let fixture = range_after_history(0..parent_height, None);
+        fixture.verify().unwrap();
+        let resources = fixture.resources(0);
+        let extra = &fixture.headers[..=resources.ancestor_headers.len()];
+        for ancestor_headers in std::iter::once(extra).chain(resources.ancestor_headers.get(1..)) {
+            let error = fixture
+                .verify_with(
+                    &config(),
+                    EtnaExecutionWitnesses {
+                        ancestor_headers,
+                        ..resources
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("ancestor headers before"),
+                "{error:#}"
+            );
+        }
+    }
+}
+
+#[test]
+fn native_etna_rejects_broken_links_and_height_gaps_in_shared_history() {
+    let mut fixture = range_after_history(0..3, None);
+    fixture.verify().unwrap();
+    for index in [0, 2] {
+        let original = fixture.headers[index].state_root;
+        fixture.headers[index].state_root = B256::repeat_byte(0xeb);
+        assert!(fixture.verify().is_err());
+        fixture.headers[index].state_root = original;
+    }
+    fixture.headers.swap(0, 1);
+    assert!(fixture.verify().is_err());
+
+    let gap = range_after_history([0, 0, 2], None);
+    let error = gap.verify().unwrap_err();
+    assert!(error.to_string().contains("contiguous"), "{error:#}");
+}
+
+#[test]
+fn native_etna_rejects_per_block_history_even_if_the_headers_are_correct() {
+    let mut fixture = ExecutingRange::new(2, false);
+    for index in [0, 1] {
+        let header = WitnessHeader::from_header(fixture.headers[index].clone());
+        fixture.witnesses[index].witness.headers.push(header);
+        let error = fixture.verify().unwrap_err();
+        assert!(
+            error.to_string().contains("shared ancestor history"),
+            "{error:#}"
+        );
+        fixture.witnesses[index].witness.headers.clear();
+    }
+}
+
+#[test]
+fn native_etna_uses_shared_state_nodes_with_the_verified_interior_parent() {
+    let mut fixture = ExecutingRange::new(2, true);
+    let expected = fixture.verify().unwrap();
+    let witness = &mut fixture.witnesses[1].witness;
+    let shared = std::mem::take(&mut witness.state);
+    witness.state_indices = (0..u32::try_from(shared.len()).unwrap()).collect();
+    let resources = EtnaExecutionWitnesses {
+        shared_state_nodes: &shared,
+        ..fixture.resources(0)
+    };
+    assert_eq!(fixture.verify_with(&config(), resources).unwrap(), expected);
+    assert!(fixture.verify().is_err());
 }
 
 #[test]
@@ -580,7 +594,7 @@ fn native_etna_rejects_missing_witnesses_and_bad_pre_state() {
         .to_string()
         .contains("witness count"));
     let mut fixture = ExecutingRange::new(1, true);
-    fixture.witnesses[0].state.clear();
+    fixture.witnesses[0].witness.state.clear();
     assert!(fixture.verify().is_err());
 }
 
@@ -644,24 +658,10 @@ fn native_etna_uses_only_the_trusted_fork_schedule() {
     let fixture = ExecutingRange::new(1, false);
     let legacy = TaikoEvmConfig::new(TAIKO_DEVNET.clone());
     assert!(fixture
-        .verify_with_config(&legacy)
+        .verify_with(&legacy, fixture.resources(0))
         .unwrap_err()
         .to_string()
         .contains("Etna is not active"));
-}
-
-#[test]
-fn native_etna_recomputes_all_cached_ancestor_metadata() {
-    let mut fixture = ExecutingRange::new(2, true);
-    for witness in &mut fixture.witnesses {
-        for header in &mut witness.headers {
-            header.hash = B256::repeat_byte(0xee);
-            header.number = u64::MAX;
-            header.parent_hash = B256::repeat_byte(0xef);
-            header.timestamp = 0;
-        }
-    }
-    assert!(fixture.verify().is_ok());
 }
 
 #[test]
@@ -720,20 +720,11 @@ impl ExecutingRange {
         &self,
         input: &raiko2_protocol_etna::input::RangeInput,
     ) -> anyhow::Result<B256> {
-        let resources: Vec<_> = self
-            .witnesses
-            .iter()
-            .map(|witness| EtnaBlockExecutionWitness {
-                witness,
-                ancestor_headers: &witness.headers,
-            })
-            .collect();
         crate::etna::verify_range_input_execution(
             input,
             &self.authenticated.source,
             &self.authenticated.range.context,
-            &resources,
-            &[],
+            self.resources(0),
             L1HistoryLimits {
                 max_headers: 131_072,
                 max_proof_nodes: 128,
@@ -790,6 +781,7 @@ fn native_etna_owned_input_rejects_raw_header_and_statement_reference_mutations(
         "q_hash",
         "comet_bytes",
         "execution_header",
+        "parent_execution_header",
     ] {
         let mut input = fixture.input();
         match mutation {
@@ -799,6 +791,7 @@ fn native_etna_owned_input_rejects_raw_header_and_statement_reference_mutations(
             "q_hash" => input.statement.l1_reference_block_hash = B256::ZERO,
             "comet_bytes" => input.blocks[0].comet_transactions[0][0] ^= 1,
             "execution_header" => input.blocks[0].execution_header.state_root = B256::ZERO,
+            "parent_execution_header" => input.parent_execution_header.state_root = B256::ZERO,
             _ => unreachable!(),
         }
         let decoded = serde_json::from_slice(&serde_json::to_vec(&input).unwrap()).unwrap();
@@ -846,22 +839,13 @@ fn native_etna_owned_input_cannot_supply_authority_or_limits() {
 fn native_etna_owned_input_preflights_counts_and_transaction_byte_budget() {
     let fixture = ExecutingRange::new(2, true);
     let input = fixture.input();
-    let resources: Vec<_> = fixture
-        .witnesses
-        .iter()
-        .map(|witness| EtnaBlockExecutionWitness {
-            witness,
-            ancestor_headers: &witness.headers,
-        })
-        .collect();
     let mut context = fixture.authenticated.range.context;
     context.max_envelope_bytes = 0;
     let error = crate::etna::verify_range_input_execution(
         &input,
         &fixture.authenticated.source,
         &context,
-        &resources,
-        &[],
+        fixture.resources(0),
         L1HistoryLimits {
             max_headers: 131_072,
             max_proof_nodes: 128,

@@ -2,21 +2,21 @@
   "schema_version": 1,
   "backend": "sp1",
   "bench": false,
-  "source_fingerprint": "8743762e6941f3c7fe93ba595bf9bb146464e9c6931a91650ab0a0d53aa98061",
+  "source_fingerprint": "f5adcfa3334373911874e2e9013ee1360aefaf251c52f52f413f1fd03913a39f",
   "artifacts": {
-    "crates/guests/elf/sp1_etna_aggregation.elf": "d1647dfec5b66287cee2b098a652cc27d27d1830da5cf660c702de40d2954754",
+    "crates/guests/elf/sp1_etna_aggregation.elf": "9863bc072da75c95c7e1af0dc60b3f4ae942107f76b9ead6d68ae1bfa244776d",
     "crates/guests/elf/sp1_etna_aggregation.vk.bin": "419e9b8b2fd3464348decfbffc6415fd38425d8a9666834ed0199350143393ab",
-    "crates/guests/elf/sp1_etna_range.elf": "1ce5174cd61254f17b4caa5d34f3d5608ba12dbd36034b2ef64fbef2c767686e",
-    "crates/guests/elf/sp1_etna_range.vk.bin": "2361325a34d626fcf25ea5963475eb4f44b62833cd6efef51bc97bb588acb3b2",
-    "crates/guests/elf/sp1_opcode_lab.elf": "f314915970ebdf91d5332baaadffe01c8fcc66fa0a74a70c7fe99bc1d64bbbd1",
+    "crates/guests/elf/sp1_etna_range.elf": "1a72b3b43f9266c6e8c7330125b9754b11cc71b903bfa1c6994ae8030569521b",
+    "crates/guests/elf/sp1_etna_range.vk.bin": "e1a3880d10d2cda74e4f0eeccd8874ba6582e99ac992c587dc53f5cf97a5dd1b",
+    "crates/guests/elf/sp1_opcode_lab.elf": "07d2a8a922648d10cd565fb99df0cbd6db88ca514e76684a54c3c7ce59b72866",
     "crates/guests/elf/sp1_opcode_lab.vk.bin": "254e1b169153704222067793879e243f72d22f05b68e1504183c8195f602a21d",
-    "crates/guests/elf/sp1_precompile_lab.elf": "b635dabf53294db603d5badcabe3bfeab17a2fa6ca122b7e1fc263d63e3e6988",
+    "crates/guests/elf/sp1_precompile_lab.elf": "bc91b8a6e06423820fb23a00a0549da0ce25a13043175f9dd47b099f071ad642",
     "crates/guests/elf/sp1_precompile_lab.vk.bin": "c7144a1aec675999ef609e8d6c49691e3349c3b0f2b19c53925a1647c7170fd4",
-    "crates/guests/elf/sp1_revm_opcode_lab.elf": "ae248af0f18ecf9ee0cac6d0f2bb68da0c3311875ec50b01e818e6728ad36603",
+    "crates/guests/elf/sp1_revm_opcode_lab.elf": "b723fc976f38a6bcc45a2dcaf28d5dc7a63e945b520e6eb59ce3aaf927fecaa0",
     "crates/guests/elf/sp1_revm_opcode_lab.vk.bin": "2acad2430e6323aa0c8a12312aa5ed2d040599de88feb97199a59967ed1f399f",
-    "crates/guests/elf/sp1_shasta_aggregation.elf": "0cfce5456eda6a47e3acab806d532db95dcc60552e16ec9cac21c4793cd80df9",
+    "crates/guests/elf/sp1_shasta_aggregation.elf": "d64e57ade923dcdb7c40a58d0ffa899ebe3e6470cf3a5d32b5aeb59329126966",
     "crates/guests/elf/sp1_shasta_aggregation.vk.bin": "26cabb22217611c88be369c0667df11a1221609603301569c510feaf1b038506",
-    "crates/guests/elf/sp1_shasta_proposal.elf": "06f16754c5d277ed808bc476d071ddd852c52a8b04f8e55a4f3f7fdf91624d5e",
-    "crates/guests/elf/sp1_shasta_proposal.vk.bin": "f1c31a6245b63e9666029c7943c8976f1a90a20af5068381d06a28811f586c7d"
+    "crates/guests/elf/sp1_shasta_proposal.elf": "71b54dc4ebf204d4435f0eed04bca1db138f361fddc5ee5ea25317dc08637e7b",
+    "crates/guests/elf/sp1_shasta_proposal.vk.bin": "25ac6c8b8b3619a2b76236fbf6601ac6c79bf1d9fbfc671e70439b1f0a641888"
   }
 }

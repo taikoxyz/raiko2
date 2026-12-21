@@ -65,21 +65,23 @@
      let signer = PrivateKeySigner::from_bytes(&B256::repeat_byte(0x11)).unwrap();
      let signature = signer.sign_hash_sync(&tx.signature_hash()).unwrap();
      tx.into_signed(signature).into()
-@@ -80,9 +131,18 @@
+@@ -80,10 +131,20 @@
      }
 
      fn from_range(
 +        range: RangeFixture,
 +        staking_code: Option<Bytes>,
 +        staking_storage: &[(U256, U256)],
++        headers: Vec<Header>,
 +    ) -> Self {
-+        Self::execute(range, staking_code, staking_storage, None)
++        Self::execute(range, staking_code, staking_storage, headers, None)
 +    }
 +
 +    fn execute(
          mut range: RangeFixture,
          staking_code: Option<Bytes>,
          staking_storage: &[(U256, U256)],
+         mut headers: Vec<Header>,
 +        scale: Option<StorageScale>,
      ) -> Self {
          let config = config();
@@ -161,8 +163,8 @@
 -                    .collect(),
 +                state: nodes,
                  codes: codes.clone(),
-                 headers: headers.clone(),
                  ..Default::default()
+             });
 @@ -224,6 +303,11 @@
                  base_fee_per_gas: base_fee,
                  parent_beacon_block_root: fixture.execution.parent_beacon_block_root,
@@ -314,7 +316,7 @@
          let mut code = match candidate {
              Candidate::Stale => vec![0x60, 0],
              Candidate::FullWidthHeight => {
-@@ -320,10 +362,10 @@
+@@ -320,11 +362,11 @@
          };
          code.push(0x7f);
          code.extend_from_slice(snapshot_height_slot().as_slice());
@@ -322,8 +324,9 @@
 +        code.extend_from_slice(&[0x55, 0x60, if scale.is_some() { 128 } else { 100 }, 0x7f]);
          code.extend_from_slice(snapshot_total_stake_slot().as_slice());
          code.extend_from_slice(&[0x55, 0]);
--        let execution = ExecutingRange::from_range(range, Some(code.into()), &staking_storage);
-+        let execution = ExecutingRange::execute(range, Some(code.into()), &staking_storage, scale);
+         let execution =
+-            ExecutingRange::from_range(range, Some(code.into()), &staking_storage, vec![]);
++            ExecutingRange::execute(range, Some(code.into()), &staking_storage, vec![], scale);
          let candidate_set = if minimum > U256::from(100)
              || matches!(
                  candidate,

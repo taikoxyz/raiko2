@@ -8,7 +8,9 @@ pub use consensus::{
     L1CommitteeWitness, ParentConsensusWitness,
 };
 mod execution;
-pub use execution::{verify_blob_range_statement_execution, EtnaBlockExecutionWitness};
+pub use execution::{
+    verify_blob_range_statement_execution, EtnaExecutionWitnesses, Raiko2EtnaExecutionWitness,
+};
 mod input;
 pub use input::{verify_range_input_consensus, verify_range_input_execution};
 

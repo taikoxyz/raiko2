@@ -456,10 +456,8 @@ mod tests {
                     "blob_proofs": [],
                     "is_forced_inclusion": false
                 },
-                "executions": [
-                    {"witness": witness, "ancestor_headers": []},
-                    {"witness": witness, "ancestor_headers": []}
-                ],
+                "executions": [{"witness": witness}, {"witness": witness}],
+                "ancestor_headers": [],
                 "shared_state_nodes": [],
                 "staking": Address::repeat_byte(0x22),
                 "unsettled_limit": 128,
@@ -613,6 +611,7 @@ mod tests {
             ("schema", "schema"),
             ("obsolete", "schema"),
             ("v2", "schema"),
+            ("v3", "schema"),
             ("previous", "schema"),
             ("wide chain", "chain ID"),
             ("zero verifier", "verifier"),
@@ -639,7 +638,8 @@ mod tests {
                 "schema" => request.schema = "raiko2-shasta-request-v1".to_owned(),
                 "obsolete" => request.schema = "raiko2-etna-request-v1".to_owned(),
                 "v2" => request.schema = "raiko2-etna-request-v2".to_owned(),
-                "previous" => request.schema = "raiko2-etna-request-v3".to_owned(),
+                "v3" => request.schema = "raiko2-etna-request-v3".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v4".to_owned(),
                 "wide chain" => {
                     range.statement.l2_chain_id = U256::from(u64::MAX) + U256::ONE;
                     apply_digest(&mut request);

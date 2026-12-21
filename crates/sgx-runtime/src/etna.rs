@@ -1,8 +1,7 @@
 //! Etna requests reuse the supplied-block verifier and existing SGX signer.
 
 use raiko2_guest_common::etna::{
-    EtnaAcceptancePolicy, EtnaBlockExecutionWitness, etna_devnet_config,
-    verify_range_input_acceptance,
+    EtnaAcceptancePolicy, etna_devnet_config, verify_range_input_acceptance,
 };
 use raiko2_prover::remote_prover::protocol::{
     RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest, Raiko2ProofResponse,
@@ -55,19 +54,10 @@ pub(crate) fn prove_etna_request<P: TeeProvider>(
         payload.unsettled_limit,
         max_blocks,
     );
-    let witnesses: Vec<_> = payload
-        .executions
-        .iter()
-        .map(|resource| EtnaBlockExecutionWitness {
-            witness: &resource.witness,
-            ancestor_headers: &resource.ancestor_headers,
-        })
-        .collect();
     let digest = verify_range_input_acceptance(
         &payload.input,
         &payload.data_source,
-        &witnesses,
-        &payload.shared_state_nodes,
+        payload.execution_witnesses(),
         &config,
         &policy,
     )
@@ -95,7 +85,7 @@ pub(crate) fn prove_etna_request<P: TeeProvider>(
 pub(crate) mod independent_tests {
     use super::*;
     use alloy_primitives::{Address, B256, U256};
-    use raiko2_primitives::{ExecutionWitness, WitnessHeader};
+    use raiko2_primitives::ExecutionWitness;
     use secp256k1::SecretKey;
     use std::sync::{
         Arc,
@@ -148,7 +138,7 @@ pub(crate) mod independent_tests {
                     }
                 },
                 "data_source": {"tx_data_from_calldata": [], "tx_data_from_blob": [], "blob_commitments": [], "blob_proofs": [], "is_forced_inclusion": false},
-                "executions": [], "shared_state_nodes": [], "staking": Address::repeat_byte(0x22),
+                "executions": [], "ancestor_headers": [], "shared_state_nodes": [], "staking": Address::repeat_byte(0x22),
                 "unsettled_limit": 128, "verifier_address": Address::repeat_byte(0x33),
                 "expected_statement_hash": B256::repeat_byte(0x44)
             }
@@ -161,15 +151,13 @@ pub(crate) mod independent_tests {
         let mut request = request();
         request.payload.input.consensus.original_blocks = vec![vec![0, 128, 255], vec![]];
         request.payload.input.consensus.required_commits = vec![vec![255, 0]];
+        request.payload.ancestor_headers = vec![reth_ethereum_primitives::Block::default().header];
         request.payload.executions = vec![
-                raiko2_prover::remote_prover::protocol::Raiko2EtnaExecutionWitness {
-                    witness: ExecutionWitness::default(),
-                    ancestor_headers: vec![WitnessHeader::from_header(
-                        reth_ethereum_primitives::Block::default().header
-                    )],
-                };
-                2
-            ];
+            raiko2_prover::remote_prover::protocol::Raiko2EtnaExecutionWitness {
+                witness: ExecutionWitness::default(),
+            };
+            2
+        ];
         let json = serde_json::to_value(&request).unwrap();
         let decoded: Raiko2EtnaRequest = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(&decoded).unwrap(), json);
@@ -178,6 +166,13 @@ pub(crate) mod independent_tests {
             vec![vec![0, 128, 255], vec![]]
         );
         assert_eq!(decoded.payload.executions.len(), 2);
+        assert_eq!(
+            decoded.payload.ancestor_headers,
+            request.payload.ancestor_headers
+        );
+        let mut legacy = json.clone();
+        legacy["payload"]["executions"][0]["ancestor_headers"] = serde_json::json!([]);
+        assert!(serde_json::from_value::<Raiko2EtnaRequest>(legacy).is_err());
         assert_eq!(decoded.payload.input.range.blocks.len(), 0);
         assert_eq!(
             decoded.payload.input.consensus.required_commits,
@@ -204,6 +199,7 @@ pub(crate) mod independent_tests {
             "schema",
             "obsolete",
             "v2",
+            "v3",
             "previous",
             "wide_chain",
             "zero_statement",
@@ -215,7 +211,8 @@ pub(crate) mod independent_tests {
                 "schema" => request.schema = "raiko2-shasta-request-v1".to_owned(),
                 "obsolete" => request.schema = "raiko2-etna-request-v1".to_owned(),
                 "v2" => request.schema = "raiko2-etna-request-v2".to_owned(),
-                "previous" => request.schema = "raiko2-etna-request-v3".to_owned(),
+                "v3" => request.schema = "raiko2-etna-request-v3".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v4".to_owned(),
                 "wide_chain" => {
                     request.payload.input.range.statement.l2_chain_id = U256::ONE << 64usize;
                 }

@@ -23,7 +23,7 @@ existing `GET /v4/tasks/{id}` endpoint for the proof. The
 [Etna client handoff](docs/etna-client-handoff.md) describes the request and
 proof conversion. The [API](docs/API.md#etna-range-tasks) and
 [configuration example](config.example.toml) show how to enable the route.
-For local SP1 proving from the same v4 witness, see [Etna SP1](docs/etna-sp1.md).
+For local SP1 proving from the same v5 witness, see [Etna SP1](docs/etna-sp1.md).
 
 ## At a Glance
 

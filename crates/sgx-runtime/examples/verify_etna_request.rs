@@ -11,8 +11,7 @@ use alloy_primitives::{Address, U256};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use raiko2_guest_common::etna::{
-    EtnaAcceptancePolicy, EtnaBlockExecutionWitness, etna_devnet_config,
-    verify_range_input_acceptance,
+    EtnaAcceptancePolicy, etna_devnet_config, verify_range_input_acceptance,
 };
 use raiko2_prover::remote_prover::protocol::{RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest};
 
@@ -89,19 +88,10 @@ fn main() -> Result<()> {
         payload.unsettled_limit,
         max_blocks,
     );
-    let witnesses: Vec<_> = payload
-        .executions
-        .iter()
-        .map(|resource| EtnaBlockExecutionWitness {
-            witness: &resource.witness,
-            ancestor_headers: &resource.ancestor_headers,
-        })
-        .collect();
     let digest = verify_range_input_acceptance(
         &payload.input,
         &payload.data_source,
-        &witnesses,
-        &payload.shared_state_nodes,
+        payload.execution_witnesses(),
         &config,
         &policy,
     )

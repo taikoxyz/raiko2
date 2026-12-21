@@ -35,7 +35,7 @@ The host derives no FI cursors. The shared blob source must have its legacy
 `is_forced_inclusion` flag clear.
 
 The internal-devnet HTTP path uses SGX. The [local SP1 prover](etna-sp1.md)
-uses the same v4 packet and the dedicated Etna programs. Existing
+uses the same v5 packet and the dedicated Etna programs. Existing
 `shasta` API and pipeline names cover the Unzen path. Etna reuses its execution,
 witness, signer, quote and response infrastructure with an explicit Etna request
 because the statement and consensus inputs differ.
@@ -120,11 +120,11 @@ needed. Intermediate roots are never accepted from the host on their own.
   edges, or 1,022 when an anchor repeats Q. At 12 seconds per block that
   covers about 3.4 hours. Long gaps require working historical proofs and
   initialized slots. Q's landing freshness remains a separate L1 check.
-- Drain backend work through v3 before upgrading. Remove `[prover.etna].beacon_rpc` and the diagnostic
-  `--beacon-rpc` flag. Upgrade lander, host and Etna SGX service together.
-  The internal packet is `raiko2-etna-request-v4` and the task policy domain
-  is `raiko2-etna-devnet-v4`. A route probe cannot distinguish packet versions.
-  The response frame is unchanged. Regenerate jobs and proofs for the new digest.
+- Drain pending v4 backend work before upgrading the host and Etna SGX service
+  together. Regenerate stored packets. A v5 reader rejects per-block windows.
+  The internal packet is `raiko2-etna-request-v5` and the task policy domain
+  is `raiko2-etna-devnet-v5`. A route probe cannot distinguish packet versions.
+  The compact job, 15-word landing digest and response frame are unchanged from v4.
 - The dated SSZ and SGX captures below document the earlier v1 path.
   The new [mainnet fixture](../crates/protocol-etna/tests/fixtures/l1-history/README.md)
   exercises execution history independently of a devnet deployment.
@@ -231,10 +231,9 @@ verifier address is the devnet's configured mock and is not an SGX subverifier.
 All 100 blocks have zero user transactions and zero `gasUsed`, with a distinct
 state root after every block. This exercises Etna system calls and state replay,
 not user-transaction throughput. The capture covers one inherited anchor, not
-an anchor change or historical-summary recovery. Full ancestor headers are
-provided through `executions[].ancestor_headers`; the redundant
-`ExecutionWitness.headers` field is empty for this explicit-resource API. Its
-removal preserves the two-block result and avoids duplicating every window.
+an anchor change or historical-summary recovery. This historical packet carried
+full headers in `executions[].ancestor_headers` and left `ExecutionWitness.headers`
+empty. See the [current packet format](#http-boundary) for v5.
 
 ## Captured-range hardware SGX replay (2026-12-02)
 
@@ -305,13 +304,18 @@ is rejected. The generic acceptance verifier supports trusted switch profiles.
 `POST /prove/etna` accepts `Raiko2EtnaRequest` from
 `crates/prover/src/remote_prover/protocol/etna.rs`:
 
-- `schema`: `raiko2-etna-request-v4`.
+- `schema`: `raiko2-etna-request-v5`.
 - `payload.input`: `ConsensusRangeInput<ExecutionWitness>`; original blocks,
   statements, native commits, fallback lists, parent bootstrap and state proofs.
 - `payload.data_source`: existing `InputDataSource`, including original ordered
   blobs, KZG commitments and proofs.
-- `payload.executions`: one existing execution witness and complete ancestor
-  header window for every covered block, in height order.
+- `payload.executions` contains one `witness` per covered block in height order.
+  Each `witness.headers` must be empty.
+- `payload.ancestor_headers` contains the `min(parent_height, 255)` full L2 headers
+  immediately before `payload.input.range.parent_execution_header`, oldest first.
+  At genesis the list is empty. Replay checks the numbers and hash links through
+  the authenticated parent and appends each verified block. The EVM receives the
+  latest 256 headers, or all available headers since genesis.
 - `payload.shared_state_nodes`: the existing optional shared witness pool.
 - `payload.staking`, `payload.unsettled_limit`: configuration preimage, checked
   against the statement and proven Inbox state rather than trusted as settings.
@@ -391,14 +395,12 @@ Two layers are intentionally distinct:
   The caller need not manually assemble those witness arrays for the host job.
 
 `collect_etna_execution_resources` in `crates/pipeline/src/forks/etna` reuses the
-existing `Provider` batch methods. It fetches the exact parent/covered blocks and
-full ancestor windows, checks their numbers, links and requested endpoint hashes,
-collects execution witnesses and supplements parent-state paths. The storage
-proof provider takes execution heights H and reads H-1. Nodes use the existing
-canonicalization; full ancestors remain explicit and duplicate witness.headers
-are cleared. Collection does not certify cryptographic completeness; strict
-native/guest replay still decides whether the resources suffice. No L1 p-record
-lookup or new EVM/trie implementation is introduced.
+existing `Provider` batch methods. It fetches one initial window of headers
+through the parent and full blocks for the covered heights. It checks numbers,
+links and endpoint hashes, collects execution witnesses and supplements
+parent-state paths. For execution height H the storage proof provider reads
+H-1. The host canonicalizes nodes and clears `witness.headers`. Strict replay
+checks whether the resources suffice.
 
 `Gaiko2Prover::prove_etna_request` is the explicit SGX remote sender. Construct it
 with `new_for_proof_type(..., ProofType::Sgx)`; SGXGETH is unsupported for this

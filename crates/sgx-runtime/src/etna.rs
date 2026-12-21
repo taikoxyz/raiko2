@@ -3,9 +3,7 @@
 use raiko2_guest_common::etna::{
     EtnaAcceptancePolicy, etna_devnet_config, verify_range_input_acceptance,
 };
-use raiko2_prover::remote_prover::protocol::{
-    RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest, Raiko2ProofResponse,
-};
+use raiko2_remote_protocol::{RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest, Raiko2ProofResponse};
 
 use crate::{
     protocol::{RequestFailure, proof_result_from_etna_statement},
@@ -153,7 +151,7 @@ pub(crate) mod independent_tests {
         request.payload.input.consensus.required_commits = vec![vec![255, 0]];
         request.payload.ancestor_headers = vec![reth_ethereum_primitives::Block::default().header];
         request.payload.executions = vec![
-            raiko2_prover::remote_prover::protocol::Raiko2EtnaExecutionWitness {
+            raiko2_remote_protocol::Raiko2EtnaExecutionWitness {
                 witness: ExecutionWitness::default(),
             };
             2
@@ -239,14 +237,11 @@ pub(crate) mod independent_tests {
 // same environment variable, then explicitly executes this ignored diagnostic test.
 #[cfg(test)]
 mod generated_fixture_independent_tests {
-    include!("etna/offload_independent.rs");
+
     use super::*;
     use alloy_primitives::{Address, B256};
-    use axum::{
-        body::{Body, to_bytes},
-        http::{Request, StatusCode},
-    };
-    use raiko2_prover::remote_prover::protocol::{Raiko2ProofResponse, Raiko2ProofResult};
+
+    use raiko2_remote_protocol::{Raiko2ProofResponse, Raiko2ProofResult};
     use secp256k1::{
         Message, Secp256k1, SecretKey,
         ecdsa::{RecoverableSignature, RecoveryId},
@@ -255,7 +250,6 @@ mod generated_fixture_independent_tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    use tower::util::ServiceExt;
 
     const INSTANCE_ID: u32 = 0x1234_5678;
 
@@ -323,7 +317,7 @@ mod generated_fixture_independent_tests {
         (request, bytes)
     }
 
-    async fn assert_block_budget_rejected(request: &Raiko2EtnaRequest, bytes: &[u8]) {
+    fn assert_block_budget_rejected(request: &Raiko2EtnaRequest, bytes: &[u8]) {
         for limit in [0, 64, 99] {
             let rejecting = SyntheticTee::default();
             let failure = prove_etna_request(&rejecting, INSTANCE_ID, limit, request).unwrap_err();
@@ -332,28 +326,20 @@ mod generated_fixture_independent_tests {
             assert_eq!(rejecting.keys.load(Ordering::SeqCst), 0);
             assert_eq!(rejecting.quotes.load(Ordering::SeqCst), 0);
 
-            let app = crate::server::router(crate::server::SgxProver {
-                provider: rejecting.clone(),
-                service_config: crate::config::ServiceConfig {
-                    listen_addr: "127.0.0.1:0".to_owned(),
-                    fork: "etna".to_owned(),
+            let reply = crate::worker::dispatch(
+                &rejecting,
+                &crate::ServiceConfig {
+                    fork: "etna".into(),
                     instance_id: INSTANCE_ID,
                     etna_max_blocks: limit,
+                    ..Default::default()
                 },
-            });
-            let response = app
-                .oneshot(
-                    Request::builder()
-                        .method("POST")
-                        .uri("/prove/etna")
-                        .header("content-type", "application/json")
-                        .body(Body::from(bytes.to_vec()))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let error = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+                raiko2_sgx_ipc::Operation::Etna,
+                bytes,
+            )
+            .unwrap();
+            assert_eq!(reply.status, 400);
+            let error = reply.body;
             let failure: Raiko2ProofResponse = serde_json::from_slice(&error).unwrap();
             assert!(
                 failure
@@ -422,9 +408,9 @@ mod generated_fixture_independent_tests {
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[test]
     #[ignore = "requires a generated genuine acceptance request; CI runs this explicitly"]
-    async fn independent_generated_etna_request_verifies_and_signs_through_native_http() {
+    fn independent_generated_etna_request_verifies_and_signs_through_native_http() {
         let (request, bytes) = generated_request();
         let max_blocks = 100;
         assert!(
@@ -433,10 +419,10 @@ mod generated_fixture_independent_tests {
         );
         assert_eq!(request.payload.input.range.blocks.len(), max_blocks);
         eprintln!(
-            "synthetic Etna HTTP request: blocks={max_blocks}, serialized_bytes={}",
+            "synthetic Etna worker request: blocks={max_blocks}, serialized_bytes={}",
             bytes.len()
         );
-        assert_block_budget_rejected(&request, &bytes).await;
+        assert_block_budget_rejected(&request, &bytes);
         let statement = request.payload.expected_statement_hash;
         let verifier = request.payload.verifier_address;
         let chain = u64::try_from(request.payload.input.range.statement.l2_chain_id).unwrap();
@@ -453,41 +439,28 @@ mod generated_fixture_independent_tests {
         assert_eq!(provider.quotes.load(Ordering::SeqCst), 1);
 
         assert_invalid_requests_rejected(&request, max_blocks);
-        offload_independent::assert_http_offload_and_cancellation(&bytes).await;
 
-        let http_provider = SyntheticTee::default();
-        let app = crate::server::router(crate::server::SgxProver {
-            provider: http_provider.clone(),
-            service_config: crate::config::ServiceConfig {
-                listen_addr: "127.0.0.1:0".to_owned(),
-                fork: "etna".to_owned(),
-                instance_id: INSTANCE_ID,
-                etna_max_blocks: max_blocks,
-            },
-        });
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/prove/etna")
-                    .header("content-type", "application/json")
-                    .body(Body::from(bytes))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let response: Raiko2ProofResponse = serde_json::from_slice(&bytes).unwrap();
-        assert!(response.error.is_none());
-        assert_proof(
-            response.result.as_ref().unwrap(),
-            statement,
-            verifier,
-            chain,
+        let path = std::env::var_os("RAIKO2_ETNA_TEST_NATIVE_REPLY")
+            .expect("use scripts/regression/sgx-split.sh to run the native HTTP pair");
+        let response: Raiko2ProofResponse =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            response.schema,
+            raiko2_remote_protocol::RAIKO2_PROOF_RESPONSE_SCHEMA
         );
-        assert_eq!(http_provider.keys.load(Ordering::SeqCst), 1);
-        assert_eq!(http_provider.quotes.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            response.status,
+            raiko2_remote_protocol::Raiko2ProofStatus::Ok
+        );
+        assert!(response.error.is_none());
+        let result = response.result.unwrap();
+        let native = crate::protocol::load_signer_identity(&crate::tee::NativeProvider).unwrap();
+        assert_eq!(
+            result.instance_address,
+            Some(format!("{:#x}", native.instance_address))
+        );
+        assert!(result.quote.is_none());
+        assert_proof(&result, statement, verifier, chain);
     }
 }
 

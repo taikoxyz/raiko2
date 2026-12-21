@@ -1,0 +1,16 @@
+[package]
+name = "raiko2-remote-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+alloy-consensus.workspace = true
+alloy-primitives = { workspace = true, features = ["serde"] }
+raiko2-guest-common = { workspace = true, features = ["etna-wire"] }
+raiko2-primitives.workspace = true
+raiko2-primitives-shasta.workspace = true
+raiko2-protocol-shasta.workspace = true
+reth-ethereum-primitives.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_with.workspace = true

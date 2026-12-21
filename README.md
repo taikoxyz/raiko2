@@ -220,10 +220,10 @@ databases are handled externally. The application has no migration or cleanup pa
 - `risc0/local` generates RISC Zero proofs locally.
 - `sp1/local` and `sp1/network` select the SP1 pipeline. The task `prover_type` reports whether
   SP1 ran in `mock`, `local`, or `network` mode.
-- `sgx/remote` submits proposal proving to the dedicated remote SGX runtime. This repo now ships
-  `raiko2-sgx-prover` for `proof_type=sgx`; that runtime can run in `tee` or `native` mode
-  without changing the remote API. `proof_type=sgxgeth` is served by an external remote prover
-  implementation such as `gaiko2` over the same remote protocol.
+- `sgx/remote` sends proof requests to `raiko2-sgx-service`. This HTTP process forwards
+  JSON to one `raiko2-sgx-prover` worker in `tee` or `native` mode. Install both binaries
+  together. See [SGX rollout and cache isolation](docs/operations.md#switching-sgx-workers)
+  before changing workers. `proof_type=sgxgeth` uses an external provider such as `gaiko2`.
 - `docker/docker-compose.sgx.regression.yml` starts both SGX remote services and can optionally
   add a dockerized `raiko2` for regression work.
 

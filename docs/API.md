@@ -82,6 +82,24 @@ the host and Etna SGX backend together. The compact job and landing digest are
 unchanged. Remove `beacon_rpc` from `[prover.etna]` before starting the new host.
 The separate Shasta blob configuration remains unchanged.
 
+## SGX provider HTTP limits
+
+The SGX-reth service forwards the original JSON bytes to a single worker. It
+accepts `raiko2-shasta-request-v1` up to 256 MiB on `/prove/shasta` and
+`raiko2-shasta-aggregate-request-v1` up to 64 MiB on `/prove/shasta-aggregate`.
+Uploads have a 30-second deadline. Oversize bodies return HTTP 413.
+Before decoding, the worker also caps the combined count of opening brackets,
+opening braces and commas at 8,388,608 per request on all three routes. This
+conservative estimate includes punctuation in strings and empty containers.
+Exceeding it returns HTTP 413 with `RESOURCE_LIMIT`. Shasta
+shares two body slots and up to six waiting callers across the two routes.
+Etna has its own admission slot. All routes share one execution slot.
+
+`GET /health` reports local service availability. It does not establish
+registration or on-chain acceptance. Worker loss ends the session and pending
+requests can receive HTTP 503. The service never automatically replays a job.
+See [worker rollout](operations.md#switching-sgx-workers) for signer changes.
+
 ## Etna SGX development endpoint
 
 The dedicated SGX backend exposes `POST /prove/etna` only under

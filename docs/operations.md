@@ -312,38 +312,64 @@ Operational notes:
 
 ## SGX Runtime
 
-The `sgx` lane is operated as a separate remote service built from this repository:
+The `sgx` lane has two processes in one [image](../Dockerfile.sgx). The
+[compose file](../docker/docker-compose.sgx.yml) and [environment template](../docker/.env.sgx.sample)
+still expose a single provider endpoint.
 
-- binary: `raiko2-sgx-prover`
-- image: [`Dockerfile.sgx`](../Dockerfile.sgx)
-- compose: [`docker/docker-compose.sgx.yml`](../docker/docker-compose.sgx.yml)
-- env template: [`docker/.env.sgx.sample`](../docker/.env.sgx.sample)
+- `raiko2-sgx-service` runs outside Gramine. It manages the worker, HTTP admission,
+  request sizes and timeouts. It passes the original JSON body to the worker.
+- `raiko2-sgx-prover` runs as the measured worker in `tee` mode. It loads the
+  signing key once per session, decodes the input, validates the complete proof
+  request and signs the computed result. `bootstrap` and `check` still run through
+  Gramine as separate lifecycle commands. `native` uses the fixed test signer.
 
-The SGX binary exposes:
+The service binds HTTP after the worker connects on an ephemeral loopback port
+and agrees on the protocol, mode, enabled routes, instance ID and Etna limit.
+This handshake is a configuration check. The verifier still checks the proof
+and registered identity. Keep the local port private. The relay sees input and
+output bytes and can interrupt service.
 
-- `bootstrap`
-- `check`
-- `serve`
+The routes are `GET /health`, `POST /prove/shasta`, `POST /prove/shasta-aggregate`
+and, with `--fork etna`, `POST /prove/etna`. One worker executes one job at a time,
+including across forks. Allow for queue time when setting host timeouts. See
+[HTTP limits](API.md#sgx-provider-http-limits). A disconnected caller does not
+free an active execution slot until the worker response is consumed.
 
-Serving endpoints are:
+Startup has a 120-second deadline. Worker loss, a framing failure or a 600-second
+execution timeout ends the session. Restart the pair through the supervisor.
+TERM or INT stops admission and gives an active exchange up to 30 seconds to
+finish. Set the container stop timeout above this grace period.
 
-- `GET /health`
-- `POST /prove/shasta`
-- `POST /prove/shasta-aggregate`
+### Switching SGX workers
 
-`bootstrap` and `check` are CLI lifecycle commands, not HTTP routes.
-
-The binary supports two runtime modes:
-
-- `tee` (default): Gramine-backed SGX mode with quote generation
-- `native`: operator/testing mode that reuses the fixed native signer, omits quotes, and keeps the
-  same remote HTTP surface
+1. Treat the first split image as a new measurement. Stage it with separate
+   key and metadata storage. Verify the measurement, bootstrap and check the
+   worker, complete registration and verify a proof against the target verifier.
+   Include a representative large request and a mixed-route load test with
+   the packaged 8 GiB profile before rollout.
+2. Stop host admissions, finish outstanding Shasta aggregation groups and
+   drain the host and old provider. Wait for exit before starting replacements.
+3. When the signer or instance ID changes, give the host a fresh `[runtime].namespace`.
+   This rotates persistent state for **all** lanes. Published Shasta artifacts
+   can otherwise be reused, and aggregation requires children from the active
+   signer and instance. The task clear endpoint does not isolate published
+   proofs. Regenerate every child of an unfinished group in the new namespace.
+   Keep old state separately for rollback and never mix external proof references.
+4. Restart with the paired binaries. Verify readiness and a new aggregate before
+   resuming traffic. Roll back only after draining and checking that the old
+   namespace, signer and registration still match. A later HTTP-only update
+   can keep the namespace after confirming unchanged measurement, successful
+   key loading and the same signer and instance ID.
 
 ### Local CLI
 
-Build and inspect the binary:
+Build the two executables separately in the same target directory. The existing
+`raiko2-sgx-prover serve` CLI starts its sibling HTTP service. In containers use
+the entrypoint so that only the worker and lifecycle commands enter Gramine.
 
 ```bash
+cargo build --locked --release -p raiko2-sgx-prover
+cargo build --locked --release -p raiko2-sgx-service
 cargo run -r -p raiko2-sgx-prover -- --help
 ```
 
@@ -401,7 +427,8 @@ or an existing signing key is known to have been exposed.
 The `_sgx_mrenclave` encrypted files are tied to their enclave measurement. Bootstrap a new measurement
 with a fresh secrets directory rather than reusing the old sealed `priv.key`; retain an old directory
 separately only when needed for a trusted rollback. Check bootstrap and an actual proof request before
-switching traffic: HTTP liveness alone does not load or validate the signing key.
+switching traffic. The worker loads the signing key before HTTP startup. Liveness alone
+does not confirm registration, quotes or acceptance by the verifier.
 
 Use `GET /health` for simple liveness checks. `POST /prove/shasta` is not a lightweight signing
 smoke endpoint: `raiko2-sgx-prover` requires a complete `GuestInput` request envelope and runs the
@@ -585,8 +612,7 @@ Then choose the lane per request:
 
 ### Main-Service Wiring
 
-`raiko2` keeps the SGX path as a remote route. The dedicated `raiko2-sgx-prover` binary is the
-runtime for `sgx`. Historical `sgxgeth` compatibility is expected to come from an external
+`raiko2` uses the remote HTTP service and its worker for `sgx`. Historical `sgxgeth` compatibility is expected to come from an external
 `gaiko2` SGX service.
 
 ## Source Releases

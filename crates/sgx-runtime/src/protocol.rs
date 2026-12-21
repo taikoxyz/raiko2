@@ -2,10 +2,7 @@
 
 use alloy_primitives::{Address, B256};
 use anyhow::{Context, Result};
-use axum::{Json, http::StatusCode};
-use raiko2_prover::remote_prover::protocol::{
-    Raiko2ProofError, Raiko2ProofResponse, Raiko2ProofResult,
-};
+use raiko2_remote_protocol::{Raiko2ProofError, Raiko2ProofResponse, Raiko2ProofResult};
 use secp256k1::{Message, PublicKey, Secp256k1, SecretKey};
 
 use crate::{bootstrap::public_key_to_address, tee::TeeProvider};
@@ -15,7 +12,7 @@ const SHASTA_SGX_PROOF_LEN: usize = 89;
 /// Structured request failure mapped to the remote prover response envelope.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RequestFailure {
-    pub(crate) status: StatusCode,
+    pub(crate) status: u16,
     pub(crate) code: &'static str,
     pub(crate) message: String,
 }
@@ -23,7 +20,7 @@ pub(crate) struct RequestFailure {
 impl RequestFailure {
     pub(crate) fn invalid_json(message: impl Into<String>) -> Self {
         Self {
-            status: StatusCode::BAD_REQUEST,
+            status: 400,
             code: "INVALID_JSON",
             message: message.into(),
         }
@@ -31,7 +28,7 @@ impl RequestFailure {
 
     pub(crate) fn invalid_request(message: impl Into<String>) -> Self {
         Self {
-            status: StatusCode::BAD_REQUEST,
+            status: 400,
             code: "INVALID_REQUEST",
             message: message.into(),
         }
@@ -39,19 +36,23 @@ impl RequestFailure {
 
     pub(crate) fn prover_error(message: impl Into<String>) -> Self {
         Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
+            status: 500,
             code: "PROVER_ERROR",
             message: message.into(),
         }
     }
 
-    pub(crate) fn into_response(self) -> (StatusCode, Json<Raiko2ProofResponse>) {
+    pub(crate) fn into_response(mut self) -> (u16, Raiko2ProofResponse) {
+        // Some validation diagnostics include caller-provided strings. Bound
+        // them before JSON escaping so a bad job cannot break the IPC session.
+        self.message
+            .truncate(self.message.floor_char_boundary(4096));
         (
             self.status,
-            Json(Raiko2ProofResponse::error(Raiko2ProofError {
+            Raiko2ProofResponse::error(Raiko2ProofError {
                 code: self.code.to_string(),
                 message: self.message,
-            })),
+            }),
         )
     }
 }

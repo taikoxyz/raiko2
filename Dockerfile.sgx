@@ -36,7 +36,9 @@ COPY bin ./bin
 COPY config ./config
 COPY xtask ./xtask
 
-RUN cargo +1.99.0 build --release -p raiko2-sgx-prover
+# Separate invocations keep the relay's feature set out of the measured executable.
+RUN cargo +1.99.0 build --locked --release -p raiko2-sgx-prover
+RUN cargo +1.99.0 build --locked --release -p raiko2-sgx-service
 
 FROM gramineproject/gramine:1.8-jammy@sha256:6053b8032160b23e1fbeafe15c4c3309eb61a533459028ce34f42de754d285ea AS runtime
 
@@ -90,6 +92,7 @@ RUN sed -i 's/#default quoting type = ecdsa_256/default quoting type = ecdsa_256
 
 RUN mkdir -p /opt/raiko2-sgx/bin /opt/raiko2-sgx/docker /opt/raiko2-sgx/etc /var/lib/raiko2/sgx/config /var/lib/raiko2/sgx/secrets
 
+COPY --from=builder /app/target/release/raiko2-sgx-service /opt/raiko2-sgx/bin/raiko2-sgx-service
 COPY --from=builder /app/target/release/raiko2-sgx-prover /opt/raiko2-sgx/bin/raiko2-sgx-prover
 COPY docker/raiko2-sgx-prover.manifest.template /opt/raiko2-sgx/docker/raiko2-sgx-prover.manifest.template
 COPY docker/sgx-entrypoint.sh /opt/raiko2-sgx/bin/entrypoint.sh

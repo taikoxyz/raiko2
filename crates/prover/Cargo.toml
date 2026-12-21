@@ -17,6 +17,7 @@ raiko2-protocol-shasta.workspace = true
 raiko2-protocol.workspace = true
 raiko2-protocol-etna.workspace = true
 raiko2-pipeline = { path = "../pipeline", default-features = false }
+raiko2-remote-protocol = { path = "../remote-protocol" }
 raiko2-remote-poller.workspace = true
 anyhow.workspace = true
 serde.workspace = true
@@ -35,7 +36,6 @@ alloy.workspace = true
 alloy-primitives.workspace = true
 alloy-consensus.workspace = true
 reth-ethereum-primitives.workspace = true
-serde_with.workspace = true
 
 # RISC0 dependencies (optional)
 risc0-zkvm = { workspace = true, optional = true }

@@ -1,0 +1,24 @@
+[package]
+name = "raiko2-sgx-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+bytes.workspace = true
+clap.workspace = true
+mime = "0.3"
+raiko2-sgx-ipc = { path = "../../crates/sgx-ipc" }
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+tower = { workspace = true, features = ["util"] }

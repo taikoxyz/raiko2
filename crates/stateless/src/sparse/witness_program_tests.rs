@@ -117,8 +117,7 @@ fn same_page_different_entry_offset_still_checks_each_jump_and_hash() {
 
 #[test]
 fn schedule_programs_that_jump_from_the_entry_block() {
-    // The non-payable check that solc emits jumps within the first span.
-    let solc = hex!("6080604052348015600e575f80fd5b50");
+    let solc_non_payable_entry = hex!("608060405234801561000f575f5ffd5b50");
     for (program, warm) in [
         (&[opcode::STOP, opcode::JUMP][..], false),
         (&[opcode::PUSH1, opcode::JUMP, opcode::STOP], false),
@@ -128,7 +127,7 @@ fn schedule_programs_that_jump_from_the_entry_block() {
         (&[opcode::PUSH2, 1, 3, opcode::JUMPI], true),
         (&[opcode::PUSH32, opcode::JUMP], false),
         (&[opcode::JUMP], true),
-        (&solc, true),
+        (&solc_non_payable_entry, true),
     ] {
         let mut code = program.to_vec();
         code.resize(512, 0);

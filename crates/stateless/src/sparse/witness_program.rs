@@ -10,7 +10,7 @@ impl super::WitnessCodePool {
     #[must_use]
     pub fn sp1_code_header(code: &[u8]) -> Option<u32> {
         let len = u32::try_from(code.len()).ok().filter(|&n| n < PREWARM)?;
-        Some(if entry_predicts_far_jump(code) {
+        Some(if entry_block_jumps(code) {
             len | PREWARM
         } else {
             len
@@ -18,27 +18,21 @@ impl super::WitnessCodePool {
     }
 }
 
-fn entry_predicts_far_jump(mut code: &[u8]) -> bool {
-    let mut near = false;
+/// A near first jump still counts because later code can jump anywhere.
+fn entry_block_jumps(mut code: &[u8]) -> bool {
     while let Some((&op, rest)) = code.split_first() {
-        code = rest;
-        match op {
+        code = match op {
             opcode::STOP
             | opcode::RETURN
             | opcode::REVERT
             | opcode::SELFDESTRUCT
             | opcode::INVALID => return false,
-            opcode::JUMP | opcode::JUMPI => return !near,
-            opcode::PUSH1..=opcode::PUSH32 => {
-                let n = usize::from(op - opcode::PUSH1) + 1;
-                let Some((imm, tail)) = rest.split_at_checked(n) else {
-                    return false;
-                };
-                near = imm[n - 1] < 32 && imm[..n - 1].iter().all(|&b| b == 0);
-                code = tail;
-            }
-            _ => near = op == opcode::PUSH0,
-        }
+            opcode::JUMP | opcode::JUMPI => return true,
+            opcode::PUSH1..=opcode::PUSH32 => rest
+                .get(usize::from(op - opcode::PUSH1) + 1..)
+                .unwrap_or_default(),
+            _ => rest,
+        };
     }
     false
 }

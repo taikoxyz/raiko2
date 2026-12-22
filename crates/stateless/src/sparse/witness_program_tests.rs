@@ -116,7 +116,12 @@ fn same_page_different_entry_offset_still_checks_each_jump_and_hash() {
 }
 
 #[test]
-fn schedule_programs_that_jump_from_the_entry_block() {
+fn schedule_jump_index_after_at_most_one_direct_near_jump() {
+    let near_stop = hex!("6003565b00");
+    let near_then_far = hex!("6003565b602056");
+    let near_loop = hex!("5b600056");
+    let near_push2 = hex!("610004565b00");
+    let far_push2 = hex!("610104565b00");
     let solc_non_payable_entry = hex!("608060405234801561000f575f5ffd5b50");
     for (program, warm) in [
         (&[opcode::STOP, opcode::JUMP][..], false),
@@ -127,6 +132,11 @@ fn schedule_programs_that_jump_from_the_entry_block() {
         (&[opcode::PUSH2, 1, 3, opcode::JUMPI], true),
         (&[opcode::PUSH32, opcode::JUMP], false),
         (&[opcode::JUMP], true),
+        (&near_stop, false),
+        (&near_then_far, true),
+        (&near_loop, true),
+        (&near_push2, false),
+        (&far_push2, true),
         (&solc_non_payable_entry, true),
     ] {
         let mut code = program.to_vec();

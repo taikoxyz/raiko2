@@ -8,10 +8,10 @@ use alloy_primitives::{Address, B256, U256};
 use anyhow::{ensure, Context, Result};
 use etna_core::{
     comet::{
-        codec::{decode_canonical_block, decode_canonical_commit},
+        codec::decode_canonical_commit,
         native::{Commit, CommitSig},
         validators::Validators,
-        verify::{header_hash, verify_body_at_origin, verify_native_commit, CertifiedBlockRef},
+        verify::{decode_and_verify_body_at_origin, header_hash, verify_native_commit},
     },
     extra_data::ExtraData,
     fallback::FallbackKeys,
@@ -454,7 +454,13 @@ fn authenticate_bodies(
                 .context("missing Etna embedded QC")?,
             None => terminal,
         };
-        let (raw_block, decoded) = decode_canonical_block(raw)?;
+        let (raw_block, decoded) = decode_and_verify_body_at_origin(
+            raw,
+            commit,
+            block.execution_header.number,
+            origin_height,
+        )
+        .context("Etna original body or part-set mismatch")?;
         ensure!(
             decoded.header == *block.comet_header && decoded.data == block.comet_transactions,
             "Etna original Comet body differs from the DA-bound range"
@@ -466,16 +472,6 @@ fn authenticate_bodies(
                 .is_none_or(|list| list.evidence.is_empty()),
             "Etna block contains forbidden evidence"
         );
-        verify_body_at_origin(
-            CertifiedBlockRef {
-                block: &decoded,
-                raw_block: raw,
-                commit,
-            },
-            block.execution_header.number,
-            origin_height,
-        )
-        .context("Etna original body or part-set mismatch")?;
         bodies.push(CheckedBody {
             last_commit: decoded.last_commit,
             part_set: commit.block_id.part_set_header,
@@ -580,7 +576,9 @@ mod tests {
     use super::*;
     use alloy_consensus::TrieAccount;
     use alloy_primitives::{hex, keccak256, KECCAK256_EMPTY};
-    use etna_core::{domain::DeploymentDomain, key::ConsensusKey};
+    use etna_core::{
+        comet::codec::decode_canonical_block, domain::DeploymentDomain, key::ConsensusKey,
+    };
     use reth_ethereum_primitives::TransactionSigned;
     use risc0_ethereum_trie::Trie;
 

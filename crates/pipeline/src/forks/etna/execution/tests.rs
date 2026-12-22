@@ -429,3 +429,81 @@ async fn etna_review_full_blocks_are_fetched_only_for_covered_heights() {
         "full execution block RPCs must be limited to the covered interval",
     );
 }
+
+#[cfg(feature = "etna-host")]
+#[tokio::test]
+async fn only_a_missing_manifest_method_uses_the_legacy_witness_batch() {
+    use httpmock::MockServer;
+    use raiko2_provider::{NetworkProvider, RpcClientConfig};
+    use serde_json::json;
+
+    let server = MockServer::start();
+    let url = server.base_url();
+    let provider =
+        NetworkProvider::new_etna_pair_with_config(&url, &url, &RpcClientConfig::default(), 4096)
+            .unwrap();
+    let blocks = [Block::default()];
+    let query = json!({"jsonrpc":"2.0","id":1,"method":"debug_executionWitnessManifestV1","params":[blocks[0].header.hash_slow()]});
+    let chain = server.mock(|when, then| {
+        when.body_contains("eth_chainId");
+        then.json_body(json!({"jsonrpc":"2.0","id":0,"result":"0x1"}));
+    });
+    let legacy = server.mock(|when, then| {
+        when.json_body(
+            json!([{"jsonrpc":"2.0","id":1,"method":"debug_executionWitness","params":["0x1"]}]),
+        );
+        then.json_body(json!([{"jsonrpc":"2.0","id":1,"result":{
+            "codes":["0x42"],"state":[],"keys":[],"headers":[]
+        }}]));
+    });
+    for failure in [
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"no state"}}),
+        json!({"jsonrpc":"2.0","id":1,"result":"broken"}),
+        json!({"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"missing"}}),
+        json!({"jsonrpc":"2.0","id":1,"result":"","error":{"code":-32601,"message":"missing"}}),
+    ] {
+        let mut invalid = server.mock(|when, then| {
+            when.json_body(query.clone());
+            then.json_body(failure);
+        });
+        assert!(
+            collect_witnesses(&provider, &[1], &blocks, &vec![vec![]], None)
+                .await
+                .is_err()
+        );
+        invalid.assert_hits(1);
+        invalid.delete();
+    }
+    legacy.assert_hits(0);
+    chain.assert_hits(0);
+    let missing = server.mock(|when, then| {
+        when.json_body(query);
+        then.json_body(
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}),
+        );
+    });
+    let result = collect_witnesses(&provider, &[1], &blocks, &vec![vec![]], None)
+        .await
+        .unwrap();
+    assert_eq!(result[0].codes, [Bytes::from_static(&[0x42])]);
+    missing.assert_hits(1);
+    legacy.assert_hits(1);
+}
+
+#[cfg(feature = "etna-host")]
+#[test]
+fn only_code_can_spend_the_extra_packet_budget() {
+    use raiko2_guest_common::etna::wire::{
+        RAIKO2_ETNA_MAX_METADATA_BYTES as METADATA, RAIKO2_ETNA_MAX_REQUEST_BYTES as PACKET,
+    };
+    let mut budget = ResourceBudget::new(PACKET);
+    budget.charge(METADATA, "metadata").unwrap();
+    assert!(budget.charge(1, "metadata").is_err());
+    budget.charge_total(PACKET - METADATA, "code").unwrap();
+    assert!(budget.charge_total(1, "code").is_err());
+    assert!(
+        ResourceBudget::new(METADATA)
+            .charge_total(METADATA + 1, "code")
+            .is_err()
+    );
+}

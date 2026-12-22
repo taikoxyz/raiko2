@@ -1,8 +1,9 @@
 //! SP1 range acceptance for the internal Etna devnet.
 
 use super::{
-    etna_devnet_config, verify_range_input_acceptance, wire::Raiko2EtnaRequest,
-    EtnaAcceptancePolicy,
+    etna_devnet_config, verify_range_input_acceptance,
+    wire::{Raiko2EtnaRequest, MAGIC, SP1_MAGIC},
+    EtnaAcceptancePolicy, EtnaCodeFrames,
 };
 use alloy_primitives::{Address, B256};
 use anyhow::{ensure, Context, Result};
@@ -12,7 +13,7 @@ use raiko2_protocol_shasta::libhash::hash_public_input;
 /// docs/etna-client-handoff.md. L1 independently enforces its current limit.
 pub const SP1_ETNA_MAX_BLOCKS: usize = 120;
 
-/// Verify one v7 request and return its SP1 child verifier public input.
+/// Verify v7 or private aligned SP1 input and return its SP1 child verifier public input.
 ///
 /// The child address is bound into the output. L1 must recompute this value
 /// using its own verifier address and the actual landing statement.
@@ -20,8 +21,16 @@ pub const SP1_ETNA_MAX_BLOCKS: usize = 120;
 /// # Errors
 /// Rejects malformed requests, unsupported profiles, invalid ranges and
 /// statement mismatches before any guest public input is committed.
-pub fn verify_sp1_range(bytes: Vec<u8>) -> Result<B256> {
-    let payload = Raiko2EtnaRequest::decode_sp1(bytes)?.payload;
+pub fn verify_sp1_range(mut bytes: Vec<u8>) -> Result<B256> {
+    let aligned = bytes.starts_with(SP1_MAGIC);
+    if aligned {
+        bytes[..MAGIC.len()].copy_from_slice(MAGIC);
+    }
+    let payload = Raiko2EtnaRequest::decode_owned(bytes)?.payload;
+    let mut witnesses = payload.execution_witnesses();
+    if aligned {
+        witnesses.shared_codes = EtnaCodeFrames::Sp1(&payload.shared_codes);
+    }
     ensure!(
         !payload.verifier_address.is_zero() && !payload.expected_statement_hash.is_zero(),
         "Etna verifier and statement must be nonzero"
@@ -43,7 +52,7 @@ pub fn verify_sp1_range(bytes: Vec<u8>) -> Result<B256> {
     let digest = verify_range_input_acceptance(
         &payload.input,
         &payload.data_source,
-        payload.execution_witnesses(),
+        witnesses,
         &config,
         &policy,
     )?;

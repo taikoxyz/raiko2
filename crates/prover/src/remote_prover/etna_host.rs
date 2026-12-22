@@ -1,8 +1,8 @@
-//! Assemble the existing Etna SGX packet from a caller's compact conditional job.
+//! Assemble an Etna v7 packet from a caller's compact conditional job.
 
 use alloy_primitives::Address;
 use raiko2_guest_common::etna::{
-    EtnaAcceptancePolicy, etna_devnet_config, verify_range_input_acceptance,
+    EtnaAcceptancePolicy, SP1_ETNA_MAX_BLOCKS, etna_devnet_config, verify_range_input_acceptance,
 };
 use raiko2_pipeline::forks::etna::{EtnaHostResources, collect_etna_host_resources};
 use raiko2_primitives::{RaikoError, RaikoResult, WitnessStateNode};
@@ -33,9 +33,49 @@ pub async fn prepare_etna_request(
     policy: &EtnaAcceptancePolicy,
     verifier_address: Address,
 ) -> RaikoResult<Raiko2EtnaRequest> {
+    assemble(job, sources, policy, verifier_address, |request| {
+        request.encoded_len().map_err(|err| {
+            RaikoError::Preflight(format!("Etna backend request encoding: {err}"))
+        })?;
+        Ok(request)
+    })
+    .await
+}
+
+/// Prepare the offline SP1 packet and its native replay input in one pass.
+///
+/// # Errors
+/// Rejects an unsupported block budget, invalid resources or oversized v7 frames.
+pub async fn prepare_etna_sp1_request(
+    job: &EtnaHostRequest,
+    sources: &EtnaHostSources<'_>,
+    policy: &EtnaAcceptancePolicy,
+    verifier_address: Address,
+) -> RaikoResult<(Raiko2EtnaRequest, Vec<u8>)> {
+    if policy.max_blocks > SP1_ETNA_MAX_BLOCKS {
+        return Err(RaikoError::InvalidRequestConfig(format!(
+            "Etna SP1 range limit exceeds {SP1_ETNA_MAX_BLOCKS} blocks"
+        )));
+    }
+    assemble(job, sources, policy, verifier_address, |request| {
+        let packet = request
+            .encode()
+            .map_err(|err| RaikoError::Preflight(format!("Etna SP1 request encoding: {err}")))?;
+        Ok((request, packet))
+    })
+    .await
+}
+
+async fn assemble<T: Send + 'static>(
+    job: &EtnaHostRequest,
+    sources: &EtnaHostSources<'_>,
+    policy: &EtnaAcceptancePolicy,
+    verifier_address: Address,
+    finish: impl FnOnce(Raiko2EtnaRequest) -> RaikoResult<T> + Send + 'static,
+) -> RaikoResult<T> {
     if verifier_address.is_zero() {
         return Err(RaikoError::InvalidRequestConfig(
-            "Etna SGX child verifier address must be nonzero".to_owned(),
+            "Etna child verifier address must be nonzero".to_owned(),
         ));
     }
     let max_blocks = policy.max_blocks;
@@ -86,11 +126,7 @@ pub async fn prepare_etna_request(
             .payload
             .compact_execution_codes()
             .map_err(|err| RaikoError::Preflight(format!("Etna code pool: {err}")))?;
-        // Count the actual wire bytes without allocating a second copy of the packet.
-        request.encoded_len().map_err(|err| {
-            RaikoError::Preflight(format!("Etna backend request encoding: {err}"))
-        })?;
-        Ok(request)
+        finish(request)
     })
     .await
 }

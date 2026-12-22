@@ -26,7 +26,7 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(240);
 // Reserve the full per-route maximum before reading *any* bytes, even for chunked
 // requests. Two Shasta slots bound buffered payloads to 512 MiB in total. Etna
-// always has a separate 64 MiB slot. Waiters have no application body buffer.
+// always has a separate 512 MiB slot. Waiters have no application body buffer.
 const SHASTA_SLOTS: usize = 2;
 const SHASTA_WAITERS: usize = 6;
 

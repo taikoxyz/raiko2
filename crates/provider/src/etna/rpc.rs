@@ -1,6 +1,7 @@
 //! Typed and response-bounded JSON-RPC reads for the Etna resource sources.
 
 use std::{
+    sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
@@ -14,24 +15,25 @@ use alloy::{
 use alloy_json_rpc::{RequestPacket, ResponsePacket};
 
 use raiko2_primitives::{RaikoError, RaikoResult};
+use reqwest::StatusCode;
 use serde::{
     Deserialize, Serialize,
     de::{DeserializeOwned, IgnoredAny},
 };
 use serde_json::json;
+use tokio::sync::Semaphore;
 use tower::Service;
 use url::Url;
 
-use crate::rpc::{RpcClientConfig, configure_rpc_transport};
-
-#[cfg(test)]
-use crate::rpc::RpcRetryConfig;
+use crate::rpc::{RpcClientConfig, RpcRetryConfig, configure_rpc_transport};
 
 #[derive(Clone)]
-pub(super) struct ReadRpc {
+pub(crate) struct ReadRpc {
     client: reqwest::Client,
     endpoint: Url,
     max_response_bytes: usize,
+    retry: Option<RpcRetryConfig>,
+    permits: Option<Arc<Semaphore>>,
 }
 
 // Flattening extension fields forces Serde to deserialize both structs as maps.
@@ -88,10 +90,12 @@ impl ReadRpc {
             client,
             endpoint,
             max_response_bytes,
+            retry: None,
+            permits: None,
         })
     }
 
-    pub(super) async fn request<T: DeserializeOwned>(
+    pub(crate) async fn request<T: DeserializeOwned>(
         &self,
         method: &str,
         params: impl Serialize,
@@ -107,7 +111,7 @@ impl ReadRpc {
     }
 
     /// Return None only for an unambiguous JSON-RPC method-not-found response.
-    pub(super) async fn request_if_supported<T: DeserializeOwned>(
+    pub(crate) async fn request_if_supported<T: DeserializeOwned>(
         &self,
         method: &str,
         params: impl Serialize,
@@ -147,15 +151,37 @@ impl ReadRpc {
         params: impl Serialize,
     ) -> RaikoResult<Response<T>> {
         let error = |detail| RaikoError::rpc_with_context(method, detail);
-        let response = self
-            .post(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
-            .send()
-            .await
-            .map_err(|err| error(err.without_url().to_string()))?;
-        if !response.status().is_success() {
-            return Err(error(format!("HTTP status {}", response.status())));
-        }
-        let bytes = self.read_body(method, response).await?;
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let mut retries = 0;
+        let bytes = loop {
+            let permit = match &self.permits {
+                Some(slots) => Some(slots.acquire().await.map_err(|e| error(e.to_string()))?),
+                None => None,
+            };
+            let response = self
+                .post(&request)
+                .send()
+                .await
+                .map_err(|err| error(err.without_url().to_string()))?;
+            let status = response.status();
+            if status.is_success() {
+                break self.read_body(method, response).await?;
+            }
+            drop(response);
+            drop(permit);
+            // The Alloy client for the same endpoint retries these statuses at the same interval.
+            let busy = matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            );
+            match &self.retry {
+                Some(retry) if busy && retries < retry.max_attempts => {
+                    retries += 1;
+                    tokio::time::sleep(Duration::from_millis(retry.initial_backoff_ms)).await;
+                }
+                _ => return Err(error(format!("HTTP status {status}"))),
+            }
+        };
         let response: Response<T> = serde_json::from_slice(&bytes).map_err(|err| {
             // Avoid reflecting arbitrary provider strings or URL credentials.
             error(format!(
@@ -214,20 +240,24 @@ pub(crate) fn build_bounded_rpc_client(
     rpc_url: &str,
     config: &RpcClientConfig,
     max_response_bytes: usize,
-) -> RaikoResult<RpcClient> {
+) -> RaikoResult<(RpcClient, ReadRpc)> {
     let url = Url::parse(rpc_url)
         .map_err(|error| RaikoError::Configuration(format!("invalid Etna RPC URL: {error}")))?;
     let is_local = guess_local_url(url.as_str());
-    let rpc = ReadRpc::new(
+    let mut rpc = ReadRpc::new(
         url,
         Duration::from_millis(config.timeout_ms),
         max_response_bytes,
     )?;
-    Ok(configure_rpc_transport(
-        BoxTransport::new(BoundedAlloyHttp(rpc)),
+    rpc.retry = Some(config.retry.clone());
+    let (client, permits) = configure_rpc_transport(
+        BoxTransport::new(BoundedAlloyHttp(rpc.clone())),
         is_local,
         config,
-    ))
+    );
+    // Alloy acquires its own permit in the transport. Direct page reads use the same pool.
+    rpc.permits = permits;
+    Ok((client, rpc))
 }
 
 #[derive(Clone)]
@@ -290,6 +320,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn busy_page_releases_its_slot_before_retry_backoff() {
+        let server = MockServer::start_async().await;
+        let busy = server.mock(|when, then| {
+            when.method(POST).body_contains("page");
+            then.status(503);
+        });
+        server.mock(|when, then| {
+            when.method(POST).body_contains("eth_chainId");
+            then.json_body(json!({"jsonrpc":"2.0","id":0,"result":"0x1"}));
+        });
+        let config = RpcClientConfig {
+            concurrency_limit: 1,
+            retry: RpcRetryConfig {
+                max_attempts: 1,
+                initial_backoff_ms: 30_000,
+                ..RpcRetryConfig::default()
+            },
+            ..RpcClientConfig::default()
+        };
+        let (client, pages) = build_bounded_rpc_client(&server.base_url(), &config, 128).unwrap();
+        let ordinary = async {
+            while busy.hits_async().await == 0 {
+                tokio::task::yield_now().await;
+            }
+            client
+                .request::<_, String>("eth_chainId", ())
+                .await
+                .unwrap()
+        };
+        tokio::select! {
+            result = pages.request::<String>("page", ()) => panic!("unexpected page result {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(5), ordinary) => assert_eq!(result.unwrap(), "0x1"),
+        }
+        busy.assert_hits(1);
+    }
+
+    #[tokio::test]
     async fn caps_l2_response_before_json_decoding() {
         let server = MockServer::start_async().await;
         let _request = server.mock(|when, then| {
@@ -303,7 +370,7 @@ mod tests {
             },
             ..RpcClientConfig::default()
         };
-        let client = build_bounded_rpc_client(&server.base_url(), &config, 128).unwrap();
+        let (client, _) = build_bounded_rpc_client(&server.base_url(), &config, 128).unwrap();
         let error = client
             .request::<_, String>("eth_chainId", ())
             .await

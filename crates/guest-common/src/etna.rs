@@ -9,7 +9,8 @@ pub use consensus::{
 };
 mod execution;
 pub use execution::{
-    verify_blob_range_statement_execution, EtnaExecutionWitnesses, Raiko2EtnaExecutionWitness,
+    verify_blob_range_statement_execution, EtnaCodeFrames, EtnaExecutionWitnesses,
+    Raiko2EtnaExecutionWitness,
 };
 mod input;
 pub use input::{verify_range_input_consensus, verify_range_input_execution};

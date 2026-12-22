@@ -296,6 +296,11 @@ jobs:
           -p raiko2-pipeline
           -p preflight
 
+      - name: test Etna witness RPC and fallback
+        run: >
+          cargo test --locked -p raiko2-provider -p raiko2-pipeline
+          --features etna-host --lib -- network::witness::pages forks::etna::execution
+
   rust-test-runtime:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -425,8 +430,11 @@ jobs:
       - name: test prover
         run: cargo test -p raiko2-prover --lib --test risc0_released_receipt --test aggregation_adapter_risc0 --test sp1_ordered_state
 
-      - name: test Etna SP1 offline prover
-        run: cargo test --locked -p raiko2-prover --example prove_etna_sp1 --no-default-features --features sp1,etna-host,chain-spec-json
+      - name: test Etna preparation and SP1 offline prover
+        run: >
+          cargo test --locked -p raiko2-prover
+          --example prepare_etna_request --example prove_etna_sp1
+          --no-default-features --features sp1,etna-host,chain-spec-json
 
       - name: test guest launcher
         run: cargo test -p guest-launcher --bin guest-launcher

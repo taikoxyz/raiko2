@@ -78,6 +78,12 @@ pub trait Provider: Send + Sync {
 
     async fn batch_witnesses(&self, blocks: &[u64]) -> RaikoResult<Vec<ExecutionWitness>>;
 
+    /// Start a fresh code cache for one Etna range. Other providers retain batch reads.
+    #[cfg(feature = "etna-host")]
+    fn etna_witness_reader(&self) -> Option<network::EtnaWitnessReader<'_>> {
+        None
+    }
+
     async fn batch_witnesses_with_tx_lists(
         &self,
         _blocks: &[u64],

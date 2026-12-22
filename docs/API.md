@@ -32,7 +32,9 @@ recovers an unavailable or changed list from indexed `FallbackKeysUpdated` logs.
 
 - **Omitted (default)** — For a generation, try the origin state after Q.
   If needed, search back to L1 genesis from the origin, or from Q if the
-  origin header is unavailable.
+  origin block is missing. Only an explicit null block or a JSON-RPC
+  history miss (4444 or -32001) on `eth_getBlockByNumber` counts as
+  missing. Transport and header validation errors propagate to the caller.
 - **Positive** — Search the bounded log window ending at Q before reading
   origin state. A match skips the origin lookup. Otherwise, the host can
   search a second window ending at the origin. Each window includes its
@@ -164,8 +166,11 @@ The compact job stays within 2 MiB. Execution code is fetched separately.
 The dedicated SGX backend exposes `POST /prove/etna` only under
 `serve --fork etna`. Send the [binary witness packet](etna-client-integration.md#http-boundary)
 produced by host preflight with `Content-Type: application/octet-stream`.
-The `raiko2-etna-request-v7` packet carries the initial L2 history once and
-pools execution code even for a single block. Other media types return HTTP 415.
+The `raiko2-etna-request-v8` packet carries the initial L2 history once,
+pools execution code and derives transactions from each original Comet block.
+Upgrade the host and SGX backend together and regenerate older backend packets.
+The compact `POST /v4/proof/etna` job is unchanged. Other media types on the
+SGX endpoint return HTTP 415.
 The response remains `raiko2-proof-v1` JSON.
 
 The host's `[prover.etna].max_blocks` and the backend's `serve --etna-max-blocks N` or

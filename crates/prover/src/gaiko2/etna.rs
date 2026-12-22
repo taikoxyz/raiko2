@@ -383,9 +383,7 @@ mod tests {
                         "evidence_hash": "",
                         "proposer_address": "55".repeat(20)
                     },
-                    "comet_transactions": [],
-                    "execution_header": execution_header,
-                    "execution_transactions": []
+                    "execution_header": execution_header
                 })
             })
             .collect::<Vec<_>>();
@@ -594,6 +592,7 @@ mod tests {
             ("v3", "schema"),
             ("v4", "schema"),
             ("v5", "schema"),
+            ("v6", "schema"),
             ("previous", "schema"),
             ("wide chain", "chain ID"),
             ("zero verifier", "verifier"),
@@ -623,7 +622,8 @@ mod tests {
                 "v3" => request.schema = "raiko2-etna-request-v3".to_owned(),
                 "v4" => request.schema = "raiko2-etna-request-v4".to_owned(),
                 "v5" => request.schema = "raiko2-etna-request-v5".to_owned(),
-                "previous" => request.schema = "raiko2-etna-request-v6".to_owned(),
+                "v6" => request.schema = "raiko2-etna-request-v6".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v7".to_owned(),
                 "wide chain" => {
                     range.statement.l2_chain_id = U256::from(u64::MAX) + U256::ONE;
                     apply_digest(&mut request);

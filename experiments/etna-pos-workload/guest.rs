@@ -5,13 +5,16 @@ mod crypto;
 #[path = "../../guests/sp1/src/sys.rs"]
 mod sys;
 
-use etna_core::domain::DeploymentDomain;
+use etna_core::{comet::codec::decode_canonical_block, domain::DeploymentDomain};
 use raiko2_guest_common::etna::wire::Raiko2EtnaRequest;
 use raiko2_guest_common::etna::{
-    etna_devnet_config, verify_range_input_acceptance, verify_range_input_consensus,
-    verify_range_input_execution, ConsensusParameters, EtnaAcceptancePolicy,
+    etna_devnet_config, verify_blob_range_statement_execution, verify_range_input_acceptance,
+    verify_range_input_consensus, ConsensusParameters, EtnaAcceptancePolicy,
 };
-use raiko2_protocol_etna::range::RangeProjectionContext;
+use raiko2_protocol_etna::{
+    projection::EncodedTransaction,
+    range::{ExecutionTransactions, RangeBlock, RangeProjectionContext},
+};
 
 sp1_zkvm::entrypoint!(main);
 
@@ -80,14 +83,52 @@ fn main() {
     println!("cycle-tracker-report-end: etna_setup");
     println!("cycle-tracker-report-start: etna_verify");
     let digest = match mode {
-        0 => verify_range_input_execution(
-            &input.range,
-            &payload.data_source,
-            &context,
-            execution_witnesses,
-            policy.history_limits,
-            &config,
-        ),
+        0 => {
+            // Mode E needs the original envelopes for replay. Certificate and
+            // validator checks belong to modes C and A.
+            let originals = &input.consensus.original_blocks;
+            assert_eq!(originals.len(), input.range.blocks.len());
+            let data = originals
+                .iter()
+                .map(|raw| {
+                    assert!(!raw.is_empty() && raw.len() <= policy.max_block_bytes);
+                    decode_canonical_block(raw)
+                        .expect("original Comet block")
+                        .1
+                        .data
+                })
+                .collect::<Vec<_>>();
+            let blocks = input
+                .range
+                .blocks
+                .iter()
+                .zip(&data)
+                .map(
+                    |(header, transactions)| RangeBlock::<EncodedTransaction<'_>> {
+                        comet_header: &header.comet_header,
+                        comet_transactions: transactions,
+                        execution_header: &header.execution_header,
+                        execution_transactions: ExecutionTransactions::FromEnvelope,
+                    },
+                )
+                .collect::<Vec<_>>();
+            input
+                .range
+                .l1_history
+                .with_proof(policy.history_limits, |proof| {
+                    verify_blob_range_statement_execution(
+                        &payload.data_source,
+                        &blocks,
+                        &context,
+                        &statement.as_statement(),
+                        &input.range.parent_execution_header,
+                        proof,
+                        execution_witnesses,
+                        &config,
+                    )
+                })
+                .expect("bounded L1 history")
+        }
         1 => verify_range_input_consensus(
             input,
             &payload.data_source,

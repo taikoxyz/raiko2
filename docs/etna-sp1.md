@@ -2,7 +2,7 @@
 
 This offline path covers one contiguous internal devnet range. The HTTP
 endpoint and the lander still use SGX. The caller chooses the range, the L1
-reference Q and the ordered blobs. [Prepare a v7 packet](etna-client-handoff.md)
+reference Q and the ordered blobs. [Prepare a v8 packet](etna-client-handoff.md)
 without submitting it to SGX, then pass its filename as `ETNA_PACKET`.
 
 ## Reproduce a single-block check
@@ -26,18 +26,18 @@ export SP1_CHILD=0x0000000000000000000000000000000000000099
 Use the deployment's L1 chain ID, Inbox, SP1 child verifier and an admission
 limit of 1 through 120 blocks. The Inbox enforces the live batch limit.
 
-The offline CLI and SP1 range guest accept a v7 packet up to 512 MiB.
+The offline CLI and SP1 range guest accept a v8 packet up to 512 MiB.
 The magic, metadata length and JSON together must fit in 64 MiB. Only raw
 code frames can use the extra space. The guest keeps these frames as slices
 of the input buffer and verifies the code hashes during execution.
 
-After native verification the CLI can pass private `ETP7` frames to SP1.
+After native verification the CLI can pass private `ETP8` frames to SP1.
 The CLI aligns the metadata and reserves zero-filled space after each code
 body so REVM can execute directly from the guest input. The guest checks
 every length and padding byte, hashes only the original bytes and computes
 jump destinations locally. If the padded input would exceed the same caps,
-the CLI sends v7 unchanged. Saved packets, RPC clients and SGX still use
-`ETN7`. Deploy the matching guest before enabling the updated CLI.
+the CLI sends v8 unchanged. Saved packets, RPC clients and SGX still use
+`ETN8`. Deploy the matching guest before enabling the updated CLI.
 
 In an aligned frame, bit 31 of the inner length word asks the guest to
 index jumps immediately after hashing. The other 31 bits give the original
@@ -67,9 +67,9 @@ cargo test --locked --manifest-path guests/sp1/Cargo.toml --lib jump_tests
 
 For a larger offline input, run the [preparation CLI](etna-client-handoff.md#diagnostic-cli)
 with `--sp1 "$SP1_CHILD"` and omit all SGX flags. It collects and verifies
-the range before writing the v7 packet. A [paging-capable witness node](API.md#etna-witness-rpc)
+the range before writing the v8 packet. A [paging-capable witness node](API.md#etna-witness-rpc)
 can supply code across several responses. Legacy RPC responses still have to
-fit the configured per-response limit. SGX accepts the same v7 packet size.
+fit the configured per-response limit. SGX accepts the same v8 packet size.
 Check prover memory and execution budgets separately.
 
 ```bash
@@ -145,23 +145,21 @@ SHA-256 of the exact journal. Its own 32-byte journal is
 Use the Etna output fields when configuring a dedicated SP1 child.
 The Shasta registration helper targets other programs.
 
-When upgrading from the v7 build at `1afa0c2e`, check both new Etna SP1
-program IDs against the verifier configuration. The wrapper journal also
-changes because it binds the range program ID. Regenerate compressed
-range proofs made with the previous key. The 512 MiB
-limit applies to witness packets. Saved compressed proofs still have a
-64 MiB limit.
+Regenerate v7 and older packets using the v8 host. The
+[packet format](etna-client-integration.md#http-boundary) carries the original
+Comet bodies and omits both transaction lists. Upgrade the host and SGX worker
+together. Rebuild the offline CLI with the matching range guest.
 
-When upgrading from v6, regenerate packets with the v7
-[shared execution code pool](etna-client-integration.md#http-boundary).
-Both Etna SP1 verification keys change. Check the range and wrapper IDs
-against the deployed verifier before rollout. For the same statement and
-child, the landing digest and range journal stay the same.
+Compared with `8b92e065`, the Etna SP1 range program ID changes and the
+wrapper verification key stays the same. Its journal binds the new range ID.
+Regenerate compressed range proofs made with the previous key. For the same
+statement and child, the landing digest and range journal stay the same.
+The 512 MiB packet limit and 64 MiB compressed proof limit are unchanged.
 
-If the deployment also serves Shasta, check its SP1 proposal and
-aggregation keys and its RISC Zero proposal image ID. These change
-from the v7 build at `1afa0c2e`. The RISC Zero aggregation image stays
-the same.
+On Shasta, both proposal IDs change relative to `8b92e065`. Both aggregation
+IDs stay the same relative to that commit. When upgrading from `7fe42dc9`,
+also update the RISC Zero aggregation registration. Check the actual IDs
+before switching images.
 
 | Field | Required value |
 | --- | --- |

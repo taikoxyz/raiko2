@@ -35,7 +35,7 @@ The host derives no FI cursors. The shared blob source must have its legacy
 `is_forced_inclusion` flag clear.
 
 The internal-devnet HTTP path uses SGX. The [local SP1 prover](etna-sp1.md)
-uses the same v7 packet and the dedicated Etna programs. Existing
+uses the same v8 packet and the dedicated Etna programs. Existing
 `shasta` API and pipeline names cover the Unzen path. Etna reuses its execution,
 witness, signer, quote and response infrastructure with an explicit Etna request
 because the statement and consensus inputs differ.
@@ -44,7 +44,7 @@ Historical source baseline: Raiko2 draft PR #305; client PR #22280 at `87f95412`
 at `4bb5cff1`; protocol PR #22286 at `9b8d5b4c`. These are development sources,
 not a frozen release or a deployed verifier claim.
 
-The shared `etna-core` revision `0eecec150` uses five generation origin words.
+The shared `etna-core` revision `373b19944` uses five generation origin words.
 The fifth holds only `maxAnchorAge` in the low 48 bits, at least 1,152 seconds.
 The guest rejects reserved high bits, including the former paired timing
 encoding. Each generation snapshots the implementation's immutable age limit.
@@ -107,8 +107,9 @@ needed. Intermediate roots are never accepted from the host on their own.
   and allow `eth_getLogs` ranges of 10,000 blocks. Even archive state can
   miss a list replaced later in the recovery block. By default the host
   tries pinned state first, then pages backward by Inbox address and list
-  hash. A pruned origin header moves the log search up to Q. A missing or
-  mismatched list still fails preflight. Check `prepare_timeout_ms` against
+  hash. If the node reports that the origin block is missing or pruned,
+  the host searches from Q. A failed header RPC, an invalid header or a
+  missing or mismatched key list fails preflight. Check `prepare_timeout_ms` against
   the oldest required list and remove any explicit
   `max_fallback_log_blocks = 0` to enable this recovery path.
 - The host uses adjacent parents directly and otherwise tries the longest
@@ -129,15 +130,13 @@ needed. Intermediate roots are never accepted from the host on their own.
   edges, or 1,022 when an anchor repeats Q. At 12 seconds per block that
   covers about 3.4 hours. Long gaps require working historical proofs and
   initialized slots. Q's landing freshness remains a separate L1 check.
-- Drain pending v6 backend work before upgrading the host and Etna SGX service
-  together. Regenerate stored packets. A v7 reader rejects v6 packets.
-  The internal packet is `raiko2-etna-request-v7` and the task policy domain
-  is `raiko2-etna-devnet-v6`. A route probe cannot distinguish packet versions.
-  The compact job, 15-word landing digest and response frame are unchanged from v6.
-- For deployments already on v7, upgrade the host, SGX service and worker
-  together before sending packets above 64 MiB. The packet version is unchanged.
+- Drain pending backend work before upgrading the host, Etna SGX service and
+  worker together. Regenerate stored packets. A v8 reader rejects v7 packets
+  and a route probe cannot distinguish versions. The packet schema is
+  `raiko2-etna-request-v8`. The task policy domain remains `raiko2-etna-devnet-v6`.
+  The 2 MiB compact job limit, landing digest and response frame stay the same.
   Check the enclave identity and the [SP1 range key](etna-sp1.md#landing-contract)
-  before rollout. The compact job limit remains 2 MiB.
+  before rollout.
 - The dated SSZ and SGX captures below document the earlier v1 path.
   The new [mainnet fixture](../crates/protocol-etna/tests/fixtures/l1-history/README.md)
   exercises execution history independently of a devnet deployment.
@@ -233,7 +232,7 @@ cargo run --locked --offline --profile dev -p raiko2-sgx-runtime \
   --inbox 0x3b5C873F4B22C96D835D0D15fD6d1b132A068C05
 ```
 
-Set `ETNA_REQUEST` to a current binary v7 packet. Linked worktrees should use the shared
+Set `ETNA_REQUEST` to a current binary v8 packet. Linked worktrees should use the shared
 Cargo target described in `AGENTS.md`. The example pins the operator's L1 chain
 and Inbox, bounds the input before deserialization, invokes the same full
 `verify_range_input_acceptance` function as the SGX runtime and compares the
@@ -250,7 +249,7 @@ state root after every block. This exercises Etna system calls and state replay,
 not user-transaction throughput. The capture covers one inherited anchor, not
 an anchor change or historical-summary recovery. This historical packet carried
 full headers in `executions[].ancestor_headers` and left `ExecutionWitness.headers`
-empty. See the [current packet format](#http-boundary) for v7.
+empty. See the [current packet format](#http-boundary) for v8.
 
 ## Captured-range hardware SGX replay (2026-12-02)
 
@@ -321,7 +320,7 @@ is rejected. The generic acceptance verifier supports trusted switch profiles.
 `POST /prove/etna` accepts `application/octet-stream`. Use
 [`Raiko2EtnaRequest::encode` and `decode`](../crates/guest-common/src/etna/wire.rs)
 for both SGX and [offline SP1](etna-sp1.md#execute-the-range). Use `decode_owned`
-to retain code slices from an owned input buffer. Both paths use ASCII `ETN7`,
+to retain code slices from an owned input buffer. Both paths use ASCII `ETN8`,
 one JSON metadata frame and one raw frame per unique execution code. Each
 frame starts with its byte length as a little-endian `u32`. The host and both
 backends allow 512 MiB total with at most 64 MiB for the magic and framed
@@ -335,9 +334,14 @@ first v7 build should use `encode()` in place of `encode_sp1()` and
 
 The JSON metadata contains the following fields.
 
-- `schema`: `raiko2-etna-request-v7`.
-- `payload.input`: `ConsensusRangeInput<ExecutionWitness>`; original blocks,
-  statements, native commits, fallback lists, parent bootstrap and state proofs.
+- `schema`: `raiko2-etna-request-v8`.
+- `payload.input` carries the statement, native commits, fallback lists, parent
+  bootstrap and state proofs. Each `range.blocks` entry contains only
+  `comet_header` and `execution_header`. The guest verifies the corresponding
+  canonical protobuf in `consensus.original_blocks`, checks the execution item
+  against the ordered blob payload and replays the exact committed transaction
+  bytes. Supplying `comet_transactions` or `execution_transactions` is an error,
+  even for an empty list.
 - `payload.data_source`: existing `InputDataSource`, including original ordered
   blobs, KZG commitments and proofs.
 - `payload.executions` contains one `witness` per covered block in height order.
@@ -410,13 +414,13 @@ of those public words, collect QCs, choose Q or submit transactions.
 
 ### Local paging regression
 
-Set `PACKET` to an existing single-block v7 fixture
+Set `PACKET` to an existing single-block v8 fixture
 with inline state nodes and `OUTPUT` to a fresh file path. The test serves
 the code over loopback, checks reuse on a second read and rebuilds the
 packet with the original metadata.
 
 ```sh
-ETNA_V7_PACKET="$PACKET" ETNA_V7_OUTPUT="$OUTPUT" \
+ETNA_V8_PACKET="$PACKET" ETNA_V8_OUTPUT="$OUTPUT" \
   cargo test --locked --offline -p raiko2-provider --features etna-host --lib \
   network::witness::pages::tests::signed_packet_over_loopback -- --ignored --exact --nocapture
 cmp "$PACKET" "$OUTPUT"

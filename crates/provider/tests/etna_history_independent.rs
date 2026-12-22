@@ -633,6 +633,54 @@ async fn positional_debug_response_cannot_supply_a_valid_header() {
 }
 
 #[tokio::test]
+async fn only_explicit_history_misses_make_a_header_optional() {
+    let server = MockServer::start_async().await;
+    let source = provider(&server);
+    let block = |body| {
+        reply(
+            &server,
+            "eth_getBlockByNumber",
+            &json!(["0x5", false]),
+            body,
+        )
+    };
+    for body in [
+        json!({"result":null}),
+        json!({"error":{"code":4444,"message":"pruned history unavailable"}}),
+        json!({"error":{"code":-32001,"message":"block not found"}}),
+    ] {
+        let mut response = block(body);
+        assert_eq!(source.raw_header_if_available(5).await.unwrap(), None);
+        assert!(source.raw_header(5).await.is_err());
+        response.assert_hits(2);
+        response.delete();
+    }
+    for body in [
+        json!({}),
+        json!({"error":{"code":-32000,"message":"provider unavailable"}}),
+        json!({"error":{"code":4444}}),
+        json!({"result":null,"error":{"code":4444,"message":"ambiguous"}}),
+        json!({"result":{"number":"0x6","hash":B256::ZERO}}),
+        json!({"result":["0x5",B256::ZERO]}),
+    ] {
+        let mut response = block(body.clone());
+        assert!(source.raw_header_if_available(5).await.is_err(), "{body}");
+        response.assert();
+        response.delete();
+    }
+    let selected = block(json!({"result":{"number":"0x5","hash":B256::ZERO}}));
+    let debug = reply(
+        &server,
+        "debug_getRawHeader",
+        &json!([B256::ZERO]),
+        json!({"error":{"code":4444,"message":"debug history unavailable"}}),
+    );
+    assert!(source.raw_header_if_available(5).await.is_err());
+    selected.assert();
+    debug.assert();
+}
+
+#[tokio::test]
 async fn raw_header_still_accepts_a_block_outside_the_json_schema() {
     let server = MockServer::start_async().await;
     let expected = raw(5, B256::ZERO);

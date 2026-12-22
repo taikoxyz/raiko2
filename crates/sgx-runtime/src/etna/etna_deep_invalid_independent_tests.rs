@@ -25,7 +25,7 @@ fn request_with_missing_reference_state() -> Raiko2EtnaRequest {
                 "app_hash": "", "last_results_hash": "", "evidence_hash": "",
                 "proposer_address": "11".repeat(20)
             },
-            "comet_transactions": [], "execution_header": execution, "execution_transactions": []
+            "execution_header": execution
         }))
         .unwrap(),
     );

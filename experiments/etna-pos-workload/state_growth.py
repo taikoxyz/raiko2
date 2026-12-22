@@ -72,7 +72,7 @@ def check_pair(n, control, read):
 
 def read_payload(packet):
     data = packet.read_bytes()
-    if data[:4] != b"ETN7" or len(data) < 8:
+    if data[:4] != b"ETN8" or len(data) < 8:
         raise ValueError(f"invalid Etna packet at {packet}")
     end = 8 + int.from_bytes(data[4:8], "little")
     if end > len(data):
@@ -80,7 +80,7 @@ def read_payload(packet):
     return json.loads(data[8:end])["payload"], data[end:]
 
 
-def inspect_packet(packet, n):
+def inspect_packet(packet, n, action):
     payload, code = read_payload(packet)
     block, = payload["input"]["range"]["blocks"]
     execution, = payload["executions"]
@@ -88,7 +88,7 @@ def inspect_packet(packet, n):
     digest = bytes.fromhex(payload["expected_statement_hash"].removeprefix("0x"))
     if (
         len(digest) != 32
-        or len(block["execution_transactions"]) != n
+        or int(header["gasUsed"], 16) != n * (17_150 if action == "read" else 15_064)
         or int(header["gasLimit"], 16) != 45_000_000
     ):
         raise ValueError(f"unexpected fixture at {packet}")
@@ -140,7 +140,7 @@ def measure_size(args, n):
             output.mkdir()
             packet = output / "packet.bin"
             export_storage(args.native, packet, n, layout, action)
-            pair[action] = inspect_packet(packet, n)
+            pair[action] = inspect_packet(packet, n, action)
             sha, report = execute(args, output, pair[action]["digest"])
             inputs.update(sha)
             row[key] = report["gas"]

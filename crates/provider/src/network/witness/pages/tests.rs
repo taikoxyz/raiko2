@@ -283,15 +283,15 @@ async fn bounds_retries_and_never_repeats_other_http_failures() {
 /// The fixture supplies a complete single-block state. Replay its code frames
 /// through bounded V1 RPCs and retain the signed packet's original metadata.
 #[tokio::test]
-#[ignore = "set ETNA_V7_PACKET to a large single-block ETN7 fixture"]
+#[ignore = "set ETNA_V8_PACKET to a large single-block ETN8 fixture"]
 async fn signed_packet_over_loopback() -> anyhow::Result<()> {
     use std::{
         fs,
         io::{BufWriter, Write},
     };
 
-    let original = Bytes::from(fs::read(std::env::var("ETNA_V7_PACKET")?)?);
-    assert_eq!(&original[..4], b"ETN7");
+    let original = Bytes::from(fs::read(std::env::var("ETNA_V8_PACKET")?)?);
+    assert_eq!(&original[..4], b"ETN8");
     let start = 8 + u32::from_le_bytes(original[4..8].try_into()?) as usize;
     let metadata: Value = serde_json::from_slice(&original[8..start])?;
     let payload = &metadata["payload"];
@@ -359,7 +359,7 @@ async fn signed_packet_over_loopback() -> anyhow::Result<()> {
     received.sort_unstable();
     anyhow::ensure!(received == state, "canonical state preimages differ");
     anyhow::ensure!(result.codes == codes, "code frame contents or order differ");
-    if let Some(path) = std::env::var_os("ETNA_V7_OUTPUT") {
+    if let Some(path) = std::env::var_os("ETNA_V8_OUTPUT") {
         let mut out = BufWriter::new(fs::File::create_new(&path)?);
         out.write_all(&original[..start])?;
         for code in result.codes {
@@ -369,7 +369,7 @@ async fn signed_packet_over_loopback() -> anyhow::Result<()> {
         out.flush()?;
         anyhow::ensure!(
             fs::read(path)?.as_slice() == original.as_ref(),
-            "reconstructed ETN7 packet differs"
+            "reconstructed ETN8 packet differs"
         );
     }
     println!(

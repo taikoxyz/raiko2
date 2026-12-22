@@ -101,9 +101,12 @@ def derive_workspace(workspace):
     target = manifest.index("[target.", deps)
     # The diagnostic has its own bins and direct dependencies, with no guest tests.
     deps_end = manifest.index("\n[", deps) + 1
-    guest_config = manifest[target:].replace(
-        'path = "../ordered-primitives', 'path = "../../guests/ordered-primitives'
-    )
+    guest_config = manifest[target:]
+    for dep in tomllib.loads(manifest)["patch"]["crates-io"].values():
+        if "path" in dep:
+            path = dep["path"]
+            relative = Path(os.path.relpath(production / path, experiment)).as_posix()
+            guest_config = guest_config.replace(f'path = "{path}"', f'path = "{relative}"')
     pinned = tomllib.loads((production / "Cargo.lock").read_text())["package"]
     root = tomllib.loads((workspace / "Cargo.toml").read_text())
     # The standalone guest workspace cannot inherit root dependencies.

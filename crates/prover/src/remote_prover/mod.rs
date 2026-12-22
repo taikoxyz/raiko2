@@ -4,7 +4,7 @@ pub mod protocol;
 pub use adapter::{build_shasta_aggregate_request, build_shasta_packet};
 pub use protocol::*;
 
-// Only for Raiko2EtnaRequest::{encoded_len, encode}. The in-memory v7 PacketWriter
+// Only for Raiko2EtnaRequest::{encoded_len, encode}. The in-memory PacketWriter
 // has one write failure, the byte cap. Raw frames return it directly, whereas
 // serde_json wraps it when writing metadata. Structural errors stay distinct.
 pub(crate) fn etna_encoding_error(

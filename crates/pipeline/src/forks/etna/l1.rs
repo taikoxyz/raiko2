@@ -128,7 +128,7 @@ async fn origin_fallback(
         Ok(None) => None,
         Err(error) => Some(error),
     };
-    let Ok(raw) = source.raw_header(origin_number).await else {
+    let Some(raw) = source.raw_header_if_available(origin_number).await? else {
         // A pruned origin only requires a search at Q if the probe deferred it.
         if let Some(error) = reference_error {
             return Err(error);
@@ -276,6 +276,7 @@ mod tests {
     use super::*;
     use alloy_consensus::Header;
     use etna_core::key::ConsensusKey;
+    use raiko2_primitives::RaikoError;
 
     struct ReferenceOnly {
         number: u64,
@@ -286,10 +287,14 @@ mod tests {
 
     #[async_trait::async_trait]
     impl EtnaL1Source for ReferenceOnly {
-        async fn raw_header(&self, number: u64) -> RaikoResult<Vec<u8>> {
+        async fn raw_header(&self, _: u64) -> RaikoResult<Vec<u8>> {
+            panic!("fallback lookup must tolerate an absent origin")
+        }
+
+        async fn raw_header_if_available(&self, number: u64) -> RaikoResult<Option<Vec<u8>>> {
             assert!(self.rotated);
             assert!(number < self.number);
-            Err(preflight("fixture", "generation origin header was pruned"))
+            Ok(None)
         }
 
         async fn account_witness(
@@ -357,8 +362,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn pruned_origin_does_not_repeat_a_completed_reference_search() {
+    async fn failed_origin_lookup(
+        lookback: Option<u64>,
+        header_status: u16,
+        expected_pages: usize,
+    ) -> RaikoError {
         use httpmock::MockServer;
         use raiko2_provider::etna::EtnaL1Provider;
         use std::time::Duration;
@@ -368,35 +376,53 @@ mod tests {
             ..Header::default()
         });
         let q = L1HeaderView::from_raw(&raw).unwrap();
+        let server = MockServer::start_async().await;
+        let state = server.mock(|when, then| {
+            when.body_contains("eth_call");
+            then.status(404);
+        });
+        let logs = server.mock(|when, then| {
+            when.body_contains("eth_getLogs");
+            then.json_body(serde_json::json!({"jsonrpc":"2.0","id":1,"result":[]}));
+        });
+        let header = server.mock(|when, then| {
+            when.body_contains("eth_getBlockByNumber");
+            then.status(header_status)
+                .json_body(serde_json::json!({"jsonrpc":"2.0","id":1,"result":null}));
+        });
+        let source = EtnaL1Provider::new(
+            server.base_url().parse().unwrap(),
+            Duration::from_secs(5),
+            128 * 1024,
+            lookback,
+        )
+        .unwrap();
+        let error = origin_fallback(&source, Address::repeat_byte(1), &q, 100, B256::ZERO)
+            .await
+            .unwrap_err();
+        header.assert();
+        logs.assert_hits(expected_pages);
+        state.assert();
+        error
+    }
+
+    #[tokio::test]
+    async fn pruned_origin_does_not_repeat_a_completed_reference_search() {
         for lookback in [100, 0] {
-            let server = MockServer::start_async().await;
-            let state = server.mock(|when, then| {
-                when.body_contains("eth_call");
-                then.status(404);
-            });
-            let logs = server.mock(|when, then| {
-                when.body_contains("eth_getLogs");
-                then.json_body(serde_json::json!({"jsonrpc":"2.0","id":1,"result":[]}));
-            });
-            let header = server.mock(|when, then| {
-                when.body_contains("eth_getBlockByNumber");
-                then.status(404);
-            });
-            let source = EtnaL1Provider::new(
-                server.base_url().parse().unwrap(),
-                Duration::from_secs(5),
-                128 * 1024,
-                Some(lookback),
-            )
-            .unwrap();
-            assert!(
-                origin_fallback(&source, Address::repeat_byte(1), &q, 100, B256::ZERO)
-                    .await
-                    .is_err()
-            );
-            header.assert();
-            logs.assert_hits(usize::from(lookback > 0));
-            state.assert();
+            failed_origin_lookup(Some(lookback), 200, usize::from(lookback > 0)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_origin_header_error_preserves_the_rpc_failure_without_scanning_from_q() {
+        for lookback in [None, Some(100)] {
+            // Only the explicit window reads logs before probing the origin.
+            let error = failed_origin_lookup(lookback, 503, usize::from(lookback.is_some())).await;
+            let RaikoError::RpcWithContext { context, message } = error else {
+                panic!("expected the origin header RPC error, got {error}");
+            };
+            assert_eq!(context, "eth_getBlockByNumber");
+            assert!(message.contains("503"), "{message}");
         }
     }
 

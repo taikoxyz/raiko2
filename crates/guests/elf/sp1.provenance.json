@@ -2,7 +2,7 @@
   "schema_version": 1,
   "backend": "sp1",
   "bench": false,
-  "source_fingerprint": "4b2f2872cc80173677a434f896d7330df6541b202f34b6f1a3c39a304b621839",
+  "source_fingerprint": "da0ec5a234c3f9b5fbcaa36fc1dd0ce9ae254e9832baee56e197f5eab177ab28",
   "artifacts": {
     "crates/guests/elf/sp1_etna_aggregation.elf": "dd6dd4a93274b96d9e316d253ed3809c23a16feadaa30f93cdbcd6c84730c62f",
     "crates/guests/elf/sp1_etna_aggregation.vk.bin": "259abddbcdc2b522f8a453e844b6978ab683f2edb5b8141ea13e6ed744173cc1",

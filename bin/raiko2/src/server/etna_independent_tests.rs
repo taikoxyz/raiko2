@@ -583,6 +583,89 @@ async fn independent_etna_configured_profile_rejects_rehashed_wrong_chain_or_inb
 }
 
 #[tokio::test]
+async fn etna_capacity_survives_an_interrupted_poll_and_exact_repost() -> anyhow::Result<()> {
+    use super::state::RuntimeObserver;
+    use raiko2_engine::{
+        EngineObserver, EngineTaskId, EngineTaskKey, ProposalStage, TaskFailure, tasks::EngineTask,
+    };
+
+    for (failure, limited) in [
+        (
+            TaskFailure::EtnaResourceLimit("RESOURCE_LIMIT".into()),
+            true,
+        ),
+        (TaskFailure::Other("RESOURCE_LIMIT".into()), false),
+    ] {
+        let store = Arc::new(raiko2_runtime::test_support::MemoryProofArtifactStore::new(
+            "etna".into(),
+            uuid::Uuid::new_v4().to_string(),
+        )?);
+        let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
+        let engine = Arc::new(CapturingEngine::default());
+        let service = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+        let body = json!({"proof_type":"sgx", "job":compact_job()}).to_string();
+        let (status, admitted) = post(service, "/v4/proof/etna", body.clone(), None).await;
+        assert_eq!(status, StatusCode::OK, "{admitted}");
+        let task_id = admitted["data"]["task_id"].as_str().unwrap();
+        let request = engine.plans.lock().unwrap()[0].etna.clone().unwrap();
+        let digest = request.statement_hash;
+        let id = EngineTaskId::new(EngineTaskKey::Etna {
+            request: request.clone(),
+        });
+        let task = EngineTask::Etna {
+            request,
+            stage: Some(ProposalStage::Prove),
+        };
+        let observer = RuntimeObserver::new(
+            Arc::clone(&runtime),
+            "taiko_dev/taiko_dev_l1".to_owned(),
+            raiko2_pipeline::PipelineKey::EtnaSgx.route(),
+        );
+        let permit = observer.acquire_task_execution_permit(&id, &task).await?;
+        let terminal = observer
+            .acquire_terminal_failure_permit(&id, &task, &permit)
+            .await?;
+        drop(
+            observer
+                .on_task_failed(&id, &task, &failure, terminal)
+                .await?,
+        );
+        drop(permit);
+        drop(observer);
+        drop(runtime);
+
+        // Only persisted task metadata survives the host restart.
+        let restarted = Arc::new(RuntimeManager::with_store(store));
+        restarted.initialize().await?;
+        let fresh_engine = Arc::new(CapturingEngine::default());
+        let service = configured_service(restarted, Arc::clone(&fresh_engine), 0x44);
+        let (status, poll) = get(service.clone(), task_id).await;
+        assert_eq!(status, StatusCode::OK, "{poll}");
+        assert_eq!(poll["data"]["status"], "failed");
+        assert_eq!(
+            poll["data"]["etna"]["expected_statement_hash"],
+            json!(digest)
+        );
+        // The client may have missed the GET and reattached with another POST.
+        let (status, retry) = post(service.clone(), "/v4/proof/etna", body, None).await;
+        assert_eq!(status, StatusCode::OK, "{retry}");
+        assert_eq!(retry["data"]["task_id"], task_id);
+        if limited {
+            assert_eq!(poll["data"]["etna"]["error_code"], "resource_limit");
+            assert_eq!(retry["data"]["status"], "failed");
+            let (_, recovered) = get(service, task_id).await;
+            assert_eq!(recovered["data"]["etna"], poll["data"]["etna"]);
+            assert!(fresh_engine.plans.lock().unwrap().is_empty());
+        } else {
+            assert!(poll["data"]["etna"].get("error_code").is_none());
+            assert_ne!(retry["data"]["status"], "failed");
+            assert_eq!(fresh_engine.plans.lock().unwrap().len(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn independent_etna_failed_exact_resubmit_recovers_and_fences_old_owner() {
     let runtime = memory_runtime();
     let engine = Arc::new(CapturingEngine::default());

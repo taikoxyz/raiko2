@@ -20,6 +20,9 @@ use url::Url;
 
 use super::rpc::ReadRpc;
 
+// Match the Etna client's window. Keep each historical read small even for older generations.
+const FALLBACK_LOG_PAGE_BLOCKS: u64 = 10_000;
+
 /// Direct raw headers, historical account/storage openings and fallback preimages.
 #[async_trait::async_trait]
 #[expect(
@@ -63,17 +66,33 @@ pub trait EtnaL1Source: Send + Sync {
         at_hash: B256,
         at_number: u64,
     ) -> RaikoResult<FallbackKeys>;
+
+    /// Probe Q before trying the generation's own L1 block. Return `Ok(None)`
+    /// only when the log search at Q is deferred until the origin is unavailable.
+    /// An error means this source has exhausted its lookup at Q.
+    async fn fallback_keys_at_reference(
+        &self,
+        inbox: Address,
+        hash: B256,
+        at_hash: B256,
+        at_number: u64,
+    ) -> RaikoResult<Option<FallbackKeys>> {
+        self.fallback_keys(inbox, hash, at_hash, at_number)
+            .await
+            .map(Some)
+    }
 }
 
 /// Bounded L1 execution RPC adapter for direct Etna witness collection.
 #[derive(Clone)]
 pub struct EtnaL1Provider {
     rpc: ReadRpc,
-    max_fallback_log_blocks: u64,
+    max_fallback_log_blocks: Option<u64>,
 }
 
 impl EtnaL1Provider {
-    /// Constructs a read-only L1 client. A zero log bound enables only the historical getter.
+    /// Constructs a read-only L1 client. Omit the lookback to search through genesis,
+    /// use zero for state only, or bound the total number of blocks searched.
     ///
     /// # Errors
     /// Returns an error when the RPC endpoint, timeout or response limit is invalid,
@@ -82,11 +101,11 @@ impl EtnaL1Provider {
         endpoint: Url,
         timeout: Duration,
         max_response_bytes: usize,
-        max_fallback_log_blocks: u64,
+        max_fallback_log_blocks: impl Into<Option<u64>>,
     ) -> RaikoResult<Self> {
         Ok(Self {
             rpc: ReadRpc::new(endpoint, timeout, max_response_bytes)?,
-            max_fallback_log_blocks,
+            max_fallback_log_blocks: max_fallback_log_blocks.into(),
         })
     }
 
@@ -103,6 +122,32 @@ impl EtnaL1Provider {
             )));
         }
         Ok((selected.hash, block))
+    }
+
+    async fn fallback_keys_from_state(
+        &self,
+        inbox: Address,
+        hash: B256,
+        at_hash: B256,
+    ) -> RaikoResult<FallbackKeys> {
+        let data = Bytes::from(getFallbackKeysCall {}.abi_encode());
+        let result: Bytes = self
+            .rpc
+            .request(
+                "eth_call",
+                (
+                    json!({"to": inbox, "data": data}),
+                    BlockId::hash_canonical(at_hash),
+                ),
+            )
+            .await?;
+        let keys = FallbackKeys::from_abi(&result).map_err(l1_error)?;
+        if keys.hash() != hash {
+            return Err(l1_error(format!(
+                "fallback preimage {hash} unavailable at {at_hash}"
+            )));
+        }
+        Ok(keys)
     }
 
     // Prefer the original RLP, including any future fork fields. Only re-encode
@@ -288,6 +333,27 @@ impl EtnaL1Source for EtnaL1Provider {
         })
     }
 
+    async fn fallback_keys_at_reference(
+        &self,
+        inbox: Address,
+        hash: B256,
+        at_hash: B256,
+        at_number: u64,
+    ) -> RaikoResult<Option<FallbackKeys>> {
+        // An explicit window includes its own state read and exhausts Q.
+        // By default prefer an older starting point for the unbounded search.
+        if self.max_fallback_log_blocks.is_some() {
+            return self
+                .fallback_keys(inbox, hash, at_hash, at_number)
+                .await
+                .map(Some);
+        }
+        Ok(self
+            .fallback_keys_from_state(inbox, hash, at_hash)
+            .await
+            .ok())
+    }
+
     async fn fallback_keys(
         &self,
         inbox: Address,
@@ -295,35 +361,27 @@ impl EtnaL1Source for EtnaL1Provider {
         at_hash: B256,
         at_number: u64,
     ) -> RaikoResult<FallbackKeys> {
-        let data = Bytes::from(getFallbackKeysCall {}.abi_encode());
-        let result: RaikoResult<Bytes> = self
-            .rpc
-            .request(
-                "eth_call",
-                (
-                    json!({"to": inbox, "data": data}),
-                    BlockId::hash_canonical(at_hash),
-                ),
-            )
-            .await;
-        if let Ok(keys) = result.and_then(|data| FallbackKeys::from_abi(&data).map_err(l1_error))
-            && keys.hash() == hash
-        {
-            return Ok(keys);
+        let state = self.fallback_keys_from_state(inbox, hash, at_hash).await;
+        if state.is_ok() || self.max_fallback_log_blocks == Some(0) {
+            return state;
         }
-
-        if let Some(offset) = self.max_fallback_log_blocks.checked_sub(1) {
-            let first = at_number.saturating_sub(offset);
-            let topics = [FALLBACK_KEYS_UPDATED, hash];
-            let logs: Vec<FallbackLog> = self
-                .rpc
+        let first = self
+            .max_fallback_log_blocks
+            .map_or(0, |n| at_number.saturating_sub(n - 1));
+        let topics = [FALLBACK_KEYS_UPDATED, hash];
+        // Retry a busy page in place without replaying the state read or earlier pages.
+        let pages = self.rpc.with_default_retries();
+        let mut to = at_number;
+        loop {
+            let from = to.saturating_sub(FALLBACK_LOG_PAGE_BLOCKS - 1).max(first);
+            let logs: Vec<FallbackLog> = pages
                 .request(
                     "eth_getLogs",
                     (json!({
                         "address": inbox,
                         "topics": topics,
-                        "fromBlock": U64::from(first),
-                        "toBlock": U64::from(at_number)
+                        "fromBlock": U64::from(from),
+                        "toBlock": U64::from(to)
                     }),),
                 )
                 .await?;
@@ -331,7 +389,7 @@ impl EtnaL1Source for EtnaL1Provider {
                 if log.address != inbox
                     || log.topics != topics
                     || log.removed
-                    || !(U64::from(first)..=U64::from(at_number)).contains(&log.block_number)
+                    || !(U64::from(from)..=U64::from(to)).contains(&log.block_number)
                 {
                     return Err(l1_error("fallback log lies outside the requested filter"));
                 }
@@ -341,6 +399,10 @@ impl EtnaL1Source for EtnaL1Provider {
                     return Ok(keys);
                 }
             }
+            if from == first {
+                break;
+            }
+            to = from - 1;
         }
         Err(l1_error(format!(
             "fallback preimage {hash} unavailable at {at_hash}"

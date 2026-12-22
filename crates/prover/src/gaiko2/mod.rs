@@ -377,6 +377,19 @@ impl Gaiko2Prover {
                     self.label
                 ))
             })?;
+            // Only the Etna worker's structured refusal can ask the lander to change
+            // its statement. A generic 413 or an error message alone is ambiguous.
+            if matches!(transport, RequestTransport::Etna)
+                && status == reqwest::StatusCode::PAYLOAD_TOO_LARGE
+                && envelope.status == Raiko2ProofStatus::Error
+                && envelope.result.is_none()
+                && error.code == "RESOURCE_LIMIT"
+            {
+                return Err(RaikoError::EtnaResourceLimit(format!(
+                    "{} {}: {}",
+                    self.label, error.code, error.message
+                )));
+            }
             return Err(RaikoError::Guest(format!(
                 "{} {}: {}",
                 self.label, error.code, error.message

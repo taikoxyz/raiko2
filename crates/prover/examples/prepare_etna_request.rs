@@ -66,9 +66,9 @@ struct Cli {
     prepare_timeout_seconds: u64,
     #[arg(long, default_value_t = 64 * 1024 * 1024)]
     max_rpc_response_bytes: usize,
-    /// Optional bounded log lookback for unavailable historical fallback-key getters.
-    #[arg(long, default_value_t = 0)]
-    max_fallback_log_blocks: u64,
+    /// Historical fallback-key log lookback in L1 blocks. Omit to search to genesis, 0 to disable.
+    #[arg(long)]
+    max_fallback_log_blocks: Option<u64>,
     /// Optional SGX service; both SGX flags are required to submit after native validation.
     #[arg(long, requires = "proof_output")]
     sgx_url: Option<Url>,

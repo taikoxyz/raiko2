@@ -41,7 +41,7 @@ impl ResourceBudget {
 
     fn debit(remaining: &mut usize, bytes: usize, context: &str) -> RaikoResult<()> {
         *remaining = remaining.checked_sub(bytes).ok_or_else(|| {
-            RaikoError::Preflight(format!(
+            RaikoError::EtnaResourceLimit(format!(
                 "Etna {context} exceeds aggregate resource byte limit"
             ))
         })?;

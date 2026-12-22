@@ -384,6 +384,7 @@ async fn metered_collection_stops_before_requesting_the_next_header_batch() {
     )
     .await
     .unwrap_err();
+    assert!(matches!(error, RaikoError::EtnaResourceLimit(_)), "{error}");
     assert!(
         error
             .to_string()
@@ -498,9 +499,15 @@ fn only_code_can_spend_the_extra_packet_budget() {
     };
     let mut budget = ResourceBudget::new(PACKET);
     budget.charge(METADATA, "metadata").unwrap();
-    assert!(budget.charge(1, "metadata").is_err());
+    assert!(matches!(
+        budget.charge(1, "metadata"),
+        Err(RaikoError::EtnaResourceLimit(_))
+    ));
     budget.charge_total(PACKET - METADATA, "code").unwrap();
-    assert!(budget.charge_total(1, "code").is_err());
+    assert!(matches!(
+        budget.charge_total(1, "code"),
+        Err(RaikoError::EtnaResourceLimit(_))
+    ));
     assert!(
         ResourceBudget::new(METADATA)
             .charge_total(METADATA + 1, "code")

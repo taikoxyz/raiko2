@@ -115,15 +115,28 @@ async fn origin_fallback(
     origin_number: u64,
     expected: B256,
 ) -> RaikoResult<FallbackKeys> {
-    let at_reference = source
-        .fallback_keys(inbox, expected, reference.hash(), reference.number())
-        .await;
-    match at_reference {
-        Ok(keys) => return Ok(keys),
-        Err(error) if origin_number == reference.number() => return Err(error),
-        Err(_) => {}
+    if origin_number == reference.number() {
+        return source
+            .fallback_keys(inbox, expected, reference.hash(), reference.number())
+            .await;
     }
-    let raw = source.raw_header(origin_number).await?;
+    let reference_error = match source
+        .fallback_keys_at_reference(inbox, expected, reference.hash(), reference.number())
+        .await
+    {
+        Ok(Some(keys)) => return Ok(keys),
+        Ok(None) => None,
+        Err(error) => Some(error),
+    };
+    let Ok(raw) = source.raw_header(origin_number).await else {
+        // A pruned origin only requires a search at Q if the probe deferred it.
+        if let Some(error) = reference_error {
+            return Err(error);
+        }
+        return source
+            .fallback_keys(inbox, expected, reference.hash(), reference.number())
+            .await;
+    };
     let origin_header = L1HeaderView::from_raw(&raw)
         .map_err(|err| preflight("generation origin L1 header", err))?;
     if origin_header.number() != origin_number {
@@ -268,11 +281,14 @@ mod tests {
         number: u64,
         hash: B256,
         keys: FallbackKeys,
+        rotated: bool,
     }
 
     #[async_trait::async_trait]
     impl EtnaL1Source for ReferenceOnly {
-        async fn raw_header(&self, _: u64) -> RaikoResult<Vec<u8>> {
+        async fn raw_header(&self, number: u64) -> RaikoResult<Vec<u8>> {
+            assert!(self.rotated);
+            assert!(number < self.number);
             Err(preflight("fixture", "generation origin header was pruned"))
         }
 
@@ -283,6 +299,21 @@ mod tests {
             _: B256,
         ) -> RaikoResult<ExecutionWitness> {
             panic!("fallback lookup does not read proofs")
+        }
+
+        async fn fallback_keys_at_reference(
+            &self,
+            inbox: Address,
+            expected: B256,
+            at_hash: B256,
+            at_number: u64,
+        ) -> RaikoResult<Option<FallbackKeys>> {
+            if self.rotated {
+                return Ok(None);
+            }
+            self.fallback_keys(inbox, expected, at_hash, at_number)
+                .await
+                .map(Some)
         }
 
         async fn fallback_keys(
@@ -300,7 +331,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn obtains_unchanged_origin_fallback_from_q_when_origin_is_pruned() {
+    async fn obtains_origin_fallback_from_q_when_origin_is_pruned_or_is_q() {
         let raw = alloy_rlp::encode(Header {
             number: 1000,
             ..Header::default()
@@ -311,22 +342,64 @@ mod tests {
         ))
         .unwrap();
         let keys = FallbackKeys::new(vec![key]).unwrap();
-        let source = ReferenceOnly {
-            number: q.number(),
-            hash: q.hash(),
-            keys,
-        };
-        let recovered = origin_fallback(
-            &source,
-            Address::repeat_byte(1),
-            &q,
-            100,
-            source.keys.hash(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(recovered, source.keys);
+        for (origin, rotated) in [(100, false), (100, true), (q.number(), true)] {
+            let source = ReferenceOnly {
+                number: q.number(),
+                hash: q.hash(),
+                keys: keys.clone(),
+                rotated,
+            };
+            let recovered =
+                origin_fallback(&source, Address::repeat_byte(1), &q, origin, keys.hash())
+                    .await
+                    .unwrap();
+            assert_eq!(recovered, keys);
+        }
     }
+
+    #[tokio::test]
+    async fn pruned_origin_does_not_repeat_a_completed_reference_search() {
+        use httpmock::MockServer;
+        use raiko2_provider::etna::EtnaL1Provider;
+        use std::time::Duration;
+
+        let raw = alloy_rlp::encode(Header {
+            number: 1000,
+            ..Header::default()
+        });
+        let q = L1HeaderView::from_raw(&raw).unwrap();
+        for lookback in [100, 0] {
+            let server = MockServer::start_async().await;
+            let state = server.mock(|when, then| {
+                when.body_contains("eth_call");
+                then.status(404);
+            });
+            let logs = server.mock(|when, then| {
+                when.body_contains("eth_getLogs");
+                then.json_body(serde_json::json!({"jsonrpc":"2.0","id":1,"result":[]}));
+            });
+            let header = server.mock(|when, then| {
+                when.body_contains("eth_getBlockByNumber");
+                then.status(404);
+            });
+            let source = EtnaL1Provider::new(
+                server.base_url().parse().unwrap(),
+                Duration::from_secs(5),
+                128 * 1024,
+                Some(lookback),
+            )
+            .unwrap();
+            assert!(
+                origin_fallback(&source, Address::repeat_byte(1), &q, 100, B256::ZERO)
+                    .await
+                    .is_err()
+            );
+            header.assert();
+            logs.assert_hits(usize::from(lookback > 0));
+            state.assert();
+        }
+    }
+
     #[tokio::test]
     async fn parent_only_anchor_opens_committee_state_outside_covered_history() {
         use alloy_consensus::TrieAccount;

@@ -100,12 +100,34 @@ impl std::fmt::Display for EngineObserverError {
 
 impl std::error::Error for EngineObserverError {}
 
+/// Typed information for the terminal observer. The queue only stores diagnostic text.
+#[derive(Debug)]
+pub enum TaskFailure {
+    Other(String),
+    EtnaResourceLimit(String),
+}
+
+impl TaskFailure {
+    #[must_use]
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Other(message) | Self::EtnaResourceLimit(message) => message,
+        }
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::Other(message) | Self::EtnaResourceLimit(message) => message,
+        }
+    }
+}
+
 #[derive(Debug)]
 enum TaskExecutionError {
     Retryable(String),
     Coordination(String),
     Stage {
-        error: String,
+        error: TaskFailure,
         observer_task: Box<EngineTask>,
         terminal: bool,
     },
@@ -121,9 +143,16 @@ impl TaskExecutionError {
         match self {
             Self::Retryable(error)
             | Self::Coordination(error)
-            | Self::Stage { error, .. }
             | Self::ProofPublication { error, .. }
             | Self::ProofInvalidated(error) => error,
+            Self::Stage { error, .. } => error.message(),
+        }
+    }
+
+    fn into_failure(self) -> TaskFailure {
+        match self {
+            Self::Stage { error, .. } => error,
+            error => TaskFailure::Other(error.to_string()),
         }
     }
 
@@ -136,7 +165,7 @@ impl TaskExecutionError {
 
     fn stage(error: String, observer_task: EngineTask) -> Self {
         Self::Stage {
-            error,
+            error: TaskFailure::Other(error),
             observer_task: Box::new(observer_task),
             terminal: false,
         }
@@ -153,7 +182,12 @@ impl TaskExecutionError {
                 | raiko2_primitives::RaikoError::Preflight(_)
         );
         Self::Stage {
-            error: error.to_string(),
+            error: match error {
+                raiko2_primitives::RaikoError::EtnaResourceLimit(_) => {
+                    TaskFailure::EtnaResourceLimit(error.to_string())
+                }
+                _ => TaskFailure::Other(error.to_string()),
+            },
             observer_task: Box::new(task.clone()),
             terminal,
         }
@@ -429,7 +463,7 @@ pub trait EngineObserver: Send + Sync {
         &self,
         _id: &EngineTaskId,
         _task: &EngineTask,
-        _error: &str,
+        _error: &TaskFailure,
         permit: TerminalFailurePermit,
     ) -> Result<TerminalFailureProjection, EngineObserverError> {
         Ok(permit.into_projection(Vec::new()))
@@ -1090,8 +1124,13 @@ where
         let error = task_lease_lost_error();
         let mut lease = lease.clone();
         lease.execution_policy.retry = RetryPolicy::None;
-        self.complete_terminal_failure(lease, observer_task, error, execution_permit)
-            .await?;
+        self.complete_terminal_failure(
+            lease,
+            observer_task,
+            TaskFailure::Other(error),
+            execution_permit,
+        )
+        .await?;
         Ok(())
     }
 
@@ -1164,14 +1203,14 @@ where
         &self,
         lease: TaskLease<EngineTask, EngineTaskKey>,
         task: &EngineTask,
-        error: String,
+        error: TaskFailure,
         execution_permit: &TaskExecutionPermit,
     ) -> Result<TaskCompletionDisposition, TaskStoreError> {
         let Some(observer) = &self.inner.observer else {
             return self
                 .inner
                 .scheduler
-                .complete_with_disposition(lease, Err(error))
+                .complete_with_disposition(lease, Err(error.into_message()))
                 .await;
         };
         let terminal_permit = match observer
@@ -1181,7 +1220,7 @@ where
             Ok(permit) => permit,
             Err(observer_error) => {
                 return self
-                    .retry_after_terminal_observer_error(lease, &error, &observer_error)
+                    .retry_after_terminal_observer_error(lease, error.message(), &observer_error)
                     .await;
             }
         };
@@ -1195,7 +1234,7 @@ where
             Ok(projection) => projection,
             Err(observer_error) => {
                 return self
-                    .retry_after_terminal_observer_error(lease, &error, &observer_error)
+                    .retry_after_terminal_observer_error(lease, error.message(), &observer_error)
                     .await;
             }
         };
@@ -1203,7 +1242,7 @@ where
         let completion = self
             .inner
             .scheduler
-            .complete_with_disposition(lease, Err(error))
+            .complete_with_disposition(lease, Err(error.into_message()))
             .await;
         self.detach_terminal_failure_projection(&id, projection)
             .await;
@@ -1330,13 +1369,12 @@ where
             .await;
         }
         apply_execution_failure_policy(&mut lease, &payload, &execution_result);
-        let result = execution_result.map_err(|error| error.to_string());
-        let completion = match result {
+        let completion = match execution_result {
             Err(error) if lease.execution_policy.failure_is_terminal(lease.attempt) => {
                 self.complete_terminal_failure(
                     lease,
                     &terminal_observer_task,
-                    error,
+                    error.into_failure(),
                     &execution_permit,
                 )
                 .await
@@ -1344,7 +1382,7 @@ where
             result => {
                 self.inner
                     .scheduler
-                    .complete_with_disposition(lease, result)
+                    .complete_with_disposition(lease, result.map_err(|error| error.to_string()))
                     .await
             }
         };
@@ -1914,7 +1952,7 @@ where
                 .await
                 .map_err(|error| match error {
                     TaskExecutionError::ProofInvalidated(error) => TaskExecutionError::Stage {
-                        error,
+                        error: TaskFailure::Other(error),
                         observer_task: Box::new(task.clone()),
                         terminal: true,
                     },
@@ -2321,7 +2359,7 @@ mod tests {
             &self,
             _id: &EngineTaskId,
             _task: &EngineTask,
-            _error: &str,
+            _error: &crate::TaskFailure,
             permit: crate::TerminalFailurePermit,
         ) -> Result<TerminalFailureProjection, EngineObserverError> {
             self.task_failures.fetch_add(1, Ordering::SeqCst);
@@ -2359,7 +2397,7 @@ mod tests {
             &self,
             _id: &EngineTaskId,
             _task: &EngineTask,
-            _error: &str,
+            _error: &crate::TaskFailure,
             permit: crate::TerminalFailurePermit,
         ) -> Result<TerminalFailureProjection, EngineObserverError> {
             self.task_failures.fetch_add(1, Ordering::SeqCst);
@@ -2406,7 +2444,7 @@ mod tests {
             &self,
             _id: &EngineTaskId,
             _task: &EngineTask,
-            _error: &str,
+            _error: &crate::TaskFailure,
             permit: crate::TerminalFailurePermit,
         ) -> Result<TerminalFailureProjection, EngineObserverError> {
             Ok(permit.into_projection(vec![self.owner.clone()]))
@@ -2424,7 +2462,7 @@ mod tests {
             &self,
             _id: &EngineTaskId,
             _task: &EngineTask,
-            _error: &str,
+            _error: &crate::TaskFailure,
             permit: crate::TerminalFailurePermit,
         ) -> Result<TerminalFailureProjection, EngineObserverError> {
             if self.failures.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -2977,6 +3015,48 @@ mod tests {
     }
 
     #[cfg(feature = "etna-host")]
+    fn etna_task_request() -> super::EtnaTaskRequest {
+        super::EtnaTaskRequest {
+            parent: 1,
+            last: 2,
+            reference_number: 3,
+            reference_hash: alloy_primitives::B256::ZERO,
+            statement_hash: alloy_primitives::B256::ZERO,
+            input_hash: alloy_primitives::B256::ZERO,
+            policy_hash: alloy_primitives::B256::ZERO,
+        }
+    }
+
+    #[cfg(feature = "etna-host")]
+    #[test]
+    fn etna_capacity_is_terminal_and_propagates_only_for_typed_failures() {
+        use super::{TaskExecutionError, TaskFailure};
+        use raiko2_primitives::RaikoError;
+        let task = EngineTask::Etna {
+            request: etna_task_request(),
+            stage: Some(crate::ProposalStage::Prove),
+        };
+        for (error, terminal, capacity) in [
+            (RaikoError::EtnaResourceLimit("limit".into()), true, true),
+            (RaikoError::Guest("RESOURCE_LIMIT".into()), true, false),
+            (RaikoError::RPC("RESOURCE_LIMIT".into()), false, false),
+            (RaikoError::Preflight("RESOURCE_LIMIT".into()), false, false),
+        ] {
+            let stage = TaskExecutionError::etna(&error, &task);
+            assert_eq!(
+                matches!(stage, TaskExecutionError::Stage { terminal: true, .. }),
+                terminal
+            );
+            let failure = stage.into_failure();
+            assert_eq!(
+                matches!(failure, TaskFailure::EtnaResourceLimit(_)),
+                capacity
+            );
+            assert_eq!(failure.message(), error.to_string());
+        }
+    }
+
+    #[cfg(feature = "etna-host")]
     #[tokio::test]
     async fn etna_reports_the_failed_preflight_stage_without_starting_a_wrapper_stage()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -3008,7 +3088,7 @@ mod tests {
                 &self,
                 _id: &EngineTaskId,
                 task: &EngineTask,
-                _error: &str,
+                _error: &crate::TaskFailure,
                 permit: crate::TerminalFailurePermit,
             ) -> Result<crate::TerminalFailureProjection, EngineObserverError> {
                 let EngineTask::Etna { stage, .. } = task else {
@@ -3027,15 +3107,7 @@ mod tests {
             Engine::<TestSpec<MockProver>>::default_scheduler_config(),
             Some(observer.clone()),
         );
-        let request = super::EtnaTaskRequest {
-            parent: 1,
-            last: 2,
-            reference_number: 3,
-            reference_hash: alloy_primitives::B256::ZERO,
-            statement_hash: alloy_primitives::B256::ZERO,
-            input_hash: alloy_primitives::B256::ZERO,
-            policy_hash: alloy_primitives::B256::ZERO,
-        };
+        let request = etna_task_request();
         engine
             .attach_execution_plan(
                 RootOwner::new("etna-stage-test".to_owned(), uuid::Uuid::new_v4()),

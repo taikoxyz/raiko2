@@ -95,6 +95,8 @@ pub(crate) struct EtnaTaskStatus {
     pub(crate) reference_hash: alloy_primitives::B256,
     pub(crate) expected_statement_hash: alloy_primitives::B256,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error_code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) signed_input: Option<alloy_primitives::B256>,
 }
 

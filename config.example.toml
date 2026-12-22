@@ -168,7 +168,10 @@ timeout_ms = 300000
 # Total Etna submit deadline, including the backend slot wait and HTTP retries.
 # sgx_timeout_ms = 600000
 # prepare_timeout_ms = 600000
-# max_fallback_log_blocks = 0
+# Omit to try pinned state before searching fallback key events back to genesis.
+# A positive value bounds each log search and checks the window at Q before
+# reading the generation's origin state. Set 0 for state lookups only.
+# max_fallback_log_blocks = 100000
 
 # Optional request sampling policy for proof_type=zk_any.
 # When disabled or not drawn, the server returns data.status = "zk_any_not_drawn"

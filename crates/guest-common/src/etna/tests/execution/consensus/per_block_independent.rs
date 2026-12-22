@@ -126,6 +126,27 @@ fn independent_embedded_valid_signature_still_binds_predecessor_body_parts() {
 }
 
 #[test]
+fn terminal_qc_must_bind_the_final_original_even_in_a_suffix() {
+    let mut fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
+    fixture.verify_from(1).unwrap();
+    let header = &fixture.execution.authenticated.range.blocks[2].comet.header;
+    let mut id = fixture.all_commits[2].block_id;
+    id.part_set_header.hash = tendermint::Hash::Sha256([0xaa; 32]);
+    let wrong = signed_commit(header, id, &fixture.sets[2]);
+    etna_core::comet::verify::verify_native_commit(
+        &wrong,
+        header,
+        &fixture.sets[2],
+        header.chain_id.as_str(),
+    )
+    .unwrap();
+    *fixture.commits.last_mut().unwrap() = RawCommit::from(wrong).encode_to_vec();
+    // No successor exists for this height, so only the standalone QC names its body.
+    let error = fixture.verify_from(1).unwrap_err();
+    assert!(format!("{error:#}").contains("part-set"), "{error:#}");
+}
+
+#[test]
 fn independent_origin_exception_does_not_remove_terminal_or_later_incoming_qc() {
     let origin_first = Fixture::new(1, Candidate::Valid, U256::from(1), false);
     assert!(origin_first.execution.authenticated.range.blocks[0]

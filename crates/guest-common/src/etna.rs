@@ -27,11 +27,10 @@ use raiko2_protocol_etna::{
     anchor::verify_anchor_inbox_witness,
     l1_history::verify_l1_history,
     payload::verify_decompressed_execution_payload,
-    projection::ExecutionProjection,
+    projection::{ExecutionProjection, TransactionInput},
     range::{verify_range_statement_projection, RangeBlock, RangeProjectionContext},
     statement::LandStatement,
 };
-use reth_ethereum_primitives::TransactionSigned;
 use taiko_client_protocol::shasta::BlobCoder;
 
 const MAX_BLOBS: usize = 6;
@@ -228,7 +227,7 @@ fn anchor_witness_parts(witness: &[u8]) -> Result<(&[u8], &[u8])> {
 }
 
 fn verify_l1_anchor_roots(
-    blocks: &[RangeBlock<'_, TransactionSigned>],
+    blocks: &[RangeBlock<'_, impl TransactionInput>],
     projected: &[ExecutionProjection<'_>],
     statement: &LandStatement<'_>,
     proof: L1AnchorProof<'_>,
@@ -301,7 +300,7 @@ fn verify_l1_anchor_roots(
 /// execution-list equality, L1 history authentication or anchor-root binding fails.
 pub fn verify_blob_range_statement_projection<'a>(
     source: &InputDataSource,
-    blocks: &[RangeBlock<'a, TransactionSigned>],
+    blocks: &[RangeBlock<'a, impl TransactionInput>],
     context: &RangeProjectionContext,
     statement: &LandStatement<'_>,
     parent_execution_header: &Header,

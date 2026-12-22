@@ -415,6 +415,11 @@ impl ExecutingRange {
             let encoded_refs: Vec<_> = encoded.iter().map(Vec::as_slice).collect();
             block.item = list(&[&alloy_rlp::encode(&block.execution), &list(&encoded_refs)]);
         }
+        self.rebind_items();
+    }
+
+    fn rebind_items(&mut self) {
+        let range = &mut self.authenticated.range;
         rebuild_execution_items(range);
         let (source, hashes) = prove_blobs(pack(&v6_payload(
             &range.decoded_payload(),
@@ -751,6 +756,31 @@ fn native_etna_owned_input_roundtrip_replays_original_range() {
         );
         assert_eq!(serde_json::to_vec(&decoded).unwrap(), encoded);
     }
+}
+
+#[test]
+fn matching_malformed_transaction_is_rejected_during_strict_replay() {
+    // Give the witness, envelope and blob the same malformed transaction. Byte
+    // equality alone must never let it through or silently drop it.
+    let mut fixture = ExecutingRange::new(2, true);
+    let mut encoded = fixture.input().blocks[1].execution_transactions.clone();
+    encoded[1].push(0);
+    let items: Vec<_> = encoded
+        .iter()
+        .map(|tx| alloy_rlp::encode(tx.as_slice()))
+        .collect();
+    let refs: Vec<_> = items.iter().map(Vec::as_slice).collect();
+    let block = &mut fixture.authenticated.range.blocks[1];
+    block.item = list(&[&alloy_rlp::encode(&block.execution), &list(&refs)]);
+    fixture.rebind_items();
+
+    let mut input = fixture.input();
+    input.blocks[1].execution_transactions = encoded;
+    let err = fixture.verify_input(&input).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("invalid committed Etna transaction 1"),
+        "{err:?}"
+    );
 }
 
 #[test]

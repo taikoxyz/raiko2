@@ -67,16 +67,19 @@ pub trait EtnaL1Source: Send + Sync {
         at_number: u64,
     ) -> RaikoResult<FallbackKeys>;
 
-    /// Probe Q before trying the generation's own L1 block. RPC sources can defer
-    /// expensive historical queries until both pinned state reads have failed.
+    /// Probe Q before trying the generation's own L1 block. Return `Ok(None)`
+    /// only when the log search at Q is deferred until the origin is unavailable.
+    /// An error means this source has exhausted its lookup at Q.
     async fn fallback_keys_at_reference(
         &self,
         inbox: Address,
         hash: B256,
         at_hash: B256,
         at_number: u64,
-    ) -> RaikoResult<FallbackKeys> {
-        self.fallback_keys(inbox, hash, at_hash, at_number).await
+    ) -> RaikoResult<Option<FallbackKeys>> {
+        self.fallback_keys(inbox, hash, at_hash, at_number)
+            .await
+            .map(Some)
     }
 }
 
@@ -336,13 +339,19 @@ impl EtnaL1Source for EtnaL1Provider {
         hash: B256,
         at_hash: B256,
         at_number: u64,
-    ) -> RaikoResult<FallbackKeys> {
-        // Preserve the two explicitly bounded windows at Q and the origin. By
-        // default only the origin needs a full search, which can skip newer logs.
+    ) -> RaikoResult<Option<FallbackKeys>> {
+        // An explicit window includes its own state read and exhausts Q.
+        // By default prefer an older starting point for the unbounded search.
         if self.max_fallback_log_blocks.is_some() {
-            return self.fallback_keys(inbox, hash, at_hash, at_number).await;
+            return self
+                .fallback_keys(inbox, hash, at_hash, at_number)
+                .await
+                .map(Some);
         }
-        self.fallback_keys_from_state(inbox, hash, at_hash).await
+        Ok(self
+            .fallback_keys_from_state(inbox, hash, at_hash)
+            .await
+            .ok())
     }
 
     async fn fallback_keys(
@@ -360,11 +369,12 @@ impl EtnaL1Source for EtnaL1Provider {
             .max_fallback_log_blocks
             .map_or(0, |n| at_number.saturating_sub(n - 1));
         let topics = [FALLBACK_KEYS_UPDATED, hash];
+        // Retry a busy page in place without replaying the state read or earlier pages.
+        let pages = self.rpc.with_default_retries();
         let mut to = at_number;
         loop {
             let from = to.saturating_sub(FALLBACK_LOG_PAGE_BLOCKS - 1).max(first);
-            let logs: Vec<FallbackLog> = self
-                .rpc
+            let logs: Vec<FallbackLog> = pages
                 .request(
                     "eth_getLogs",
                     (json!({

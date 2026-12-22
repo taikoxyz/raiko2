@@ -6,6 +6,9 @@ pub mod precompile_lab_impl;
 pub mod revm_opcode_lab_impl;
 
 #[cfg(test)]
+mod jump_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::revm_opcode_lab_impl::execute_revm_bytecode;
 

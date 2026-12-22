@@ -31,5 +31,6 @@ pub(crate) fn etna_encoding_error(
 mod etna_host;
 #[cfg(feature = "etna-host")]
 pub use etna_host::{
-    ETNA_NATIVE_STACK_BYTES, EtnaHostSources, prepare_etna_request, verify_native_etna_request,
+    ETNA_NATIVE_STACK_BYTES, EtnaHostSources, prepare_etna_request, prepare_etna_sp1_request,
+    verify_native_etna_request,
 };

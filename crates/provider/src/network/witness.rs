@@ -19,6 +19,9 @@ use crate::on_the_spot_witness::execution_witness;
 
 use super::{GethL2Provider, GethLocalWitnessL2Provider, RethL2Provider, RpcL2Provider};
 
+#[cfg(feature = "etna-host")]
+pub(super) mod pages;
+
 const DEFAULT_WITNESS_BATCH_SIZE: usize = 2;
 const DEFAULT_SYSTEM_PROOF_BATCH_SIZE: usize = 64;
 
@@ -176,6 +179,24 @@ fn system_proof_batch_size() -> usize {
 }
 
 impl RpcL2Provider {
+    async fn witness_context(&self) -> RaikoResult<(u64, bool, TaikoSystemProofTargets)> {
+        let chain_id = self.witness_provider.get_chain_id().await.map_err(|e| {
+            RaikoError::RPC(format!("eth_chainId failed while fetching witnesses: {e}"))
+        })?;
+        let resolved_l2_chain_spec = self.resolved_l2_chain_spec(chain_id);
+        let supports_taiko_on_the_spot =
+            resolved_l2_chain_spec.as_ref().is_some_and(|chain_spec| {
+                chain_spec.is_taiko() && chain_spec.to_taiko_chain_spec().is_ok()
+            });
+
+        let system_proof_targets = resolved_l2_chain_spec
+            .filter(ChainSpec::is_taiko)
+            .map_or_else(TaikoSystemProofTargets::default, |_| {
+                taiko_system_proof_targets(chain_id)
+            });
+        Ok((chain_id, supports_taiko_on_the_spot, system_proof_targets))
+    }
+
     fn resolved_l2_chain_spec(&self, chain_id: u64) -> Option<ChainSpec> {
         self.chain_spec
             .as_ref()
@@ -591,25 +612,8 @@ impl RethL2Provider {
         block_numbers: &[u64],
     ) -> RaikoResult<Vec<ExecutionWitness>> {
         let started_at = Instant::now();
-        let chain_id = self
-            .rpc
-            .witness_provider
-            .get_chain_id()
-            .await
-            .map_err(|e| {
-                RaikoError::RPC(format!("eth_chainId failed while fetching witnesses: {e}"))
-            })?;
-        let resolved_l2_chain_spec = self.rpc.resolved_l2_chain_spec(chain_id);
-        let supports_taiko_on_the_spot =
-            resolved_l2_chain_spec.as_ref().is_some_and(|chain_spec| {
-                chain_spec.is_taiko() && chain_spec.to_taiko_chain_spec().is_ok()
-            });
-
-        let system_proof_targets = resolved_l2_chain_spec
-            .filter(ChainSpec::is_taiko)
-            .map_or_else(TaikoSystemProofTargets::default, |_| {
-                taiko_system_proof_targets(chain_id)
-            });
+        let (chain_id, supports_taiko_on_the_spot, system_proof_targets) =
+            self.rpc.witness_context().await?;
         match self
             .fetch_witnesses_via_debug_endpoint(block_numbers, &system_proof_targets)
             .await

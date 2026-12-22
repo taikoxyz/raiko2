@@ -120,15 +120,19 @@ async fn origin_fallback(
             .fallback_keys(inbox, expected, reference.hash(), reference.number())
             .await;
     }
-    if let Ok(keys) = source
+    let reference_error = match source
         .fallback_keys_at_reference(inbox, expected, reference.hash(), reference.number())
         .await
     {
-        return Ok(keys);
-    }
-    // Even when the origin header has been pruned, Q still gives an upper bound
-    // for the indexed event search. The origin record authenticates the list by hash.
+        Ok(Some(keys)) => return Ok(keys),
+        Ok(None) => None,
+        Err(error) => Some(error),
+    };
     let Ok(raw) = source.raw_header(origin_number).await else {
+        // A pruned origin only requires a search at Q if the probe deferred it.
+        if let Some(error) = reference_error {
+            return Err(error);
+        }
         return source
             .fallback_keys(inbox, expected, reference.hash(), reference.number())
             .await;
@@ -303,12 +307,13 @@ mod tests {
             expected: B256,
             at_hash: B256,
             at_number: u64,
-        ) -> RaikoResult<FallbackKeys> {
+        ) -> RaikoResult<Option<FallbackKeys>> {
             if self.rotated {
-                return Err(preflight("fixture", "key list replaced"));
+                return Ok(None);
             }
             self.fallback_keys(inbox, expected, at_hash, at_number)
                 .await
+                .map(Some)
         }
 
         async fn fallback_keys(
@@ -351,6 +356,50 @@ mod tests {
             assert_eq!(recovered, keys);
         }
     }
+
+    #[tokio::test]
+    async fn pruned_origin_does_not_repeat_a_completed_reference_search() {
+        use httpmock::MockServer;
+        use raiko2_provider::etna::EtnaL1Provider;
+        use std::time::Duration;
+
+        let raw = alloy_rlp::encode(Header {
+            number: 1000,
+            ..Header::default()
+        });
+        let q = L1HeaderView::from_raw(&raw).unwrap();
+        for lookback in [100, 0] {
+            let server = MockServer::start_async().await;
+            let state = server.mock(|when, then| {
+                when.body_contains("eth_call");
+                then.status(404);
+            });
+            let logs = server.mock(|when, then| {
+                when.body_contains("eth_getLogs");
+                then.json_body(serde_json::json!({"jsonrpc":"2.0","id":1,"result":[]}));
+            });
+            let header = server.mock(|when, then| {
+                when.body_contains("eth_getBlockByNumber");
+                then.status(404);
+            });
+            let source = EtnaL1Provider::new(
+                server.base_url().parse().unwrap(),
+                Duration::from_secs(5),
+                128 * 1024,
+                Some(lookback),
+            )
+            .unwrap();
+            assert!(
+                origin_fallback(&source, Address::repeat_byte(1), &q, 100, B256::ZERO)
+                    .await
+                    .is_err()
+            );
+            header.assert();
+            logs.assert_hits(usize::from(lookback > 0));
+            state.assert();
+        }
+    }
+
     #[tokio::test]
     async fn parent_only_anchor_opens_committee_state_outside_covered_history() {
         use alloy_consensus::TrieAccount;

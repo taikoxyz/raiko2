@@ -134,6 +134,10 @@ needed. Intermediate roots are never accepted from the host on their own.
   The internal packet is `raiko2-etna-request-v7` and the task policy domain
   is `raiko2-etna-devnet-v6`. A route probe cannot distinguish packet versions.
   The compact job, 15-word landing digest and response frame are unchanged from v6.
+- For deployments already on v7, upgrade the host, SGX service and worker
+  together before sending packets above 64 MiB. The packet version is unchanged.
+  Check the enclave identity and the [SP1 range key](etna-sp1.md#landing-contract)
+  before rollout. The compact job limit remains 2 MiB.
 - The dated SSZ and SGX captures below document the earlier v1 path.
   The new [mainnet fixture](../crates/protocol-etna/tests/fixtures/l1-history/README.md)
   exercises execution history independently of a devnet deployment.
@@ -229,12 +233,16 @@ cargo run --locked --offline --profile dev -p raiko2-sgx-runtime \
   --inbox 0x3b5C873F4B22C96D835D0D15fD6d1b132A068C05
 ```
 
-Set `ETNA_REQUEST` to the captured JSON; linked worktrees should use the shared
+Set `ETNA_REQUEST` to a current binary v7 packet. Linked worktrees should use the shared
 Cargo target described in `AGENTS.md`. The example pins the operator's L1 chain
 and Inbox, bounds the input before deserialization, invokes the same full
 `verify_range_input_acceptance` function as the SGX runtime and compares the
-result with `expected_statement_hash`. `native_verified` does not claim an SGX
-signature, instance registration or on-chain acceptance. The captured request's
+result with `expected_statement_hash`. For a saved service response, also pass
+`--response reply.json --instance-id "$ID" --signer "$SIGNER" --verifier "$SGX_CHILD"`.
+Obtain all three identity values independently from the target deployment.
+The example reports `signature_verified: true` only after matching the signer,
+instance, public input and signature. Verify the quote, registration and
+on-chain acceptance separately. The historical request's
 verifier address is the devnet's configured mock and is not an SGX subverifier.
 
 All 100 blocks have zero user transactions and zero `gasUsed`, with a distinct
@@ -312,12 +320,18 @@ is rejected. The generic acceptance verifier supports trusted switch profiles.
 
 `POST /prove/etna` accepts `application/octet-stream`. Use
 [`Raiko2EtnaRequest::encode` and `decode`](../crates/guest-common/src/etna/wire.rs)
-for the SGX body and `encode_sp1` and `decode_sp1` for an offline SP1 packet.
-Both use ASCII `ETN7`, then one JSON metadata frame followed by one raw frame
-per execution code. Each frame starts with its byte length as a little-endian
-`u32`. The host and SGX limit of 64 MiB includes the complete packet.
-[Offline SP1](etna-sp1.md#execute-the-range) allows up to 512 MiB total
-while keeping the magic and framed metadata within 64 MiB.
+for both SGX and [offline SP1](etna-sp1.md#execute-the-range). Use `decode_owned`
+to retain code slices from an owned input buffer. Both paths use ASCII `ETN7`,
+one JSON metadata frame and one raw frame per unique execution code. Each
+frame starts with its byte length as a little-endian `u32`. The host and both
+backends allow 512 MiB total with at most 64 MiB for the magic and framed
+metadata. Only the raw code frames can use the additional space.
+
+The [Etna witness RPC](API.md#etna-witness-rpc) fetches code by hash and
+reuses verified preimages within a range. Rust callers upgrading from the
+first v7 build should use `encode()` in place of `encode_sp1()` and
+`decode_owned(packet)` in place of `decode_sp1(packet)`. The shared
+`RAIKO2_ETNA_MAX_REQUEST_BYTES` replaces `SP1_ETNA_MAX_REQUEST_BYTES`.
 
 The JSON metadata contains the following fields.
 
@@ -349,13 +363,13 @@ The JSON metadata contains the following fields.
 - `payload.expected_statement_hash`: immutable client job identity, compared
   with the digest returned after complete range verification.
 
-Etna backend request bodies are capped at 64 MiB. Independently the SGX
-worker accepts at most 8,388,608 opening brackets, opening braces and
-commas combined across the JSON metadata, including punctuation in strings.
-Raw code frames count toward the byte limit only.
-A packet can fit the byte cap and still receive HTTP 413 `RESOURCE_LIMIT`.
+The SGX worker also limits JSON metadata to 8,388,608 opening brackets,
+opening braces and commas combined, including punctuation in strings.
+Raw code frames count toward the packet byte limit only. A packet within
+both byte limits can still receive HTTP 413 `RESOURCE_LIMIT`.
 See [handling capacity failures](etna-client-handoff.md) for range selection.
-The operator sets the range block
+
+The operator independently sets the range block
 limit through `serve --etna-max-blocks N` or `RAIKO2_SGX_ETNA_MAX_BLOCKS=N`.
 The default is 64; select 100 explicitly for the 100-block PoC. CLI takes
 precedence over env; zero, malformed and overflowing counts are rejected for Etna.
@@ -393,6 +407,20 @@ A parent-only committee opening uses slots 255 and 256.
 The statement's domain, retained parent record and canonical Q identity are also
 bound by L1's recomputed public input. Raiko2 does not add a second RPC approval
 of those public words, collect QCs, choose Q or submit transactions.
+
+### Local paging regression
+
+Set `PACKET` to an existing single-block v7 fixture
+with inline state nodes and `OUTPUT` to a fresh file path. The test serves
+the code over loopback, checks reuse on a second read and rebuilds the
+packet with the original metadata.
+
+```sh
+ETNA_V7_PACKET="$PACKET" ETNA_V7_OUTPUT="$OUTPUT" \
+  cargo test --locked --offline -p raiko2-provider --features etna-host --lib \
+  network::witness::pages::tests::signed_packet_over_loopback -- --ignored --exact --nocapture
+cmp "$PACKET" "$OUTPUT"
+```
 
 ## Caller-owned range jobs and host preflight (2026-12-02)
 
@@ -445,7 +473,7 @@ the actual SGX/L1 verifier remains authoritative.
 Independent regression reconstructed the real `(7650,7750]` input with Q3852
 from the compact 270,140-byte host job and original RPC captures. All 100 collected
 execution resources match the earlier complete request. The typed backend JSON
-is 52,935,547 bytes under the unchanged 64 MiB limit, and unchanged native
+is 52,935,547 bytes under the then-current 64 MiB limit, and unchanged native
 acceptance returns the same client digest. Twelve independent host/collector
 mutations reject. Unit tests cover the SGX sender using a local mock response;
 the separate hardware run above also exercises that sender against the actual
@@ -567,8 +595,10 @@ For a linked worktree, use the shared-target convention in `AGENTS.md`.
 verified packet to a fresh file. `--sgx-url` and `--proof-output` must be supplied
 together to obtain the existing public proof after native validation. This tool
 has no L1 transaction, instance-registration or deployment path. It uses the
-shared 64 MiB request bound, per-response caps, deadlines and bounded execution
-batches; these limits are operator policy, not fields controlled by the job.
+[Etna witness RPC](API.md#etna-witness-rpc), per-response caps, deadlines and
+bounded execution batches. SGX and offline `--sp1 <VERIFIER>` mode both
+allow 512 MiB packets including at most 64 MiB of framed metadata.
+The operator selects the mode independently of the job.
 
 Independent full-native mock-source verification covers genuine signed-QC/MPT/
 execution fixtures for unlanded `(2,4]` and generation-origin `(0,1]`. The Q MPT
@@ -598,7 +628,7 @@ transactions from system-call execution.
 
 - Caller job SHA-256:
   `146d2cf6648f67a18eefc1251bfd496532739b957657dc6bc3230ce84b489c72`.
-- Complete packet: 59,430,308 bytes, below the unchanged 64 MiB body limit.
+- Complete packet: 59,430,308 bytes, below the then-current 64 MiB body limit.
 - Bare landing digest:
   `0x843b6e33f448913dce06af2a201258a642dc06c6df71e9fe24ef4c0b3ae88cfb`.
 - SGX signed input:

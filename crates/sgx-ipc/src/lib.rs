@@ -28,7 +28,8 @@ impl Operation {
     pub const fn max_bytes(self) -> usize {
         match self {
             Self::Shasta => 256 * 1024 * 1024,
-            Self::Aggregate | Self::Etna => 64 * 1024 * 1024,
+            Self::Aggregate => 64 * 1024 * 1024,
+            Self::Etna => 512 * 1024 * 1024,
         }
     }
 }

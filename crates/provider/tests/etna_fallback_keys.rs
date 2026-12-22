@@ -1,7 +1,10 @@
 //! Historical Etna fallback keys through the real JSON-RPC adapter.
 #![cfg(feature = "etna-host")]
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use alloy_primitives::{Address, B256, Bytes, U64, hex};
 use etna_core::{
@@ -32,14 +35,18 @@ fn event(number: u64) -> Value {
     })
 }
 
+fn page_request(from: u64, to: u64) -> Value {
+    json!({
+        "jsonrpc":"2.0", "id":1, "method":"eth_getLogs", "params":[{
+            "address":INBOX, "topics":[FALLBACK_KEYS_UPDATED, original().hash()],
+            "fromBlock":U64::from(from), "toBlock":U64::from(to),
+        }],
+    })
+}
+
 fn page<'a>(server: &'a MockServer, from: u64, to: u64, logs: &[Value]) -> Mock<'a> {
     server.mock(|when, then| {
-        when.method(POST).json_body(json!({
-            "jsonrpc":"2.0", "id":1, "method":"eth_getLogs", "params":[{
-                "address":INBOX, "topics":[FALLBACK_KEYS_UPDATED, original().hash()],
-                "fromBlock":U64::from(from), "toBlock":U64::from(to),
-            }],
-        }));
+        when.method(POST).json_body(page_request(from, to));
         then.status(200)
             .json_body(json!({"jsonrpc":"2.0","id":1,"result":logs}));
     })
@@ -81,6 +88,48 @@ async fn finds_older_list_across_bounded_pages_after_rotation_or_pruning() {
         older.assert();
         first.assert();
     }
+}
+
+#[tokio::test]
+async fn retries_only_the_busy_log_page() {
+    static FIRST_ATTEMPT: AtomicBool = AtomicBool::new(true);
+    let server = MockServer::start_async().await;
+    let getter = server.mock(|when, then| {
+        when.method(POST)
+            .json_body_partial(r#"{"method":"eth_call"}"#);
+        then.status(503);
+    });
+    let recent = page(&server, 10_001, 20_000, &[]);
+    let busy = server.mock(|when, then| {
+        when.method(POST)
+            .json_body(page_request(1, 10_000))
+            .matches(|_| FIRST_ATTEMPT.swap(false, Ordering::Relaxed));
+        then.status(503);
+    });
+    let older = page(&server, 1, 10_000, &[event(5_000)]);
+    let found = provider(&server, None)
+        .fallback_keys(INBOX, original().hash(), BLOCK, 20_000)
+        .await
+        .unwrap();
+    assert_eq!(found, original());
+    getter.assert();
+    recent.assert();
+    busy.assert();
+    older.assert();
+}
+
+#[tokio::test]
+async fn does_not_retry_a_rejected_log_page() {
+    let server = MockServer::start_async().await;
+    let rejected = server.mock(|when, then| {
+        when.method(POST).json_body(page_request(0, 9_999));
+        then.status(400);
+    });
+    let result = provider(&server, None)
+        .fallback_keys(INBOX, original().hash(), BLOCK, 9_999)
+        .await;
+    assert!(result.unwrap_err().to_string().contains("HTTP status 400"));
+    rejected.assert();
 }
 
 #[tokio::test]
@@ -143,7 +192,7 @@ async fn explicit_reference_window_can_still_find_a_republished_list() {
         .fallback_keys_at_reference(INBOX, original().hash(), BLOCK, 20_000)
         .await
         .unwrap();
-    assert_eq!(found, original());
+    assert_eq!(found, Some(original()));
     recent.assert();
 }
 
@@ -164,7 +213,8 @@ async fn generation_probe_defers_logs_until_the_origin_read() {
         provider
             .fallback_keys_at_reference(INBOX, original().hash(), BLOCK, 20_000)
             .await
-            .is_err()
+            .unwrap()
+            .is_none()
     );
     recent.assert_hits(0);
     let found = provider

@@ -499,6 +499,48 @@ fn observation_validation_error(error: MptObservationError) -> StatelessValidati
     ))
 }
 
+fn hash_code(code: &Bytes) -> Result<(B256, Bytecode), StatelessValidationError> {
+    let bytecode = Bytecode::new_raw_checked(code.clone())
+        .map_err(|_| StatelessValidationError::Custom("invalid witness bytecode"))?;
+    Ok((keccak256(code), bytecode))
+}
+
+/// Bytecode hashes and decoded programs computed locally once for a range.
+/// The wire carries only the raw bytes. Never accept a caller-provided hash.
+#[derive(Default)]
+pub struct WitnessCodePool(Vec<(B256, Bytecode)>);
+
+impl WitnessCodePool {
+    /// Decode and hash each raw code entry once.
+    ///
+    /// # Errors
+    /// Returns an error if a bytecode entry cannot be decoded.
+    pub fn new(codes: &[Bytes]) -> Result<Self, StatelessValidationError> {
+        codes
+            .iter()
+            .map(hash_code)
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    pub(crate) fn add_to_block(
+        &self,
+        indices: &[u32],
+        codes: &mut BTreeMap<B256, Bytecode>,
+    ) -> Result<(), StatelessValidationError> {
+        for &index in indices {
+            let (hash, code) =
+                self.0
+                    .get(index as usize)
+                    .ok_or(StatelessValidationError::Custom(
+                        "witness code index out of bounds",
+                    ))?;
+            codes.insert(*hash, code.clone());
+        }
+        Ok(())
+    }
+}
+
 impl StatelessTrie for SparseState {
     /// Initialize the stateless trie using the `ExecutionWitness`.
     fn new(
@@ -529,8 +571,8 @@ impl StatelessTrie for SparseState {
         let bytecode = witness
             .codes
             .iter()
-            .map(|code| (keccak256(code), Bytecode::new_raw(code.clone())))
-            .collect();
+            .map(hash_code)
+            .collect::<Result<_, _>>()?;
 
         Ok((
             Self {

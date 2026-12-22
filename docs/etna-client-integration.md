@@ -35,7 +35,7 @@ The host derives no FI cursors. The shared blob source must have its legacy
 `is_forced_inclusion` flag clear.
 
 The internal-devnet HTTP path uses SGX. The [local SP1 prover](etna-sp1.md)
-uses the same v5 packet and the dedicated Etna programs. Existing
+uses the same v6 packet and the dedicated Etna programs. Existing
 `shasta` API and pipeline names cover the Unzen path. Etna reuses its execution,
 witness, signer, quote and response infrastructure with an explicit Etna request
 because the statement and consensus inputs differ.
@@ -120,11 +120,11 @@ needed. Intermediate roots are never accepted from the host on their own.
   edges, or 1,022 when an anchor repeats Q. At 12 seconds per block that
   covers about 3.4 hours. Long gaps require working historical proofs and
   initialized slots. Q's landing freshness remains a separate L1 check.
-- Drain pending v4 backend work before upgrading the host and Etna SGX service
-  together. Regenerate stored packets. A v5 reader rejects per-block windows.
-  The internal packet is `raiko2-etna-request-v5` and the task policy domain
-  is `raiko2-etna-devnet-v5`. A route probe cannot distinguish packet versions.
-  The compact job, 15-word landing digest and response frame are unchanged from v4.
+- Drain pending v5 backend work before upgrading the host and Etna SGX service
+  together. Regenerate stored packets. A v6 reader rejects v5 packets.
+  The internal packet is `raiko2-etna-request-v6` and the task policy domain
+  is `raiko2-etna-devnet-v6`. A route probe cannot distinguish packet versions.
+  The compact job, 15-word landing digest and response frame are unchanged from v5.
 - The dated SSZ and SGX captures below document the earlier v1 path.
   The new [mainnet fixture](../crates/protocol-etna/tests/fixtures/l1-history/README.md)
   exercises execution history independently of a devnet deployment.
@@ -233,7 +233,7 @@ state root after every block. This exercises Etna system calls and state replay,
 not user-transaction throughput. The capture covers one inherited anchor, not
 an anchor change or historical-summary recovery. This historical packet carried
 full headers in `executions[].ancestor_headers` and left `ExecutionWitness.headers`
-empty. See the [current packet format](#http-boundary) for v5.
+empty. See the [current packet format](#http-boundary) for v6.
 
 ## Captured-range hardware SGX replay (2026-12-02)
 
@@ -304,13 +304,19 @@ is rejected. The generic acceptance verifier supports trusted switch profiles.
 `POST /prove/etna` accepts `Raiko2EtnaRequest` from
 `crates/guest-common/src/etna/wire.rs`:
 
-- `schema`: `raiko2-etna-request-v5`.
+- `schema`: `raiko2-etna-request-v6`.
 - `payload.input`: `ConsensusRangeInput<ExecutionWitness>`; original blocks,
   statements, native commits, fallback lists, parent bootstrap and state proofs.
 - `payload.data_source`: existing `InputDataSource`, including original ordered
   blobs, KZG commitments and proofs.
 - `payload.executions` contains one `witness` per covered block in height order.
   Each `witness.headers` must be empty.
+- `payload.shared_codes` contains raw contract bytecode in first-use order.
+  When the host pools code, each `executions[].code_indices` lists zero-based
+  indices for that block and `witness.codes` is empty. The guest computes each
+  pool entry's hash and exposes only the referenced entries to that block.
+  Account code hashes still come from the authenticated state. For inline
+  code, the pool and all index lists are empty. Both fields are required.
 - `payload.ancestor_headers` contains the `min(parent_height, 255)` full L2 headers
   immediately before `payload.input.range.parent_execution_header`, oldest first.
   At genesis the list is empty. Replay checks the numbers and hash links through

@@ -2,7 +2,7 @@
 
 This offline path covers one contiguous internal devnet range. The HTTP
 endpoint and the lander still use SGX. The caller chooses the range, the L1
-reference Q and the ordered blobs. [Prepare a v5 packet](etna-client-handoff.md)
+reference Q and the ordered blobs. [Prepare a v6 packet](etna-client-handoff.md)
 without submitting it to SGX, then pass its filename as `ETNA_PACKET`.
 
 ## Reproduce a single-block check
@@ -100,15 +100,16 @@ SHA-256 of the exact journal. Its own 32-byte journal is
 Use the Etna output fields when configuring a dedicated SP1 child.
 The Shasta registration helper targets other programs.
 
-The v5 range program reads one L2 ancestor history per range. Regenerate v4
-packets and update the range verification key. The landing digest and range
-journal stay the same for the same statement and child. The wrapper key stays
-the same, but its journal changes because it binds the range program ID.
+The v6 range program reads the [shared execution code pool](etna-client-integration.md#http-boundary).
+Regenerate older packets and check both the range and wrapper verification
+keys before deployment. The landing digest and range journal stay the same
+for the same statement and child. The wrapper journal changes because it
+binds the range program ID.
 
-The v5 build also changes the Shasta proposal SP1 key and RISC Zero image ID
-because those programs link shared guest code. Both Shasta aggregation
-identifiers stay the same. Before deploying a build for Unzen, compare the
-proposal identifiers with the verifier configuration. A matching execution
+Compared with the v5 build at `7b9bb1b9`, this build changes both Etna SP1
+keys, both Shasta SP1 keys and the Shasta RISC Zero proposal image ID.
+The Shasta RISC Zero aggregation ID stays the same. Check those identifiers
+against the verifier configuration before rollout. A matching execution
 journal alone cannot establish verifier acceptance.
 
 | Field | Required value |

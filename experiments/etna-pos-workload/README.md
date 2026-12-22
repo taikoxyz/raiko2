@@ -82,7 +82,7 @@ See [the existing SP1 recipe](../../xtask/build-guest/src/lib.rs).
 
 ## Prepare and verify a sample
 
-Use a fresh [v5 packet](../../docs/etna-sp1.md) for current runs. The
+Use a fresh [v6 packet](../../docs/etna-sp1.md) for current runs. The
 [archived fixture](fixtures/genuine-two-blocks.manifest.json) requires its
 original revision. Recheck the exact native digest with the existing
 [`verify_etna_request` example](../../crates/sgx-runtime/examples/verify_etna_request.rs).

@@ -24,14 +24,16 @@ pub use crate::mpt_metrics::{
     MptHashMetrics, MptHydrationMetrics, MptMaterializationMetrics, MptMutationMetrics,
     MptNodeKindCounts, MptReadMetrics, MptWorkloadMetrics,
 };
+pub use crate::sparse::WitnessCodePool;
 pub use crate::trie::StatelessTrie;
 pub use raiko2_primitives::{ExecutionWitness, StatelessValidationError};
 pub use validation::{
-    DerivedBlockExecutor, FilteredBlockExecutionOutcome,
+    BlockWitness, DerivedBlockExecutor, FilteredBlockExecutionOutcome,
     read_parent_storage_with_witness_resources,
     reconstruct_block_from_transactions_with_executor_and_witness_resources,
     reconstruct_block_from_transactions_with_witness_resources, validate_block,
-    validate_block_with_ancestor_headers, validate_block_with_witness_resources,
+    validate_block_with_ancestor_headers, validate_block_with_pooled_witness,
+    validate_block_with_witness_resources,
 };
 #[cfg(feature = "mpt-metrics")]
 pub use validation::{

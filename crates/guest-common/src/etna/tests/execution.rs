@@ -381,7 +381,10 @@ impl ExecutingRange {
             },
             witnesses: witnesses
                 .into_iter()
-                .map(|witness| Raiko2EtnaExecutionWitness { witness })
+                .map(|witness| Raiko2EtnaExecutionWitness {
+                    witness,
+                    code_indices: Vec::new(),
+                })
                 .collect(),
             headers,
         }
@@ -393,6 +396,7 @@ impl ExecutingRange {
             blocks: &self.witnesses[start..],
             ancestor_headers: &self.headers[parent.saturating_sub(255)..parent],
             shared_state_nodes: &[],
+            shared_codes: &[],
         }
     }
 

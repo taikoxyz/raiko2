@@ -107,8 +107,9 @@ needed. Intermediate roots are never accepted from the host on their own.
   and allow `eth_getLogs` ranges of 10,000 blocks. Even archive state can
   miss a list replaced later in the recovery block. By default the host
   tries pinned state first, then pages backward by Inbox address and list
-  hash. A pruned origin header moves the log search up to Q. A missing or
-  mismatched list still fails preflight. Check `prepare_timeout_ms` against
+  hash. If the node reports that the origin block is missing or pruned,
+  the host searches from Q. A failed header RPC, an invalid header or a
+  missing or mismatched key list fails preflight. Check `prepare_timeout_ms` against
   the oldest required list and remove any explicit
   `max_fallback_log_blocks = 0` to enable this recovery path.
 - The host uses adjacent parents directly and otherwise tries the longest

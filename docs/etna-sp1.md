@@ -150,16 +150,16 @@ Regenerate v7 and older packets using the v8 host. The
 Comet bodies and omits both transaction lists. Upgrade the host and SGX worker
 together. Rebuild the offline CLI with the matching range guest.
 
-Compared with `8b92e065`, the Etna SP1 range program ID changes and the
-wrapper verification key stays the same. Its journal binds the new range ID.
-Regenerate compressed range proofs made with the previous key. For the same
-statement and child, the landing digest and range journal stay the same.
-The 512 MiB packet limit and 64 MiB compressed proof limit are unchanged.
+Compared with `9c86e8f0`, both Etna SP1 program IDs change. Register the
+new range and wrapper keys together and regenerate proofs made with the old
+keys. The wrapper journal changes because it binds the range ID. For the
+same statement and child, the landing digest and range journal stay the
+same. Existing v8 packets remain valid. The 512 MiB packet limit and
+64 MiB compressed proof limit are unchanged.
 
-On Shasta, both proposal IDs change relative to `8b92e065`. Both aggregation
-IDs stay the same relative to that commit. When upgrading from `7fe42dc9`,
-also update the RISC Zero aggregation registration. Check the actual IDs
-before switching images.
+The shared guest rebuild also changes the Shasta proposal and aggregation
+IDs on both SP1 and RISC Zero relative to `9c86e8f0`. Check all four
+registrations before switching Shasta images.
 
 | Field | Required value |
 | --- | --- |

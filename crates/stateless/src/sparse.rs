@@ -509,6 +509,30 @@ impl SparseState {
         metrics
     }
 
+    /// Resolve the authenticated storage root once for all keys of this account.
+    pub(super) fn storage_batch_from_witness(
+        &mut self,
+        hashed_address: B256,
+        hashed_slots: impl Iterator<Item = B256>,
+    ) -> Result<Vec<U256>, StatelessValidationError> {
+        let mut slots = hashed_slots.peekable();
+        if slots.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        let root = self.storage_root(hashed_address).map_err(storage_error)?;
+        let source = self.storage_nodes.get_mut().index();
+        let paths = self.storage_paths.get_mut();
+        slots
+            .map(|slot| {
+                paths.read(root, slot, source).map_err(|err| {
+                    storage_error(format!(
+                        "storage trie error for hashed address {hashed_address} slot {slot}: {err}"
+                    ))
+                })
+            })
+            .collect()
+    }
+
     pub(super) fn storage_from_witness(
         &self,
         address: Address,

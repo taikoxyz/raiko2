@@ -1,8 +1,46 @@
 //! Batch authenticated storage reads through the existing sparse witness implementation.
 
 use crate::sparse::SparseState;
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, U256, keccak256};
 use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessStateNode};
+
+/// Reusable trie keys for a fixed prefix of storage reads on one account.
+/// Only key hashes survive across calls. Each read authenticates its own account and values.
+pub struct StorageReadPlan {
+    hashed_address: B256,
+    hashed_slots: Vec<B256>,
+}
+
+impl StorageReadPlan {
+    /// Prepare an account and raw, big-endian EVM slot numbers in result order.
+    pub fn new(address: Address, slots: impl IntoIterator<Item = B256>) -> Self {
+        Self {
+            hashed_address: keccak256(address),
+            hashed_slots: slots.into_iter().map(keccak256).collect(),
+        }
+    }
+
+    /// Read the fixed slots followed by this block's additional raw slots, preserving duplicates.
+    /// The caller supplies the authenticated header root independently of witness metadata.
+    ///
+    /// # Errors
+    /// Fails on invalid witness resources or any unresolved account or storage path.
+    pub fn read(
+        &self,
+        state_root: B256,
+        additional_slots: impl IntoIterator<Item = B256>,
+        witness: &ExecutionWitness,
+        shared_state_nodes: &[WitnessStateNode],
+    ) -> Result<Vec<U256>, StatelessValidationError> {
+        let mut trie = SparseState::hydrate(witness, shared_state_nodes, state_root)?;
+        let slots = self
+            .hashed_slots
+            .iter()
+            .copied()
+            .chain(additional_slots.into_iter().map(keccak256));
+        trie.storage_batch_from_witness(self.hashed_address, slots)
+    }
+}
 
 /// Reads all requested words with one sparse-state hydration and storage paths cached by node digest.
 ///
@@ -49,6 +87,58 @@ mod tests {
             }),
         );
         (state, storage)
+    }
+
+    #[test]
+    fn prepared_reads_reauthenticate_each_root_and_preserve_slot_order() {
+        let address = Address::with_last_byte(1);
+        let slot = B256::with_last_byte(0xa7);
+        let reads = StorageReadPlan::new(address, [B256::ZERO, slot]);
+        for value in [U256::from(9), U256::from(10)] {
+            let (state, storage) = single_slot_tries(address, U256::from(0xa7), value);
+            let root = state.hash_slow();
+            let mut inline = ExecutionWitness {
+                state: state
+                    .rlp_nodes()
+                    .into_iter()
+                    .chain(storage.rlp_nodes())
+                    .map(WitnessStateNode::from_bytes)
+                    .collect(),
+                ..Default::default()
+            };
+            let shared = ExecutionWitness {
+                state_indices: vec![0, 1],
+                ..Default::default()
+            };
+            assert_eq!(
+                reads.read(root, [slot, B256::ZERO], &inline, &[]).unwrap(),
+                [U256::ZERO, value, value, U256::ZERO]
+            );
+            assert_eq!(
+                reads.read(root, [], &shared, &inline.state).unwrap(),
+                [U256::ZERO, value]
+            );
+            assert!(
+                reads
+                    .read(B256::repeat_byte(0xff), [], &inline, &[])
+                    .is_err()
+            );
+            inline.state.pop();
+            assert!(reads.read(root, [], &inline, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn prepared_empty_batch_still_checks_witness_indices() {
+        let reads = StorageReadPlan::new(Address::ZERO, []);
+        let witness = ExecutionWitness {
+            state_indices: vec![0],
+            ..Default::default()
+        };
+        assert!(matches!(
+            reads.read(EMPTY_ROOT_HASH, [], &witness, &[]),
+            Err(StatelessValidationError::SharedWitnessStateIndexOutOfBounds { index: 0, len: 0 })
+        ));
     }
 
     #[test]

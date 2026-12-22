@@ -41,11 +41,13 @@ the CLI sends v7 unchanged. Saved packets, RPC clients and SGX still use
 
 In an aligned frame, bit 31 of the inner length word asks the guest to
 index jumps immediately after hashing. The other 31 bits give the original
-code length. The host sets the hint when straight-line execution from the
-entry point reaches a jump. A jump within the first span counts too, because
-later code can jump anywhere. The index goes unused if nothing executes the
-code or if every jump stays in the first span. Neither the hint nor the
-padding contributes to the code hash.
+code length. The host scans from the entry point and sets the hint at the
+first `JUMP` or `JUMPI`, with one exception. If a `PUSH` immediately before
+an unconditional `JUMP` names a `JUMPDEST` in the first 32 bytes, the host
+continues scanning at that destination once. It sets the hint only if it
+encounters another jump before execution stops. This skips the index for a
+direct near jump followed by `STOP` and still covers a later far jump.
+Neither the hint nor the padding contributes to the code hash.
 
 For a legacy program of at least 256 bytes outside the reserved 0xef prefix,
 the SP1 guest derives instruction boundaries from the code. It records one

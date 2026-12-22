@@ -24,8 +24,17 @@ export SP1_CHILD=0x0000000000000000000000000000000000000099
 ## Execute the range
 
 Use the deployment's L1 chain ID, Inbox, SP1 child verifier and an admission
-limit of 1 through 120 blocks. The image accepts at most 64 MiB. A lower
-service limit can be applied locally. The Inbox enforces the live batch limit.
+limit of 1 through 120 blocks. The Inbox enforces the live batch limit.
+
+The offline CLI and SP1 range guest accept a v7 packet up to 512 MiB.
+The magic, metadata length and JSON together must fit in 64 MiB. Only raw
+code frames can use the extra space. The guest keeps these frames as slices
+of the input buffer and verifies the code hashes during execution.
+
+For a larger offline input, use `Raiko2EtnaRequest::encode_sp1()` on an
+assembled request. The network preflight tool and SGX service still enforce
+64 MiB for the complete packet. A packet that fits the SP1 input limit may
+exceed a prover's available memory or execution budget.
 
 ```bash
 just build-guest sp1
@@ -106,11 +115,11 @@ keys before deployment. The landing digest and range journal stay the same
 for the same statement and child. The wrapper journal changes because it
 binds the range program ID.
 
-Compared with the v6 build at `d9d78a9c`, this build changes the Etna SP1
-range key and the Shasta SP1 proposal key. The SP1 aggregation keys stay
-the same. The Shasta RISC Zero proposal ELF also changes while the aggregation
-ELF stays the same. Check all identifiers against the verifier configuration
-before rollout. A matching execution journal alone cannot establish verifier acceptance.
+Compared with the initial v7 build at `b2439dcd`, this build changes both
+Etna SP1 verification keys. The Shasta SP1 and RISC Zero programs are unchanged
+relative to that build. Check the range and wrapper IDs against the verifier
+configuration before rollout. A matching execution journal alone cannot
+establish verifier acceptance.
 
 | Field | Required value |
 | --- | --- |

@@ -11,6 +11,6 @@ use sp1_zkvm::io;
 
 pub fn main() {
     crypto::install_guest_crypto();
-    let leaf = verify_sp1_range(&io::read_vec()).expect("invalid Etna SP1 range");
+    let leaf = verify_sp1_range(io::read_vec()).expect("invalid Etna SP1 range");
     io::commit_slice(leaf.as_slice());
 }

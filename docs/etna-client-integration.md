@@ -303,10 +303,12 @@ is rejected. The generic acceptance verifier supports trusted switch profiles.
 
 `POST /prove/etna` accepts `application/octet-stream`. Use
 [`Raiko2EtnaRequest::encode` and `decode`](../crates/guest-common/src/etna/wire.rs)
-for both the SGX body and the SP1 input. The packet starts with ASCII `ETN7`,
-then one JSON metadata frame followed by one raw frame per execution code.
-Each frame starts with its byte length as a little-endian `u32`. The 64 MiB
-limit includes every length, the metadata and all code bytes.
+for the SGX body and `encode_sp1` and `decode_sp1` for an offline SP1 packet.
+Both use ASCII `ETN7`, then one JSON metadata frame followed by one raw frame
+per execution code. Each frame starts with its byte length as a little-endian
+`u32`. The host and SGX limit of 64 MiB includes the complete packet.
+[Offline SP1](etna-sp1.md#execute-the-range) allows up to 512 MiB total
+while keeping the magic and framed metadata within 64 MiB.
 
 The JSON metadata contains the following fields.
 

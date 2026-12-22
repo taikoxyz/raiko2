@@ -11,7 +11,9 @@ use alloy_primitives::{Address, B256, U256};
 use anyhow::{Context, Result, ensure};
 use bincode::Options;
 use clap::{Parser, ValueEnum};
-use raiko2_guest_common::etna::{EtnaAcceptancePolicy, SP1_ETNA_MAX_BLOCKS};
+use raiko2_guest_common::etna::{
+    EtnaAcceptancePolicy, SP1_ETNA_MAX_BLOCKS, wire::SP1_ETNA_MAX_REQUEST_BYTES,
+};
 use raiko2_guests::load_sp1_etna_guest_elves;
 use raiko2_primitives_shasta::instance::sp1_contract_block_program_id;
 use raiko2_protocol_shasta::libhash::{hash_public_input, hash_two_values};
@@ -131,7 +133,7 @@ fn decode_range_proof(bytes: &[u8]) -> Result<SP1ProofWithPublicValues> {
 
 fn preflight(cli: &Cli) -> Result<(SP1Stdin, B256, B256)> {
     let mut request =
-        Raiko2EtnaRequest::decode(&read_bounded(&cli.request, RAIKO2_ETNA_MAX_REQUEST_BYTES)?)
+        Raiko2EtnaRequest::decode_sp1(read_bounded(&cli.request, SP1_ETNA_MAX_REQUEST_BYTES)?)
             .context("decode Etna backend packet")?;
     request.payload.verifier_address = cli.verifier;
     let policy = EtnaAcceptancePolicy::devnet(
@@ -150,7 +152,7 @@ fn preflight(cli: &Cli) -> Result<(SP1Stdin, B256, B256)> {
         Address::ZERO,
     );
     let mut stdin = SP1Stdin::new();
-    stdin.write_vec(request.encode()?);
+    stdin.write_vec(request.encode_sp1()?);
     Ok((stdin, digest, range_pi))
 }
 

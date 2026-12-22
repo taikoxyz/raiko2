@@ -70,7 +70,7 @@ async fn session<P: TeeProvider>(
     stream.set_nodelay(true)?;
     announce(&mut stream, mode, &config, &address.into_array()).await?;
     while let Some(request) = receive(&mut stream).await? {
-        let reply = dispatch(&signer, &config, request.op, &request.body)?;
+        let reply = dispatch(&signer, &config, request.op, request.body)?;
         respond(&mut stream, request.op, request.id, &reply).await?;
     }
     Ok(())
@@ -80,14 +80,14 @@ pub(super) fn dispatch<P: TeeProvider>(
     signer: &P,
     config: &ServiceConfig,
     op: Operation,
-    body: &[u8],
+    body: Vec<u8>,
 ) -> Result<Reply> {
     ensure!(body.len() <= op.max_bytes(), "oversized worker request");
     let id = config.instance_id;
     let result = match op {
-        Operation::Shasta => decode(body).and_then(|packet| prove_request(signer, id, packet)),
+        Operation::Shasta => decode(&body).and_then(|packet| prove_request(signer, id, packet)),
         Operation::Aggregate => {
-            decode(body).and_then(|packet| aggregate_request(signer, id, &packet))
+            decode(&body).and_then(|packet| aggregate_request(signer, id, &packet))
         }
         Operation::Etna if config.fork.eq_ignore_ascii_case("etna") => decode_etna(body)
             .and_then(|packet| prove_etna_request(signer, id, config.etna_max_blocks, &packet)),
@@ -124,12 +124,12 @@ fn check_collection_budget(body: &[u8]) -> Result<(), RequestFailure> {
     Ok(())
 }
 
-fn decode_etna(body: &[u8]) -> Result<Raiko2EtnaRequest, RequestFailure> {
+fn decode_etna(body: Vec<u8>) -> Result<Raiko2EtnaRequest, RequestFailure> {
     // Charge only the JSON metadata. Raw bytecode may contain any punctuation.
     let invalid = |_| RequestFailure::invalid_request("Invalid Etna request packet");
-    let metadata = Raiko2EtnaRequest::metadata(body).map_err(invalid)?;
+    let metadata = Raiko2EtnaRequest::metadata(&body).map_err(invalid)?;
     check_collection_budget(metadata)?;
-    Raiko2EtnaRequest::decode(body).map_err(invalid)
+    Raiko2EtnaRequest::decode_owned(body).map_err(invalid)
 }
 
 fn decode<'a, T: serde::Deserialize<'a>>(body: &'a [u8]) -> Result<T, RequestFailure> {
@@ -173,7 +173,7 @@ mod tests {
         packet.extend(b"[],".repeat(COLLECTION_BUDGET / 2));
         packet.extend_from_slice(b"[]]}}}");
         assert!(packet.len() < Operation::Shasta.max_bytes());
-        let reply = dispatch(&signer, &config, Operation::Shasta, &packet).unwrap();
+        let reply = dispatch(&signer, &config, Operation::Shasta, packet).unwrap();
         assert_eq!(reply.status, 413);
         assert!(
             String::from_utf8(reply.body)
@@ -193,7 +193,7 @@ mod tests {
         let mut request = request();
         request.payload.data_source.tx_data_from_blob = vec![vec![0; COLLECTION_BUDGET]];
         let packet = request.encode().unwrap();
-        let result = dispatch(&signer, &config, Operation::Etna, &packet).unwrap();
+        let result = dispatch(&signer, &config, Operation::Etna, packet).unwrap();
         let reply: Raiko2ProofResponse = serde_json::from_slice(&result.body).unwrap();
         assert_eq!(result.status, 413);
         assert_eq!(reply.error.unwrap().code, "RESOURCE_LIMIT");
@@ -212,7 +212,7 @@ mod tests {
             });
         request.payload.shared_codes = vec![vec![b','; COLLECTION_BUDGET + 1].into()];
         let packet = request.encode().unwrap();
-        assert!(decode_etna(&packet).is_ok());
+        assert!(decode_etna(packet).is_ok());
     }
 
     #[test]
@@ -220,7 +220,7 @@ mod tests {
         let signer = NoSignProvider::default();
         let config = ServiceConfig::default();
         for op in [Operation::Etna, Operation::Shasta, Operation::Aggregate] {
-            let result = dispatch(&signer, &config, op, b"{}").unwrap();
+            let result = dispatch(&signer, &config, op, b"{}".to_vec()).unwrap();
             let reply: Raiko2ProofResponse = serde_json::from_slice(&result.body).unwrap();
             assert_eq!(result.status, 400);
             let error = reply.error.unwrap();
@@ -239,7 +239,7 @@ mod tests {
         trailing.push(0);
         let metadata = Raiko2EtnaRequest::metadata(&packet).unwrap();
         for body in [metadata, &packet[..packet.len() - 1], &trailing] {
-            let result = dispatch(&signer, &config, Operation::Etna, body).unwrap();
+            let result = dispatch(&signer, &config, Operation::Etna, body.to_vec()).unwrap();
             let reply: Raiko2ProofResponse = serde_json::from_slice(&result.body).unwrap();
             assert_eq!(result.status, 400);
             let error = reply.error.unwrap();

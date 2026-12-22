@@ -16,7 +16,7 @@ use raiko2_prover::{
     gaiko2::{Gaiko2Config, Gaiko2Prover},
     remote_prover::{
         ETNA_NATIVE_STACK_BYTES, EtnaHostSources, prepare_etna_request, prepare_etna_sp1_request,
-        protocol::{EtnaHostRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES},
+        protocol::{EtnaHostRequest, RAIKO2_ETNA_MAX_COMPACT_BYTES},
         verify_native_etna_request,
     },
 };
@@ -116,10 +116,10 @@ fn write_fresh(path: &Path, bytes: &[u8]) -> Result<()> {
 fn read_job(path: &Path, max_blocks: usize) -> Result<EtnaHostRequest> {
     let mut input = Vec::new();
     File::open(path)?
-        .take(RAIKO2_ETNA_MAX_REQUEST_BYTES as u64 + 1)
+        .take(RAIKO2_ETNA_MAX_COMPACT_BYTES as u64 + 1)
         .read_to_end(&mut input)?;
     ensure!(
-        input.len() <= RAIKO2_ETNA_MAX_REQUEST_BYTES,
+        input.len() <= RAIKO2_ETNA_MAX_COMPACT_BYTES,
         "caller input exceeds the Etna request byte limit"
     );
     let job: EtnaHostRequest =

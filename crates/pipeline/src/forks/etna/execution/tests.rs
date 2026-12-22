@@ -492,18 +492,18 @@ async fn only_a_missing_manifest_method_uses_the_legacy_witness_batch() {
 
 #[cfg(feature = "etna-host")]
 #[test]
-fn only_code_can_spend_the_extra_sp1_budget() {
+fn only_code_can_spend_the_extra_packet_budget() {
     use raiko2_guest_common::etna::wire::{
-        RAIKO2_ETNA_MAX_REQUEST_BYTES as SGX, SP1_ETNA_MAX_REQUEST_BYTES as SP1,
+        RAIKO2_ETNA_MAX_METADATA_BYTES as METADATA, RAIKO2_ETNA_MAX_REQUEST_BYTES as PACKET,
     };
-    let mut budget = ResourceBudget::new(SP1);
-    budget.charge(SGX, "metadata").unwrap();
+    let mut budget = ResourceBudget::new(PACKET);
+    budget.charge(METADATA, "metadata").unwrap();
     assert!(budget.charge(1, "metadata").is_err());
-    budget.charge_total(SP1 - SGX, "code").unwrap();
+    budget.charge_total(PACKET - METADATA, "code").unwrap();
     assert!(budget.charge_total(1, "code").is_err());
     assert!(
-        ResourceBudget::new(SGX)
-            .charge_total(SGX + 1, "code")
+        ResourceBudget::new(METADATA)
+            .charge_total(METADATA + 1, "code")
             .is_err()
     );
 }

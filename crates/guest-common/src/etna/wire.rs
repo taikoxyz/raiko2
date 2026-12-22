@@ -17,11 +17,11 @@ use std::{
 /// v7 frames JSON metadata followed by length-prefixed raw execution code.
 pub const RAIKO2_ETNA_REQUEST_SCHEMA: &str = "raiko2-etna-request-v7";
 
-/// Maximum v7 packet for SGX and maximum framed metadata for both backends.
-pub const RAIKO2_ETNA_MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum JSON metadata including the magic and length prefix.
+pub const RAIKO2_ETNA_MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
-/// The offline SP1 path can carry more raw code without enlarging the JSON budget.
-pub const SP1_ETNA_MAX_REQUEST_BYTES: usize = 512 * 1024 * 1024;
+/// Maximum complete v7 packet, including all raw code frames.
+pub const RAIKO2_ETNA_MAX_REQUEST_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +80,7 @@ impl<'a> PacketWriter<'a> {
         Self {
             bytes,
             written: 0,
-            limit: RAIKO2_ETNA_MAX_REQUEST_BYTES,
+            limit: RAIKO2_ETNA_MAX_METADATA_BYTES,
         }
     }
 }
@@ -108,10 +108,7 @@ impl Write for PacketWriter<'_> {
 impl Raiko2EtnaRequest {
     /// Bound and isolate the JSON for SGX collection limits before deserialization.
     pub fn metadata(bytes: &[u8]) -> Result<&[u8]> {
-        Self::bounded_metadata(bytes, RAIKO2_ETNA_MAX_REQUEST_BYTES)
-    }
-
-    fn bounded_metadata(bytes: &[u8], limit: usize) -> Result<&[u8]> {
+        let limit = RAIKO2_ETNA_MAX_REQUEST_BYTES;
         ensure!(
             bytes.len() <= limit,
             "Etna request exceeds the {} MiB body limit",
@@ -122,27 +119,25 @@ impl Raiko2EtnaRequest {
             .context("invalid Etna packet magic")?;
         let metadata = read_frame(&mut frames)?;
         ensure!(
-            metadata.len() <= RAIKO2_ETNA_MAX_REQUEST_BYTES - HEADER_LEN,
+            metadata.len() <= RAIKO2_ETNA_MAX_METADATA_BYTES - HEADER_LEN,
             "Etna metadata exceeds the byte limit"
         );
         Ok(metadata)
     }
 
-    /// Decode a borrowed SGX packet, retaining only the raw code frames.
+    /// Decode a borrowed packet, retaining only the raw code frames.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        Self::decode_packet(bytes, RAIKO2_ETNA_MAX_REQUEST_BYTES, Bytes::copy_from_slice)
+        Self::decode_packet(bytes, Bytes::copy_from_slice)
     }
 
-    /// Take ownership of the SP1 input so code frames share its immutable backing buffer.
-    pub fn decode_sp1(packet: Vec<u8>) -> Result<Self> {
+    /// Take ownership of the input so code frames share its immutable backing buffer.
+    pub fn decode_owned(packet: Vec<u8>) -> Result<Self> {
         let bytes = Bytes::from(packet);
-        Self::decode_packet(&bytes, SP1_ETNA_MAX_REQUEST_BYTES, |frame| {
-            bytes.slice_ref(frame)
-        })
+        Self::decode_packet(&bytes, |frame| bytes.slice_ref(frame))
     }
 
-    fn decode_packet(bytes: &[u8], limit: usize, retain: impl Fn(&[u8]) -> Bytes) -> Result<Self> {
-        let metadata = Self::bounded_metadata(bytes, limit)?;
+    fn decode_packet(bytes: &[u8], retain: impl Fn(&[u8]) -> Bytes) -> Result<Self> {
+        let metadata = Self::metadata(bytes)?;
         let mut request: Self =
             serde_json::from_slice(metadata).context("invalid Etna metadata")?;
         let count = request.code_count()?;
@@ -177,7 +172,7 @@ impl Raiko2EtnaRequest {
         Ok(count)
     }
 
-    fn write_packet(&self, out: &mut PacketWriter, limit: usize) -> Result<()> {
+    fn write_packet(&self, out: &mut PacketWriter) -> Result<()> {
         ensure!(
             self.code_count()? == self.payload.shared_codes.len(),
             "Etna code pool length mismatch"
@@ -189,7 +184,7 @@ impl Raiko2EtnaRequest {
             let len = u32::try_from(out.written - HEADER_LEN)?;
             bytes[MAGIC.len()..HEADER_LEN].copy_from_slice(&len.to_le_bytes());
         }
-        out.limit = limit;
+        out.limit = RAIKO2_ETNA_MAX_REQUEST_BYTES;
         for code in &self.payload.shared_codes {
             out.write_all(&u32::try_from(code.len())?.to_le_bytes())?;
             out.write_all(code)?;
@@ -200,23 +195,14 @@ impl Raiko2EtnaRequest {
     /// Measure the bounded backend packet without duplicating it in memory.
     pub fn encoded_len(&self) -> Result<usize> {
         let mut out = PacketWriter::new(None);
-        self.write_packet(&mut out, RAIKO2_ETNA_MAX_REQUEST_BYTES)?;
+        self.write_packet(&mut out)?;
         Ok(out.written)
     }
 
     /// Encode the v7 packet with little-endian u32 frame lengths.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        self.encode_with_limit(RAIKO2_ETNA_MAX_REQUEST_BYTES)
-    }
-
-    /// Encode the same v7 format with the larger SP1-only code budget.
-    pub fn encode_sp1(&self) -> Result<Vec<u8>> {
-        self.encode_with_limit(SP1_ETNA_MAX_REQUEST_BYTES)
-    }
-
-    fn encode_with_limit(&self, limit: usize) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        self.write_packet(&mut PacketWriter::new(Some(&mut bytes)), limit)?;
+        self.write_packet(&mut PacketWriter::new(Some(&mut bytes)))?;
         Ok(bytes)
     }
 }
@@ -258,19 +244,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sp1_extra_space_is_only_for_code_frames() {
-        let mut packet = vec![0; RAIKO2_ETNA_MAX_REQUEST_BYTES + 1];
+    fn extra_space_is_only_for_code_frames() {
+        let mut packet = vec![0; RAIKO2_ETNA_MAX_METADATA_BYTES + 1];
         packet[..MAGIC.len()].copy_from_slice(MAGIC);
-        let max = (RAIKO2_ETNA_MAX_REQUEST_BYTES - HEADER_LEN) as u32;
+        let max = (RAIKO2_ETNA_MAX_METADATA_BYTES - HEADER_LEN) as u32;
         packet[MAGIC.len()..HEADER_LEN].copy_from_slice(&max.to_le_bytes());
-        assert!(Raiko2EtnaRequest::bounded_metadata(&packet, SP1_ETNA_MAX_REQUEST_BYTES).is_ok());
+        assert!(Raiko2EtnaRequest::metadata(&packet).is_ok());
         packet[MAGIC.len()..HEADER_LEN].copy_from_slice(&(max + 1).to_le_bytes());
-        assert!(Raiko2EtnaRequest::bounded_metadata(&packet, SP1_ETNA_MAX_REQUEST_BYTES).is_err());
+        assert!(Raiko2EtnaRequest::metadata(&packet).is_err());
     }
 
     #[test]
     fn packet_cap_includes_the_last_byte_and_rejects_overflow_before_writing() {
-        for limit in [RAIKO2_ETNA_MAX_REQUEST_BYTES, SP1_ETNA_MAX_REQUEST_BYTES] {
+        for limit in [
+            RAIKO2_ETNA_MAX_METADATA_BYTES,
+            RAIKO2_ETNA_MAX_REQUEST_BYTES,
+        ] {
             let mut bytes = Vec::new();
             let mut writer = PacketWriter::new(Some(&mut bytes));
             writer.limit = limit;

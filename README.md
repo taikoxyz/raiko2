@@ -25,7 +25,7 @@ proof conversion. The [API](docs/API.md#etna-range-tasks) and
 [configuration example](config.example.toml) show how to enable the route.
 Etna preflight [fetches bytecode by hash](docs/API.md#etna-witness-rpc) when
 the witness node supports paging. Older nodes keep the existing batch RPC.
-For offline SP1 packets above the SGX limit, see [Etna SP1](docs/etna-sp1.md).
+For offline SP1 execution and proving, see [Etna SP1](docs/etna-sp1.md).
 
 ## At a Glance
 
@@ -235,7 +235,10 @@ with `raiko2-sgx-prover serve --fork etna --etna-max-blocks 100`, or sets
 CLI overrides env. Only positive block counts are accepted for Etna; other forks
 ignore the Etna environment setting. This setting does not
 change protocol validity checks, request formats, or the independent byte/node
-budgets. See [Etna integration](docs/etna-client-integration.md).
+budgets. The Etna host, SGX service and offline SP1 tool allow 512 MiB per
+packet, including at most 64 MiB of framed metadata. Only execution code
+frames can use the remaining space. The RPC response cap applies separately
+to each response. See [Etna integration](docs/etna-client-integration.md).
 
 The dedicated `raiko2-sgx-prover` runtime stores its Tee signing key only at
 `/var/lib/raiko2/sgx/secrets/priv.key`, inside the manifest's encrypted mount. Tee mode rejects a

@@ -482,10 +482,8 @@ pub fn sp1_image_id_words_from_uuid(raw: &str) -> Result<[u32; 8], String> {
     }
 
     let mut words = [0u32; 8];
-    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
-        let mut word = [0u8; 4];
-        word.copy_from_slice(chunk);
-        words[index] = u32::from_le_bytes(word);
+    for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<4>().0) {
+        *word = u32::from_le_bytes(*chunk);
     }
     Ok(words)
 }

@@ -1,5 +1,5 @@
 use super::{Bytecode, Bytes, WitnessCodePool, witness_program::collect};
-use alloy_primitives::keccak256;
+use alloy_primitives::{hex, keccak256};
 use reth_revm::bytecode::opcode;
 
 fn frame(raw: &Bytes) -> Bytes {
@@ -116,21 +116,26 @@ fn same_page_different_entry_offset_still_checks_each_jump_and_hash() {
 }
 
 #[test]
-fn schedule_only_jumps_outside_the_first_span() {
+fn schedule_programs_that_jump_from_the_entry_block() {
+    // The non-payable check that solc emits jumps within the first span.
+    let solc = hex!("6080604052348015600e575f80fd5b50");
     for (program, warm) in [
         (&[opcode::STOP, opcode::JUMP][..], false),
         (&[opcode::PUSH1, opcode::JUMP, opcode::STOP], false),
-        (&[opcode::PUSH1, 31, opcode::JUMP], false),
+        (&[opcode::PUSH1, 31, opcode::JUMP], true),
         (&[opcode::PUSH1, 32, opcode::JUMP], true),
-        (&[opcode::PUSH2, 0, 3, opcode::JUMPI], false),
+        (&[opcode::PUSH2, 0, 3, opcode::JUMPI], true),
         (&[opcode::PUSH2, 1, 3, opcode::JUMPI], true),
         (&[opcode::PUSH32, opcode::JUMP], false),
         (&[opcode::JUMP], true),
+        (&solc, true),
     ] {
         let mut code = program.to_vec();
         code.resize(512, 0);
         let word = WitnessCodePool::sp1_code_header(&code).unwrap();
         assert_eq!(word & 0x7fff_ffff, 512);
-        assert_eq!(word >> 31, u32::from(warm));
+        assert_eq!(word >> 31, u32::from(warm), "{program:02x?}");
     }
+    let truncated = [opcode::PUSH2, opcode::JUMP];
+    assert_eq!(WitnessCodePool::sp1_code_header(&truncated), Some(2));
 }

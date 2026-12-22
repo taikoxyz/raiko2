@@ -125,6 +125,10 @@ needed. Intermediate roots are never accepted from the host on their own.
   The internal packet is `raiko2-etna-request-v7` and the task policy domain
   is `raiko2-etna-devnet-v6`. A route probe cannot distinguish packet versions.
   The compact job, 15-word landing digest and response frame are unchanged from v6.
+- For deployments already on v7, upgrade the host, SGX service and worker
+  together before sending packets above 64 MiB. The packet version is unchanged.
+  Check the enclave identity and the [SP1 range key](etna-sp1.md#landing-contract)
+  before rollout. The compact job limit remains 2 MiB.
 - The dated SSZ and SGX captures below document the earlier v1 path.
   The new [mainnet fixture](../crates/protocol-etna/tests/fixtures/l1-history/README.md)
   exercises execution history independently of a devnet deployment.
@@ -315,7 +319,10 @@ backends allow 512 MiB total with at most 64 MiB for the magic and framed
 metadata. Only the raw code frames can use the additional space.
 
 The [Etna witness RPC](API.md#etna-witness-rpc) fetches code by hash and
-reuses verified preimages within a range.
+reuses verified preimages within a range. Rust callers upgrading from the
+first v7 build should use `encode()` in place of `encode_sp1()` and
+`decode_owned(packet)` in place of `decode_sp1(packet)`. The shared
+`RAIKO2_ETNA_MAX_REQUEST_BYTES` replaces `SP1_ETNA_MAX_REQUEST_BYTES`.
 
 The JSON metadata contains the following fields.
 
@@ -385,6 +392,20 @@ A parent-only committee opening uses slots 255 and 256.
 The statement's domain, retained parent record and canonical Q identity are also
 bound by L1's recomputed public input. Raiko2 does not add a second RPC approval
 of those public words, collect QCs, choose Q or submit transactions.
+
+### Local paging regression
+
+Set `PACKET` to an existing single-block v7 fixture
+with inline state nodes and `OUTPUT` to a fresh file path. The test serves
+the code over loopback, checks reuse on a second read and rebuilds the
+packet with the original metadata.
+
+```sh
+ETNA_V7_PACKET="$PACKET" ETNA_V7_OUTPUT="$OUTPUT" \
+  cargo test --locked --offline -p raiko2-provider --features etna-host --lib \
+  network::witness::pages::tests::signed_packet_over_loopback -- --ignored --exact --nocapture
+cmp "$PACKET" "$OUTPUT"
+```
 
 ## Caller-owned range jobs and host preflight (2026-12-02)
 

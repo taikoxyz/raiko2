@@ -31,10 +31,12 @@ The magic, metadata length and JSON together must fit in 64 MiB. Only raw
 code frames can use the extra space. The guest keeps these frames as slices
 of the input buffer and verifies the code hashes during execution.
 
-For a larger offline input, use `Raiko2EtnaRequest::encode_sp1()` on an
-assembled request. The network preflight tool and SGX service still enforce
-64 MiB for the complete packet. A packet that fits the SP1 input limit may
-exceed a prover's available memory or execution budget.
+For a larger offline input, run the [preparation CLI](etna-client-handoff.md#diagnostic-cli)
+with `--sp1 "$SP1_CHILD"` and omit all SGX flags. It collects and verifies
+the range before writing the v7 packet. A [paging-capable witness node](API.md#etna-witness-rpc)
+can supply code across several responses. Legacy RPC responses still have to
+fit the configured per-response limit. The main service and SGX retain the
+64 MiB packet limit. Check prover memory and execution budgets separately.
 
 ```bash
 just build-guest sp1

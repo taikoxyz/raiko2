@@ -20,6 +20,8 @@ mod blobs;
 mod blocks;
 mod headers;
 mod witness;
+#[cfg(feature = "etna-host")]
+pub use witness::pages::{EtnaWitnessReader, PagedWitnessBatch};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -319,6 +321,8 @@ impl L2Provider for GethLocalWitnessL2Provider {
 
 #[derive(Clone)]
 pub struct NetworkProvider {
+    #[cfg(feature = "etna-host")]
+    etna_pages: Option<(crate::etna::ReadRpc, RpcL2Provider)>,
     _l1_client: RpcClient,
     l1_provider: DynProvider,
     l2_provider: Arc<dyn L2Provider>,
@@ -401,21 +405,24 @@ impl NetworkProvider {
     ) -> RaikoResult<Self> {
         use crate::etna::build_bounded_rpc_client;
 
-        let l1_client = build_bounded_rpc_client(l1_rpc_url, config, max_response_bytes)?;
-        let l2_client = build_bounded_rpc_client(l2_rpc_url, config, max_response_bytes)?;
-        let witness_client = if l2_witness_rpc_url == l2_rpc_url {
-            l2_client.clone()
+        let (l1_client, _) = build_bounded_rpc_client(l1_rpc_url, config, max_response_bytes)?;
+        let (l2_client, l2_read) =
+            build_bounded_rpc_client(l2_rpc_url, config, max_response_bytes)?;
+        let (witness_client, pages) = if l2_witness_rpc_url == l2_rpc_url {
+            (l2_client.clone(), l2_read)
         } else {
             build_bounded_rpc_client(l2_witness_rpc_url, config, max_response_bytes)?
         };
         let l2_rpc = RpcL2Provider::from_clients(l2_client, witness_client, None);
-        Self::from_clients(
+        let mut provider = Self::from_clients(
             l1_client,
-            Arc::new(RethL2Provider::new(l2_rpc)),
+            Arc::new(RethL2Provider::new(l2_rpc.clone())),
             None,
             None,
             config,
-        )
+        )?;
+        provider.etna_pages = Some((pages, l2_rpc));
+        Ok(provider)
     }
 
     /// # Errors
@@ -487,6 +494,8 @@ impl NetworkProvider {
         })?;
 
         Ok(Self {
+            #[cfg(feature = "etna-host")]
+            etna_pages: None,
             _l1_client: l1_client,
             l1_provider,
             l2_provider,
@@ -533,6 +542,13 @@ pub async fn fetch_l2_headers(
 
 #[async_trait::async_trait]
 impl Provider for NetworkProvider {
+    #[cfg(feature = "etna-host")]
+    fn etna_witness_reader(&self) -> Option<EtnaWitnessReader<'_>> {
+        self.etna_pages
+            .as_ref()
+            .map(|(rpc, l2)| EtnaWitnessReader::new(rpc, l2))
+    }
+
     async fn batch_blocks(&self, block_numbers: &[u64]) -> RaikoResult<Vec<RethBlock>> {
         self.l2_provider.batch_blocks(block_numbers).await
     }

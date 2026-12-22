@@ -23,7 +23,9 @@ existing `GET /v4/tasks/{id}` endpoint for the proof. The
 [Etna client handoff](docs/etna-client-handoff.md) describes the request and
 proof conversion. The [API](docs/API.md#etna-range-tasks) and
 [configuration example](config.example.toml) show how to enable the route.
-For local SP1 proving from the same v7 witness, see [Etna SP1](docs/etna-sp1.md).
+Etna preflight [fetches bytecode by hash](docs/API.md#etna-witness-rpc) when
+the witness node supports paging. Older nodes keep the existing batch RPC.
+For offline SP1 packets above the SGX limit, see [Etna SP1](docs/etna-sp1.md).
 
 ## At a Glance
 

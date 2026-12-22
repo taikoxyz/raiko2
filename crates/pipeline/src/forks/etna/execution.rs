@@ -14,16 +14,33 @@ const UINT48_MAX: u64 = (1 << 48) - 1;
 const METERED_BLOCK_BATCH: usize = 32;
 const METERED_WITNESS_BATCH: usize = 8;
 
-pub(super) struct ResourceBudget(usize);
+pub(super) struct ResourceBudget {
+    remaining: usize,
+    metadata: usize,
+}
 
 impl ResourceBudget {
     #[cfg(feature = "etna-host")]
-    pub(super) const fn new(max_bytes: usize) -> Self {
-        Self(max_bytes)
+    pub(super) fn new(max_bytes: usize) -> Self {
+        use raiko2_guest_common::etna::wire::RAIKO2_ETNA_MAX_REQUEST_BYTES;
+        Self {
+            remaining: max_bytes,
+            // Only code frames may use the extra capacity of an offline SP1 packet.
+            metadata: max_bytes.min(RAIKO2_ETNA_MAX_REQUEST_BYTES),
+        }
     }
 
     pub(super) fn charge(&mut self, bytes: usize, context: &str) -> RaikoResult<()> {
-        self.0 = self.0.checked_sub(bytes).ok_or_else(|| {
+        Self::debit(&mut self.metadata, bytes, context)?;
+        self.charge_total(bytes, context)
+    }
+
+    fn charge_total(&mut self, bytes: usize, context: &str) -> RaikoResult<()> {
+        Self::debit(&mut self.remaining, bytes, context)
+    }
+
+    fn debit(remaining: &mut usize, bytes: usize, context: &str) -> RaikoResult<()> {
+        *remaining = remaining.checked_sub(bytes).ok_or_else(|| {
             RaikoError::Preflight(format!(
                 "Etna {context} exceeds aggregate resource byte limit"
             ))
@@ -31,10 +48,19 @@ impl ResourceBudget {
         Ok(())
     }
 
+    #[cfg(feature = "etna-host")]
     pub(super) fn charge_witness(&mut self, witness: &ExecutionWitness) -> RaikoResult<()> {
+        self.charge_metadata(witness)?;
+        for code in &witness.codes {
+            self.charge(code.len(), "L1 witness code")?;
+        }
+        Ok(())
+    }
+
+    fn charge_metadata(&mut self, witness: &ExecutionWitness) -> RaikoResult<()> {
         self.charge_nodes(&witness.state)?;
-        for bytes in witness.codes.iter().chain(&witness.keys) {
-            self.charge(bytes.len(), "witness codes or keys")?;
+        for key in &witness.keys {
+            self.charge(key.len(), "witness keys")?;
         }
         Ok(())
     }
@@ -136,7 +162,14 @@ pub(super) async fn collect_execution(
     let parent_header = ancestor_headers.pop().ok_or_else(|| {
         RaikoError::Preflight("Etna execution parent header is missing".to_owned())
     })?;
-    let witnesses = collect_witnesses(provider, execution_heights, storage_targets, budget).await?;
+    let witnesses = collect_witnesses(
+        provider,
+        execution_heights,
+        &blocks,
+        storage_targets,
+        budget,
+    )
+    .await?;
     Ok(EtnaExecutionResources {
         parent_header,
         blocks,
@@ -197,20 +230,53 @@ async fn collect_blocks(
 async fn collect_witnesses(
     provider: &dyn Provider,
     execution_heights: &[u64],
+    blocks: &[Block],
     storage_targets: &StorageProofTargets,
     mut budget: Option<&mut ResourceBudget>,
 ) -> RaikoResult<Vec<ExecutionWitness>> {
-    let count = execution_heights.len();
+    let count = blocks.len();
     let witness_batch = if budget.is_some() {
         METERED_WITNESS_BATCH
     } else {
         count
     };
+    #[cfg(feature = "etna-host")]
+    let mut reader = provider.etna_witness_reader();
     let mut witnesses = Vec::with_capacity(count);
     for (index, heights) in execution_heights.chunks(witness_batch).enumerate() {
         let start = index * witness_batch;
         let end = start + heights.len();
-        let mut chunk = provider.batch_witnesses(heights).await?;
+        #[cfg(feature = "etna-host")]
+        let paged = if let Some(source) = &mut reader {
+            let remaining = budget.as_ref().map_or(usize::MAX, |b| b.remaining);
+            source
+                .try_batch(&blocks[start..end], remaining)
+                .await?
+                .map(|batch| (batch.witnesses, batch.new_code_bytes))
+        } else {
+            None
+        };
+        #[cfg(not(feature = "etna-host"))]
+        let paged: Option<(Vec<ExecutionWitness>, usize)> = None;
+
+        let mut chunk = if let Some((chunk, bytes)) = paged {
+            if let Some(budget) = budget.as_deref_mut() {
+                budget.charge_total(bytes, "shared witness code")?;
+            }
+            chunk
+        } else {
+            #[cfg(feature = "etna-host")]
+            {
+                reader = None;
+            }
+            let chunk = provider.batch_witnesses(heights).await?;
+            if let Some(budget) = budget.as_deref_mut() {
+                for code in chunk.iter().flat_map(|w| &w.codes) {
+                    budget.charge_total(code.len(), "witness code")?;
+                }
+            }
+            chunk
+        };
         require_batch_len("witness", chunk.len(), heights.len())?;
         for (witness, height) in chunk.iter().zip(heights) {
             if !witness.state_indices.is_empty() {
@@ -219,7 +285,7 @@ async fn collect_witnesses(
                 )));
             }
             if let Some(budget) = budget.as_deref_mut() {
-                budget.charge_witness(witness)?;
+                budget.charge_metadata(witness)?;
             }
         }
         // The provider takes execution heights and derives the parent height internally.

@@ -15,7 +15,7 @@ use raiko2_primitives::ProofType;
 use raiko2_prover::{
     gaiko2::{Gaiko2Config, Gaiko2Prover},
     remote_prover::{
-        ETNA_NATIVE_STACK_BYTES, EtnaHostSources, prepare_etna_request,
+        ETNA_NATIVE_STACK_BYTES, EtnaHostSources, prepare_etna_request, prepare_etna_sp1_request,
         protocol::{EtnaHostRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES},
         verify_native_etna_request,
     },
@@ -39,6 +39,9 @@ struct Cli {
     l1_rpc: Url,
     #[arg(long)]
     l2_rpc: Url,
+    /// Dedicated execution witness endpoint. Defaults to --l2-rpc.
+    #[arg(long)]
+    l2_witness_rpc: Option<Url>,
     #[arg(long)]
     comet_rpc: Url,
     #[arg(long)]
@@ -50,8 +53,11 @@ struct Cli {
     #[arg(long)]
     unsettled_limit: u64,
     /// Concrete SGX child verifier, independent of the Inbox's outer composition.
-    #[arg(long)]
-    sgx_verifier: Address,
+    #[arg(long, required_unless_present = "sp1")]
+    sgx_verifier: Option<Address>,
+    /// Prepare an offline SP1 packet for this child verifier, with up to 512 MiB total.
+    #[arg(long, value_name = "VERIFIER", conflicts_with_all = ["sgx_verifier", "sgx_url", "proof_output"])]
+    sp1: Option<Address>,
     #[arg(long, default_value_t = 64)]
     max_blocks: usize,
     #[arg(long, default_value_t = 30)]
@@ -77,7 +83,10 @@ impl Cli {
             self.l1_chain_id > 0
                 && !self.inbox.is_zero()
                 && !self.staking.is_zero()
-                && !self.sgx_verifier.is_zero()
+                && self
+                    .sgx_verifier
+                    .or(self.sp1)
+                    .is_some_and(|addr| !addr.is_zero())
                 && self.unsettled_limit > 0
                 && self.max_blocks > 0
                 && self.rpc_timeout_seconds > 0
@@ -128,9 +137,10 @@ async fn run(cli: Cli) -> Result<()> {
         concurrency_limit: 4,
         ..RpcClientConfig::default()
     };
-    let l2 = NetworkProvider::new_etna_pair_with_config(
+    let l2 = NetworkProvider::new_etna_pair_with_witness_rpc(
         cli.l1_rpc.as_str(),
         cli.l2_rpc.as_str(),
+        cli.l2_witness_rpc.as_ref().unwrap_or(&cli.l2_rpc).as_str(),
         &rpc_config,
         cli.max_rpc_response_bytes,
     )?;
@@ -154,13 +164,20 @@ async fn run(cli: Cli) -> Result<()> {
         cli.max_blocks,
     );
     let started = Instant::now();
-    let request = tokio::time::timeout(
-        Duration::from_secs(cli.prepare_timeout_seconds),
-        prepare_etna_request(&job, &sources, &policy, cli.sgx_verifier),
-    )
-    .await
-    .context("Etna preparation deadline elapsed")??;
-    let encoded = request.encode().context("encode bounded backend packet")?;
+    let (request, encoded) =
+        tokio::time::timeout(Duration::from_secs(cli.prepare_timeout_seconds), async {
+            if let Some(verifier) = cli.sp1 {
+                return Ok::<_, anyhow::Error>(
+                    prepare_etna_sp1_request(&job, &sources, &policy, verifier).await?,
+                );
+            }
+            let verifier = cli.sgx_verifier.context("missing SGX child verifier")?;
+            let request = prepare_etna_request(&job, &sources, &policy, verifier).await?;
+            let encoded = request.encode().context("encode bounded backend packet")?;
+            Ok((request, encoded))
+        })
+        .await
+        .context("Etna preparation deadline elapsed")??;
     // Strict MPT/execution replay in debug builds needs more than the default thread stack.
     let request = std::thread::Builder::new()
         .name("etna-native-preflight".to_owned())
@@ -212,4 +229,54 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?
         .block_on(run(cli))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_sp1_cannot_submit_large_packets_to_sgx() {
+        let address = "0x1111111111111111111111111111111111111111";
+        let base = [
+            "prepare",
+            "--request",
+            "job.json",
+            "--output",
+            "out.bin",
+            "--l1-rpc",
+            "http://localhost:1",
+            "--l2-rpc",
+            "http://localhost:2",
+            "--comet-rpc",
+            "http://localhost:3",
+            "--l1-chain-id",
+            "1",
+            "--inbox",
+            address,
+            "--staking",
+            address,
+            "--unsettled-limit",
+            "1",
+        ];
+        let parse =
+            |args: &[&str]| Cli::try_parse_from(base.into_iter().chain(args.iter().copied()));
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--sgx-verifier", address]).unwrap().sp1.is_none());
+        let sp1 = parse(&["--sp1", address, "--l2-witness-rpc", "http://localhost:4"]).unwrap();
+        assert!(sp1.sgx_verifier.is_none());
+        assert_eq!(sp1.l2_witness_rpc.unwrap().port(), Some(4));
+        assert!(parse(&["--sp1", address, "--sgx-verifier", address]).is_err());
+        assert!(
+            parse(&[
+                "--sp1",
+                address,
+                "--sgx-url",
+                "http://localhost:5",
+                "--proof-output",
+                "proof.json"
+            ])
+            .is_err()
+        );
+    }
 }

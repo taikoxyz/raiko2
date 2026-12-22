@@ -101,6 +101,26 @@ registration or on-chain acceptance. Worker loss ends the session and pending
 requests can receive HTTP 503. The service never automatically replays a job.
 See [worker rollout](operations.md#switching-sgx-workers) for signer changes.
 
+## Etna witness RPC
+
+Etna preflight uses the configured `rpc.pairs[*].l2_witness_rpc` or falls
+back to `l2_rpc` when it is unset. On a [paging-capable Alethia-Reth
+node](https://github.com/taikoxyz/alethia-reth/pull/298), enable
+`--proofs-history` and the debug namespace on a trusted endpoint.
+
+For each validated execution block, Raiko2 calls `debug_executionWitnessManifestV1`
+with its hash and checks the returned block and parent identities. It requests
+up to 256 missing hashes at a time from `debug_executionWitnessCodesV1` at that
+same block. Each page may return a shorter prefix. Raiko2 verifies each code
+hash and shares the preimage only within that range. The manifest and page
+limits are 32 MiB and 4 MiB of RLP respectively. The configured response
+limit applies to the whole JSON-RPC response including Base64 overhead.
+
+If the first manifest call returns JSON-RPC method-not-found (`-32601`),
+the entire range uses the existing `debug_executionWitness` path.
+Timeouts, invalid responses, missing pages and hash mismatches fail preflight.
+The public job format and the 64 MiB SGX packet limit are unchanged.
+
 ## Etna SGX development endpoint
 
 The dedicated SGX backend exposes `POST /prove/etna` only under

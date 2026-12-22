@@ -28,7 +28,7 @@ use crate::rpc::{RpcClientConfig, configure_rpc_transport};
 use crate::rpc::RpcRetryConfig;
 
 #[derive(Clone)]
-pub(super) struct ReadRpc {
+pub(crate) struct ReadRpc {
     client: reqwest::Client,
     endpoint: Url,
     max_response_bytes: usize,
@@ -91,7 +91,7 @@ impl ReadRpc {
         })
     }
 
-    pub(super) async fn request<T: DeserializeOwned>(
+    pub(crate) async fn request<T: DeserializeOwned>(
         &self,
         method: &str,
         params: impl Serialize,
@@ -107,7 +107,7 @@ impl ReadRpc {
     }
 
     /// Return None only for an unambiguous JSON-RPC method-not-found response.
-    pub(super) async fn request_if_supported<T: DeserializeOwned>(
+    pub(crate) async fn request_if_supported<T: DeserializeOwned>(
         &self,
         method: &str,
         params: impl Serialize,
@@ -214,7 +214,7 @@ pub(crate) fn build_bounded_rpc_client(
     rpc_url: &str,
     config: &RpcClientConfig,
     max_response_bytes: usize,
-) -> RaikoResult<RpcClient> {
+) -> RaikoResult<(RpcClient, ReadRpc)> {
     let url = Url::parse(rpc_url)
         .map_err(|error| RaikoError::Configuration(format!("invalid Etna RPC URL: {error}")))?;
     let is_local = guess_local_url(url.as_str());
@@ -223,11 +223,12 @@ pub(crate) fn build_bounded_rpc_client(
         Duration::from_millis(config.timeout_ms),
         max_response_bytes,
     )?;
-    Ok(configure_rpc_transport(
-        BoxTransport::new(BoundedAlloyHttp(rpc)),
+    let client = configure_rpc_transport(
+        BoxTransport::new(BoundedAlloyHttp(rpc.clone())),
         is_local,
         config,
-    ))
+    );
+    Ok((client, rpc))
 }
 
 #[derive(Clone)]
@@ -303,7 +304,7 @@ mod tests {
             },
             ..RpcClientConfig::default()
         };
-        let client = build_bounded_rpc_client(&server.base_url(), &config, 128).unwrap();
+        let (client, _) = build_bounded_rpc_client(&server.base_url(), &config, 128).unwrap();
         let error = client
             .request::<_, String>("eth_chainId", ())
             .await

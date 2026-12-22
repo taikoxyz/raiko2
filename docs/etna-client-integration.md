@@ -552,8 +552,10 @@ For a linked worktree, use the shared-target convention in `AGENTS.md`.
 verified packet to a fresh file. `--sgx-url` and `--proof-output` must be supplied
 together to obtain the existing public proof after native validation. This tool
 has no L1 transaction, instance-registration or deployment path. It uses the
-shared 64 MiB request bound, per-response caps, deadlines and bounded execution
-batches; these limits are operator policy, not fields controlled by the job.
+[Etna witness RPC](API.md#etna-witness-rpc), per-response caps, deadlines and
+bounded execution batches. SGX packets fit within 64 MiB. The offline
+`--sp1 <VERIFIER>` mode allows up to 512 MiB with the same 64 MiB metadata
+budget. The operator selects the mode independently of the job.
 
 Independent full-native mock-source verification covers genuine signed-QC/MPT/
 execution fixtures for unlanded `(2,4]` and generation-origin `(0,1]`. The Q MPT

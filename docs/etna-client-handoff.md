@@ -178,6 +178,12 @@ endpoint URLs, deployment identities and limits.
   --sgx-url "$ETNA_SGX_URL" --proof-output "$ETNA_PROOF_JSON"
 ```
 
+Use `--l2-witness-rpc "$ETNA_WITNESS_RPC"` for a separate [witness
+endpoint](API.md#etna-witness-rpc). It defaults to `--l2-rpc`.
+For an offline SP1 packet, replace the last two lines of the example
+with `--sp1 "$SP1_CHILD"`. This mode requires the SP1 child verifier
+and cannot submit to SGX. See [SP1 packet limits](etna-sp1.md#execute-the-range).
+
 For the verified deployment, staking was
 `0x1670010000000000000000000000000000010003` and the unsettled limit was `3600`.
 `ETNA_SGX_URL` is the service base URL. The validation used

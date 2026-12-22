@@ -6,25 +6,17 @@ use super::{
     ParentConsensusWitness,
 };
 use alethia_reth_block::config::TaikoEvmConfig;
-use alloy_eips_execution::eip2718::{Decodable2718, Encodable2718};
 use alloy_primitives::B256;
 use anyhow::{ensure, Context, Result};
-use etna_core::{
-    comet::{
-        codec::{decode_canonical_block, decode_canonical_commit},
-        validators::Validators,
-    },
-    l1_header::L1HeaderView,
-    params::MAX_SET_MEMBERS,
-};
+use etna_core::{comet::validators::Validators, l1_header::L1HeaderView, params::MAX_SET_MEMBERS};
 use raiko2_primitives::ExecutionWitness;
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
     input::{ConsensusRangeInput, RangeInput},
     l1_history::{L1HistoryLimits, L1HistoryProof},
+    projection::EncodedTransaction,
     range::{RangeBlock, RangeProjectionContext},
 };
-use reth_ethereum_primitives::TransactionSigned;
 
 /// Borrows an owned request into the existing DA, L1 ancestry, range and strict EVM component.
 ///
@@ -43,24 +35,19 @@ pub fn verify_range_input_execution(
     limits: L1HistoryLimits,
     config: &TaikoEvmConfig,
 ) -> Result<B256> {
-    with_decoded_range(
-        input,
-        context,
-        execution_witnesses.blocks.len(),
-        limits,
-        |blocks, proof| {
-            verify_blob_range_statement_execution(
-                source,
-                blocks,
-                context,
-                &input.statement.as_statement(),
-                &input.parent_execution_header,
-                proof,
-                execution_witnesses,
-                config,
-            )
-        },
-    )
+    validate_range_counts(input, context, execution_witnesses.blocks.len())?;
+    with_borrowed_range(input, limits, |blocks, proof| {
+        verify_blob_range_statement_execution(
+            source,
+            blocks,
+            context,
+            &input.statement.as_statement(),
+            &input.parent_execution_header,
+            proof,
+            execution_witnesses,
+            config,
+        )
+    })
 }
 
 /// Borrows owned inputs into the actual state-authenticated native consensus composer.
@@ -114,8 +101,8 @@ pub fn verify_range_input_consensus(
         consensus.parent.is_some() == (context.parent_height > context.origin_height),
         "Etna owned parent consensus bootstrap presence mismatch"
     );
-    // Check every native byte budget before decoding any native object. These decodes retain
-    // upstream native types, signatures and timestamps; the composer authenticates the results.
+    // Bound native inputs before allocating views. The composer canonically decodes
+    // both bodies and standalone commits before starting EVM replay.
     ensure!(
         consensus
             .original_blocks
@@ -130,12 +117,6 @@ pub fn verify_range_input_consensus(
             .all(|raw| !raw.is_empty() && raw.len() <= parameters.max_commit_bytes),
         "Etna owned commit exceeds trusted byte limit"
     );
-    for raw in &consensus.original_blocks {
-        decode_canonical_block(raw)?;
-    }
-    for raw in &consensus.required_commits {
-        decode_canonical_commit(raw)?;
-    }
     let parent_sets = consensus
         .parent
         .as_ref()
@@ -181,26 +162,20 @@ pub fn verify_range_input_consensus(
         anchors: &anchors,
         parent,
     };
-    with_decoded_range(
-        &input.range,
-        context,
-        execution_witnesses.blocks.len(),
-        limits,
-        |blocks, proof| {
-            verify_blob_range_statement_consensus(
-                source,
-                blocks,
-                context,
-                &input.range.statement.as_statement(),
-                &input.range.parent_execution_header,
-                proof,
-                execution_witnesses,
-                config,
-                parameters,
-                witness,
-            )
-        },
-    )
+    with_borrowed_range(&input.range, limits, |blocks, proof| {
+        verify_blob_range_statement_consensus(
+            source,
+            blocks,
+            context,
+            &input.range.statement.as_statement(),
+            &input.range.parent_execution_header,
+            proof,
+            execution_witnesses,
+            config,
+            parameters,
+            witness,
+        )
+    })
 }
 
 fn validate_range_counts(
@@ -226,63 +201,49 @@ fn validate_range_counts(
         "Etna owned range execution witness count mismatch"
     );
     for block in &input.blocks {
-        let bytes = block
-            .execution_transactions
-            .iter()
-            .try_fold(0usize, |total, tx| total.checked_add(tx.len()))
-            .context("Etna owned transaction byte count overflow")?;
-        ensure!(
-            bytes <= context.max_envelope_bytes,
-            "Etna owned transactions exceed the trusted envelope limit"
-        );
+        // Nonempty entries let the byte limit bound the number of borrowed spans too.
+        let mut remaining = context.max_envelope_bytes;
+        for tx in &block.execution_transactions {
+            ensure!(!tx.is_empty(), "empty Etna transaction");
+            remaining = remaining
+                .checked_sub(tx.len())
+                .context("Etna owned transactions exceed the trusted envelope limit")?;
+        }
     }
     Ok(())
 }
 
-fn with_decoded_range<T>(
+fn with_borrowed_range<T>(
     input: &RangeInput,
-    context: &RangeProjectionContext,
-    witness_count: usize,
     limits: L1HistoryLimits,
     callback: impl for<'a, 'b> FnOnce(
-        &[RangeBlock<'a, TransactionSigned>],
+        &[RangeBlock<'a, EncodedTransaction<'a>>],
         L1HistoryProof<'b>,
     ) -> Result<T>,
 ) -> Result<T> {
-    validate_range_counts(input, context, witness_count)?;
     input.l1_history.with_proof(limits, |proof| {
-        let transactions = input
+        // Match each supplied byte string directly. Replay decodes and checks
+        // canonicality once, from the DA-bound original, one block at a time.
+        let transactions: Vec<Vec<_>> = input
             .blocks
             .iter()
-            .enumerate()
-            .map(|(block_index, block)| {
+            .map(|block| {
                 block
                     .execution_transactions
                     .iter()
-                    .enumerate()
-                    .map(|(tx_index, encoded)| {
-                        let tx =
-                            TransactionSigned::decode_2718_exact(encoded).with_context(|| {
-                                format!("invalid owned Etna transaction {block_index}:{tx_index}")
-                            })?;
-                        ensure!(
-                            tx.encoded_2718() == *encoded,
-                            "noncanonical owned Etna transaction {block_index}:{tx_index}"
-                        );
-                        Ok(tx)
-                    })
-                    .collect::<Result<Vec<_>>>()
+                    .map(|tx| EncodedTransaction(tx))
+                    .collect()
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect();
         let blocks: Vec<_> = input
             .blocks
             .iter()
-            .enumerate()
-            .map(|(index, block)| RangeBlock {
+            .zip(&transactions)
+            .map(|(block, execution_transactions)| RangeBlock {
                 comet_header: &block.comet_header,
                 comet_transactions: &block.comet_transactions,
                 execution_header: &block.execution_header,
-                execution_transactions: &transactions[index],
+                execution_transactions,
             })
             .collect();
         callback(&blocks, proof)

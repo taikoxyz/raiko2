@@ -11,7 +11,8 @@ use etna_core::{
     domain::{DeploymentDomain, chain_id},
 };
 use raiko2_protocol_etna::projection::{
-    ExecutionProjection, ProjectionContext, ProjectionError, verify_execution_projection,
+    EncodedTransaction, ExecutionProjection, ProjectionContext, ProjectionError,
+    verify_execution_projection,
 };
 use tendermint::Hash;
 
@@ -154,6 +155,42 @@ fn recovery_origin_binds_exact_execution_item_with_opaque_app_hash() {
     );
     assert_eq!(projection.anchor_number(), 0x01_02_03);
     assert_eq!(projection.anchor_witness(), None);
+}
+
+#[test]
+fn borrowed_and_typed_transactions_bind_the_same_ordered_envelope_bytes() {
+    let transactions = signed_transactions();
+    let fixture = Fixture::new(&transactions);
+    let encoded = transactions.each_ref().map(Encodable2718::encoded_2718);
+    let mut borrowed = encoded.each_ref().map(|tx| EncodedTransaction(tx));
+    let verify = |txs: &[EncodedTransaction<'_>]| {
+        verify_execution_projection(
+            &fixture.comet_header,
+            &fixture.comet_transactions,
+            &fixture.execution_header,
+            txs,
+            &fixture.context,
+        )
+    };
+    let projection = verify(&borrowed).unwrap();
+    let typed = fixture.verify(&transactions).unwrap();
+    for (raw, tx) in projection
+        .transaction_bytes()
+        .iter()
+        .zip(typed.transaction_bytes())
+    {
+        assert!(core::ptr::eq(*raw, *tx));
+    }
+    assert_eq!(projection.transaction_bytes().len(), 2);
+    borrowed.swap(0, 1);
+    assert!(matches!(
+        verify(&borrowed),
+        Err(ProjectionError::ExecutionTransactions)
+    ));
+    assert!(matches!(
+        verify(&borrowed[1..]),
+        Err(ProjectionError::ExecutionTransactions)
+    ));
 }
 
 #[test]

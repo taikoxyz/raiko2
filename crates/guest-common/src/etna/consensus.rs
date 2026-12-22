@@ -9,12 +9,9 @@ use anyhow::{ensure, Context, Result};
 use etna_core::{
     comet::{
         codec::{decode_canonical_block, decode_canonical_commit},
-        native::{Block as CometBlock, Commit, CommitSig},
+        native::{Commit, CommitSig},
         validators::Validators,
-        verify::{
-            block_parts, header_hash, verify_body_at_origin, verify_native_commit,
-            CertifiedBlockRef,
-        },
+        verify::{header_hash, verify_body_at_origin, verify_native_commit, CertifiedBlockRef},
     },
     extra_data::ExtraData,
     fallback::FallbackKeys,
@@ -29,13 +26,13 @@ use raiko2_protocol_etna::{
     anchor::{COMMITTEE_INBOX_SLOTS, REFERENCE_INBOX_SLOTS},
     consensus::{authenticate_origin, derive_signers, origin_slots},
     coverage::{verify_required_native_commits, CoverageContext, ExpectedValidatorSets},
+    projection::TransactionInput,
     range::{RangeBlock, RangeProjectionContext},
     statement::LandStatement,
 };
 use raiko2_stateless::read_storage_batch_with_witness_resources;
-use reth_ethereum_primitives::TransactionSigned;
 use std::collections::BTreeMap;
-use tendermint::block::Header as CometHeader;
+use tendermint::block::{parts, Header as CometHeader};
 
 /// Deployment parameters and decode budgets supplied by the authenticated caller.
 #[derive(Clone, Copy, Debug)]
@@ -119,7 +116,7 @@ struct Governance<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn verify_blob_range_statement_consensus(
     source: &InputDataSource,
-    blocks: &[RangeBlock<'_, TransactionSigned>],
+    blocks: &[RangeBlock<'_, impl TransactionInput>],
     context: &RangeProjectionContext,
     statement: &LandStatement<'_>,
     parent_execution_header: &Header,
@@ -159,6 +156,21 @@ pub fn verify_blob_range_statement_consensus(
             .all(|raw| !raw.is_empty() && raw.len() <= parameters.max_commit_bytes),
         "Etna commit exceeds trusted byte limit"
     );
+    ensure!(
+        blocks.len() <= context.max_blocks,
+        "Etna range exceeds the trusted block limit"
+    );
+    let commits = consensus
+        .required_commits
+        .iter()
+        .map(|raw| decode_canonical_commit(raw))
+        .collect::<Result<Vec<_>, _>>()?;
+    let bodies = authenticate_bodies(
+        blocks,
+        context.origin_height,
+        consensus.original_blocks,
+        commits.last().context("missing Etna terminal QC")?,
+    )?;
     let digest = verify_blob_range_statement_execution(
         source,
         blocks,
@@ -213,7 +225,6 @@ pub fn verify_blob_range_statement_consensus(
     let origin_set = Validators::from_members(&consensus.origin_fallback_keys.validator_set())
         .context("invalid Etna origin fallback validators")?;
 
-    let decoded = authenticate_bodies(blocks, context, consensus.original_blocks)?;
     let parent = authenticate_parent(context, consensus.parent)?;
     let governance = authenticate_governance(
         blocks,
@@ -231,7 +242,7 @@ pub fn verify_blob_range_statement_consensus(
             .clone()
     }];
 
-    for (index, (block, body)) in blocks.iter().zip(&decoded).enumerate() {
+    for (index, (block, body)) in blocks.iter().zip(&bodies).enumerate() {
         let state_header = if index == 0 {
             parent_execution_header
         } else {
@@ -243,7 +254,7 @@ pub fn verify_blob_range_statement_consensus(
         } else {
             Some(&schedule[index - 1])
         };
-        let missing = missing_validators(body, parent_signers, context.origin_height)?;
+        let missing = missing_validators(body.last_commit.as_ref(), parent_signers)?;
         // Read the snapshot even for an unusable header: all 128 records are authenticated.
         let read_snapshot = state_height > context.origin_height;
         let mut requests = Vec::with_capacity(
@@ -305,14 +316,7 @@ pub fn verify_blob_range_statement_consensus(
         };
         schedule.push(next);
     }
-    verify_embedded_commits(
-        blocks,
-        &decoded,
-        consensus.original_blocks,
-        &schedule,
-        parent,
-        context,
-    )?;
+    verify_embedded_commits(blocks, &bodies, &schedule, parent, context)?;
     let headers: Vec<_> = blocks
         .iter()
         .map(|block| block.comet_header.clone())
@@ -324,11 +328,6 @@ pub fn verify_blob_range_statement_consensus(
             next: &pair[1],
         })
         .collect();
-    let commits = consensus
-        .required_commits
-        .iter()
-        .map(|raw| decode_canonical_commit(raw))
-        .collect::<Result<Vec<_>, _>>()?;
     // Native commit verification binds header/height/domain/keys; additionally bind its part set
     // to the original canonical body, even when a different valid standalone round is supplied.
     for commit in &commits {
@@ -338,13 +337,9 @@ pub fn verify_blob_range_statement_consensus(
             .checked_sub(context.parent_height + 1)
             .and_then(|offset| usize::try_from(offset).ok())
             .context("Etna QC outside range")?;
-        let raw = consensus
-            .original_blocks
-            .get(offset)
-            .context("Etna QC outside range")?;
-        let (raw, _) = decode_canonical_block(raw)?;
+        let body = bodies.get(offset).context("Etna QC outside range")?;
         ensure!(
-            commit.block_id.part_set_header == block_parts(&raw)?,
+            commit.block_id.part_set_header == body.part_set,
             "Etna QC original block part-set mismatch"
         );
     }
@@ -363,19 +358,18 @@ pub fn verify_blob_range_statement_consensus(
 }
 
 /// Verify the actual predecessor certificate committed by every supplied body.
-/// Covered predecessors additionally bind their full part-set to the canonical
+/// The body pass already bound every covered predecessor's part set to the
 /// original body. The excluded parent has no body witness; its authenticated
 /// header and active set still bind the incoming QC's hash, signatures and power.
 fn verify_embedded_commits(
-    blocks: &[RangeBlock<'_, TransactionSigned>],
-    decoded: &[CometBlock],
-    originals: &[Vec<u8>],
+    blocks: &[RangeBlock<'_, impl TransactionInput>],
+    bodies: &[CheckedBody],
     schedule: &[Validators],
     parent: Option<ParentConsensusWitness<'_>>,
     context: &RangeProjectionContext,
 ) -> Result<()> {
     let chain_id = etna_core::domain::chain_id(&context.domain)?;
-    for (index, body) in decoded.iter().enumerate() {
+    for (index, body) in bodies.iter().enumerate() {
         if index == 0 && context.parent_height == context.origin_height {
             // Body authentication enforces the generation's explicit no-parent case.
             ensure!(
@@ -392,11 +386,6 @@ fn verify_embedded_commits(
             let parent = parent.context("missing Etna parent consensus bootstrap")?;
             (parent.header, parent.active)
         } else {
-            let (raw, _) = decode_canonical_block(&originals[index - 1])?;
-            ensure!(
-                commit.block_id.part_set_header == block_parts(&raw)?,
-                "Etna embedded QC original predecessor part-set mismatch"
-            );
             (blocks[index - 1].comet_header, &schedule[index - 1])
         };
         verify_native_commit(commit, header, active, &chain_id).with_context(|| {
@@ -440,62 +429,69 @@ fn authenticate_parent<'a>(
     Ok(Some(parent))
 }
 
-fn authenticate_bodies(
-    blocks: &[RangeBlock<'_, TransactionSigned>],
-    context: &RangeProjectionContext,
-    originals: &[Vec<u8>],
-) -> Result<Vec<CometBlock>> {
-    blocks
-        .iter()
-        .zip(originals)
-        .map(|(block, raw)| {
-            let (raw_block, decoded) = decode_canonical_block(raw)?;
-            ensure!(
-                decoded.header == *block.comet_header && decoded.data == block.comet_transactions,
-                "Etna original Comet body differs from the DA-bound range"
-            );
-            ensure!(
-                raw_block
-                    .evidence
-                    .as_ref()
-                    .is_none_or(|list| list.evidence.is_empty()),
-                "Etna block contains forbidden evidence"
-            );
-            // This value serves only the shared body check's part-set argument. It is never a QC,
-            // never enters signer derivation, and is never counted toward certificate coverage.
-            let mut shape = Commit::default();
-            shape.block_id.part_set_header = block_parts(&raw_block)?;
-            verify_body_at_origin(
-                CertifiedBlockRef {
-                    block: &decoded,
-                    raw_block: raw,
-                    commit: &shape,
-                },
-                block.execution_header.number,
-                context.origin_height,
-            )?;
-            Ok(decoded)
-        })
-        .collect()
+/// Keep only the fields used after the native body checks. Every actual
+/// certificate still needs its own signature and voting-power verification.
+struct CheckedBody {
+    last_commit: Option<Commit>,
+    part_set: parts::Header,
 }
 
-fn missing_validators(
-    body: &CometBlock,
-    signers: Option<&Validators>,
+fn authenticate_bodies(
+    blocks: &[RangeBlock<'_, impl TransactionInput>],
     origin_height: u64,
-) -> Result<Vec<Address>> {
-    if body.header.height.value() == origin_height + 1 {
+    originals: &[Vec<u8>],
+    terminal: &Commit,
+) -> Result<Vec<CheckedBody>> {
+    // The terminal has a standalone QC. Walking backwards lets the upstream
+    // verifier check every earlier body's part set against its successor's
+    // actual LastCommit without hashing the same protobuf again.
+    let mut bodies: Vec<CheckedBody> = Vec::with_capacity(blocks.len());
+    for (block, raw) in blocks.iter().zip(originals).rev() {
+        let commit = match bodies.last() {
+            Some(successor) => successor
+                .last_commit
+                .as_ref()
+                .context("missing Etna embedded QC")?,
+            None => terminal,
+        };
+        let (raw_block, decoded) = decode_canonical_block(raw)?;
         ensure!(
-            body.last_commit.is_none(),
-            "Etna generation first block has LastCommit"
+            decoded.header == *block.comet_header && decoded.data == block.comet_transactions,
+            "Etna original Comet body differs from the DA-bound range"
         );
+        ensure!(
+            raw_block
+                .evidence
+                .as_ref()
+                .is_none_or(|list| list.evidence.is_empty()),
+            "Etna block contains forbidden evidence"
+        );
+        verify_body_at_origin(
+            CertifiedBlockRef {
+                block: &decoded,
+                raw_block: raw,
+                commit,
+            },
+            block.execution_header.number,
+            origin_height,
+        )
+        .context("Etna original body or part-set mismatch")?;
+        bodies.push(CheckedBody {
+            last_commit: decoded.last_commit,
+            part_set: commit.block_id.part_set_header,
+        });
+    }
+    bodies.reverse();
+    Ok(bodies)
+}
+
+fn missing_validators(last: Option<&Commit>, signers: Option<&Validators>) -> Result<Vec<Address>> {
+    // Only the first block of a generation has neither a parent set nor a LastCommit.
+    if last.is_none() && signers.is_none() {
         return Ok(vec![]);
     }
     let signers = signers.context("missing Etna parent signer set")?;
-    let last = body
-        .last_commit
-        .as_ref()
-        .context("missing Etna LastCommit")?;
+    let last = last.context("missing Etna LastCommit")?;
     let committed: Vec<_> = last
         .signatures
         .iter()
@@ -511,7 +507,7 @@ fn missing_validators(
 }
 
 fn authenticate_governance<'a>(
-    blocks: &[RangeBlock<'_, TransactionSigned>],
+    blocks: &[RangeBlock<'_, impl TransactionInput>],
     parent_header: &Header,
     context: &RangeProjectionContext,
     consensus: ConsensusWitness<'a>,
@@ -585,6 +581,7 @@ mod tests {
     use alloy_consensus::TrieAccount;
     use alloy_primitives::{hex, keccak256, KECCAK256_EMPTY};
     use etna_core::{domain::DeploymentDomain, key::ConsensusKey};
+    use reth_ethereum_primitives::TransactionSigned;
     use risc0_ethereum_trie::Trie;
 
     fn inbox_witness(
@@ -658,12 +655,14 @@ mod tests {
         )
         .unwrap();
         let (_, comet) = decode_canonical_block(&raw).unwrap();
-        let blocks = execution_headers.each_ref().map(|header| RangeBlock {
-            comet_header: &comet.header,
-            comet_transactions: &[],
-            execution_header: header,
-            execution_transactions: &[],
-        });
+        let blocks = execution_headers
+            .each_ref()
+            .map(|header| RangeBlock::<TransactionSigned> {
+                comet_header: &comet.header,
+                comet_transactions: &[],
+                execution_header: header,
+                execution_transactions: &[],
+            });
         let context = RangeProjectionContext {
             domain: DeploymentDomain {
                 l1_chain_id: U256::from(1),

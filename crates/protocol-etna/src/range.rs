@@ -13,7 +13,6 @@
 
 use alloc::vec::Vec;
 use alloy_consensus::Header as ExecutionHeader;
-use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{B256, U256, keccak256};
 use core::cmp::Ordering;
 use etna_core::{comet::verify::header_hash, domain::DeploymentDomain, params::UINT48_MAX};
@@ -21,8 +20,8 @@ use tendermint::{Hash, block::Header as CometHeader};
 
 use crate::{
     projection::{
-        ExecutionProjection, ProjectionContext, ProjectionError, decode_anchor_number,
-        verify_execution_header_round_trip, verify_execution_projection,
+        ExecutionProjection, ProjectionContext, ProjectionError, TransactionInput,
+        decode_anchor_number, verify_execution_header_round_trip, verify_execution_projection,
     },
     statement::{LandStatement, LandStatementError, cut_leaf},
 };
@@ -192,7 +191,7 @@ pub enum RangeStatementProjectionError {
 /// # Errors
 /// Returns an error for an invalid range, mismatched statement field or
 /// interior cut.
-pub fn verify_range_statement_projection<'a, T: Encodable2718>(
+pub fn verify_range_statement_projection<'a, T: TransactionInput>(
     blocks: &[RangeBlock<'a, T>],
     context: &RangeProjectionContext,
     statement: &LandStatement<'_>,
@@ -290,7 +289,7 @@ pub fn verify_range_statement_projection<'a, T: Encodable2718>(
 /// Returns an error for invalid endpoints or block count, an invalid excluded
 /// parent, failed per-block projection or anchor transition, or a mismatched
 /// terminal identity.
-pub fn verify_range_projection<'a, T: Encodable2718>(
+pub fn verify_range_projection<'a, T: TransactionInput>(
     blocks: &[RangeBlock<'a, T>],
     context: &RangeProjectionContext,
     parent_execution_header: &ExecutionHeader,

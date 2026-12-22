@@ -1,4 +1,4 @@
-//! Etna v7 witness transport shared by SGX and SP1.
+//! Etna v8 witness transport shared by SGX and SP1.
 
 pub use super::Raiko2EtnaExecutionWitness;
 use super::{EtnaCodeFrames, EtnaExecutionWitnesses};
@@ -15,13 +15,13 @@ use std::{
     io::{self, Write},
 };
 
-/// v7 frames JSON metadata followed by length-prefixed raw execution code.
-pub const RAIKO2_ETNA_REQUEST_SCHEMA: &str = "raiko2-etna-request-v7";
+/// v8 frames JSON metadata followed by length-prefixed raw execution code.
+pub const RAIKO2_ETNA_REQUEST_SCHEMA: &str = "raiko2-etna-request-v8";
 
 /// Maximum JSON metadata including the magic and length prefix.
 pub const RAIKO2_ETNA_MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
-/// Maximum complete v7 packet, including all raw code frames.
+/// Maximum complete v8 packet, including all raw code frames.
 pub const RAIKO2_ETNA_MAX_REQUEST_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,8 +55,8 @@ pub struct Raiko2EtnaPayload {
     pub expected_statement_hash: B256,
 }
 
-pub(super) const MAGIC: &[u8; 4] = b"ETN7";
-pub(super) const SP1_MAGIC: &[u8; 4] = b"ETP7";
+pub(super) const MAGIC: &[u8; 4] = b"ETN8";
+pub(super) const SP1_MAGIC: &[u8; 4] = b"ETP8";
 const HEADER_LEN: usize = MAGIC.len() + 4;
 
 fn read_frame<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
@@ -234,7 +234,7 @@ impl Raiko2EtnaRequest {
         true
     }
 
-    /// Encode private SP1 stdin, falling back to unmodified v7 if padding would
+    /// Encode private SP1 stdin, falling back to unmodified v8 if padding would
     /// exceed the packet budget. External packets always use [Self::encode].
     pub fn encode_sp1(&self) -> Result<Vec<u8>> {
         self.encode_sp1_with_limit(RAIKO2_ETNA_MAX_REQUEST_BYTES)
@@ -253,7 +253,7 @@ impl Raiko2EtnaRequest {
         Ok(out.written)
     }
 
-    /// Encode the v7 packet with little-endian u32 frame lengths.
+    /// Encode the v8 packet with little-endian u32 frame lengths.
     pub fn encode(&self) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         self.write_packet(&mut PacketWriter::new(Some(&mut bytes)), None)?;

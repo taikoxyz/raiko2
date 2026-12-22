@@ -166,8 +166,11 @@ The compact job stays within 2 MiB. Execution code is fetched separately.
 The dedicated SGX backend exposes `POST /prove/etna` only under
 `serve --fork etna`. Send the [binary witness packet](etna-client-integration.md#http-boundary)
 produced by host preflight with `Content-Type: application/octet-stream`.
-The `raiko2-etna-request-v7` packet carries the initial L2 history once and
-pools execution code even for a single block. Other media types return HTTP 415.
+The `raiko2-etna-request-v8` packet carries the initial L2 history once,
+pools execution code and derives transactions from each original Comet block.
+Upgrade the host and SGX backend together and regenerate older backend packets.
+The compact `POST /v4/proof/etna` job is unchanged. Other media types on the
+SGX endpoint return HTTP 415.
 The response remains `raiko2-proof-v1` JSON.
 
 The host's `[prover.etna].max_blocks` and the backend's `serve --etna-max-blocks N` or

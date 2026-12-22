@@ -13,8 +13,8 @@ use etna_core::{
 };
 use raiko2_protocol_etna::projection::{ExecutionProjection, ProjectionError};
 use raiko2_protocol_etna::range::{
-    RangeBlock, RangeProjectionContext, RangeProjectionError, RangeStatementProjectionError,
-    verify_range_projection, verify_range_statement_projection,
+    ExecutionTransactions, RangeBlock, RangeProjectionContext, RangeProjectionError,
+    RangeStatementProjectionError, verify_range_projection, verify_range_statement_projection,
 };
 use raiko2_protocol_etna::statement::{LandInput, LandStatement, LandStatementError};
 use tendermint::{
@@ -92,7 +92,7 @@ impl BlockFixture {
             comet_header: &self.comet_header,
             comet_transactions: &self.comet_transactions,
             execution_header: &self.execution_header,
-            execution_transactions: &self.transactions,
+            execution_transactions: ExecutionTransactions::Supplied(&self.transactions),
         }
     }
 
@@ -301,6 +301,35 @@ impl RangeFixture {
         }
         self.context.last_el_hash = el_hash;
         self.relink_comet_after(index);
+    }
+}
+
+#[test]
+fn only_an_explicit_envelope_source_can_omit_a_nonempty_list() {
+    let fixture = RangeFixture::new(17, 17, 3);
+    let expected = fixture.verify().unwrap();
+    let mut blocks = fixture.inputs();
+    assert_eq!(expected[1].transaction_bytes().len(), 1);
+    blocks[1].execution_transactions = ExecutionTransactions::Supplied(&[]);
+    assert!(matches!(
+        verify_range_projection(&blocks, &fixture.context, &fixture.parent_execution_header),
+        Err(RangeProjectionError::Projection {
+            source: ProjectionError::ExecutionTransactions,
+            ..
+        })
+    ));
+    for block in &mut blocks {
+        block.execution_transactions = ExecutionTransactions::FromEnvelope;
+    }
+    let actual =
+        verify_range_projection(&blocks, &fixture.context, &fixture.parent_execution_header)
+            .unwrap();
+    for (projected, supplied) in actual.iter().zip(expected) {
+        assert_eq!(projected.transaction_bytes(), supplied.transaction_bytes());
+        assert_eq!(
+            projected.execution_item_bytes(),
+            supplied.execution_item_bytes()
+        );
     }
 }
 

@@ -224,6 +224,26 @@ pub fn verify_execution_projection<'a, T: TransactionInput>(
     execution_transactions: &[T],
     context: &ProjectionContext,
 ) -> Result<ExecutionProjection<'a>, ProjectionError> {
+    let projection = project_envelope(comet_header, comet_transactions, execution_header, context)?;
+    if execution_transactions.len() != projection.transaction_bytes.len()
+        || !execution_transactions
+            .iter()
+            .zip(&projection.transaction_bytes)
+            .all(|(tx, item)| tx.matches_2718(item))
+    {
+        return Err(ProjectionError::ExecutionTransactions);
+    }
+    Ok(projection)
+}
+
+/// Decode the ordered payload spans directly from the committed execution item.
+/// Callers with a separate transaction list must also check it against these spans.
+pub(crate) fn project_envelope<'a>(
+    comet_header: &tendermint::block::Header,
+    comet_transactions: &'a [Vec<u8>],
+    execution_header: &ExecutionHeader,
+    context: &ProjectionContext,
+) -> Result<ExecutionProjection<'a>, ProjectionError> {
     let [envelope] = comet_transactions else {
         return Err(ProjectionError::CometTransactionCount);
     };
@@ -249,8 +269,7 @@ pub fn verify_execution_projection<'a, T: TransactionInput>(
     require_empty(fields)?;
 
     let anchor_number = verify_execution_header(execution_header, context)?;
-    let transaction_bytes =
-        verify_execution_block(block_fields, execution_header, execution_transactions)?;
+    let transaction_bytes = verify_execution_block(block_fields, execution_header)?;
 
     Ok(ExecutionProjection {
         execution_item_bytes,
@@ -330,10 +349,9 @@ pub(crate) fn decode_anchor_number(
     Ok(fields.anchor)
 }
 
-fn verify_execution_block<'a, T: TransactionInput>(
+fn verify_execution_block<'a>(
     mut fields: &'a [u8],
     header: &ExecutionHeader,
-    transactions: &[T],
 ) -> Result<Vec<&'a [u8]>, ProjectionError> {
     let (header_item, _) = list_item(&mut fields)?;
     let mut tx_items = RlpHeader::decode_bytes(&mut fields, true)?;
@@ -346,18 +364,12 @@ fn verify_execution_block<'a, T: TransactionInput>(
     verify_execution_header_round_trip(header, &encoded_header)?;
 
     let mut transaction_bytes = Vec::new();
-    for tx in transactions {
-        if tx_items.is_empty() {
-            return Err(ProjectionError::ExecutionTransactions);
-        }
+    while !tx_items.is_empty() {
         let committed = RlpHeader::decode_bytes(&mut tx_items, false)?;
-        if !tx.matches_2718(committed) {
+        if committed.is_empty() {
             return Err(ProjectionError::ExecutionTransactions);
         }
         transaction_bytes.push(committed);
-    }
-    if !tx_items.is_empty() {
-        return Err(ProjectionError::ExecutionTransactions);
     }
     Ok(transaction_bytes)
 }

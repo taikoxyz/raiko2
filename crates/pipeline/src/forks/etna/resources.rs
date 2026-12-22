@@ -8,8 +8,13 @@ use etna_core::{domain::DeploymentDomain, extra_data::ExtraData, params::UINT48_
 use raiko2_guest_common::etna::EtnaAcceptancePolicy;
 use raiko2_primitives::{ExecutionWitness, RaikoError, RaikoResult};
 use raiko2_protocol_etna::{
-    input::{ConsensusInput, ConsensusRangeInput, LandStatementInput, RangeBlockInput, RangeInput},
-    range::{RangeBlock, RangeProjectionContext, verify_range_statement_projection},
+    input::{
+        ConsensusBlockInput, ConsensusInput, ConsensusRangeInput, LandStatementInput, RangeInput,
+    },
+    range::{
+        ExecutionTransactions, RangeBlock, RangeProjectionContext,
+        verify_range_statement_projection,
+    },
 };
 use raiko2_provider::{
     Provider, StorageProofTargets,
@@ -162,7 +167,6 @@ pub async fn collect_etna_host_resources(
         origin,
         &consensus.blocks,
         &execution,
-        &mut budget,
     )?;
     let anchors = collect_anchors(
         sources.l1,
@@ -237,7 +241,7 @@ fn switch_start_proxy(
 }
 
 struct ProjectedRange {
-    blocks: Vec<RangeBlockInput>,
+    blocks: Vec<ConsensusBlockInput>,
     covered: BTreeMap<u64, B256>,
     parent_anchor: Option<(u64, B256)>,
 }
@@ -249,7 +253,6 @@ fn project_range(
     origin: u64,
     comet_blocks: &[EtnaCometBlock],
     execution: &EtnaExecutionResources,
-    budget: &mut ResourceBudget,
 ) -> RaikoResult<ProjectedRange> {
     let context = RangeProjectionContext {
         domain: DeploymentDomain {
@@ -275,7 +278,7 @@ fn project_range(
             comet_header: &comet.block.header,
             comet_transactions: &comet.block.data,
             execution_header: &el.header,
-            execution_transactions: &el.body.transactions,
+            execution_transactions: ExecutionTransactions::Supplied(&el.body.transactions),
         })
         .collect();
     let (projections, _) = verify_range_statement_projection(
@@ -290,21 +293,10 @@ fn project_range(
     for (block, projection) in blocks.iter().zip(&projections) {
         let root = anchor_root(block.execution_header)?;
         add_anchor(&mut covered, projection.anchor_number(), root)?;
-        for tx in block.comet_transactions {
-            budget.charge(tx.len(), "projected Comet transactions")?;
-        }
-        for tx in projection.transaction_bytes() {
-            budget.charge(tx.len(), "original execution transactions")?;
-        }
-        range_blocks.push(RangeBlockInput {
+        // The original Comet protobuf is already budgeted and carries both lists.
+        range_blocks.push(ConsensusBlockInput {
             comet_header: block.comet_header.clone(),
-            comet_transactions: block.comet_transactions.to_vec(),
             execution_header: block.execution_header.clone(),
-            execution_transactions: projection
-                .transaction_bytes()
-                .iter()
-                .map(|bytes| bytes.to_vec())
-                .collect(),
         });
     }
     let parent_anchor = if range.parent > origin {

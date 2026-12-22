@@ -554,7 +554,10 @@ impl RangeFixture {
                 comet_header: &block.comet.header,
                 comet_transactions: &block.comet.data,
                 execution_header: &block.execution,
-                execution_transactions: &block.transactions,
+                execution_transactions:
+                    raiko2_protocol_etna::range::ExecutionTransactions::Supplied(
+                        &block.transactions,
+                    ),
             })
             .collect()
     }

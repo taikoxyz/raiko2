@@ -169,7 +169,7 @@ fn trusted_limits_reject_before_borrowed_view_callback() {
 
 #[test]
 fn rejects_legacy_inclusion_fields_even_when_empty_or_zero() {
-    let range = RangeInput {
+    let range: RangeInput = RangeInput {
         blocks: vec![],
         statement: statement(),
         parent_execution_header: alloy_consensus::Header::default(),

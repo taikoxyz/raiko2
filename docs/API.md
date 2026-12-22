@@ -116,6 +116,11 @@ hash and shares the preimage only within that range. The manifest and page
 limits are 32 MiB and 4 MiB of RLP respectively. The configured response
 limit applies to the whole JSON-RPC response including Base64 overhead.
 
+Manifest and code page requests share `rpc.client.concurrency_limit` with
+ordinary calls on the same client. A separate witness URL has its own pool.
+Each attempt holds a slot until the bounded response body finishes and
+releases it before waiting to retry. A zero limit disables throttling.
+
 If the first manifest call returns JSON-RPC method-not-found (`-32601`),
 the entire range uses the existing `debug_executionWitness` path.
 An HTTP 429 or 503 reply to either call repeats only that request, within the

@@ -128,6 +128,29 @@ impl<'a> EtnaWitnessReader<'a> {
         max_bytes: usize,
     ) -> RaikoResult<Option<PagedWitnessBatch>> {
         let mut remaining = max_bytes;
+        let witnesses = self
+            .try_batch_charging(blocks, |bytes| {
+                remaining = remaining
+                    .checked_sub(bytes)
+                    .ok_or_else(|| invalid("code exceeds aggregate resource byte limit"))?;
+                Ok(())
+            })
+            .await?;
+        Ok(witnesses.map(|witnesses| PagedWitnessBatch {
+            witnesses,
+            new_code_bytes: max_bytes - remaining,
+        }))
+    }
+
+    /// Charge each verified page through the caller's resource budget before retaining it.
+    ///
+    /// # Errors
+    /// Propagates the budget's error unchanged. Invalid pages always fail as RPC errors.
+    pub async fn try_batch_charging(
+        &mut self,
+        blocks: &[Block],
+        mut charge: impl FnMut(usize) -> RaikoResult<()>,
+    ) -> RaikoResult<Option<Vec<ExecutionWitness>>> {
         let mut witnesses = Vec::with_capacity(blocks.len());
         for block in blocks {
             let hash = block.header.hash_slow();
@@ -146,7 +169,7 @@ impl<'a> EtnaWitnessReader<'a> {
             if self.targets.is_none() {
                 self.targets = Some(self.l2.witness_context().await?.2);
             }
-            self.fetch_missing(hash, &hashes, &mut remaining).await?;
+            self.fetch_missing(hash, &hashes, &mut charge).await?;
             witness.codes = hashes.iter().map(|h| self.codes[h].clone()).collect();
             witnesses.push((block.header.number, witness));
         }
@@ -155,17 +178,14 @@ impl<'a> EtnaWitnessReader<'a> {
                 .supplement_taiko_system_account_proofs(&mut witnesses, targets)
                 .await?;
         }
-        Ok(Some(PagedWitnessBatch {
-            witnesses: witnesses.into_iter().map(|(_, w)| w).collect(),
-            new_code_bytes: max_bytes - remaining,
-        }))
+        Ok(Some(witnesses.into_iter().map(|(_, w)| w).collect()))
     }
 
     async fn fetch_missing(
         &mut self,
         block: B256,
         hashes: &[B256],
-        remaining: &mut usize,
+        charge: &mut impl FnMut(usize) -> RaikoResult<()>,
     ) -> RaikoResult<()> {
         let mut seen = HashSet::new();
         let missing = hashes
@@ -182,22 +202,22 @@ impl<'a> EtnaWitnessReader<'a> {
             if input.is_empty() {
                 return Err(invalid("empty code page"));
             }
-            let mut count = 0;
+            let mut verified = Vec::with_capacity(requested.len());
+            let mut bytes = 0;
             while !input.is_empty() {
                 let expected = requested
-                    .get(count)
+                    .get(verified.len())
                     .ok_or_else(|| invalid("too many codes"))?;
                 let code = item(&mut input)?;
-                *remaining = remaining
-                    .checked_sub(code.len())
-                    .ok_or_else(|| invalid("code exceeds aggregate resource byte limit"))?;
                 if code.is_empty() || keccak256(code) != *expected {
                     return Err(invalid("empty code or hash mismatch"));
                 }
-                self.codes.insert(*expected, page.slice_ref(code));
-                count += 1;
+                bytes += code.len();
+                verified.push((*expected, page.slice_ref(code)));
             }
-            pending = &pending[count..];
+            charge(bytes)?;
+            pending = &pending[verified.len()..];
+            self.codes.extend(verified);
         }
         Ok(())
     }

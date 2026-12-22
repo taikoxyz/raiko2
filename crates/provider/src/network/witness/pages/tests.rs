@@ -411,3 +411,144 @@ fn mock_pages(server: &MockServer, block: &Block, hashes: &[B256], codes: &[Byte
     }
     pages
 }
+
+#[tokio::test]
+async fn paged_and_ordinary_reads_share_one_slot_until_the_body_finishes() {
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+        time::timeout,
+    };
+    for shared in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let execution = if shared {
+            url.clone()
+        } else {
+            format!("{url}/execution")
+        };
+        let provider = NetworkProvider::new_etna_pair_with_witness_rpc(
+            &execution,
+            &execution,
+            &url,
+            &RpcClientConfig {
+                concurrency_limit: 1,
+                retry: RpcRetryConfig {
+                    max_attempts: 0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            8192,
+        )
+        .unwrap();
+        let mut first = provider.etna_witness_reader().unwrap();
+        let mut second = provider.etna_witness_reader().unwrap();
+        let l2 = first.l2;
+        let ordinary = if shared {
+            &l2.client
+        } else {
+            &l2.witness_client
+        };
+        let blocks = [Block::default()];
+        let code = Bytes::from_static(b"code");
+        let manifest = encoded_manifest(&blocks[0], &[keccak256(&code)]);
+        let server = async {
+            // Two complete readers each fetch a manifest, chain ID and code page.
+            // The seventh request competes with them via the ordinary Alloy client.
+            for _ in 0..7 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(socket);
+                let mut length = None;
+                loop {
+                    let mut line = String::new();
+                    assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = Some(n.trim().parse::<usize>().unwrap());
+                    }
+                }
+                let mut body = vec![0; length.unwrap()];
+                stream.read_exact(&mut body).await.unwrap();
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                let result = match request["method"].as_str().unwrap() {
+                    MANIFEST => json!(manifest),
+                    CODES => page(std::slice::from_ref(&code)),
+                    "eth_chainId" => json!("0x1"),
+                    method => panic!("unexpected {method}"),
+                };
+                let body = json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string();
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(headers.as_bytes()).await.unwrap();
+                assert!(
+                    timeout(Duration::from_millis(35), listener.accept())
+                        .await
+                        .is_err(),
+                    "another request started before the bounded body read finished"
+                );
+                stream.write_all(body.as_bytes()).await.unwrap();
+            }
+        };
+        let reads = async {
+            let (one, two, chain) = tokio::join!(
+                first.try_batch(&blocks, 4),
+                second.try_batch(&blocks, 4),
+                ordinary.request::<_, String>("eth_chainId", ())
+            );
+            assert_eq!(chain.unwrap(), "0x1");
+            for result in [one, two] {
+                assert_eq!(result.unwrap().unwrap().witnesses[0].codes, [code.clone()]);
+            }
+        };
+        timeout(Duration::from_secs(10), async {
+            tokio::join!(server, reads);
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn only_verified_pages_reach_the_callers_budget() {
+    let (server, provider) = fixture();
+    let blocks = [Block::default()];
+    let hash = blocks[0].header.hash_slow();
+    let codes = [Bytes::from_static(b"ok"), Bytes::from_static(b"code")];
+    let hashes = codes.each_ref().map(keccak256);
+    reply(
+        &server,
+        MANIFEST,
+        &json!([hash]),
+        &json!(encoded_manifest(&blocks[0], &hashes)),
+    );
+    let mut reader = provider.etna_witness_reader().unwrap();
+    let mut bad = reply(
+        &server,
+        CODES,
+        &json!([hash, hashes]),
+        &page(&[codes[0].clone(), Bytes::from_static(b"bad")]),
+    );
+    let error = reader
+        .try_batch_charging(&blocks, |_| panic!("charged a malformed page"))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("hash mismatch"));
+    bad.delete();
+    let good = reply(&server, CODES, &json!([hash, hashes]), &page(&codes));
+    let error = reader
+        .try_batch_charging(&blocks, |bytes| {
+            assert_eq!(bytes, 6);
+            Err(RaikoError::Preflight("range budget".to_owned()))
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error,RaikoError::Preflight(s) if s=="range budget"));
+    let batch = reader.try_batch(&blocks, 6).await.unwrap().unwrap();
+    assert_eq!(batch.new_code_bytes, 6);
+    good.assert_hits(2);
+}

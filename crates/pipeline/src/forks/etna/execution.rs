@@ -248,21 +248,21 @@ async fn collect_witnesses(
         let end = start + heights.len();
         #[cfg(feature = "etna-host")]
         let paged = if let Some(source) = &mut reader {
-            let remaining = budget.as_ref().map_or(usize::MAX, |b| b.remaining);
             source
-                .try_batch(&blocks[start..end], remaining)
+                .try_batch_charging(&blocks[start..end], |bytes| {
+                    if let Some(budget) = budget.as_deref_mut() {
+                        budget.charge_total(bytes, "shared witness code")?;
+                    }
+                    Ok(())
+                })
                 .await?
-                .map(|batch| (batch.witnesses, batch.new_code_bytes))
         } else {
             None
         };
         #[cfg(not(feature = "etna-host"))]
-        let paged: Option<(Vec<ExecutionWitness>, usize)> = None;
+        let paged: Option<Vec<ExecutionWitness>> = None;
 
-        let mut chunk = if let Some((chunk, bytes)) = paged {
-            if let Some(budget) = budget.as_deref_mut() {
-                budget.charge_total(bytes, "shared witness code")?;
-            }
+        let mut chunk = if let Some(chunk) = paged {
             chunk
         } else {
             #[cfg(feature = "etna-host")]

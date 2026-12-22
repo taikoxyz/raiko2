@@ -10,7 +10,7 @@ impl super::WitnessCodePool {
     #[must_use]
     pub fn sp1_code_header(code: &[u8]) -> Option<u32> {
         let len = u32::try_from(code.len()).ok().filter(|&n| n < PREWARM)?;
-        Some(if entry_predicts_far_jump(code) {
+        Some(if should_prewarm_jumps(code) {
             len | PREWARM
         } else {
             len
@@ -18,27 +18,38 @@ impl super::WitnessCodePool {
     }
 }
 
-fn entry_predicts_far_jump(mut code: &[u8]) -> bool {
-    let mut near = false;
-    while let Some((&op, rest)) = code.split_first() {
-        code = rest;
-        match op {
+/// The first 32 bytes need no index. Follow one direct jump there to check for later jumps.
+fn should_prewarm_jumps(code: &[u8]) -> bool {
+    let mut remaining = code;
+    let mut followed = false;
+    while let Some((&op, rest)) = remaining.split_first() {
+        remaining = match op {
             opcode::STOP
             | opcode::RETURN
             | opcode::REVERT
             | opcode::SELFDESTRUCT
             | opcode::INVALID => return false,
-            opcode::JUMP | opcode::JUMPI => return !near,
+            opcode::JUMP | opcode::JUMPI => return true,
             opcode::PUSH1..=opcode::PUSH32 => {
                 let n = usize::from(op - opcode::PUSH1) + 1;
                 let Some((imm, tail)) = rest.split_at_checked(n) else {
                     return false;
                 };
-                near = imm[n - 1] < 32 && imm[..n - 1].iter().all(|&b| b == 0);
-                code = tail;
+                let target = usize::from(imm[n - 1]);
+                if !followed
+                    && tail.first() == Some(&opcode::JUMP)
+                    && target < 32
+                    && imm[..n - 1].iter().all(|&b| b == 0)
+                    && code.get(target) == Some(&opcode::JUMPDEST)
+                {
+                    followed = true;
+                    &code[target..]
+                } else {
+                    tail
+                }
             }
-            _ => near = op == opcode::PUSH0,
-        }
+            _ => rest,
+        };
     }
     false
 }

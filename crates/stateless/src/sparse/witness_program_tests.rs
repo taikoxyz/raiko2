@@ -1,5 +1,5 @@
 use super::{Bytecode, Bytes, WitnessCodePool, witness_program::collect};
-use alloy_primitives::keccak256;
+use alloy_primitives::{hex, keccak256};
 use reth_revm::bytecode::opcode;
 
 fn frame(raw: &Bytes) -> Bytes {
@@ -116,21 +116,35 @@ fn same_page_different_entry_offset_still_checks_each_jump_and_hash() {
 }
 
 #[test]
-fn schedule_only_jumps_outside_the_first_span() {
+fn schedule_jump_index_after_at_most_one_direct_near_jump() {
+    let near_stop = hex!("6003565b00");
+    let near_then_far = hex!("6003565b602056");
+    let near_loop = hex!("5b600056");
+    let near_push2 = hex!("610004565b00");
+    let far_push2 = hex!("610104565b00");
+    let solc_non_payable_entry = hex!("608060405234801561000f575f5ffd5b50");
     for (program, warm) in [
         (&[opcode::STOP, opcode::JUMP][..], false),
         (&[opcode::PUSH1, opcode::JUMP, opcode::STOP], false),
-        (&[opcode::PUSH1, 31, opcode::JUMP], false),
+        (&[opcode::PUSH1, 31, opcode::JUMP], true),
         (&[opcode::PUSH1, 32, opcode::JUMP], true),
-        (&[opcode::PUSH2, 0, 3, opcode::JUMPI], false),
+        (&[opcode::PUSH2, 0, 3, opcode::JUMPI], true),
         (&[opcode::PUSH2, 1, 3, opcode::JUMPI], true),
         (&[opcode::PUSH32, opcode::JUMP], false),
         (&[opcode::JUMP], true),
+        (&near_stop, false),
+        (&near_then_far, true),
+        (&near_loop, true),
+        (&near_push2, false),
+        (&far_push2, true),
+        (&solc_non_payable_entry, true),
     ] {
         let mut code = program.to_vec();
         code.resize(512, 0);
         let word = WitnessCodePool::sp1_code_header(&code).unwrap();
         assert_eq!(word & 0x7fff_ffff, 512);
-        assert_eq!(word >> 31, u32::from(warm));
+        assert_eq!(word >> 31, u32::from(warm), "{program:02x?}");
     }
+    let truncated = [opcode::PUSH2, opcode::JUMP];
+    assert_eq!(WitnessCodePool::sp1_code_header(&truncated), Some(2));
 }

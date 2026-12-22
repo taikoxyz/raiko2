@@ -150,7 +150,7 @@ fn preflight(cli: &Cli) -> Result<(SP1Stdin, B256, B256)> {
         Address::ZERO,
     );
     let mut stdin = SP1Stdin::new();
-    stdin.write_vec(request.encode()?);
+    stdin.write_vec(request.encode_sp1()?);
     Ok((stdin, digest, range_pi))
 }
 

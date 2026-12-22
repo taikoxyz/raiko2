@@ -532,6 +532,10 @@ fn observation_validation_error(error: MptObservationError) -> StatelessValidati
     ))
 }
 
+mod witness_program;
+#[cfg(test)]
+mod witness_program_tests;
+
 fn hash_code(code: &Bytes) -> Result<(B256, Bytecode), StatelessValidationError> {
     let bytecode = Bytecode::new_raw_checked(code.clone())
         .map_err(|_| StatelessValidationError::Custom("invalid witness bytecode"))?;
@@ -554,6 +558,21 @@ impl WitnessCodePool {
             .map(hash_code)
             .collect::<Result<_, _>>()
             .map(Self)
+    }
+
+    /// Decode length-prefixed SP1 frames and authenticate each unpadded code.
+    ///
+    /// # Errors
+    /// Returns an error for invalid padding, lengths or bytecode.
+    pub fn from_sp1_frames(frames: &[Bytes]) -> Result<Self, StatelessValidationError> {
+        witness_program::collect(frames).map(Self)
+    }
+
+    /// Length of the zero-extended SP1 code body, excluding the length word.
+    /// Leave room for a truncated PUSH32, a STOP and alignment to the next word.
+    #[must_use]
+    pub const fn sp1_body_len(len: usize) -> usize {
+        (len + 33).next_multiple_of(8)
     }
 
     pub(crate) fn add_to_block(

@@ -535,6 +535,36 @@ fn pooled_code_is_available_only_to_blocks_that_reference_it() {
 }
 
 #[test]
+fn aligned_sp1_frames_preserve_the_statement_and_fall_back_at_the_packet_cap() {
+    use crate::etna::verify_sp1_range;
+    let fixture = fixture_in_generation(1, &[], 0);
+    let (input, source, _) = owned(&fixture, 0);
+    let digest = input.range.statement.as_statement().try_digest().unwrap();
+    let request = range_request(&fixture, input, source, digest, Address::repeat_byte(0x37));
+    let packet = request.encode().unwrap();
+    let mut aligned = request.encode_sp1().unwrap();
+    assert!(aligned.starts_with(b"ETP7"));
+    assert!(Raiko2EtnaRequest::decode(&aligned).is_err());
+    assert_eq!(
+        request.encode_sp1_with_limit(aligned.len()).unwrap(),
+        aligned
+    );
+    assert_eq!(
+        request.encode_sp1_with_limit(aligned.len() - 1).unwrap(),
+        packet
+    );
+    assert_eq!(request.encode_sp1_with_limit(packet.len()).unwrap(), packet);
+    assert!(request.encode_sp1_with_limit(packet.len() - 1).is_err());
+    assert_eq!(
+        verify_sp1_range(aligned.clone()).unwrap(),
+        verify_sp1_range(packet).unwrap()
+    );
+    *aligned.last_mut().unwrap() = 1;
+    let error = verify_sp1_range(aligned).unwrap_err();
+    assert!(format!("{error:#}").contains("invalid SP1 execution padding"));
+}
+
+#[test]
 fn single_block_packet_uses_raw_execution_code_and_rejects_bad_framing() {
     let fixture = fixture_in_generation(1, &[], 0);
     let (input, source, _) = owned(&fixture, 0);

@@ -32,6 +32,16 @@ pub struct Raiko2EtnaExecutionWitness {
     pub code_indices: Vec<u32>,
 }
 
+/// The SP1 transport may provide space for REVM padding in its input buffer.
+/// In both cases the guest derives the code hash and jump destinations locally.
+#[derive(Clone, Copy, Debug)]
+pub enum EtnaCodeFrames<'a> {
+    /// Raw v7 code bytes.
+    Raw(&'a [Bytes]),
+    /// Private SP1 frames containing a length, raw code and checked zero padding.
+    Sp1(&'a [Bytes]),
+}
+
 /// Strict execution resources shared by one projected Etna range.
 #[derive(Clone, Copy, Debug)]
 pub struct EtnaExecutionWitnesses<'a> {
@@ -42,8 +52,8 @@ pub struct EtnaExecutionWitnesses<'a> {
     pub ancestor_headers: &'a [Header],
     /// State nodes shared across execution and consensus witnesses.
     pub shared_state_nodes: &'a [WitnessStateNode],
-    /// Raw bytecodes authenticated by the code hashes read from each block's state.
-    pub shared_codes: &'a [Bytes],
+    /// Code frames authenticated by the code hashes read from each block's state.
+    pub shared_codes: EtnaCodeFrames<'a>,
 }
 
 /// Authenticates the Etna projection and strictly executes every matched block.
@@ -173,15 +183,20 @@ fn replay_projected_blocks(
         "Etna ancestor history must be contiguous and linked to the authenticated parent"
     );
 
+    let (EtnaCodeFrames::Raw(codes) | EtnaCodeFrames::Sp1(codes)) =
+        execution_witnesses.shared_codes;
     ensure!(
-        execution_witnesses.shared_codes.is_empty()
+        codes.is_empty()
             || execution_witnesses
                 .blocks
                 .iter()
                 .all(|b| b.witness.codes.is_empty()),
         "Etna cannot mix pooled and inline execution codes"
     );
-    let code_pool = WitnessCodePool::new(execution_witnesses.shared_codes)?;
+    let code_pool = match execution_witnesses.shared_codes {
+        EtnaCodeFrames::Raw(raw) => WitnessCodePool::new(raw)?,
+        EtnaCodeFrames::Sp1(frames) => WitnessCodePool::from_sp1_frames(frames)?,
+    };
     let chain_spec = config.chain_spec();
     for ((block, projection), execution) in
         blocks.iter().zip(projected).zip(execution_witnesses.blocks)

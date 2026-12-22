@@ -31,6 +31,14 @@ The magic, metadata length and JSON together must fit in 64 MiB. Only raw
 code frames can use the extra space. The guest keeps these frames as slices
 of the input buffer and verifies the code hashes during execution.
 
+After native verification the CLI can pass private `ETP7` frames to SP1.
+The CLI aligns the metadata and reserves zero-filled space after each code
+body so REVM can execute directly from the guest input. The guest checks
+every length and padding byte, hashes only the original bytes and computes
+jump destinations locally. If the padded input would exceed the same caps,
+the CLI sends v7 unchanged. Saved packets, RPC clients and SGX still use
+`ETN7`. Deploy the matching guest before enabling the updated CLI.
+
 For a larger offline input, run the [preparation CLI](etna-client-handoff.md#diagnostic-cli)
 with `--sp1 "$SP1_CHILD"` and omit all SGX flags. It collects and verifies
 the range before writing the v7 packet. A [paging-capable witness node](API.md#etna-witness-rpc)
@@ -111,10 +119,10 @@ SHA-256 of the exact journal. Its own 32-byte journal is
 Use the Etna output fields when configuring a dedicated SP1 child.
 The Shasta registration helper targets other programs.
 
-When upgrading from the v7 build at `1afa0c2e`, check the new Etna range
-program ID against the verifier configuration. The wrapper key stays the
-same, but its journal changes because it binds the range program ID.
-Regenerate compressed range proofs made with the previous key. The 512 MiB
+When upgrading from the v7 build at `1afa0c2e`, check both new Etna SP1
+program IDs against the verifier configuration. The wrapper journal also
+changes because it binds the range program ID. Regenerate compressed
+range proofs made with the previous key. The 512 MiB
 limit applies to witness packets. Saved compressed proofs still have a
 64 MiB limit.
 
@@ -124,9 +132,9 @@ Both Etna SP1 verification keys change. Check the range and wrapper IDs
 against the deployed verifier before rollout. For the same statement and
 child, the landing digest and range journal stay the same.
 
-If the deployment also serves Shasta, check its SP1 proposal key and
-RISC Zero proposal image ID. Both change from the v6 build at `d9d78a9c`.
-The Shasta SP1 aggregation key and RISC Zero aggregation image ID stay
+If the deployment also serves Shasta, check its SP1 proposal and
+aggregation keys and its RISC Zero proposal image ID. These change
+from the v7 build at `1afa0c2e`. The RISC Zero aggregation image stays
 the same.
 
 | Field | Required value |

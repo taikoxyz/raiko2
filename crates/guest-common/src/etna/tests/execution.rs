@@ -396,7 +396,7 @@ impl ExecutingRange {
             blocks: &self.witnesses[start..],
             ancestor_headers: &self.headers[parent.saturating_sub(255)..parent],
             shared_state_nodes: &[],
-            shared_codes: &[],
+            shared_codes: crate::etna::EtnaCodeFrames::Raw(&[]),
         }
     }
 

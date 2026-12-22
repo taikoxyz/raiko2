@@ -167,9 +167,9 @@ timeout_ms = 300000
 # Total Etna submit deadline, including the backend slot wait and HTTP retries.
 # sgx_timeout_ms = 600000
 # prepare_timeout_ms = 600000
-# If the pinned state lacks the fallback keys, search indexed events back to genesis
-# in pages of up to 10,000 L1 blocks. Set a total lookback to limit this search
-# or set 0 to use only the state getters.
+# Omit to try pinned state before searching fallback key events back to genesis.
+# A positive value bounds each log search and checks the window at Q before
+# reading the generation's origin state. Set 0 for state lookups only.
 # max_fallback_log_blocks = 100000
 
 # Optional request sampling policy for proof_type=zk_any.

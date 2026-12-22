@@ -43,11 +43,6 @@ pub enum RaikoError {
     #[error("There was an error running the preflight: {0}")]
     Preflight(String),
 
-    /// The current Etna range exceeds a fixed host or worker capacity.
-    /// Only the caller can choose a smaller range and bind a new statement.
-    #[error("Etna range exceeds proving capacity: {0}")]
-    EtnaResourceLimit(String),
-
     /// For errors produced by the guest provers.
     #[error("There was an error with a guest prover: {0}")]
     Guest(String),
@@ -106,6 +101,12 @@ pub enum RaikoError {
     /// For provider/data fetching errors.
     #[error("Provider error: {0}")]
     Provider(String),
+
+    /// The current Etna range exceeds a fixed host or worker capacity.
+    /// Only the caller can choose a smaller range and bind a new statement.
+    #[cfg(not(target_os = "zkvm"))]
+    #[error("Etna range exceeds proving capacity: {0}")]
+    EtnaResourceLimit(String),
 }
 
 impl RaikoError {
@@ -279,6 +280,7 @@ mod tests {
             },
             RaikoError::RPC("test".into()),
             RaikoError::Preflight("test".into()),
+            #[cfg(not(target_os = "zkvm"))]
             RaikoError::EtnaResourceLimit("test".into()),
             RaikoError::IoWithPath {
                 path: "test".into(),

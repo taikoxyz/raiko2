@@ -11,7 +11,7 @@ use raiko2_primitives::{ExecutionWitness, WitnessHeader, WitnessStateNode};
 use raiko2_primitives_shasta::{proposal_ancestor_header_window, ANCESTOR_HEADER_WINDOW_LIMIT};
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
-    projection::ExecutionProjection,
+    projection::{ExecutionProjection, TransactionInput},
     range::{RangeBlock, RangeProjectionContext},
     statement::LandStatement,
 };
@@ -73,7 +73,7 @@ pub struct EtnaExecutionWitnesses<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn verify_blob_range_statement_execution(
     source: &InputDataSource,
-    blocks: &[RangeBlock<'_, TransactionSigned>],
+    blocks: &[RangeBlock<'_, impl TransactionInput>],
     context: &RangeProjectionContext,
     statement: &LandStatement<'_>,
     parent_execution_header: &Header,
@@ -124,7 +124,7 @@ fn decode_committed_transactions(
 }
 
 fn replay_projected_blocks(
-    blocks: &[RangeBlock<'_, TransactionSigned>],
+    blocks: &[RangeBlock<'_, impl TransactionInput>],
     projected: &[ExecutionProjection<'_>],
     parent_execution_header: &Header,
     authenticated_parent_hash: B256,

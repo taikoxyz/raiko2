@@ -25,14 +25,22 @@ The lander selects a single Q. Preflight authenticates the requested anchors
 using [execution headers and EIP-2935 openings](etna-client-integration.md#l1-ancestry-profile).
 The compact job carries no history proofs or witness mode.
 
-For a generation's fallback keys, preflight first tries `getFallbackKeys()`
-at Q and at the generation's origin. An anchor uses its own pinned state.
-If the list is unavailable or has changed, the host can recover it by the
-authenticated hash from the Inbox's indexed `FallbackKeysUpdated` logs.
-Omit `[prover.etna].max_fallback_log_blocks` to search back to L1 genesis
-in pages of at most 10,000 blocks. Set it to zero for state lookups only.
-A positive value bounds each search to that many blocks ending at the
-queried height, including that block. The preflight deadline still applies.
+Preflight checks the generation's fallback keys against the authenticated
+list hash. It first calls `getFallbackKeys()` at Q. An anchor uses its own
+pinned state. `[prover.etna].max_fallback_log_blocks` controls how the host
+recovers an unavailable or changed list from indexed `FallbackKeysUpdated` logs.
+
+- **Omitted (default)** — For a generation, try the origin state after Q.
+  If needed, search back to L1 genesis from the origin, or from Q if the
+  origin header is unavailable.
+- **Positive** — Search the bounded log window ending at Q before reading
+  origin state. A match skips the origin lookup. Otherwise, the host can
+  search a second window ending at the origin. Each window includes its
+  end block and covers at most the configured number of L1 blocks.
+- **Zero** — Use only pinned state and skip log queries.
+
+Log queries run backwards in pages of up to 10,000 blocks. The preflight
+deadline applies to the entire search.
 
 The JSON body has the two fields below.
 

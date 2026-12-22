@@ -26,6 +26,36 @@ const ENVELOPE_VERSION: u8 = 6;
 const MAX_EXECUTION_ITEM_BYTES: usize = 124_000;
 const MAX_ANCHOR_ITEM_BYTES: usize = 262_144;
 
+/// Original transaction bytes from an owned witness. No decoding or trust is
+/// implied. The execution verifier decodes only the matched envelope spans.
+pub struct EncodedTransaction<'a>(pub &'a [u8]);
+
+mod sealed {
+    pub trait Sealed {}
+    impl<T: super::Encodable2718> Sealed for T {}
+    impl Sealed for super::EncodedTransaction<'_> {}
+}
+
+/// Compare either a node's typed transaction or a guest's original bytes
+/// against the same committed EIP-2718 payload, without trusting cached hashes.
+pub trait TransactionInput: sealed::Sealed {
+    /// Whether the complete bytes match, including the transaction type.
+    fn matches_2718(&self, committed: &[u8]) -> bool;
+}
+
+impl<T: Encodable2718> TransactionInput for T {
+    fn matches_2718(&self, committed: &[u8]) -> bool {
+        // Bound the allocation by the already checked execution item.
+        self.encode_2718_len() == committed.len() && self.encoded_2718() == committed
+    }
+}
+
+impl TransactionInput for EncodedTransaction<'_> {
+    fn matches_2718(&self, committed: &[u8]) -> bool {
+        self.0 == committed
+    }
+}
+
 /// Deployment and chain position independently authenticated by the caller.
 #[derive(Clone, Copy, Debug)]
 pub struct ProjectionContext {
@@ -187,7 +217,7 @@ pub enum ProjectionError {
 ///
 /// Returns an error on a context mismatch, invalid boundary framing, a byte
 /// limit violation, or a mismatch with the committed execution bytes.
-pub fn verify_execution_projection<'a, T: Encodable2718>(
+pub fn verify_execution_projection<'a, T: TransactionInput>(
     comet_header: &tendermint::block::Header,
     comet_transactions: &'a [Vec<u8>],
     execution_header: &ExecutionHeader,
@@ -300,7 +330,7 @@ pub(crate) fn decode_anchor_number(
     Ok(fields.anchor)
 }
 
-fn verify_execution_block<'a, T: Encodable2718>(
+fn verify_execution_block<'a, T: TransactionInput>(
     mut fields: &'a [u8],
     header: &ExecutionHeader,
     transactions: &[T],
@@ -321,9 +351,7 @@ fn verify_execution_block<'a, T: Encodable2718>(
             return Err(ProjectionError::ExecutionTransactions);
         }
         let committed = RlpHeader::decode_bytes(&mut tx_items, false)?;
-        // The original execution item's bound also bounds every string payload.
-        // Compare the proposed encoded length before allocating the encoding.
-        if tx.encode_2718_len() != committed.len() || tx.encoded_2718() != committed {
+        if !tx.matches_2718(committed) {
             return Err(ProjectionError::ExecutionTransactions);
         }
         transaction_bytes.push(committed);

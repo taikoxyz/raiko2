@@ -257,6 +257,39 @@ fn storage_error(error: impl std::fmt::Display) -> StatelessValidationError {
 }
 
 impl SparseState {
+    /// Resolve the state trie against the supplied root without preparing code for execution.
+    pub(super) fn hydrate(
+        witness: &ExecutionWitness,
+        shared_state_nodes: &[WitnessStateNode],
+        pre_state_root: B256,
+    ) -> Result<Self, StatelessValidationError> {
+        #[cfg(feature = "mpt-metrics")]
+        let (rlp_by_digest, witness_hydration) = Self::rlp_by_digest(witness, shared_state_nodes)?;
+        #[cfg(not(feature = "mpt-metrics"))]
+        let rlp_by_digest = Self::rlp_by_digest(witness, shared_state_nodes)?;
+
+        let state = RlpTrie::from_prehashed(pre_state_root, &rlp_by_digest)
+            .map_err(|_| StatelessValidationError::WitnessRevealFailed { pre_state_root })?;
+        #[cfg(feature = "mpt-metrics")]
+        let state_materialization = state.materialization_observation();
+
+        Ok(Self {
+            state,
+            storage_roots: RefCell::default(),
+            storage_paths: RefCell::default(),
+            storage_nodes: RefCell::new(StorageNodes {
+                by_digest: rlp_by_digest,
+                pending: Vec::new(),
+            }),
+            #[cfg(feature = "mpt-metrics")]
+            metrics: RefCell::new(MptWorkloadMetrics {
+                witness_hydration,
+                state_materializations: state_materialization,
+                ..Default::default()
+            }),
+        })
+    }
+
     #[cfg(not(feature = "mpt-metrics"))]
     fn rlp_by_digest(
         witness: &ExecutionWitness,
@@ -477,11 +510,11 @@ impl SparseState {
     }
 
     pub(super) fn storage_from_witness(
-        &mut self,
+        &self,
         address: Address,
         slot: U256,
-    ) -> Result<U256, ProviderError> {
-        self.storage(address, slot)
+    ) -> Result<U256, StatelessValidationError> {
+        self.storage(address, slot).map_err(storage_error)
     }
 }
 
@@ -555,43 +588,14 @@ impl StatelessTrie for SparseState {
         shared_state_nodes: &[WitnessStateNode],
         pre_state_root: B256,
     ) -> Result<(Self, BTreeMap<B256, Bytecode>), StatelessValidationError> {
-        // Index RLP nodes by the hashes computed at construction.
-        #[cfg(feature = "mpt-metrics")]
-        let (rlp_by_digest, witness_hydration) = Self::rlp_by_digest(witness, shared_state_nodes)?;
-        #[cfg(not(feature = "mpt-metrics"))]
-        let rlp_by_digest = Self::rlp_by_digest(witness, shared_state_nodes)?;
-
-        // construct the state trie from the witness data and the given state root
-        let state = RlpTrie::from_prehashed(pre_state_root, &rlp_by_digest)
-            .map_err(|_| StatelessValidationError::WitnessRevealFailed { pre_state_root })?;
-        #[cfg(feature = "mpt-metrics")]
-        let state_materialization = state.materialization_observation();
-
-        // hash all the supplied bytecode
+        let trie = Self::hydrate(witness, shared_state_nodes, pre_state_root)?;
         let bytecode = witness
             .codes
             .iter()
             .map(hash_code)
             .collect::<Result<_, _>>()?;
 
-        Ok((
-            Self {
-                state,
-                storage_roots: RefCell::default(),
-                storage_paths: RefCell::default(),
-                storage_nodes: RefCell::new(StorageNodes {
-                    by_digest: rlp_by_digest,
-                    pending: Vec::new(),
-                }),
-                #[cfg(feature = "mpt-metrics")]
-                metrics: RefCell::new(MptWorkloadMetrics {
-                    witness_hydration,
-                    state_materializations: state_materialization,
-                    ..Default::default()
-                }),
-            },
-            bytecode,
-        ))
+        Ok((trie, bytecode))
     }
 
     /// Returns the `TrieAccount` that corresponds to the `Address`.

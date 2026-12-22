@@ -4,9 +4,7 @@ use std::{error::Error, fs::File, io::Read};
 
 use alloy_primitives::U256;
 use etna_core::l1_header::L1HeaderView;
-use raiko2_guest_common::etna::wire::{
-    Raiko2EtnaRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA,
-};
+use raiko2_guest_common::etna::wire::{Raiko2EtnaRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES};
 use raiko2_protocol_etna::consensus::{authenticate_origin, origin_slots};
 use raiko2_stateless::read_storage_batch_with_witness_resources;
 
@@ -16,13 +14,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     File::open(path)?
         .take(RAIKO2_ETNA_MAX_REQUEST_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > RAIKO2_ETNA_MAX_REQUEST_BYTES {
-        return Err("packet exceeds Etna request size cap".into());
-    }
-    let request: Raiko2EtnaRequest = serde_json::from_slice(&bytes)?;
-    if request.schema != RAIKO2_ETNA_REQUEST_SCHEMA {
-        return Err("wrong request schema".into());
-    }
+    let request = Raiko2EtnaRequest::decode(&bytes)?;
     let input = &request.payload.input;
     let statement = &input.range.statement;
     let reference = L1HeaderView::from_raw(&input.range.l1_history.reference_header)?;

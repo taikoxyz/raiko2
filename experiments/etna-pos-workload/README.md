@@ -82,7 +82,7 @@ See [the existing SP1 recipe](../../xtask/build-guest/src/lib.rs).
 
 ## Prepare and verify a sample
 
-Use a fresh [v6 packet](../../docs/etna-sp1.md) for current runs. The
+Use a fresh [v7 packet](../../docs/etna-sp1.md) for current runs. The
 [archived fixture](fixtures/genuine-two-blocks.manifest.json) requires its
 original revision. Recheck the exact native digest with the existing
 [`verify_etna_request` example](../../crates/sgx-runtime/examples/verify_etna_request.rs).
@@ -102,8 +102,8 @@ rustc --edition 2024 -L "dependency=$sdk_deps" \
 
 For `prepare.rs`, use `-L dependency` and matching `--extern` rlibs from the
 same SDK-free native verification build graph for `alloy_primitives`,
-`etna_core`, `raiko2_guest_common` with `etna-wire`, `raiko2_protocol_etna`,
-`raiko2_stateless` and `serde_json`.
+`etna_core`, `raiko2_guest_common` with `etna-wire`, `raiko2_protocol_etna`
+and `raiko2_stateless`.
 The preparer and native acceptance are outside the VM measurements.
 
 ```sh

@@ -1,6 +1,14 @@
 --- a/crates/stateless/src/sparse.rs
 +++ b/crates/stateless/src/sparse.rs
-@@ -362,6 +362,7 @@
+@@ -266,6 +266,7 @@
+         #[cfg(feature = "mpt-metrics")]
+         let (rlp_by_digest, witness_hydration) = Self::rlp_by_digest(witness, shared_state_nodes)?;
+         #[cfg(not(feature = "mpt-metrics"))]
+         let rlp_by_digest = Self::rlp_by_digest(witness, shared_state_nodes)?;
++        eprintln!("HYDRATING");
+
+         let state = RlpTrie::from_prehashed(pre_state_root, &rlp_by_digest)
+@@ -395,6 +396,7 @@
          #[cfg(feature = "mpt-metrics")]
          self.metrics.borrow_mut().account_reads.record(&observation);
          if let Some(account) = &account {
@@ -8,14 +16,6 @@
              self.storage_roots
                  .borrow_mut()
                  .insert(hashed_address, account.storage_root);
-@@ -518,6 +519,7 @@
-         let (rlp_by_digest, witness_hydration) = Self::rlp_by_digest(witness, shared_state_nodes)?;
-         #[cfg(not(feature = "mpt-metrics"))]
-         let rlp_by_digest = Self::rlp_by_digest(witness, shared_state_nodes)?;
-+        eprintln!("HYDRATING");
-
-         // construct the state trie from the witness data and the given state root
-         let state = RlpTrie::from_prehashed(pre_state_root, &rlp_by_digest)
 @@ -574,6 +576,7 @@
          // The mutation sequence is part of the measured workload: HashMap iteration order is not
          // portable between the native host and zkVM. Canonical sorting keeps split/merge paths and

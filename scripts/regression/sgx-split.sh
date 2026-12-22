@@ -30,10 +30,11 @@ if [[ -z "$addr" ]]; then cat "$work/service.log" >&2; exit 1; fi
 
 # A bad payload fails just that job. The next request must reuse the session.
 post() {
-    curl --noproxy '*' --silent --show-error --max-time 120 --header 'Content-Type: application/json' \
+    curl --noproxy '*' --silent --show-error --max-time 120 --header 'Content-Type: application/octet-stream' \
         --output "$work/response.json" --write-out '%{http_code}' --data-binary "$1" "http://$addr/prove/etna"
 }
-[[ $(post '{') == 400 ]]
+[[ $(post '{}') == 400 ]]
+jq -e '.status == "error" and .error.code == "INVALID_REQUEST" and .result == null' "$work/response.json" >/dev/null
 [[ $(post "@$RAIKO2_ETNA_TEST_REQUEST_OUTPUT") == 200 ]]
 kill -TERM "$pid"
 wait "$pid"

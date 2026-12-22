@@ -6,9 +6,7 @@ mod crypto;
 mod sys;
 
 use etna_core::domain::DeploymentDomain;
-use raiko2_guest_common::etna::wire::{
-    Raiko2EtnaRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA,
-};
+use raiko2_guest_common::etna::wire::Raiko2EtnaRequest;
 use raiko2_guest_common::etna::{
     etna_devnet_config, verify_range_input_acceptance, verify_range_input_consensus,
     verify_range_input_execution, ConsensusParameters, EtnaAcceptancePolicy,
@@ -24,10 +22,8 @@ fn main() {
     let origin_height = sp1_zkvm::io::read::<u64>();
     let max_blocks = usize::try_from(sp1_zkvm::io::read::<u64>()).expect("block budget width");
     let bytes = sp1_zkvm::io::read_vec();
-    assert!(bytes.len() <= RAIKO2_ETNA_MAX_REQUEST_BYTES);
-    let request: Raiko2EtnaRequest = serde_json::from_slice(&bytes).expect("Etna request JSON");
+    let request = Raiko2EtnaRequest::decode(&bytes).expect("Etna request packet");
     drop(bytes);
-    assert_eq!(request.schema, RAIKO2_ETNA_REQUEST_SCHEMA);
     let payload = request.payload;
     let input = &payload.input;
     let statement = &input.range.statement;

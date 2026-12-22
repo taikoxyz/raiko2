@@ -214,7 +214,7 @@ def measure(args):
         packet_bytes = raw_packet.read(MAX_PACKET_BYTES + 1)
     if len(packet_bytes) > MAX_PACKET_BYTES:
         raise ValueError("input exceeds Etna packet cap")
-    packet = args.output / "packet.json"
+    packet = args.output / "packet.bin"
     packet.write_bytes(packet_bytes)
     elf = args.output / "program.elf"
     elf_bytes = args.elf.read_bytes()

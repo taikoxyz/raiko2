@@ -13,16 +13,14 @@ use clap::Parser;
 use raiko2_guest_common::etna::{
     EtnaAcceptancePolicy, etna_devnet_config, verify_range_input_acceptance,
 };
-use raiko2_remote_protocol::{RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest};
-
-const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
+use raiko2_remote_protocol::{RAIKO2_ETNA_MAX_REQUEST_BYTES, Raiko2EtnaRequest};
 
 #[derive(Parser)]
 #[command(
     about = "Verify an Etna request natively, without signing, enclave access or network calls"
 )]
 struct Cli {
-    /// Canonical `Raiko2EtnaRequest` JSON, at most 64 MiB.
+    /// Binary `Raiko2EtnaRequest` packet, at most 64 MiB.
     #[arg(long)]
     request: PathBuf,
     /// Operator-selected covered-block budget; defaults to two blocks.
@@ -52,15 +50,10 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let bytes = read_bounded(
         File::open(&cli.request).context("cannot open Etna request file")?,
-        MAX_REQUEST_BYTES,
+        RAIKO2_ETNA_MAX_REQUEST_BYTES,
     )
     .context("cannot read bounded Etna request")?;
-    let request: Raiko2EtnaRequest =
-        serde_json::from_slice(&bytes).context("invalid canonical Etna request JSON")?;
-    ensure!(
-        request.schema == RAIKO2_ETNA_REQUEST_SCHEMA,
-        "unsupported Etna request schema"
-    );
+    let request = Raiko2EtnaRequest::decode(&bytes).context("invalid Etna request packet")?;
     let payload = &request.payload;
     let max_blocks = cli.max_blocks.get();
     ensure!(
@@ -113,7 +106,7 @@ fn main() -> Result<()> {
             },
             "block_count": payload.input.range.blocks.len(),
             "request_bytes": bytes.len(),
-            "max_request_bytes": MAX_REQUEST_BYTES,
+            "max_request_bytes": RAIKO2_ETNA_MAX_REQUEST_BYTES,
             "max_blocks": max_blocks,
             "l1_chain_id": cli.l1_chain_id,
             "l2_chain_id": chain_id,
@@ -130,13 +123,13 @@ mod tests {
 
     #[test]
     fn accepts_a_request_at_the_byte_limit() {
-        assert_eq!(read_bounded(&b"{}"[..], 2).unwrap(), b"{}");
+        assert_eq!(read_bounded(&b"\x00\xff"[..], 2).unwrap(), b"\x00\xff");
     }
 
     #[test]
-    fn rejects_extra_bytes_after_a_valid_json_prefix() {
+    fn rejects_extra_bytes_beyond_the_packet_limit() {
         assert_eq!(
-            read_bounded(&b"{} "[..], 2).unwrap_err().kind(),
+            read_bounded(&b"\x00\xff\x00"[..], 2).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
     }

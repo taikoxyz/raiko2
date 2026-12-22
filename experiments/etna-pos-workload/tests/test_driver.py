@@ -193,7 +193,7 @@ class IsolatedRunnerTests(unittest.TestCase):
             )
             docker.chmod(0o755)
             elf = root / "program.elf"
-            packet = root / "packet.json"
+            packet = root / "packet.bin"
             elf.touch()
             packet.touch()
             env = {

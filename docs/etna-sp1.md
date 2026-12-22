@@ -2,7 +2,7 @@
 
 This offline path covers one contiguous internal devnet range. The HTTP
 endpoint and the lander still use SGX. The caller chooses the range, the L1
-reference Q and the ordered blobs. [Prepare a v6 packet](etna-client-handoff.md)
+reference Q and the ordered blobs. [Prepare a v7 packet](etna-client-handoff.md)
 without submitting it to SGX, then pass its filename as `ETNA_PACKET`.
 
 ## Reproduce a single-block check
@@ -12,7 +12,7 @@ export the first block of generation zero from the repository root. These addres
 only apply to the fixture.
 
 ```bash
-export ETNA_PACKET="$(mktemp -d)/single.json"
+export ETNA_PACKET="$(mktemp -d)/single.bin"
 RAIKO2_ETNA_SINGLE_BLOCK_TEST_REQUEST_OUTPUT="$ETNA_PACKET" \
   cargo test --locked -p raiko2-guest-common --lib \
   native_acceptance_verifies_genuine_ranges_and_exports_sgx_request
@@ -24,8 +24,17 @@ export SP1_CHILD=0x0000000000000000000000000000000000000099
 ## Execute the range
 
 Use the deployment's L1 chain ID, Inbox, SP1 child verifier and an admission
-limit of 1 through 120 blocks. The image accepts at most 64 MiB. A lower
-service limit can be applied locally. The Inbox enforces the live batch limit.
+limit of 1 through 120 blocks. The Inbox enforces the live batch limit.
+
+The offline CLI and SP1 range guest accept a v7 packet up to 512 MiB.
+The magic, metadata length and JSON together must fit in 64 MiB. Only raw
+code frames can use the extra space. The guest keeps these frames as slices
+of the input buffer and verifies the code hashes during execution.
+
+For a larger offline input, use `Raiko2EtnaRequest::encode_sp1()` on an
+assembled request. The network preflight tool and SGX service still enforce
+64 MiB for the complete packet. A packet that fits the SP1 input limit may
+exceed a prover's available memory or execution budget.
 
 ```bash
 just build-guest sp1
@@ -100,17 +109,17 @@ SHA-256 of the exact journal. Its own 32-byte journal is
 Use the Etna output fields when configuring a dedicated SP1 child.
 The Shasta registration helper targets other programs.
 
-The v6 range program reads the [shared execution code pool](etna-client-integration.md#http-boundary).
-Regenerate older packets and check both the range and wrapper verification
-keys before deployment. The landing digest and range journal stay the same
-for the same statement and child. The wrapper journal changes because it
-binds the range program ID.
+When upgrading from v6, regenerate packets with the v7
+[shared execution code pool](etna-client-integration.md#http-boundary).
+Both Etna SP1 verification keys change. Check the range and wrapper IDs
+against the deployed verifier before rollout. For the same statement and
+child, the landing digest and range journal stay the same. The wrapper
+journal changes because it binds the range program ID.
 
-Compared with the v5 build at `7b9bb1b9`, this build changes both Etna SP1
-keys, both Shasta SP1 keys and the Shasta RISC Zero proposal image ID.
-The Shasta RISC Zero aggregation ID stays the same. Check those identifiers
-against the verifier configuration before rollout. A matching execution
-journal alone cannot establish verifier acceptance.
+If the deployment also serves Shasta, check its SP1 proposal key and
+RISC Zero proposal image ID. Both change from the v6 build at `d9d78a9c`.
+The Shasta SP1 aggregation key and RISC Zero aggregation image ID stay
+the same.
 
 | Field | Required value |
 | --- | --- |

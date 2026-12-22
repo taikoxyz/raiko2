@@ -84,12 +84,13 @@ The separate Shasta blob configuration remains unchanged.
 
 ## SGX provider HTTP limits
 
-The SGX-reth service forwards the original JSON bytes to a single worker. It
+The SGX-reth service forwards the original request bytes to a single worker. It
 accepts `raiko2-shasta-request-v1` up to 256 MiB on `/prove/shasta` and
 `raiko2-shasta-aggregate-request-v1` up to 64 MiB on `/prove/shasta-aggregate`.
 Uploads have a 30-second deadline. Oversize bodies return HTTP 413.
 Before decoding, the worker also caps the combined count of opening brackets,
-opening braces and commas at 8,388,608 per request on all three routes. This
+opening braces and commas at 8,388,608 per request. For Etna this applies
+only to JSON metadata. Raw execution code counts toward the byte limit. This
 conservative estimate includes punctuation in strings and empty containers.
 Exceeding it returns HTTP 413 with `RESOURCE_LIMIT`. Shasta
 shares two body slots and up to six waiting callers across the two routes.
@@ -103,10 +104,11 @@ See [worker rollout](operations.md#switching-sgx-workers) for signer changes.
 ## Etna SGX development endpoint
 
 The dedicated SGX backend exposes `POST /prove/etna` only under
-`serve --fork etna`. It accepts the complete `raiko2-etna-request-v6` witness
-packet produced by host preflight and returns `raiko2-proof-v1`. The host
-sends the [initial L2 history](etna-client-integration.md#http-boundary)
-once per range and shares repeated contract bytecode across blocks when doing so saves space.
+`serve --fork etna`. Send the [binary witness packet](etna-client-integration.md#http-boundary)
+produced by host preflight with `Content-Type: application/octet-stream`.
+The `raiko2-etna-request-v7` packet carries the initial L2 history once and
+pools execution code even for a single block. Other media types return HTTP 415.
+The response remains `raiko2-proof-v1` JSON.
 
 The host's `[prover.etna].max_blocks` and the backend's `serve --etna-max-blocks N` or
 `RAIKO2_SGX_ETNA_MAX_BLOCKS=N` are separate limits. Both default to 64, and

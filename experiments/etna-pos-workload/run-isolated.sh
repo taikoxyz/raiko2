@@ -74,12 +74,12 @@ docker run --rm --cidfile "$cidfile" --pull never --network none --read-only \
   --tmpfs /tmp:rw,nosuid,nodev,exec,size=512m \
   --mount "type=bind,source=$runner,destination=/vm/runner,readonly" \
   --mount "type=bind,source=$elf,destination=/vm/program.elf,readonly" \
-  --mount "type=bind,source=$packet,destination=/vm/packet.json,readonly" \
+  --mount "type=bind,source=$packet,destination=/vm/packet.bin,readonly" \
   --mount "type=bind,source=$report,destination=/output/report.json" \
   --env HOME=/tmp --env RAYON_NUM_THREADS=2 --env TOKIO_WORKER_THREADS=2 --env RUST_LOG=info \
   --entrypoint /usr/bin/timeout "$ETNA_VM_IMAGE" \
   --signal=TERM --kill-after=10s "${worker_timeout}s" \
-  /vm/runner /vm/program.elf /vm/packet.json "$3" "$4" "$5" /output/report.json || status=$?
+  /vm/runner /vm/program.elf /vm/packet.bin "$3" "$4" "$5" /output/report.json || status=$?
 
 if ! stop_owned_container; then
   printf 'unable to verify shutdown of the owned runtime; inspect its CID before retrying\n' >&2

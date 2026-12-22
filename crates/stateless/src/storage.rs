@@ -1,6 +1,6 @@
 //! Batch authenticated storage reads through the existing sparse witness implementation.
 
-use crate::{StatelessTrie, sparse::SparseState};
+use crate::sparse::SparseState;
 use alloy_primitives::{Address, B256, U256};
 use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessStateNode};
 
@@ -8,6 +8,7 @@ use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessState
 ///
 /// `state_root` must come from the composing verifier's authenticated full header, never cached
 /// witness metadata. Missing proof nodes fail; only an authenticated absence returns zero.
+/// Storage proofs use state nodes only and ignore witness bytecode.
 ///
 /// # Errors
 /// Returns an error if any requested account or slot cannot be resolved against `state_root`.
@@ -17,22 +18,19 @@ pub fn read_storage_batch_with_witness_resources(
     witness: &ExecutionWitness,
     shared_state_nodes: &[WitnessStateNode],
 ) -> Result<Vec<U256>, StatelessValidationError> {
-    let (mut trie, _) = SparseState::new_with_state_pool(witness, shared_state_nodes, state_root)?;
+    let trie = SparseState::hydrate(witness, shared_state_nodes, state_root)?;
     requests
         .iter()
-        .map(|&(address, slot)| {
-            trie.storage_from_witness(address, slot).map_err(|error| {
-                StatelessValidationError::StatelessExecutionFailed(error.to_string())
-            })
-        })
+        .map(|&(address, slot)| trie.storage_from_witness(address, slot))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{StatelessTrie, read_parent_storage_with_witness_resources};
     use alloy_consensus::TrieAccount;
-    use alloy_primitives::{KECCAK256_EMPTY, keccak256};
+    use alloy_primitives::{Bytes, KECCAK256_EMPTY, keccak256};
     use alloy_trie::EMPTY_ROOT_HASH;
     use raiko2_primitives::WitnessHeader;
     use risc0_ethereum_trie::Trie;
@@ -51,6 +49,46 @@ mod tests {
             }),
         );
         (state, storage)
+    }
+
+    #[test]
+    fn storage_reads_skip_invalid_code_but_execution_rejects_it() {
+        let address = Address::with_last_byte(1);
+        let slot = U256::from(2);
+        let value = U256::from(9);
+        let (state, storage) = single_slot_tries(address, slot, value);
+        let root = state.hash_slow();
+        let nodes = [
+            WitnessStateNode::from_bytes(state.rlp_nodes().pop().unwrap()),
+            WitnessStateNode::from_bytes(storage.rlp_nodes().pop().unwrap()),
+        ];
+        let witness = ExecutionWitness {
+            state_indices: vec![0, 1],
+            // A truncated EIP-7702 delegation fails bytecode decoding.
+            codes: vec![Bytes::from_static(&[0xef, 0x01])],
+            ..Default::default()
+        };
+        let headers = [WitnessHeader::from_header(alloy_consensus::Header {
+            state_root: root,
+            ..Default::default()
+        })];
+        let batch = |pool: &[WitnessStateNode]| {
+            read_storage_batch_with_witness_resources(root, &[(address, slot)], &witness, pool)
+        };
+        assert_eq!(batch(&nodes).unwrap(), vec![value]);
+        assert_eq!(
+            read_parent_storage_with_witness_resources(address, slot, &witness, &headers, &nodes)
+                .unwrap(),
+            value
+        );
+        assert!(matches!(
+            batch(&nodes[..1]),
+            Err(StatelessValidationError::SharedWitnessStateIndexOutOfBounds { index: 1, len: 1 })
+        ));
+        assert!(matches!(
+            SparseState::new_with_state_pool(&witness, &nodes, root),
+            Err(StatelessValidationError::Custom("invalid witness bytecode"))
+        ));
     }
 
     #[test]

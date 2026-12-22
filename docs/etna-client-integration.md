@@ -349,7 +349,13 @@ The JSON metadata contains the following fields.
 - `payload.expected_statement_hash`: immutable client job identity, compared
   with the digest returned after complete range verification.
 
-Etna request bodies are capped at 64 MiB. The operator sets the range block
+Etna backend request bodies are capped at 64 MiB. Independently the SGX
+worker accepts at most 8,388,608 opening brackets, opening braces and
+commas combined across the JSON metadata, including punctuation in strings.
+Raw code frames count toward the byte limit only.
+A packet can fit the byte cap and still receive HTTP 413 `RESOURCE_LIMIT`.
+See [handling capacity failures](etna-client-handoff.md) for range selection.
+The operator sets the range block
 limit through `serve --etna-max-blocks N` or `RAIKO2_SGX_ETNA_MAX_BLOCKS=N`.
 The default is 64; select 100 explicitly for the 100-block PoC. CLI takes
 precedence over env; zero, malformed and overflowing counts are rejected for Etna.

@@ -19,7 +19,9 @@ Preflight collects Comet blocks
 and certificates, L1 execution history and L2 execution witnesses for the
 caller's exact range. Native acceptance runs before the request goes to the
 configured Etna SGX backend. Poll the
-existing `GET /v4/tasks/{id}` endpoint for the proof. The
+existing `GET /v4/tasks/{id}` endpoint for the proof. If the task fails
+with `data.etna.error_code = "resource_limit"`, the lander can select a
+shorter range and submit a new job. The
 [Etna client handoff](docs/etna-client-handoff.md) describes the request and
 proof conversion. The [API](docs/API.md#etna-range-tasks) and
 [configuration example](config.example.toml) show how to enable the route.

@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use raiko2_engine::{
     EngineObserver, EngineObserverError, EngineTaskId, EngineTaskKey, EngineTaskSuccess,
-    ProofCompletionPermit, ProposalStage, TaskExecutionPermit, TerminalFailurePermit,
+    ProofCompletionPermit, ProposalStage, TaskExecutionPermit, TaskFailure, TerminalFailurePermit,
     TerminalFailureProjection,
     tasks::{EngineTask, ProofArtifactRef},
 };
@@ -1845,9 +1845,16 @@ impl EngineObserver for RuntimeObserver {
         &self,
         id: &EngineTaskId,
         task: &EngineTask,
-        error: &str,
+        failure: &TaskFailure,
         permit: TerminalFailurePermit,
     ) -> std::result::Result<TerminalFailureProjection, EngineObserverError> {
+        let error = failure.message();
+        let event = match failure {
+            TaskFailure::EtnaResourceLimit(_) => {
+                crate::server::task_metadata::RuntimeMetadata::ETNA_RESOURCE_LIMIT_EVENT
+            }
+            TaskFailure::Other(_) => "failed",
+        };
         let runtime_permit = permit
             .guard::<RuntimeTerminalFailurePermit>()
             .ok_or_else(|| {
@@ -1870,7 +1877,7 @@ impl EngineObserver for RuntimeObserver {
                     update_task_metadata(record, |metadata| {
                         metadata.mark_stage_terminal(&task_id, stage, observed_at_ms, "failed");
                         metadata.runtime.active_stage = Some(stage.to_string());
-                        metadata.runtime.last_event = Some("failed".to_string());
+                        metadata.runtime.last_event = Some(event.to_owned());
                         Ok(())
                     })?;
                     record.updated_at = updated_at;
@@ -2270,7 +2277,14 @@ mod tests {
         let terminal_permit =
             EngineObserver::acquire_terminal_failure_permit(observer, id, task, &execution_permit)
                 .await?;
-        EngineObserver::on_task_failed(observer, id, task, error, terminal_permit).await
+        EngineObserver::on_task_failed(
+            observer,
+            id,
+            task,
+            &raiko2_engine::TaskFailure::Other(error.to_owned()),
+            terminal_permit,
+        )
+        .await
     }
 
     async fn load_checkpoint_payload<T: serde::de::DeserializeOwned>(
@@ -5116,7 +5130,7 @@ mod tests {
             &observer,
             &proposal_task_id,
             &task,
-            "terminal failure",
+            &raiko2_engine::TaskFailure::Other("terminal failure".to_owned()),
             terminal_permit,
         )
         .await?;

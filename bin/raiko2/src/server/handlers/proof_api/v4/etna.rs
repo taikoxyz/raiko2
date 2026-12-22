@@ -154,7 +154,11 @@ async fn admit(
     {
         return Err(ApiError::conflict("Etna root identity changed"));
     }
-    if root.runner_status == RunnerStatus::Cancelled {
+    // A caller can time out between submission and the final poll. Preserve a
+    // deterministic refusal across an exact repost so it can select a new range.
+    if root.runner_status == RunnerStatus::Cancelled
+        || (root.runner_status == RunnerStatus::Failed && persisted.runtime.etna_resource_limit())
+    {
         return Ok(task_id);
     }
     if root.runner_status == RunnerStatus::Completed

@@ -681,7 +681,7 @@
             &observer,
             &task_id,
             &task,
-            "terminal failure",
+            &raiko2_engine::TaskFailure::Other("terminal failure".to_owned()),
             terminal_permit,
         )
         .await

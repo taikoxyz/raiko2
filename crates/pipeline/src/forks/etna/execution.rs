@@ -24,7 +24,7 @@ impl ResourceBudget {
 
     pub(super) fn charge(&mut self, bytes: usize, context: &str) -> RaikoResult<()> {
         self.0 = self.0.checked_sub(bytes).ok_or_else(|| {
-            RaikoError::Preflight(format!(
+            RaikoError::EtnaResourceLimit(format!(
                 "Etna {context} exceeds aggregate resource byte limit"
             ))
         })?;

@@ -384,6 +384,7 @@ async fn metered_collection_stops_before_requesting_the_next_header_batch() {
     )
     .await
     .unwrap_err();
+    assert!(matches!(error, RaikoError::EtnaResourceLimit(_)), "{error}");
     assert!(
         error
             .to_string()

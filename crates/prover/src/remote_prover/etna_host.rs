@@ -87,9 +87,9 @@ pub async fn prepare_etna_request(
             .compact_execution_codes()
             .map_err(|err| RaikoError::Preflight(format!("Etna code pool: {err}")))?;
         // Count the actual wire bytes without allocating a second copy of the packet.
-        request.encoded_len().map_err(|err| {
-            RaikoError::Preflight(format!("Etna backend request encoding: {err}"))
-        })?;
+        request
+            .encoded_len()
+            .map_err(|err| super::etna_encoding_error(&err, RaikoError::Preflight))?;
         Ok(request)
     })
     .await

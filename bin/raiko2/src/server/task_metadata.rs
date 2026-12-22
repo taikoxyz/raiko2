@@ -129,6 +129,14 @@ pub(crate) struct RuntimeMetadata {
 }
 
 impl RuntimeMetadata {
+    // Keep the classification in the existing durable event slot. Older records
+    // contain only "failed" and must not be classified from diagnostic text.
+    pub(crate) const ETNA_RESOURCE_LIMIT_EVENT: &'static str = "failed:resource_limit";
+
+    pub(crate) fn etna_resource_limit(&self) -> bool {
+        self.last_event.as_deref() == Some(Self::ETNA_RESOURCE_LIMIT_EVENT)
+    }
+
     pub(crate) fn current() -> Self {
         Self::default()
     }

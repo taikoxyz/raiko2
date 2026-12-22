@@ -1880,6 +1880,9 @@ fn etna_task_status(
 ) -> Option<EtnaTaskStatus> {
     metadata.etna.as_ref().map(|etna| {
         let request = &etna.request;
+        let error_code = (matches!(root_state.status, ProofStatus::Failed)
+            && metadata.runtime.etna_resource_limit())
+        .then_some("resource_limit");
         if matches!(root_state.status, ProofStatus::Completed) && !has_proof {
             root_state.status = ProofStatus::Failed;
             root_state.error =
@@ -1891,6 +1894,7 @@ fn etna_task_status(
             reference_number: request.reference_number,
             reference_hash: request.reference_hash,
             expected_statement_hash: request.statement_hash,
+            error_code,
             signed_input,
         }
     })

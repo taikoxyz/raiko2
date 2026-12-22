@@ -243,6 +243,17 @@ parent identity and the Inbox's current frontier checks. The existing lander
 can reuse a proof when a newer checkpoint within the range matches its cut leaf.
 Recheck eligibility before sending the original blobs and proof.
 
+When the polled task ID and `data.etna.expected_statement_hash` match
+the requested job, `data.status = "failed"` with
+`data.etna.error_code = "resource_limit"` means that the range exceeded
+proving capacity. An exact repost keeps this failure visible after a missed
+poll. An automatic lander can refresh the checkpoint, halve the
+range and rebuild the job, including its cut leaves, blobs and digest.
+Stop with a diagnostic if a single block still exceeds capacity or the
+operator requires an exact target. Do not shorten on a timeout, a generic
+HTTP 413 or text in an error message. Upgrade both the host and lander to
+use automatic shortening. Older hosts do not report this code.
+
 For this cutover keep Q canonical and in the previous 256 L1 blocks at
 inclusion. The Inbox source has a conditional EIP-2935 fallback to 8191 blocks.
 The recorded simulation used the direct `BLOCKHASH` window. The host can link much

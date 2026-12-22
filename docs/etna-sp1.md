@@ -109,17 +109,17 @@ SHA-256 of the exact journal. Its own 32-byte journal is
 Use the Etna output fields when configuring a dedicated SP1 child.
 The Shasta registration helper targets other programs.
 
-The v7 range program reads the [shared execution code pool](etna-client-integration.md#http-boundary).
-Regenerate older packets and check both the range and wrapper verification
-keys before deployment. The landing digest and range journal stay the same
-for the same statement and child. The wrapper journal changes because it
-binds the range program ID.
+When upgrading from v6, regenerate packets with the v7
+[shared execution code pool](etna-client-integration.md#http-boundary).
+Both Etna SP1 verification keys change. Check the range and wrapper IDs
+against the deployed verifier before rollout. For the same statement and
+child, the landing digest and range journal stay the same. The wrapper
+journal changes because it binds the range program ID.
 
-Compared with the initial v7 build at `b2439dcd`, this build changes both
-Etna SP1 verification keys. The Shasta SP1 and RISC Zero programs are unchanged
-relative to that build. Check the range and wrapper IDs against the verifier
-configuration before rollout. A matching execution journal alone cannot
-establish verifier acceptance.
+If the deployment also serves Shasta, check its SP1 proposal key and
+RISC Zero proposal image ID. Both change from the v6 build at `d9d78a9c`.
+The Shasta SP1 aggregation key and RISC Zero aggregation image ID stay
+the same.
 
 | Field | Required value |
 | --- | --- |

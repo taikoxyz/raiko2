@@ -201,14 +201,17 @@ impl Raiko2EtnaRequest {
             "Etna metadata exceeds packet limit"
         );
         for code in &self.payload.shared_codes {
-            let padding = if aligned {
+            let (length, padding) = if aligned {
                 let body = WitnessCodePool::sp1_body_len(code.len());
                 out.write_all(&u32::try_from(4 + body)?.to_le_bytes())?;
-                body - code.len()
+                (
+                    WitnessCodePool::sp1_code_header(code).context("oversized SP1 code")?,
+                    body - code.len(),
+                )
             } else {
-                0
+                (u32::try_from(code.len())?, 0)
             };
-            out.write_all(&u32::try_from(code.len())?.to_le_bytes())?;
+            out.write_all(&length.to_le_bytes())?;
             out.write_all(code)?;
             if aligned {
                 out.write_all(&[0; 40][..padding])?;

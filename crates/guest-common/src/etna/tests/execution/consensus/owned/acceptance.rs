@@ -555,10 +555,23 @@ fn aligned_sp1_frames_preserve_the_statement_and_fall_back_at_the_packet_cap() {
     );
     assert_eq!(request.encode_sp1_with_limit(packet.len()).unwrap(), packet);
     assert!(request.encode_sp1_with_limit(packet.len() - 1).is_err());
-    assert_eq!(
-        verify_sp1_range(aligned.clone()).unwrap(),
-        verify_sp1_range(packet).unwrap()
-    );
+    let expected = verify_sp1_range(packet).unwrap();
+    assert_eq!(verify_sp1_range(aligned.clone()).unwrap(), expected);
+    let mut offset = 8 + u32::from_le_bytes(aligned[4..8].try_into().unwrap()) as usize;
+    let first = offset;
+    assert!(verify_sp1_range(aligned[..first].to_vec()).is_err());
+    for _ in &request.payload.shared_codes {
+        let len = u32::from_le_bytes(aligned[offset..offset + 4].try_into().unwrap());
+        aligned[offset + 7] ^= 0x80;
+        offset += 4 + len as usize;
+    }
+    assert_eq!(offset, aligned.len());
+    assert_eq!(verify_sp1_range(aligned.clone()).unwrap(), expected);
+    for word in [first, first + 4] {
+        let mut bad = aligned.clone();
+        bad[word..word + 4].fill(0xff);
+        assert!(verify_sp1_range(bad).is_err());
+    }
     *aligned.last_mut().unwrap() = 1;
     let error = verify_sp1_range(aligned).unwrap_err();
     assert!(format!("{error:#}").contains("invalid SP1 execution padding"));

@@ -1,27 +1,22 @@
 use bitvec::vec::BitVec;
 use core::{cmp::Ordering, fmt, hash};
-use primitives::hex;
-use std::{borrow::Cow, vec::Vec};
+use primitives::{hex, Bytes};
+use std::{borrow::Cow, sync::Arc, vec::Vec};
 
-/// A table of valid `jump` destinations.
-///
-/// It is immutable and memory efficient, with one bit per byte in the bytecode.
+mod deferred;
+use deferred::Deferred;
+
+/// Valid legacy jump destinations, stored as a bitmap or derived from code.
+#[derive(Clone)]
 pub struct JumpTable {
-    table: Cow<'static, [u8]>,
+    table: Table,
     bit_len: usize,
 }
 
-impl Clone for JumpTable {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            table: match &self.table {
-                Cow::Borrowed(b) => Cow::Borrowed(b),
-                Cow::Owned(o) => Cow::Owned(o.clone()),
-            },
-            bit_len: self.bit_len,
-        }
-    }
+#[derive(Clone)]
+enum Table {
+    Bitmap(Cow<'static, [u8]>),
+    Deferred(Arc<Deferred>),
 }
 
 impl fmt::Debug for JumpTable {
@@ -92,6 +87,15 @@ impl<'de> serde::Deserialize<'de> for JumpTable {
 }
 
 impl JumpTable {
+    /// Derive destinations from original, unpadded legacy bytes. The hint
+    /// controls only when the instruction index is built.
+    pub fn deferred(raw: Bytes, prewarm: bool) -> Self {
+        Self {
+            bit_len: raw.len(),
+            table: Table::Deferred(Arc::new(Deferred::new(raw, prewarm))),
+        }
+    }
+
     /// Create new JumpTable directly from an existing BitVec.
     #[inline]
     pub fn new(jumps: BitVec<u8>) -> Self {
@@ -117,7 +121,7 @@ impl JumpTable {
         #[cfg(debug_assertions)]
         Self::size_assert(slice.len(), bit_len);
         Self {
-            table: slice.into(),
+            table: Table::Bitmap(slice.into()),
             bit_len,
         }
     }
@@ -133,7 +137,7 @@ impl JumpTable {
     pub fn from_static_slice(slice: &'static [u8], bit_len: usize) -> Self {
         Self::size_assert(slice.len(), bit_len);
         Self {
-            table: Cow::Borrowed(slice),
+            table: Table::Bitmap(Cow::Borrowed(slice)),
             bit_len,
         }
     }
@@ -152,8 +156,10 @@ impl JumpTable {
     /// Gets the raw bytes of the jump map.
     #[inline]
     pub fn as_slice(&self) -> &[u8] {
-        // SAFETY: always valid.
-        &self.table
+        match &self.table {
+            Table::Bitmap(bits) => bits,
+            Table::Deferred(code) => code.as_slice(),
+        }
     }
 
     /// Gets the bit length of the jump map.
@@ -171,8 +177,10 @@ impl JumpTable {
     /// Checks if `pc` is a valid jump destination.
     #[inline]
     pub fn is_valid(&self, pc: usize) -> bool {
-        pc < self.bit_len
-            && unsafe { *self.as_slice().as_ptr().add(pc >> 3) & (1 << (pc & 7)) != 0 }
+        match &self.table {
+            Table::Bitmap(bits) => pc < self.bit_len && bits[pc >> 3] & (1 << (pc & 7)) != 0,
+            Table::Deferred(code) => code.is_valid(pc),
+        }
     }
 }
 
@@ -251,7 +259,7 @@ mod tests {
 
         // Check that the deserialized table matches the original
         assert_eq!(original.len(), deserialized.len());
-        assert_eq!(original.table, deserialized.table);
+        assert_eq!(original.as_slice(), deserialized.as_slice());
         assert_eq!(original, deserialized);
 
         // Verify functionality is preserved

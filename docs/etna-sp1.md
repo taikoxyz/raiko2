@@ -39,6 +39,28 @@ jump destinations locally. If the padded input would exceed the same caps,
 the CLI sends v7 unchanged. Saved packets, RPC clients and SGX still use
 `ETN7`. Deploy the matching guest before enabling the updated CLI.
 
+In an aligned frame, bit 31 of the inner length word asks the guest to
+index jumps immediately after hashing. The other 31 bits give the original
+code length. The host predicts a far jump from the entry block. It can
+overpredict on a code-size read or miss a later jump. Neither the hint nor
+the padding contributes to the code hash.
+
+For a legacy program of at least 256 bytes outside the reserved 0xef prefix,
+the SP1 guest derives instruction boundaries from the code. It records one
+offset per 32-byte span. A jump checks for JUMPDEST and walks forward from
+the saved boundary to exclude PUSH data. Without a hint the index stays
+empty until a jump needs a later span. The first span starts at byte zero.
+Changing the hint can change the work but cannot make an invalid jump valid.
+
+Only the SP1 workspace patches revm-bytecode 43.0.0. The local copy under
+`guests/sp1/revm-bytecode` carries the crate's MIT license. Changes to the
+upstream source are confined to `src/legacy/jump_map.rs` and its submodule.
+When updating REVM, rerun the SP1 differential tests against the new decoder.
+
+```bash
+cargo test --locked --manifest-path guests/sp1/Cargo.toml --lib jump_tests
+```
+
 For a larger offline input, run the [preparation CLI](etna-client-handoff.md#diagnostic-cli)
 with `--sp1 "$SP1_CHILD"` and omit all SGX flags. It collects and verifies
 the range before writing the v7 packet. A [paging-capable witness node](API.md#etna-witness-rpc)

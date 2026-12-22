@@ -192,8 +192,8 @@ pub struct EtnaProverConfig {
     pub max_blocks: usize,
     #[serde(default = "default_etna_max_response_bytes")]
     pub max_rpc_response_bytes: usize,
-    #[serde(default)]
-    pub max_fallback_log_blocks: u64,
+    /// Maximum L1 blocks searched per fallback lookup. None includes genesis, zero disables logs.
+    pub max_fallback_log_blocks: Option<u64>,
 }
 
 impl std::fmt::Debug for EtnaProverConfig {
@@ -608,6 +608,31 @@ mod tests {
     use raiko2_pipeline::RunnerKind;
     use raiko2_primitives::ProofType;
     use raiko2_prover::sp1_config::ProverMode as Sp1ProverMode;
+
+    #[test]
+    fn etna_fallback_log_lookback_distinguishes_omission_from_zero() {
+        let settings = r#"
+inbox = "0x1111111111111111111111111111111111111111"
+staking = "0x2222222222222222222222222222222222222222"
+unsettled_limit = 3600
+sgx_verifier = "0x3333333333333333333333333333333333333333"
+sgx_url = "http://sgx-prover:8080"
+comet_rpc = "http://comet:26657"
+"#;
+        for limit in [None, Some(0), Some(100_001)] {
+            let setting =
+                limit.map_or_else(String::new, |n| format!("max_fallback_log_blocks = {n}"));
+            let config: super::EtnaProverConfig =
+                toml::from_str(&format!("{settings}{setting}")).unwrap();
+            assert_eq!(
+                toml::Value::try_from(config)
+                    .unwrap()
+                    .get("max_fallback_log_blocks")
+                    .and_then(toml::Value::as_integer),
+                limit
+            );
+        }
+    }
 
     #[test]
     fn removed_market_route_and_settings_are_rejected() {

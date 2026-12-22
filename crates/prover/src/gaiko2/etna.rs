@@ -112,7 +112,7 @@ impl Gaiko2Prover {
         }
         let chain_id = validate_etna_request(request, max_blocks)?;
         let body = request.encode().map_err(|err| {
-            RaikoError::InvalidRequestConfig(format!("failed to encode Etna request: {err}"))
+            crate::remote_prover::etna_encoding_error(&err, RaikoError::InvalidRequestConfig)
         })?;
         Ok(EncodedEtnaRequest {
             body: Bytes::from(body),
@@ -672,12 +672,86 @@ mod tests {
         // Each 255 in a JSON array occupies four bytes including its separator.
         request.payload.data_source.tx_data_from_blob = vec![vec![255; 16 * 1024 * 1024]];
         let error = prover.prove_etna_request(&request, 2).await.unwrap_err();
-        assert!(
-            matches!(error, RaikoError::InvalidRequestConfig(_)),
-            "{error}"
-        );
+        assert!(matches!(error, RaikoError::EtnaResourceLimit(_)), "{error}");
         assert!(error.to_string().contains("64 MiB"), "{error}");
         post.assert_hits(0);
+    }
+
+    #[tokio::test]
+    async fn etna_raw_frame_capacity_is_distinct_from_an_invalid_code_pool() {
+        let server = MockServer::start();
+        let prover = prover(&server, ProofType::Sgx);
+        let mut request = request();
+        request.payload.shared_codes =
+            vec![vec![0u8; crate::remote_prover::RAIKO2_ETNA_MAX_REQUEST_BYTES].into()];
+        let measured = request.encoded_len().unwrap_err();
+        assert!(matches!(
+            crate::remote_prover::etna_encoding_error(&measured, RaikoError::Preflight),
+            RaikoError::EtnaResourceLimit(_)
+        ));
+        assert!(matches!(
+            prover.encode_etna_request(&request, 2),
+            Err(RaikoError::EtnaResourceLimit(_))
+        ));
+        request.payload.shared_codes.clear();
+        let measured = request.encoded_len().unwrap_err();
+        assert!(matches!(
+            crate::remote_prover::etna_encoding_error(&measured, RaikoError::Preflight),
+            RaikoError::Preflight(_)
+        ));
+        assert!(matches!(
+            prover.encode_etna_request(&request, 2),
+            Err(RaikoError::InvalidRequestConfig(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn only_an_explicit_worker_resource_refusal_is_capacity() {
+        let server = MockServer::start();
+        let prover = prover(&server, ProofType::Sgx);
+        let request = request();
+        let input = prover.encode_etna_request(&request, 2).unwrap();
+        let url = prover.etna_prove_url().unwrap();
+        for (status, code, capacity) in [
+            (400, "RESOURCE_LIMIT", false),
+            (413, "INVALID_REQUEST", false),
+            (503, "RESOURCE_LIMIT", false),
+            (413, "RESOURCE_LIMIT", true),
+        ] {
+            let response = json!({
+                "schema": RAIKO2_PROOF_RESPONSE_SCHEMA,
+                "status": "error",
+                "error": { "code": code, "message": "RESOURCE_LIMIT" }
+            });
+            let mut post = mock_etna(&server, status, response);
+            let err = prover
+                .submit_etna_once(url.clone(), &input)
+                .await
+                .unwrap_err();
+            assert_eq!(matches!(err, RaikoError::RPC(_)), status == 503);
+            assert_eq!(
+                matches!(err, RaikoError::EtnaResourceLimit(_)),
+                capacity,
+                "{err}"
+            );
+            post.assert_hits(1);
+            post.delete();
+        }
+        // The same error on a Shasta request must stay a generic guest failure.
+        let post = server.mock(|when, then| {
+            when.method(POST).path("/prove/shasta");
+            then.status(413).json_body(json!({
+                "schema": RAIKO2_PROOF_RESPONSE_SCHEMA,
+                "status": "error",
+                "error": { "code": "RESOURCE_LIMIT", "message": "capacity" }
+            }));
+        });
+        let error = prover
+            .post_request(prover.prove_url.clone(), Vec::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, RaikoError::Guest(_)));
+        post.assert_hits(1);
     }
 
     #[tokio::test]

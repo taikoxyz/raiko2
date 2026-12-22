@@ -34,9 +34,9 @@ pub async fn prepare_etna_request(
     verifier_address: Address,
 ) -> RaikoResult<Raiko2EtnaRequest> {
     assemble(job, sources, policy, verifier_address, |request| {
-        request.encoded_len().map_err(|err| {
-            RaikoError::Preflight(format!("Etna backend request encoding: {err}"))
-        })?;
+        request
+            .encoded_len()
+            .map_err(|err| super::etna_encoding_error(&err, RaikoError::Preflight))?;
         Ok(request)
     })
     .await
@@ -60,7 +60,7 @@ pub async fn prepare_etna_sp1_request(
     assemble(job, sources, policy, verifier_address, |request| {
         let packet = request
             .encode()
-            .map_err(|err| RaikoError::Preflight(format!("Etna SP1 request encoding: {err}")))?;
+            .map_err(|err| super::etna_encoding_error(&err, RaikoError::Preflight))?;
         Ok((request, packet))
     })
     .await

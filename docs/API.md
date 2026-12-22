@@ -25,6 +25,25 @@ The lander selects a single Q. Preflight authenticates the requested anchors
 using [execution headers and EIP-2935 openings](etna-client-integration.md#l1-ancestry-profile).
 The compact job carries no history proofs or witness mode.
 
+Preflight checks the generation's fallback keys against the authenticated
+list hash. It first calls `getFallbackKeys()` at Q. An anchor uses its own
+pinned state. `[prover.etna].max_fallback_log_blocks` controls how the host
+recovers an unavailable or changed list from indexed `FallbackKeysUpdated` logs.
+
+- **Omitted (default)** — For a generation, try the origin state after Q.
+  If needed, search back to L1 genesis from the origin, or from Q if the
+  origin header is unavailable.
+- **Positive** — Search the bounded log window ending at Q before reading
+  origin state. A match skips the origin lookup. Otherwise, the host can
+  search a second window ending at the origin. Each window includes its
+  end block and covers at most the configured number of L1 blocks.
+- **Zero** — Use only pinned state and skip log queries.
+
+The host searches backwards in pages of up to 10,000 blocks. If
+`eth_getLogs` returns HTTP 429 or 503, it retries the same page up to
+four times, one second apart. The preflight deadline still covers the
+entire search, including retries.
+
 The JSON body has the two fields below.
 
 | Field | Value |
@@ -59,12 +78,24 @@ proof and error fields apply. The `data.etna` object reports the exact
 hash is the bare landing digest. Status and clear with `proof_type=sgx`
 include Etna SGX tasks.
 
+On a terminal capacity failure, `data.status` is `"failed"` and
+`data.etna.error_code` is `"resource_limit"`. The host sets this field
+when its aggregate resource budget or encoded packet limit is exceeded,
+or when the Etna worker returns HTTP 413 with a valid `RESOURCE_LIMIT`
+error envelope. Other failures and older task records omit the field.
+The 2 MiB admission limit applies separately, before task creation.
+Check the task ID and expected statement hash before selecting a shorter
+range. Submit it as a fresh job with its own statement and blobs.
+
 The queue keeps the compact job in its immutable runtime object storage.
 Preflight fetches L2 execution, Comet and L1 execution witnesses and binds the
 original blobs. Complete native acceptance precedes SGX submission. Supported
 unlanded parents remain eligible for proving. Missing resources and validation
 failures surface in task status. An exact repost reuses the same task identity
-and can reattach a dormant task or retry a failed task. Use GCS runtime storage
+and can reattach a dormant task or retry an ordinary failed task. A stored
+`resource_limit` result survives an exact repost so a caller that missed the
+final poll still sees it. Submit a fresh job to retry after a capacity change.
+Use GCS runtime storage
 for persistence across server restarts. The proof conditions stay tied to the
 original range, reference and blobs.
 

@@ -95,6 +95,14 @@ impl ReadRpc {
         })
     }
 
+    /// Share the HTTP client and its bounds, enabling the default busy-response retries.
+    pub(super) fn with_default_retries(&self) -> Self {
+        Self {
+            retry: Some(RpcRetryConfig::default()),
+            ..self.clone()
+        }
+    }
+
     pub(crate) async fn request<T: DeserializeOwned>(
         &self,
         method: &str,

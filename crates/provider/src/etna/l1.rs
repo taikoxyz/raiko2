@@ -32,6 +32,11 @@ const FALLBACK_LOG_PAGE_BLOCKS: u64 = 10_000;
 pub trait EtnaL1Source: Send + Sync {
     async fn raw_header(&self, number: u64) -> RaikoResult<Vec<u8>>;
 
+    /// Return `None` only for a confirmed history miss. Other errors must propagate.
+    async fn raw_header_if_available(&self, number: u64) -> RaikoResult<Option<Vec<u8>>> {
+        self.raw_header(number).await.map(Some)
+    }
+
     /// Read an intermediate raw header. The collector checks both its height and hash.
     async fn linked_header(&self, number: u64, _hash: B256) -> RaikoResult<Bytes> {
         self.raw_header(number).await.map(Bytes::from)
@@ -109,11 +114,15 @@ impl EtnaL1Provider {
         })
     }
 
-    async fn selected_block(&self, number: u64) -> RaikoResult<(B256, Box<RawValue>)> {
-        let block: Box<RawValue> = self
-            .rpc
-            .request("eth_getBlockByNumber", (U64::from(number), false))
-            .await?;
+    async fn selected_block(&self, number: u64) -> RaikoResult<Option<(B256, Box<RawValue>)>> {
+        let Some(block) = self.rpc.block_by_number(U64::from(number)).await? else {
+            return Ok(None);
+        };
+        // Serde also accepts positional structs. Check the raw JSON shape without
+        // buffering the block's transactions and other unused fields.
+        if !block.get().trim_start().starts_with('{') {
+            return Err(l1_error("expected an L1 block object"));
+        }
         let selected: BlockIdentity = serde_json::from_str(block.get())
             .map_err(|_| l1_error("malformed L1 block identity"))?;
         if selected.number != U64::from(number) {
@@ -121,7 +130,7 @@ impl EtnaL1Provider {
                 "selected block number mismatch at {number}"
             )));
         }
-        Ok((selected.hash, block))
+        Ok(Some((selected.hash, block)))
     }
 
     async fn fallback_keys_from_state(
@@ -233,14 +242,25 @@ fn l1_error(message: impl std::fmt::Display) -> RaikoError {
 #[async_trait::async_trait]
 impl EtnaL1Source for EtnaL1Provider {
     async fn raw_header(&self, number: u64) -> RaikoResult<Vec<u8>> {
-        let (hash, block) = self.selected_block(number).await?;
+        self.raw_header_if_available(number).await?.ok_or_else(|| {
+            RaikoError::rpc_with_context(
+                "eth_getBlockByNumber",
+                format!("block {number} unavailable"),
+            )
+        })
+    }
+
+    async fn raw_header_if_available(&self, number: u64) -> RaikoResult<Option<Vec<u8>>> {
+        let Some((hash, block)) = self.selected_block(number).await? else {
+            return Ok(None);
+        };
         let raw = self.checked_header(number, hash, Some(&block)).await?;
-        Ok(raw.to_vec())
+        Ok(Some(raw.to_vec()))
     }
 
     async fn parent_candidate(&self, number: u64) -> Option<(B256, RaikoResult<Bytes>)> {
         // An unavailable height lookup must not prevent a pinned read on the original fork.
-        let (hash, block) = self.selected_block(number).await.ok()?;
+        let (hash, block) = self.selected_block(number).await.ok()??;
         Some((hash, self.checked_header(number, hash, Some(&block)).await))
     }
 

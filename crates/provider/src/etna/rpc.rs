@@ -13,6 +13,8 @@ use alloy::{
     },
 };
 use alloy_json_rpc::{RequestPacket, ResponsePacket};
+use alloy_primitives::U64;
+use alloy_rpc_types_eth::error::EthRpcErrorCode;
 
 use raiko2_primitives::{RaikoError, RaikoResult};
 use reqwest::StatusCode;
@@ -20,7 +22,7 @@ use serde::{
     Deserialize, Serialize,
     de::{DeserializeOwned, IgnoredAny},
 };
-use serde_json::json;
+use serde_json::{json, value::RawValue};
 use tokio::sync::Semaphore;
 use tower::Service;
 use url::Url;
@@ -124,10 +126,37 @@ impl ReadRpc {
         method: &str,
         params: impl Serialize,
     ) -> RaikoResult<Option<T>> {
+        self.request_or_absent(method, params, &[-32601]).await
+    }
+
+    /// Only a null result or a documented history lookup miss denotes an unavailable block.
+    pub(super) async fn block_by_number(&self, number: U64) -> RaikoResult<Option<Box<RawValue>>> {
+        self.request_or_absent::<Option<Box<RawValue>>>(
+            "eth_getBlockByNumber",
+            (number, false),
+            &[
+                i64::from(EthRpcErrorCode::PrunedHistory.code()),
+                i64::from(EthRpcErrorCode::ResourceNotFound.code()),
+            ],
+        )
+        .await
+        .map(Option::flatten)
+    }
+
+    async fn request_or_absent<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+        absent_codes: &[i64],
+    ) -> RaikoResult<Option<T>> {
         let response = self.response(method, params).await?;
         match (response.result, response.error) {
             (Some(value), None) => Ok(Some(value)),
-            (None, Some(remote)) if remote.code == -32601 && remote.message.is_some() => Ok(None),
+            (None, Some(remote))
+                if absent_codes.contains(&remote.code) && remote.message.is_some() =>
+            {
+                Ok(None)
+            }
             (_, Some(remote)) => Err(RaikoError::rpc_with_context(
                 method,
                 format!("JSON-RPC error {}", remote.code),

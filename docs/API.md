@@ -32,7 +32,9 @@ recovers an unavailable or changed list from indexed `FallbackKeysUpdated` logs.
 
 - **Omitted (default)** — For a generation, try the origin state after Q.
   If needed, search back to L1 genesis from the origin, or from Q if the
-  origin header is unavailable.
+  origin block is missing. Only an explicit null block or a JSON-RPC
+  history miss (4444 or -32001) on `eth_getBlockByNumber` counts as
+  missing. Transport and header validation errors propagate to the caller.
 - **Positive** — Search the bounded log window ending at Q before reading
   origin state. A match skips the origin lookup. Otherwise, the host can
   search a second window ending at the origin. Each window includes its

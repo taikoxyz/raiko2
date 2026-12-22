@@ -14,6 +14,7 @@ use alloy::{
 use alloy_json_rpc::{RequestPacket, ResponsePacket};
 
 use raiko2_primitives::{RaikoError, RaikoResult};
+use reqwest::StatusCode;
 use serde::{
     Deserialize, Serialize,
     de::{DeserializeOwned, IgnoredAny},
@@ -22,16 +23,14 @@ use serde_json::json;
 use tower::Service;
 use url::Url;
 
-use crate::rpc::{RpcClientConfig, configure_rpc_transport};
-
-#[cfg(test)]
-use crate::rpc::RpcRetryConfig;
+use crate::rpc::{RpcClientConfig, RpcRetryConfig, configure_rpc_transport};
 
 #[derive(Clone)]
 pub(crate) struct ReadRpc {
     client: reqwest::Client,
     endpoint: Url,
     max_response_bytes: usize,
+    retry: Option<RpcRetryConfig>,
 }
 
 // Flattening extension fields forces Serde to deserialize both structs as maps.
@@ -88,6 +87,7 @@ impl ReadRpc {
             client,
             endpoint,
             max_response_bytes,
+            retry: None,
         })
     }
 
@@ -147,14 +147,31 @@ impl ReadRpc {
         params: impl Serialize,
     ) -> RaikoResult<Response<T>> {
         let error = |detail| RaikoError::rpc_with_context(method, detail);
-        let response = self
-            .post(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
-            .send()
-            .await
-            .map_err(|err| error(err.without_url().to_string()))?;
-        if !response.status().is_success() {
-            return Err(error(format!("HTTP status {}", response.status())));
-        }
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let mut retries = 0;
+        let response = loop {
+            let response = self
+                .post(&request)
+                .send()
+                .await
+                .map_err(|err| error(err.without_url().to_string()))?;
+            let status = response.status();
+            if status.is_success() {
+                break response;
+            }
+            // The Alloy client for the same endpoint retries these statuses at the same interval.
+            let busy = matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            );
+            match &self.retry {
+                Some(retry) if busy && retries < retry.max_attempts => {
+                    retries += 1;
+                    tokio::time::sleep(Duration::from_millis(retry.initial_backoff_ms)).await;
+                }
+                _ => return Err(error(format!("HTTP status {status}"))),
+            }
+        };
         let bytes = self.read_body(method, response).await?;
         let response: Response<T> = serde_json::from_slice(&bytes).map_err(|err| {
             // Avoid reflecting arbitrary provider strings or URL credentials.
@@ -218,11 +235,12 @@ pub(crate) fn build_bounded_rpc_client(
     let url = Url::parse(rpc_url)
         .map_err(|error| RaikoError::Configuration(format!("invalid Etna RPC URL: {error}")))?;
     let is_local = guess_local_url(url.as_str());
-    let rpc = ReadRpc::new(
+    let mut rpc = ReadRpc::new(
         url,
         Duration::from_millis(config.timeout_ms),
         max_response_bytes,
     )?;
+    rpc.retry = Some(config.retry.clone());
     let client = configure_rpc_transport(
         BoxTransport::new(BoundedAlloyHttp(rpc.clone())),
         is_local,

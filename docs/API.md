@@ -118,7 +118,9 @@ limit applies to the whole JSON-RPC response including Base64 overhead.
 
 If the first manifest call returns JSON-RPC method-not-found (`-32601`),
 the entire range uses the existing `debug_executionWitness` path.
-Timeouts, invalid responses, missing pages and hash mismatches fail preflight.
+An HTTP 429 or 503 reply to either call repeats only that request, within the
+`rpc.client.retry` attempt limit and backoff. Other HTTP errors, timeouts,
+invalid responses, missing pages and hash mismatches fail preflight.
 The compact job stays within 2 MiB. Execution code is fetched separately.
 
 ## Etna SGX development endpoint

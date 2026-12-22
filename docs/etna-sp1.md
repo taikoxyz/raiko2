@@ -141,23 +141,19 @@ SHA-256 of the exact journal. Its own 32-byte journal is
 Use the Etna output fields when configuring a dedicated SP1 child.
 The Shasta registration helper targets other programs.
 
-When upgrading from the v7 build at `1afa0c2e`, check both new Etna SP1
-program IDs against the verifier configuration. The wrapper journal also
-changes because it binds the range program ID. Regenerate compressed
-range proofs made with the previous key. The 512 MiB
-limit applies to witness packets. Saved compressed proofs still have a
-64 MiB limit.
+Compared with `7fe42dc9`, the Etna SP1 range program ID changes and the
+wrapper verification key stays the same. The wrapper journal binds the range
+ID. Regenerate compressed range proofs made with the previous key and check
+both IDs against the deployed verifier. The same statement and child still
+produce the same landing digest and range journal. The 512 MiB limit applies
+to witness packets. Saved compressed proofs still have a 64 MiB limit.
 
 When upgrading from v6, regenerate packets with the v7
 [shared execution code pool](etna-client-integration.md#http-boundary).
-Both Etna SP1 verification keys change. Check the range and wrapper IDs
-against the deployed verifier before rollout. For the same statement and
-child, the landing digest and range journal stay the same.
 
-If the deployment also serves Shasta, check its SP1 proposal and
-aggregation keys and its RISC Zero proposal image ID. These change
-from the v7 build at `1afa0c2e`. The RISC Zero aggregation image stays
-the same.
+For Shasta, compare the registrations with the shipped artifacts on each
+backend. Relative to `7fe42dc9`, the SP1 proposal key and both RISC Zero
+image IDs change. The SP1 aggregation key stays the same.
 
 | Field | Required value |
 | --- | --- |

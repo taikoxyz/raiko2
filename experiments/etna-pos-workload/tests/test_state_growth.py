@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,6 +11,19 @@ class GrowthTests(unittest.TestCase):
     def setUp(self):
         self.reference = growth.load(growth.BASELINE)
         self.rows = {n: dict(row) for n, row in self.reference.items()}
+
+    def test_packet_separates_json_from_arbitrary_execution_code(self):
+        metadata = b'{"payload":{"executions":[]}}'
+        code = b"\x02\x00\x00\x00\xff\x00"
+        header = b"ETN7" + len(metadata).to_bytes(4, "little")
+        with tempfile.TemporaryDirectory() as root:
+            packet = Path(root) / "packet.bin"
+            packet.write_bytes(header + metadata + code)
+            self.assertEqual(growth.read_payload(packet), ({"executions": []}, code))
+            for invalid in (metadata, header + metadata[:-1]):
+                packet.write_bytes(invalid)
+                with self.assertRaises(ValueError):
+                    growth.read_payload(packet)
 
     def test_reference_and_fixed_cost_reduction_are_accepted(self):
         growth.check(self.rows, self.reference)

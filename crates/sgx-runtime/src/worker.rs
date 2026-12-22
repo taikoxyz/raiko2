@@ -4,7 +4,7 @@ use std::net::Ipv4Addr;
 
 use alloy_primitives::Address;
 use anyhow::{Context, Result, ensure};
-use raiko2_remote_protocol::Raiko2ProofResponse;
+use raiko2_remote_protocol::{Raiko2EtnaRequest, Raiko2ProofResponse};
 use raiko2_sgx_ipc::{Operation, Reply, announce, receive, respond};
 use secp256k1::SecretKey;
 use tokio::net::TcpStream;
@@ -89,7 +89,7 @@ pub(super) fn dispatch<P: TeeProvider>(
         Operation::Aggregate => {
             decode(body).and_then(|packet| aggregate_request(signer, id, &packet))
         }
-        Operation::Etna if config.fork.eq_ignore_ascii_case("etna") => decode(body)
+        Operation::Etna if config.fork.eq_ignore_ascii_case("etna") => decode_etna(body)
             .and_then(|packet| prove_etna_request(signer, id, config.etna_max_blocks, &packet)),
         Operation::Etna => Err(RequestFailure::invalid_request("Etna is disabled")),
     };
@@ -107,7 +107,7 @@ pub(super) fn dispatch<P: TeeProvider>(
 // also charges empty containers and punctuation in strings.
 const COLLECTION_BUDGET: usize = 8 * 1024 * 1024;
 
-fn decode<'a, T: serde::Deserialize<'a>>(body: &'a [u8]) -> Result<T, RequestFailure> {
+fn check_collection_budget(body: &[u8]) -> Result<(), RequestFailure> {
     if body.len() > COLLECTION_BUDGET
         && body
             .iter()
@@ -121,6 +121,19 @@ fn decode<'a, T: serde::Deserialize<'a>>(body: &'a [u8]) -> Result<T, RequestFai
             message: "Request exceeds the worker collection budget".into(),
         });
     }
+    Ok(())
+}
+
+fn decode_etna(body: &[u8]) -> Result<Raiko2EtnaRequest, RequestFailure> {
+    // Charge only the JSON metadata. Raw bytecode may contain any punctuation.
+    let invalid = |_| RequestFailure::invalid_request("Invalid Etna request packet");
+    let metadata = Raiko2EtnaRequest::metadata(body).map_err(invalid)?;
+    check_collection_budget(metadata)?;
+    Raiko2EtnaRequest::decode(body).map_err(invalid)
+}
+
+fn decode<'a, T: serde::Deserialize<'a>>(body: &'a [u8]) -> Result<T, RequestFailure> {
+    check_collection_budget(body)?;
     // Avoid reflecting input fragments in errors. from_slice also checks trailing data.
     serde_json::from_slice(body).map_err(|error| {
         RequestFailure::invalid_json(format!(
@@ -134,7 +147,7 @@ fn decode<'a, T: serde::Deserialize<'a>>(body: &'a [u8]) -> Result<T, RequestFai
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::etna::independent_tests::NoSignProvider;
+    use crate::etna::independent_tests::{NoSignProvider, request};
     use std::sync::atomic::Ordering;
 
     #[test]
@@ -171,6 +184,38 @@ mod tests {
     }
 
     #[test]
+    fn etna_collection_budget_applies_to_metadata_before_decoding() {
+        let signer = NoSignProvider::default();
+        let config = ServiceConfig {
+            fork: "etna".into(),
+            ..ServiceConfig::default()
+        };
+        let mut request = request();
+        request.payload.data_source.tx_data_from_blob = vec![vec![0; COLLECTION_BUDGET]];
+        let packet = request.encode().unwrap();
+        let result = dispatch(&signer, &config, Operation::Etna, &packet).unwrap();
+        let reply: Raiko2ProofResponse = serde_json::from_slice(&result.body).unwrap();
+        assert_eq!(result.status, 413);
+        assert_eq!(reply.error.unwrap().code, "RESOURCE_LIMIT");
+        assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn raw_code_does_not_consume_the_json_collection_budget() {
+        let mut request = request();
+        request
+            .payload
+            .executions
+            .push(raiko2_remote_protocol::Raiko2EtnaExecutionWitness {
+                witness: Default::default(),
+                code_indices: vec![0],
+            });
+        request.payload.shared_codes = vec![vec![b','; COLLECTION_BUDGET + 1].into()];
+        let packet = request.encode().unwrap();
+        assert!(decode_etna(&packet).is_ok());
+    }
+
+    #[test]
     fn invalid_payloads_are_job_errors_and_do_not_sign() {
         let signer = NoSignProvider::default();
         let config = ServiceConfig::default();
@@ -189,15 +234,19 @@ mod tests {
             fork: "etna".into(),
             ..config
         };
-        let mut request = serde_json::to_vec(&crate::etna::independent_tests::request()).unwrap();
-        request.extend_from_slice(b"{}");
-        let result = dispatch(&signer, &config, Operation::Etna, &request).unwrap();
-        assert_eq!(result.status, 400);
-        assert!(
-            String::from_utf8(result.body)
-                .unwrap()
-                .contains("INVALID_JSON")
-        );
+        let packet = request().encode().unwrap();
+        let mut trailing = packet.clone();
+        trailing.push(0);
+        let metadata = Raiko2EtnaRequest::metadata(&packet).unwrap();
+        for body in [metadata, &packet[..packet.len() - 1], &trailing] {
+            let result = dispatch(&signer, &config, Operation::Etna, body).unwrap();
+            let reply: Raiko2ProofResponse = serde_json::from_slice(&result.body).unwrap();
+            assert_eq!(result.status, 400);
+            let error = reply.error.unwrap();
+            assert_eq!(error.code, "INVALID_REQUEST");
+            assert_eq!(error.message, "Invalid Etna request packet");
+            assert!(reply.result.is_none());
+        }
         assert_eq!(signer.0.load(Ordering::SeqCst), 0);
     }
 }

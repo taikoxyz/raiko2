@@ -12,9 +12,14 @@ fn app(etna: bool) -> (Router, mpsc::Receiver<Job>) {
     (router(etna, dispatch), worker)
 }
 
-fn post_json(path: &str, body: &'static str) -> Request {
+fn post_packet(path: &str, body: &'static str) -> Request {
+    let media = if path == ETNA {
+        "application/octet-stream"
+    } else {
+        "application/json"
+    };
     Request::post(path)
-        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CONTENT_TYPE, media)
         .body(Body::from(body))
         .unwrap()
 }
@@ -62,7 +67,8 @@ async fn worker_owns_payload_parsing_and_response_serialization() {
             Operation::Aggregate,
             "application/json; charset=utf-8",
         ),
-        (ETNA, Operation::Etna, "application/vendor+json"),
+        (SHASTA, Operation::Shasta, "application/vendor+json"),
+        (ETNA, Operation::Etna, "application/octet-stream"),
     ] {
         let bytes = b" \r\n{\t\xff";
         let request = Request::post(path)
@@ -100,7 +106,7 @@ async fn capability_tracks_profile_and_dispatched_job_after_disconnect() {
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        send(&disabled, post_json(ETNA, "{")).await.status(),
+        send(&disabled, post_packet(ETNA, "{")).await.status(),
         StatusCode::NOT_FOUND
     );
 
@@ -108,7 +114,7 @@ async fn capability_tracks_profile_and_dispatched_job_after_disconnect() {
     let idle = get_path(&app, ETNA).await;
     assert_eq!(idle.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(idle.headers()[header::ALLOW], "POST");
-    let pending = pending(&app, post_json(ETNA, "{}")).await;
+    let pending = pending(&app, post_packet(ETNA, "{}")).await;
     let job = worker.try_recv().unwrap();
     drop(pending);
     assert!(job.reply.is_closed());
@@ -137,14 +143,14 @@ async fn capability_tracks_profile_and_dispatched_job_after_disconnect() {
 #[tokio::test]
 async fn bounded_shasta_queue_preserves_etna_capacity_and_cancellation() {
     let (app, mut worker) = app(true);
-    let _active = pending(&app, post_json(SHASTA, "{}")).await;
+    let _active = pending(&app, post_packet(SHASTA, "{}")).await;
     let job = worker.try_recv().unwrap();
     let mut queued = Vec::new();
     for _ in 1..SHASTA_SLOTS + SHASTA_WAITERS {
-        queued.push(pending(&app, post_json(AGGREGATE, "{}")).await);
+        queued.push(pending(&app, post_packet(AGGREGATE, "{}")).await);
     }
     assert_failure(
-        send(&app, post_json(SHASTA, "{}")).await,
+        send(&app, post_packet(SHASTA, "{}")).await,
         StatusCode::SERVICE_UNAVAILABLE,
         "OVERLOADED",
     )
@@ -153,7 +159,7 @@ async fn bounded_shasta_queue_preserves_etna_capacity_and_cancellation() {
         get_path(&app, ETNA).await.status(),
         StatusCode::METHOD_NOT_ALLOWED
     );
-    let etna = pending(&app, post_json(ETNA, "{}")).await;
+    let etna = pending(&app, post_packet(ETNA, "{}")).await;
     assert_failure(
         get_path(&app, ETNA).await,
         StatusCode::SERVICE_UNAVAILABLE,
@@ -167,7 +173,7 @@ async fn bounded_shasta_queue_preserves_etna_capacity_and_cancellation() {
     );
     drop(queued);
     drop(job);
-    let _new = pending(&app, post_json(ETNA, "next")).await;
+    let _new = pending(&app, post_packet(ETNA, "next")).await;
     let next = worker.try_recv().unwrap();
     assert_eq!(next.body, "next");
 }
@@ -175,16 +181,16 @@ async fn bounded_shasta_queue_preserves_etna_capacity_and_cancellation() {
 #[tokio::test]
 async fn dead_worker_fails_active_and_queued_jobs_and_is_never_busy() {
     let (app, mut worker) = app(true);
-    let active = pending(&app, post_json(ETNA, "{}")).await;
+    let active = pending(&app, post_packet(ETNA, "{}")).await;
     let _job = worker.try_recv().unwrap();
-    let queued = pending(&app, post_json(SHASTA, "{}")).await;
+    let queued = pending(&app, post_packet(SHASTA, "{}")).await;
     drop(worker);
     for response in [
         active.await,
         queued.await,
         get_path(&app, ETNA).await,
         get_path(&app, "/health").await,
-        send(&app, post_json(ETNA, "{}")).await,
+        send(&app, post_packet(ETNA, "{}")).await,
     ] {
         assert_failure(
             response,
@@ -198,32 +204,43 @@ async fn dead_worker_fails_active_and_queued_jobs_and_is_never_busy() {
 #[tokio::test]
 async fn admission_checks_media_type_declared_and_actual_lengths() {
     let (app, mut worker) = app(true);
-    let request = Request::post(SHASTA)
-        .header(header::CONTENT_TYPE, "text/json")
-        .body(Body::from("{}"))
-        .unwrap();
-    assert_failure(
-        send(&app, request).await,
-        StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        "UNSUPPORTED_MEDIA_TYPE",
-    )
-    .await;
-    let mut request = post_json(ETNA, "{}");
+    for (path, media) in [
+        (SHASTA, "text/json"),
+        (SHASTA, "application/octet-stream"),
+        (AGGREGATE, "application/octet-stream"),
+        (ETNA, "application/json"),
+        (ETNA, "application/vendor+json"),
+    ] {
+        let request = Request::post(path)
+            .header(header::CONTENT_TYPE, media)
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_failure(
+            send(&app, request).await,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "UNSUPPORTED_MEDIA_TYPE",
+        )
+        .await;
+    }
+    let mut request = post_packet(ETNA, "{}");
     request
         .headers_mut()
         .insert(header::CONTENT_LENGTH, "67108865".parse().unwrap());
     assert_failure(
         send(&app, request).await,
         StatusCode::PAYLOAD_TOO_LARGE,
-        "INVALID_JSON",
+        "INVALID_REQUEST",
     )
     .await;
-    let mut request = post_json(ETNA, "12345");
+    let mut request = post_packet(ETNA, "12345");
     request
         .headers_mut()
         .insert(header::CONTENT_LENGTH, "1".parse().unwrap());
     assert_eq!(
-        read_body(request, 4, BODY_TIMEOUT).await.unwrap_err().0,
+        read_body(request, Operation::Etna, 4, BODY_TIMEOUT)
+            .await
+            .unwrap_err()
+            .0,
         StatusCode::PAYLOAD_TOO_LARGE
     );
     assert!(worker.try_recv().is_err());
@@ -239,7 +256,7 @@ async fn stalled_upload_releases_etna_slot_then_chunked_upload_succeeds() {
     let post_chunks = |chunks: &'static str| async move {
         let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
         let request = format!(
-            "POST {ETNA} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{chunks}"
+            "POST {ETNA} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{chunks}"
         );
         socket.write_all(request.as_bytes()).await.unwrap();
         let mut text = String::new();
@@ -283,16 +300,21 @@ async fn fragmented_bodies_enforce_the_exact_byte_limit() {
     };
     let limit = 16_384;
     assert_eq!(
-        read_body(fragmented(limit), limit, BODY_TIMEOUT)
+        read_body(fragmented(limit), Operation::Shasta, limit, BODY_TIMEOUT)
             .await
             .unwrap(),
         vec![b'x'; limit]
     );
     assert_eq!(
-        read_body(fragmented(limit + 1), limit, BODY_TIMEOUT)
-            .await
-            .unwrap_err()
-            .0,
+        read_body(
+            fragmented(limit + 1),
+            Operation::Shasta,
+            limit,
+            BODY_TIMEOUT
+        )
+        .await
+        .unwrap_err()
+        .0,
         StatusCode::PAYLOAD_TOO_LARGE
     );
 }

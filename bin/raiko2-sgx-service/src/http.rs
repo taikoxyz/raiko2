@@ -154,7 +154,7 @@ impl Relay {
 
     async fn submit(&self, op: Operation, request: Request) -> Result<Response, Failure> {
         let slot = self.admit(op).await?;
-        let body = read_body(request, op.max_bytes(), self.body_timeout).await?;
+        let body = read_body(request, op, op.max_bytes(), self.body_timeout).await?;
         // Keep the FIFO wait in the request future. Cancellation before dispatch
         // immediately drops its buffer and admission slot without a queue tombstone.
         let turn = self
@@ -187,23 +187,35 @@ impl Relay {
 
 async fn read_body(
     mut request: Request,
+    op: Operation,
     limit: usize,
     deadline: Duration,
 ) -> Result<Bytes, Failure> {
     let headers = request.headers();
-    let json = headers
+    let media = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<mime::Mime>().ok())
-        .is_some_and(|media| {
-            media.type_() == mime::APPLICATION
-                && (media.subtype() == mime::JSON || media.suffix() == Some(mime::JSON))
-        });
-    if !json {
+        .and_then(|value| value.parse::<mime::Mime>().ok());
+    let (accepted, expected, invalid_body) = match op {
+        Operation::Etna => (
+            media == Some(mime::APPLICATION_OCTET_STREAM),
+            "Expected application/octet-stream",
+            "INVALID_REQUEST",
+        ),
+        Operation::Shasta | Operation::Aggregate => (
+            media.is_some_and(|media| {
+                media.type_() == mime::APPLICATION
+                    && (media.subtype() == mime::JSON || media.suffix() == Some(mime::JSON))
+            }),
+            "Expected JSON",
+            "INVALID_JSON",
+        ),
+    };
+    if !accepted {
         return Err(Failure(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "UNSUPPORTED_MEDIA_TYPE",
-            "Expected JSON",
+            expected,
         ));
     }
     if headers
@@ -214,7 +226,7 @@ async fn read_body(
     {
         return Err(Failure(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "INVALID_JSON",
+            invalid_body,
             "Request body too large",
         ));
     }
@@ -232,5 +244,5 @@ async fn read_body(
             )
         })?
         .map(BytesMut::freeze)
-        .map_err(|e| Failure(e.status(), "INVALID_JSON", "Cannot buffer request body"))
+        .map_err(|e| Failure(e.status(), invalid_body, "Cannot buffer request body"))
 }

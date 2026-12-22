@@ -2,7 +2,7 @@
 
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -93,28 +93,6 @@ impl Cli {
     }
 }
 
-struct BoundedJson {
-    bytes: Vec<u8>,
-    limit: usize,
-}
-
-impl Write for BoundedJson {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Etna backend packet exceeds byte limit",
-            ));
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 fn write_fresh(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = OpenOptions::new()
         .create_new(true)
@@ -182,11 +160,7 @@ async fn run(cli: Cli) -> Result<()> {
     )
     .await
     .context("Etna preparation deadline elapsed")??;
-    let mut encoded = BoundedJson {
-        bytes: Vec::new(),
-        limit: RAIKO2_ETNA_MAX_REQUEST_BYTES,
-    };
-    serde_json::to_writer(&mut encoded, &request).context("encode bounded backend packet")?;
+    let encoded = request.encode().context("encode bounded backend packet")?;
     // Strict MPT/execution replay in debug builds needs more than the default thread stack.
     let request = std::thread::Builder::new()
         .name("etna-native-preflight".to_owned())
@@ -197,7 +171,7 @@ async fn run(cli: Cli) -> Result<()> {
         })?
         .join()
         .map_err(|_| anyhow::anyhow!("native preflight worker panicked"))??;
-    write_fresh(&cli.output, &encoded.bytes)?;
+    write_fresh(&cli.output, &encoded)?;
     let mut sgx_submitted = false;
     if let (Some(url), Some(output)) = (cli.sgx_url, &cli.proof_output) {
         let prover = Gaiko2Prover::new_for_proof_type(
@@ -222,7 +196,7 @@ async fn run(cli: Cli) -> Result<()> {
             "Q": job.statement.input.l1_reference_block_number,
             "digest": job.expected_statement_hash,
             "blocks": request.payload.input.range.blocks.len(),
-            "request_bytes": encoded.bytes.len(),
+            "request_bytes": encoded.len(),
             "elapsed_ms": started.elapsed().as_millis(),
             "output": cli.output,
             "proof_output": cli.proof_output,
@@ -238,31 +212,4 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?
         .block_on(run(cli))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn output_accepts_the_exact_byte_limit() {
-        let mut output = BoundedJson {
-            bytes: Vec::new(),
-            limit: 3,
-        };
-        output.write_all(b"abc").unwrap();
-        assert_eq!(output.bytes, b"abc");
-    }
-
-    #[test]
-    fn oversized_write_preserves_the_previously_accepted_prefix() {
-        let mut output = BoundedJson {
-            bytes: Vec::new(),
-            limit: 3,
-        };
-        output.write_all(b"ab").unwrap();
-        let error = output.write_all(b"cd").unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(output.bytes, b"ab");
-    }
 }

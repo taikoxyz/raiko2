@@ -55,6 +55,12 @@ impl Gaiko2Config {
     }
 }
 
+#[derive(Clone, Copy)]
+enum RequestTransport {
+    Shasta,
+    Etna,
+}
+
 #[derive(Clone)]
 pub struct Gaiko2Prover {
     client: Client,
@@ -296,15 +302,20 @@ impl Gaiko2Prover {
         url: Url,
         body: Vec<u8>,
     ) -> RaikoResult<(Raiko2ProofResponse, Raiko2ProofResult)> {
-        self.post_request_with_transport(url, body, false).await
+        self.post_request_with_transport(url, body, RequestTransport::Shasta)
+            .await
     }
 
     async fn post_request_with_transport(
         &self,
         url: Url,
         body: impl Into<reqwest::Body> + Send,
-        retry_transient: bool,
+        transport: RequestTransport,
     ) -> RaikoResult<(Raiko2ProofResponse, Raiko2ProofResult)> {
+        let (content_type, retry_transient) = match transport {
+            RequestTransport::Shasta => ("application/json", false),
+            RequestTransport::Etna => ("application/octet-stream", true),
+        };
         let transport_error = if retry_transient {
             RaikoError::RPC
         } else {
@@ -313,7 +324,7 @@ impl Gaiko2Prover {
         let response = self
             .client
             .post(url)
-            .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
+            .header(CONTENT_TYPE, HeaderValue::from_static(content_type))
             .body(body)
             .send()
             .await

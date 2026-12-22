@@ -1,8 +1,7 @@
 //! SP1 range acceptance for the internal Etna devnet.
 
 use super::{
-    etna_devnet_config, verify_range_input_acceptance,
-    wire::{Raiko2EtnaRequest, RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA},
+    etna_devnet_config, verify_range_input_acceptance, wire::Raiko2EtnaRequest,
     EtnaAcceptancePolicy,
 };
 use alloy_primitives::{Address, B256};
@@ -13,7 +12,7 @@ use raiko2_protocol_shasta::libhash::hash_public_input;
 /// docs/etna-client-handoff.md. L1 independently enforces its current limit.
 pub const SP1_ETNA_MAX_BLOCKS: usize = 120;
 
-/// Verify one v6 request and return its SP1 child verifier public input.
+/// Verify one v7 request and return its SP1 child verifier public input.
 ///
 /// The child address is bound into the output. L1 must recompute this value
 /// using its own verifier address and the actual landing statement.
@@ -22,17 +21,7 @@ pub const SP1_ETNA_MAX_BLOCKS: usize = 120;
 /// Rejects malformed requests, unsupported profiles, invalid ranges and
 /// statement mismatches before any guest public input is committed.
 pub fn verify_sp1_range(bytes: &[u8]) -> Result<B256> {
-    ensure!(
-        bytes.len() <= RAIKO2_ETNA_MAX_REQUEST_BYTES,
-        "oversized Etna request"
-    );
-    let request: Raiko2EtnaRequest =
-        serde_json::from_slice(bytes).context("invalid Etna request")?;
-    ensure!(
-        request.schema == RAIKO2_ETNA_REQUEST_SCHEMA,
-        "unsupported Etna request schema"
-    );
-    let payload = request.payload;
+    let payload = Raiko2EtnaRequest::decode(bytes)?.payload;
     ensure!(
         !payload.verifier_address.is_zero() && !payload.expected_statement_hash.is_zero(),
         "Etna verifier and statement must be nonzero"

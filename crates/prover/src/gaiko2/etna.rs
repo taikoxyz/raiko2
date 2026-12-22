@@ -1,10 +1,6 @@
 //! Remote SGX transport for the Etna range statement.
 
-use std::{
-    io::{self, Write},
-    str::FromStr,
-    time::Duration,
-};
+use std::{str::FromStr, time::Duration};
 
 use alloy_primitives::{Address, B256, Bytes, Signature, U256, aliases::U48};
 use raiko2_primitives::{Proof, RaikoError, RaikoResult};
@@ -12,10 +8,10 @@ use raiko2_protocol_shasta::libhash::hash_public_input;
 use reqwest::{Response, StatusCode, header::ALLOW};
 use serde_json::{Map, Value, json};
 
-use super::{Gaiko2Prover, HEALTH_PROBE_TIMEOUT, SGX_LABEL, gaiko2_metadata};
+use super::{Gaiko2Prover, HEALTH_PROBE_TIMEOUT, RequestTransport, SGX_LABEL, gaiko2_metadata};
 use crate::remote_prover::protocol::{
-    RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA, RAIKO2_PROOF_RESPONSE_SCHEMA,
-    Raiko2EtnaRequest, Raiko2ProofResponse, Raiko2ProofResult, Raiko2ProofStatus,
+    RAIKO2_ETNA_REQUEST_SCHEMA, RAIKO2_PROOF_RESPONSE_SCHEMA, Raiko2EtnaRequest,
+    Raiko2ProofResponse, Raiko2ProofResult, Raiko2ProofStatus,
 };
 
 const ETNA_PROVE_PATH: &str = "/prove/etna";
@@ -115,12 +111,11 @@ impl Gaiko2Prover {
             ));
         }
         let chain_id = validate_etna_request(request, max_blocks)?;
-        let mut body = EtnaRequestBody(Vec::new());
-        serde_json::to_writer(&mut body, request).map_err(|err| {
+        let body = request.encode().map_err(|err| {
             RaikoError::InvalidRequestConfig(format!("failed to encode Etna request: {err}"))
         })?;
         Ok(EncodedEtnaRequest {
-            body: Bytes::from(body.0),
+            body: Bytes::from(body),
             chain_id,
             landing_digest: request.payload.expected_statement_hash,
             verifier_address: request.payload.verifier_address,
@@ -142,7 +137,7 @@ impl Gaiko2Prover {
         let url = self.etna_prove_url()?;
         let mut delay = Duration::from_millis(250);
         // Keep the bytes and the slot for this stage. Retrying at the range-worker level would
-        // repeat the witness reads, full native validation and JSON encoding.
+        // repeat the witness reads, full native validation and packet encoding.
         loop {
             let result =
                 tokio::time::timeout_at(deadline, self.submit_etna_once(url.clone(), &input))
@@ -173,7 +168,7 @@ impl Gaiko2Prover {
         input: &EncodedEtnaRequest,
     ) -> RaikoResult<Proof> {
         let (envelope, result) = self
-            .post_request_with_transport(url, input.body.0.clone(), true)
+            .post_request_with_transport(url, input.body.0.clone(), RequestTransport::Etna)
             .await?;
         let instance = validate_etna_sgx_proof(&result)?;
 
@@ -337,23 +332,6 @@ fn validate_etna_sgx_proof(result: &Raiko2ProofResult) -> RaikoResult<Address> {
     Ok(instance)
 }
 
-struct EtnaRequestBody(Vec<u8>);
-
-impl Write for EtnaRequestBody {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > RAIKO2_ETNA_MAX_REQUEST_BYTES - self.0.len() {
-            return Err(io::Error::other(
-                "Etna request exceeds the 64 MiB body limit",
-            ));
-        }
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 #[cfg(test)]
 mod independent_tests;
 
@@ -367,6 +345,7 @@ mod tests {
     use httpmock::{
         Method::{GET, POST},
         Mock, MockServer,
+        prelude::HttpMockRequest,
     };
     use raiko2_primitives::{ExecutionWitness, ProofType, RaikoError};
     use serde_json::{Value, json};
@@ -456,9 +435,9 @@ mod tests {
                     "blob_proofs": [],
                     "is_forced_inclusion": false
                 },
-                "executions": [{"witness": witness, "code_indices":[]}, {"witness": witness, "code_indices":[]}],
+                "executions": [{"witness": witness, "code_indices":[0]}, {"witness": witness, "code_indices":[]}],
                 "ancestor_headers": [],
-                "shared_codes": [], "shared_state_nodes": [],
+                "shared_state_nodes": [],
                 "staking": Address::repeat_byte(0x22),
                 "unsettled_limit": 128,
                 "verifier_address": Address::repeat_byte(0x33),
@@ -467,6 +446,7 @@ mod tests {
         }))
         .expect("Etna transport fixture");
         apply_digest(&mut request);
+        request.payload.shared_codes = vec![vec![0x60, 0xff, 0x00].into()];
         request
     }
 
@@ -531,17 +511,17 @@ mod tests {
         .unwrap()
     }
 
-    fn mock_etna<'a>(
-        server: &'a MockServer,
-        request: &Raiko2EtnaRequest,
-        status: u16,
-        body: Value,
-    ) -> Mock<'a> {
+    // httpmock's string matcher cannot compare a non-UTF-8 bytecode section.
+    fn matches_etna_packet(http: &HttpMockRequest) -> bool {
+        http.body.as_deref() == Some(request().encode().unwrap().as_slice())
+    }
+
+    fn mock_etna(server: &MockServer, status: u16, body: Value) -> Mock<'_> {
         server.mock(|when, then| {
             when.method(POST)
-                .path("/prove/etna")
-                .header("content-type", "application/json")
-                .body(serde_json::to_string(request).unwrap());
+                .path(ETNA_PROVE_PATH)
+                .header("content-type", "application/octet-stream")
+                .matches(matches_etna_packet);
             then.status(status).json_body(body);
         })
     }
@@ -552,7 +532,7 @@ mod tests {
         let server = MockServer::start();
         let request = request();
         let response = ok_response(&request);
-        let mock = mock_etna(&server, &request, 200, response.clone());
+        let mock = mock_etna(&server, 200, response.clone());
 
         let proof = prover(&server, ProofType::Sgx)
             .prove_etna_request(&request, 2)
@@ -613,6 +593,7 @@ mod tests {
             ("v2", "schema"),
             ("v3", "schema"),
             ("v4", "schema"),
+            ("v5", "schema"),
             ("previous", "schema"),
             ("wide chain", "chain ID"),
             ("zero verifier", "verifier"),
@@ -641,7 +622,8 @@ mod tests {
                 "v2" => request.schema = "raiko2-etna-request-v2".to_owned(),
                 "v3" => request.schema = "raiko2-etna-request-v3".to_owned(),
                 "v4" => request.schema = "raiko2-etna-request-v4".to_owned(),
-                "previous" => request.schema = "raiko2-etna-request-v5".to_owned(),
+                "v5" => request.schema = "raiko2-etna-request-v5".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v6".to_owned(),
                 "wide chain" => {
                     range.statement.l2_chain_id = U256::from(u64::MAX) + U256::ONE;
                     apply_digest(&mut request);
@@ -717,7 +699,7 @@ mod tests {
         ] {
             let mut response = response.clone();
             response["result"]["input"] = json!(input);
-            let mut mock = mock_etna(&server, &request, 200, response);
+            let mut mock = mock_etna(&server, 200, response);
             let error = prover.prove_etna_request(&request, 2).await.unwrap_err();
             mock.assert();
             assert!(error.to_string().contains("input mismatch"), "{error}");
@@ -764,7 +746,7 @@ mod tests {
         ] {
             let mut response = response.clone();
             response["result"][field] = value;
-            let mut mock = mock_etna(&server, &request, 200, response);
+            let mut mock = mock_etna(&server, 200, response);
             let error = prover.prove_etna_request(&request, 2).await.unwrap_err();
             mock.assert();
             assert!(error.to_string().contains(expected), "{field}: {error}");
@@ -781,7 +763,7 @@ mod tests {
             request.payload.verifier_address,
             substituted,
         ));
-        let mock = mock_etna(&server, &request, 200, response);
+        let mock = mock_etna(&server, 200, response);
         let error = prover.prove_etna_request(&request, 2).await.unwrap_err();
         mock.assert();
         assert!(
@@ -797,7 +779,7 @@ mod tests {
         let request = request();
         let mut response = ok_response(&request);
         response["schema"] = json!("other-proof-v1");
-        let mut mock = mock_etna(&server, &request, 200, response);
+        let mut mock = mock_etna(&server, 200, response);
         let error = prover.prove_etna_request(&request, 2).await.unwrap_err();
         mock.assert();
         assert!(error.to_string().contains("response schema"), "{error}");
@@ -805,7 +787,6 @@ mod tests {
 
         let mock = mock_etna(
             &server,
-            &request,
             200,
             json!({
                 "schema": RAIKO2_PROOF_RESPONSE_SCHEMA,
@@ -834,7 +815,7 @@ mod tests {
         let input = prover.encode_etna_request(&request, 2).unwrap();
         let url = prover.prove_url.join(ETNA_PROVE_PATH).unwrap();
         for status in [200, 503] {
-            let mut etna = mock_etna(&server, &request, status, response.clone());
+            let mut etna = mock_etna(&server, status, response.clone());
             let error = prover
                 .submit_etna_once(url.clone(), &input)
                 .await
@@ -867,15 +848,16 @@ mod tests {
         let server = MockServer::start();
         let prover = prover(&server, ProofType::Sgx);
         let request = request();
-        let body = serde_json::to_string(&request).unwrap();
         let busy = server.mock(|when, then| {
-            when.method(POST).path("/prove/etna").body(body);
+            when.method(POST)
+                .path(ETNA_PROVE_PATH)
+                .matches(matches_etna_packet);
             then.status(503).body("busy");
         });
         let (proof, ready) = tokio::join!(prover.prove_etna_request(&request, 2), async {
             wait_for_post(&busy).await;
             busy.delete_async().await;
-            mock_etna(&server, &request, 200, ok_response(&request))
+            mock_etna(&server, 200, ok_response(&request))
         },);
         assert!(
             proof.is_ok(),
@@ -1011,7 +993,6 @@ mod tests {
         let request = request();
         let body_timeout = mock_etna(
             &server,
-            &request,
             408,
             json!({
                 "schema": RAIKO2_PROOF_RESPONSE_SCHEMA,
@@ -1022,7 +1003,7 @@ mod tests {
         let (proof, ready) = tokio::join!(prover.prove_etna_request(&request, 2), async {
             wait_for_post(&body_timeout).await;
             body_timeout.delete_async().await;
-            mock_etna(&server, &request, 200, ok_response(&request))
+            mock_etna(&server, 200, ok_response(&request))
         });
         assert!(proof.is_ok(), "Etna must retry upload timeouts: {proof:?}");
         ready.assert_hits(1);
@@ -1032,9 +1013,10 @@ mod tests {
     async fn etna_followup_non_json_408_retries_until_the_same_deadline() {
         let server = MockServer::start();
         let request = request();
-        let body = serde_json::to_string(&request).unwrap();
         let etna = server.mock(|when, then| {
-            when.method(POST).path(ETNA_PROVE_PATH).body(&body);
+            when.method(POST)
+                .path(ETNA_PROVE_PATH)
+                .matches(matches_etna_packet);
             then.status(408).body("upload timed out");
         });
         let prover = Gaiko2Prover::new_for_proof_type(
@@ -1112,7 +1094,7 @@ mod tests {
     async fn etna_review_queue_wait_uses_the_same_submit_deadline() {
         let server = MockServer::start();
         let request = request();
-        let ready = mock_etna(&server, &request, 200, ok_response(&request));
+        let ready = mock_etna(&server, 200, ok_response(&request));
         let prover = Gaiko2Prover::new_for_proof_type(
             &Gaiko2Config {
                 base_url: server.url(""),

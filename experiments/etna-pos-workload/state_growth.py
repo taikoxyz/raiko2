@@ -70,8 +70,18 @@ def check_pair(n, control, read):
         raise ValueError("unexpected marginal gas")
 
 
+def read_payload(packet):
+    data = packet.read_bytes()
+    if data[:4] != b"ETN7" or len(data) < 8:
+        raise ValueError(f"invalid Etna packet at {packet}")
+    end = 8 + int.from_bytes(data[4:8], "little")
+    if end > len(data):
+        raise ValueError(f"truncated Etna metadata at {packet}")
+    return json.loads(data[8:end])["payload"], data[end:]
+
+
 def inspect_packet(packet, n):
-    payload = json.loads(packet.read_bytes())["payload"]
+    payload, code = read_payload(packet)
     block, = payload["input"]["range"]["blocks"]
     execution, = payload["executions"]
     header = block["execution_header"]
@@ -85,13 +95,13 @@ def inspect_packet(packet, n):
     return {
         "digest": digest,
         "parent": header["parentHash"],
-        "witness": execution["witness"],
+        "witness": (execution, code),
         "gas": int(header["gasUsed"], 16),
     }
 
 
 def execute(args, output, digest):
-    packet = output / "packet.json"
+    packet = output / "packet.bin"
     before = bench.sha256_file(packet)
     run = bench.execute(args.runner, args.elf, packet, 2, 0, 100, output, 180)
     bench.validate_run(run, {}, digest)
@@ -128,7 +138,7 @@ def measure_size(args, n):
             output = args.output / f"{key}_{n}"
             bench.require_disk_reserve(args.output)
             output.mkdir()
-            packet = output / "packet.json"
+            packet = output / "packet.bin"
             export_storage(args.native, packet, n, layout, action)
             pair[action] = inspect_packet(packet, n)
             sha, report = execute(args, output, pair[action]["digest"])
@@ -150,7 +160,7 @@ def check_batch(sha, pgu, baseline):
 
 
 def replay_batch(args, output, baseline):
-    payload = json.loads((output / "packet.json").read_bytes())["payload"]
+    payload, _ = read_payload(output / "packet.bin")
     digest = bytes.fromhex(payload["expected_statement_hash"].removeprefix("0x"))
     sha, report = execute(args, output, digest)
     check_batch(sha.hex(), report["gas"], baseline)
@@ -159,7 +169,7 @@ def replay_batch(args, output, baseline):
 def measure_batches(args):
     output = args.output / "batch"
     output.mkdir()
-    packet = output / "packet.json"
+    packet = output / "packet.bin"
     subprocess.run(
         [args.native, "native_acceptance_verifies_genuine_ranges_and_exports_sgx_request"],
         env=dict(os.environ, RAIKO2_ETNA_TEST_REQUEST_OUTPUT=str(packet)),
@@ -170,7 +180,7 @@ def measure_batches(args):
         bench.require_disk_reserve(args.output)
         output = args.output / f"batch_6_{n}_{extra}"
         output.mkdir()
-        export_storage(args.native, output / "packet.json", n, "distinct", "read",
+        export_storage(args.native, output / "packet.bin", n, "distinct", "read",
                        blocks=6, extra_slots=extra)
         replay_batch(args, output, baseline)
 

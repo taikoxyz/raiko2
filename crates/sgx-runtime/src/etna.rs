@@ -136,7 +136,7 @@ pub(crate) mod independent_tests {
                     }
                 },
                 "data_source": {"tx_data_from_calldata": [], "tx_data_from_blob": [], "blob_commitments": [], "blob_proofs": [], "is_forced_inclusion": false},
-                "executions": [], "ancestor_headers": [], "shared_codes": [], "shared_state_nodes": [], "staking": Address::repeat_byte(0x22),
+                "executions": [], "ancestor_headers": [], "shared_state_nodes": [], "staking": Address::repeat_byte(0x22),
                 "unsettled_limit": 128, "verifier_address": Address::repeat_byte(0x33),
                 "expected_statement_hash": B256::repeat_byte(0x44)
             }
@@ -157,8 +157,15 @@ pub(crate) mod independent_tests {
             };
             2
         ];
-        let json = serde_json::to_value(&request).unwrap();
-        let decoded: Raiko2EtnaRequest = serde_json::from_value(json.clone()).unwrap();
+        request.payload.shared_codes = vec![vec![0x60, 0xff, 0x00].into()];
+        request.payload.executions[0].code_indices.push(0);
+        let packet = request.encode().unwrap();
+        let decoded = Raiko2EtnaRequest::decode(&packet).unwrap();
+        assert_eq!(decoded.payload.shared_codes, request.payload.shared_codes);
+        assert_eq!(decoded.payload.executions[0].code_indices, [0]);
+        let json: serde_json::Value =
+            serde_json::from_slice(Raiko2EtnaRequest::metadata(&packet).unwrap()).unwrap();
+        assert!(json["payload"].get("shared_codes").is_none());
         assert_eq!(serde_json::to_value(&decoded).unwrap(), json);
         assert_eq!(
             decoded.payload.input.consensus.original_blocks,
@@ -177,12 +184,13 @@ pub(crate) mod independent_tests {
             decoded.payload.input.consensus.required_commits,
             vec![vec![255, 0]]
         );
-        for scope in ["request", "payload", "execution"] {
+        for scope in ["request", "payload", "execution", "legacy code pool"] {
             let mut changed = json.clone();
             match scope {
                 "request" => changed["host_verified"] = true.into(),
                 "payload" => changed["payload"]["context_approved"] = true.into(),
                 "execution" => changed["payload"]["executions"][0]["preverified"] = true.into(),
+                "legacy code pool" => changed["payload"]["shared_codes"] = serde_json::json!([]),
                 _ => unreachable!(),
             }
             assert!(
@@ -200,6 +208,7 @@ pub(crate) mod independent_tests {
             "v2",
             "v3",
             "v4",
+            "v5",
             "previous",
             "wide_chain",
             "zero_statement",
@@ -213,7 +222,8 @@ pub(crate) mod independent_tests {
                 "v2" => request.schema = "raiko2-etna-request-v2".to_owned(),
                 "v3" => request.schema = "raiko2-etna-request-v3".to_owned(),
                 "v4" => request.schema = "raiko2-etna-request-v4".to_owned(),
-                "previous" => request.schema = "raiko2-etna-request-v5".to_owned(),
+                "v5" => request.schema = "raiko2-etna-request-v5".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v6".to_owned(),
                 "wide_chain" => {
                     request.payload.input.range.statement.l2_chain_id = U256::ONE << 64usize;
                 }
@@ -310,7 +320,7 @@ mod generated_fixture_independent_tests {
         let path = std::env::var_os("RAIKO2_ETNA_TEST_REQUEST_OUTPUT")
             .expect("CI must export the genuine acceptance request before this test");
         let bytes = std::fs::read(path).unwrap();
-        let request: Raiko2EtnaRequest = serde_json::from_slice(&bytes).unwrap();
+        let request = Raiko2EtnaRequest::decode(&bytes).unwrap();
         assert_eq!(request.schema, RAIKO2_ETNA_REQUEST_SCHEMA);
         let no_commits: &[Vec<u8>] = &[];
         assert_ne!(
@@ -417,7 +427,7 @@ mod generated_fixture_independent_tests {
         let (request, bytes) = generated_request();
         let max_blocks = 100;
         assert!(
-            bytes.len() < 64 * 1024 * 1024,
+            bytes.len() <= raiko2_remote_protocol::RAIKO2_ETNA_MAX_REQUEST_BYTES,
             "fixture exceeds Etna HTTP body cap"
         );
         assert_eq!(request.payload.input.range.blocks.len(), max_blocks);

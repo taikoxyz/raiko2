@@ -17,8 +17,8 @@ use raiko2_primitives_shasta::instance::sp1_contract_block_program_id;
 use raiko2_protocol_shasta::libhash::{hash_public_input, hash_two_values};
 use raiko2_prover::{
     remote_prover::{
-        ETNA_NATIVE_STACK_BYTES, RAIKO2_ETNA_MAX_REQUEST_BYTES, RAIKO2_ETNA_REQUEST_SCHEMA,
-        Raiko2EtnaRequest, verify_native_etna_request,
+        ETNA_NATIVE_STACK_BYTES, RAIKO2_ETNA_MAX_REQUEST_BYTES, Raiko2EtnaRequest,
+        verify_native_etna_request,
     },
     sp1::encode_sp1_aggregation_proof_payload,
 };
@@ -42,7 +42,7 @@ enum Mode {
 /// circuit artifacts and the SP1 gnark image.
 #[derive(Parser)]
 struct Cli {
-    /// Complete v4 backend request from `prepare_etna_request`.
+    /// Binary v7 backend request from `prepare_etna_request`.
     #[arg(long)]
     request: PathBuf,
     /// Concrete SP1 child verifier. Replaces the packet's SGX child address.
@@ -130,13 +130,9 @@ fn decode_range_proof(bytes: &[u8]) -> Result<SP1ProofWithPublicValues> {
 }
 
 fn preflight(cli: &Cli) -> Result<(SP1Stdin, B256, B256)> {
-    let mut request: Raiko2EtnaRequest =
-        serde_json::from_slice(&read_bounded(&cli.request, RAIKO2_ETNA_MAX_REQUEST_BYTES)?)
+    let mut request =
+        Raiko2EtnaRequest::decode(&read_bounded(&cli.request, RAIKO2_ETNA_MAX_REQUEST_BYTES)?)
             .context("decode Etna backend packet")?;
-    ensure!(
-        request.schema == RAIKO2_ETNA_REQUEST_SCHEMA,
-        "unsupported Etna schema"
-    );
     request.payload.verifier_address = cli.verifier;
     let policy = EtnaAcceptancePolicy::devnet(
         U256::from(cli.l1_chain_id),
@@ -153,13 +149,8 @@ fn preflight(cli: &Cli) -> Result<(SP1Stdin, B256, B256)> {
         cli.verifier,
         Address::ZERO,
     );
-    let packet = serde_json::to_vec(&request)?;
-    ensure!(
-        packet.len() <= RAIKO2_ETNA_MAX_REQUEST_BYTES,
-        "SP1 packet exceeds byte limit"
-    );
     let mut stdin = SP1Stdin::new();
-    stdin.write_vec(packet);
+    stdin.write_vec(request.encode()?);
     Ok((stdin, digest, range_pi))
 }
 
@@ -318,7 +309,7 @@ mod tests {
             [
                 "prove_etna_sp1",
                 "--request",
-                "packet.json",
+                "packet.bin",
                 "--l1-chain-id",
                 "1",
                 "--inbox",

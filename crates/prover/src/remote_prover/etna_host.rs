@@ -1,7 +1,5 @@
 //! Assemble the existing Etna SGX packet from a caller's compact conditional job.
 
-use std::io::{self, Write};
-
 use alloy_primitives::Address;
 use raiko2_guest_common::etna::{
     EtnaAcceptancePolicy, etna_devnet_config, verify_range_input_acceptance,
@@ -89,9 +87,9 @@ pub async fn prepare_etna_request(
             .compact_execution_codes()
             .map_err(|err| RaikoError::Preflight(format!("Etna code pool: {err}")))?;
         // Count the actual wire bytes without allocating a second copy of the packet.
-        serde_json::to_writer(PacketLimit(RAIKO2_ETNA_MAX_REQUEST_BYTES), &request).map_err(
-            |err| RaikoError::Preflight(format!("Etna backend request encoding: {err}")),
-        )?;
+        request.encoded_len().map_err(|err| {
+            RaikoError::Preflight(format!("Etna backend request encoding: {err}"))
+        })?;
         Ok(request)
     })
     .await
@@ -184,22 +182,6 @@ pub fn verify_native_etna_request(
 
 /// Native Etna replay needs additional stack for the execution and trie validators.
 pub const ETNA_NATIVE_STACK_BYTES: usize = 16 * 1024 * 1024;
-
-struct PacketLimit(usize);
-
-impl Write for PacketLimit {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_sub(bytes.len())
-            .ok_or_else(|| io::Error::other("Etna request exceeds the 64 MiB body limit"))?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 async fn run_preflight_cpu<T: Send + 'static>(
     gate: &'static Semaphore,

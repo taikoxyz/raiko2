@@ -2,7 +2,7 @@
 
 This offline path covers one contiguous internal devnet range. The HTTP
 endpoint and the lander still use SGX. The caller chooses the range, the L1
-reference Q and the ordered blobs. [Prepare a v6 packet](etna-client-handoff.md)
+reference Q and the ordered blobs. [Prepare a v7 packet](etna-client-handoff.md)
 without submitting it to SGX, then pass its filename as `ETNA_PACKET`.
 
 ## Reproduce a single-block check
@@ -12,7 +12,7 @@ export the first block of generation zero from the repository root. These addres
 only apply to the fixture.
 
 ```bash
-export ETNA_PACKET="$(mktemp -d)/single.json"
+export ETNA_PACKET="$(mktemp -d)/single.bin"
 RAIKO2_ETNA_SINGLE_BLOCK_TEST_REQUEST_OUTPUT="$ETNA_PACKET" \
   cargo test --locked -p raiko2-guest-common --lib \
   native_acceptance_verifies_genuine_ranges_and_exports_sgx_request
@@ -100,17 +100,17 @@ SHA-256 of the exact journal. Its own 32-byte journal is
 Use the Etna output fields when configuring a dedicated SP1 child.
 The Shasta registration helper targets other programs.
 
-The v6 range program reads the [shared execution code pool](etna-client-integration.md#http-boundary).
+The v7 range program reads the [shared execution code pool](etna-client-integration.md#http-boundary).
 Regenerate older packets and check both the range and wrapper verification
 keys before deployment. The landing digest and range journal stay the same
 for the same statement and child. The wrapper journal changes because it
 binds the range program ID.
 
-Compared with the v5 build at `7b9bb1b9`, this build changes both Etna SP1
-keys, both Shasta SP1 keys and the Shasta RISC Zero proposal image ID.
-The Shasta RISC Zero aggregation ID stays the same. Check those identifiers
-against the verifier configuration before rollout. A matching execution
-journal alone cannot establish verifier acceptance.
+Compared with the v6 build at `d9d78a9c`, this build changes the Etna SP1
+range key and the Shasta SP1 proposal key. The SP1 aggregation keys stay
+the same. The Shasta RISC Zero proposal ELF also changes while the aggregation
+ELF stays the same. Check all identifiers against the verifier configuration
+before rollout. A matching execution journal alone cannot establish verifier acceptance.
 
 | Field | Required value |
 | --- | --- |

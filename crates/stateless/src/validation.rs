@@ -151,7 +151,7 @@ pub(crate) fn determine_pre_state_root(
     }
 }
 
-/// Read a parent-state storage slot from witness material.
+/// Read a parent-state storage slot from witness nodes without processing execution bytecode.
 ///
 /// # Errors
 ///
@@ -193,11 +193,8 @@ fn read_parent_storage_core(
     shared_state_nodes: &[WitnessStateNode],
 ) -> Result<(U256, SparseState), StatelessValidationError> {
     let pre_state_root = determine_pre_state_root(ancestor_headers)?;
-    let (mut trie, _) =
-        SparseState::new_with_state_pool(witness, shared_state_nodes, pre_state_root)?;
-    let value = trie
-        .storage_from_witness(address, slot)
-        .map_err(|err| StatelessValidationError::StatelessExecutionFailed(err.to_string()))?;
+    let trie = SparseState::hydrate(witness, shared_state_nodes, pre_state_root)?;
+    let value = trie.storage_from_witness(address, slot)?;
     Ok((value, trie))
 }
 

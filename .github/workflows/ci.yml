@@ -343,7 +343,7 @@ jobs:
 
       - name: export genuine Etna request fixture
         env:
-          RAIKO2_ETNA_TEST_REQUEST_OUTPUT: ${{ runner.temp }}/etna-request.json
+          RAIKO2_ETNA_TEST_REQUEST_OUTPUT: ${{ runner.temp }}/etna-request.bin
         run: |
           set -o pipefail
           cargo test --locked -p raiko2-guest-common \
@@ -354,7 +354,7 @@ jobs:
 
       - name: verify generated Etna request through SGX HTTP
         env:
-          RAIKO2_ETNA_TEST_REQUEST_OUTPUT: ${{ runner.temp }}/etna-request.json
+          RAIKO2_ETNA_TEST_REQUEST_OUTPUT: ${{ runner.temp }}/etna-request.bin
         run: bash scripts/regression/sgx-split.sh
 
       - name: verify deciding-anchor regression kills H-plus-one mutant

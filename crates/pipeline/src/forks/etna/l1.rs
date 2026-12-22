@@ -115,15 +115,24 @@ async fn origin_fallback(
     origin_number: u64,
     expected: B256,
 ) -> RaikoResult<FallbackKeys> {
-    let at_reference = source
-        .fallback_keys(inbox, expected, reference.hash(), reference.number())
-        .await;
-    match at_reference {
-        Ok(keys) => return Ok(keys),
-        Err(error) if origin_number == reference.number() => return Err(error),
-        Err(_) => {}
+    if origin_number == reference.number() {
+        return source
+            .fallback_keys(inbox, expected, reference.hash(), reference.number())
+            .await;
     }
-    let raw = source.raw_header(origin_number).await?;
+    if let Ok(keys) = source
+        .fallback_keys_at_reference(inbox, expected, reference.hash(), reference.number())
+        .await
+    {
+        return Ok(keys);
+    }
+    // Even when the origin header has been pruned, Q still gives an upper bound
+    // for the indexed event search. The origin record authenticates the list by hash.
+    let Ok(raw) = source.raw_header(origin_number).await else {
+        return source
+            .fallback_keys(inbox, expected, reference.hash(), reference.number())
+            .await;
+    };
     let origin_header = L1HeaderView::from_raw(&raw)
         .map_err(|err| preflight("generation origin L1 header", err))?;
     if origin_header.number() != origin_number {
@@ -268,11 +277,14 @@ mod tests {
         number: u64,
         hash: B256,
         keys: FallbackKeys,
+        rotated: bool,
     }
 
     #[async_trait::async_trait]
     impl EtnaL1Source for ReferenceOnly {
-        async fn raw_header(&self, _: u64) -> RaikoResult<Vec<u8>> {
+        async fn raw_header(&self, number: u64) -> RaikoResult<Vec<u8>> {
+            assert!(self.rotated);
+            assert!(number < self.number);
             Err(preflight("fixture", "generation origin header was pruned"))
         }
 
@@ -283,6 +295,20 @@ mod tests {
             _: B256,
         ) -> RaikoResult<ExecutionWitness> {
             panic!("fallback lookup does not read proofs")
+        }
+
+        async fn fallback_keys_at_reference(
+            &self,
+            inbox: Address,
+            expected: B256,
+            at_hash: B256,
+            at_number: u64,
+        ) -> RaikoResult<FallbackKeys> {
+            if self.rotated {
+                return Err(preflight("fixture", "key list replaced"));
+            }
+            self.fallback_keys(inbox, expected, at_hash, at_number)
+                .await
         }
 
         async fn fallback_keys(
@@ -300,7 +326,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn obtains_unchanged_origin_fallback_from_q_when_origin_is_pruned() {
+    async fn obtains_origin_fallback_from_q_when_origin_is_pruned_or_is_q() {
         let raw = alloy_rlp::encode(Header {
             number: 1000,
             ..Header::default()
@@ -311,21 +337,19 @@ mod tests {
         ))
         .unwrap();
         let keys = FallbackKeys::new(vec![key]).unwrap();
-        let source = ReferenceOnly {
-            number: q.number(),
-            hash: q.hash(),
-            keys,
-        };
-        let recovered = origin_fallback(
-            &source,
-            Address::repeat_byte(1),
-            &q,
-            100,
-            source.keys.hash(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(recovered, source.keys);
+        for (origin, rotated) in [(100, false), (100, true), (q.number(), true)] {
+            let source = ReferenceOnly {
+                number: q.number(),
+                hash: q.hash(),
+                keys: keys.clone(),
+                rotated,
+            };
+            let recovered =
+                origin_fallback(&source, Address::repeat_byte(1), &q, origin, keys.hash())
+                    .await
+                    .unwrap();
+            assert_eq!(recovered, keys);
+        }
     }
     #[tokio::test]
     async fn parent_only_anchor_opens_committee_state_outside_covered_history() {

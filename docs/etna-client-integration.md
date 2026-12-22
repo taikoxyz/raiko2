@@ -102,6 +102,15 @@ needed. Intermediate roots are never accepted from the host on their own.
   14 days plus preparation and retry headroom. Test actual historical
   openings at the required heights. Flat state or a current-state proof alone
   does not establish this capability. Anchor Inbox state proofs still apply.
+- A generation may retain an older fallback key list for longer than this
+  window. Keep indexed `FallbackKeysUpdated` logs from Inbox initialization
+  and allow `eth_getLogs` ranges of 10,000 blocks. Even archive state can
+  miss a list replaced later in the recovery block. By default the host
+  tries pinned state first, then pages backward by Inbox address and list
+  hash. A pruned origin header moves the log search up to Q. A missing or
+  mismatched list still fails preflight. Check `prepare_timeout_ms` against
+  the oldest required list and remove any explicit
+  `max_fallback_log_blocks = 0` to enable this recovery path.
 - The host uses adjacent parents directly and otherwise tries the longest
   jump up to the next requested anchor. A nonstandard runtime or explicit
   JSON-RPC error permits a parent walk for the rest of that segment if it

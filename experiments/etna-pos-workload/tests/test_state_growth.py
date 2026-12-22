@@ -15,15 +15,31 @@ class GrowthTests(unittest.TestCase):
     def test_packet_separates_json_from_arbitrary_execution_code(self):
         metadata = b'{"payload":{"executions":[]}}'
         code = b"\x02\x00\x00\x00\xff\x00"
-        header = b"ETN7" + len(metadata).to_bytes(4, "little")
+        header = b"ETN8" + len(metadata).to_bytes(4, "little")
         with tempfile.TemporaryDirectory() as root:
             packet = Path(root) / "packet.bin"
             packet.write_bytes(header + metadata + code)
             self.assertEqual(growth.read_payload(packet), ({"executions": []}, code))
-            for invalid in (metadata, header + metadata[:-1]):
+            for invalid in (metadata, header + metadata[:-1], b"ETN7" + header[4:] + metadata):
                 packet.write_bytes(invalid)
                 with self.assertRaises(ValueError):
                     growth.read_payload(packet)
+
+    def test_compact_storage_fixture_checks_gas_and_call_count(self):
+        import json
+
+        block = {"execution_header": {"gasLimit": hex(45_000_000), "gasUsed": hex(2 * 15_064),
+                                      "parentHash": "0x00"}}
+        payload = {"input": {"range": {"blocks": [block]}}, "executions": [{}],
+                   "expected_statement_hash": "01" * 32}
+        metadata = json.dumps({"payload": payload}).encode()
+        with tempfile.TemporaryDirectory() as root:
+            packet = Path(root) / "packet.bin"
+            packet.write_bytes(b"ETN8" + len(metadata).to_bytes(4, "little") + metadata)
+            self.assertEqual(growth.inspect_packet(packet, 2, "control")["gas"], 2 * 15_064)
+            for n, action in [(1, "control"), (2, "read")]:
+                with self.assertRaisesRegex(ValueError, "unexpected fixture"):
+                    growth.inspect_packet(packet, n, action)
 
     def test_reference_and_fixed_cost_reduction_are_accepted(self):
         growth.check(self.rows, self.reference)

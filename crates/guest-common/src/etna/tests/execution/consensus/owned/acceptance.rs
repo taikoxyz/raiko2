@@ -543,7 +543,7 @@ fn aligned_sp1_frames_preserve_the_statement_and_fall_back_at_the_packet_cap() {
     let request = range_request(&fixture, input, source, digest, Address::repeat_byte(0x37));
     let packet = request.encode().unwrap();
     let mut aligned = request.encode_sp1().unwrap();
-    assert!(aligned.starts_with(b"ETP7"));
+    assert!(aligned.starts_with(b"ETP8"));
     assert!(Raiko2EtnaRequest::decode(&aligned).is_err());
     assert_eq!(
         request.encode_sp1_with_limit(aligned.len()).unwrap(),
@@ -578,6 +578,49 @@ fn aligned_sp1_frames_preserve_the_statement_and_fall_back_at_the_packet_cap() {
 }
 
 #[test]
+fn compact_packet_has_one_transaction_source_and_rejects_legacy_fields() {
+    let fixture = fixture_in_generation(1, &[], 0);
+    let (input, source, _) = owned(&fixture, 0);
+    let digest = input.range.statement.as_statement().try_digest().unwrap();
+    let request = range_request(&fixture, input, source, digest, Address::repeat_byte(0x37));
+    let packet = request.encode().unwrap();
+    let meta = Raiko2EtnaRequest::metadata(&packet).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(meta).unwrap();
+    assert_eq!(json["schema"], "raiko2-etna-request-v8");
+    let input = &json["payload"]["input"];
+    assert_eq!(
+        input["consensus"]["original_blocks"][0],
+        serde_json::json!(fixture.originals[0])
+    );
+    let rejects = |bad: Vec<u8>| {
+        assert!(Raiko2EtnaRequest::decode(&bad).is_err());
+        assert!(Raiko2EtnaRequest::decode_owned(bad.clone()).is_err());
+        assert!(crate::etna::verify_sp1_range(bad).is_err());
+    };
+    for magic in [b"ETN7", b"ETP7"] {
+        let mut bad = packet.clone();
+        bad[..4].copy_from_slice(magic);
+        rejects(bad);
+    }
+    for field in ["comet_transactions", "execution_transactions", "schema"] {
+        let mut bad = json.clone();
+        if field == "schema" {
+            bad["schema"] = serde_json::json!("raiko2-etna-request-v7");
+        } else {
+            let block = &mut bad["payload"]["input"]["range"]["blocks"][0];
+            assert!(block.get(field).is_none());
+            block[field] = serde_json::json!([]);
+        }
+        let encoded = serde_json::to_vec(&bad).unwrap();
+        let mut framed = b"ETN8".to_vec();
+        framed.extend_from_slice(&(encoded.len() as u32).to_le_bytes());
+        framed.extend(encoded);
+        framed.extend_from_slice(&packet[8 + meta.len()..]);
+        rejects(framed);
+    }
+}
+
+#[test]
 fn single_block_packet_uses_raw_execution_code_and_rejects_bad_framing() {
     let fixture = fixture_in_generation(1, &[], 0);
     let (input, source, _) = owned(&fixture, 0);
@@ -588,7 +631,7 @@ fn single_block_packet_uses_raw_execution_code_and_rejects_bad_framing() {
     assert!(!block.code_indices.is_empty());
     let packet = request.encode().unwrap();
     assert_eq!(request.encoded_len().unwrap(), packet.len());
-    assert_eq!(&packet[..4], b"ETN7");
+    assert_eq!(&packet[..4], b"ETN8");
     let meta = Raiko2EtnaRequest::metadata(&packet).unwrap();
     let mut offset = 8 + meta.len();
     for code in &request.payload.shared_codes {

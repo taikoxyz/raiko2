@@ -13,7 +13,8 @@ their manifests only at the recorded revisions. A current run needs a fresh
 packet, digest and experimental ELF.
 
 The same experimental ELF receives the same frozen Etna packet in four fresh
-SP1 VMs. Mode E runs execution and its blob, history and anchor checks. Mode C
+SP1 VMs. Mode E decodes the original Comet blocks to obtain the transaction
+envelopes and runs execution with its blob, history and anchor checks. Mode C
 adds the existing off-EVM Comet consensus verification. Mode A runs the complete
 acceptance relation, including Q-state and final contextual checks. Mode 3
 performs the shared setup and returns the fixture digest without verification.
@@ -82,7 +83,7 @@ See [the existing SP1 recipe](../../xtask/build-guest/src/lib.rs).
 
 ## Prepare and verify a sample
 
-Use a fresh [v7 packet](../../docs/etna-sp1.md) for current runs. The
+Use a fresh [v8 packet](../../docs/etna-sp1.md) for current runs. The
 [archived fixture](fixtures/genuine-two-blocks.manifest.json) requires its
 original revision. Recheck the exact native digest with the existing
 [`verify_etna_request` example](../../crates/sgx-runtime/examples/verify_etna_request.rs).

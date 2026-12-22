@@ -209,6 +209,7 @@ pub(crate) mod independent_tests {
             "v3",
             "v4",
             "v5",
+            "v6",
             "previous",
             "wide_chain",
             "zero_statement",
@@ -223,7 +224,8 @@ pub(crate) mod independent_tests {
                 "v3" => request.schema = "raiko2-etna-request-v3".to_owned(),
                 "v4" => request.schema = "raiko2-etna-request-v4".to_owned(),
                 "v5" => request.schema = "raiko2-etna-request-v5".to_owned(),
-                "previous" => request.schema = "raiko2-etna-request-v6".to_owned(),
+                "v6" => request.schema = "raiko2-etna-request-v6".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v7".to_owned(),
                 "wide_chain" => {
                     request.payload.input.range.statement.l2_chain_id = U256::ONE << 64usize;
                 }

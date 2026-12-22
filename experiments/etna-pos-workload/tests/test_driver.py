@@ -26,7 +26,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertNotIn("dev-dependencies", manifest)
             production = tomllib.loads((root / "guests/sp1/Cargo.toml").read_text())
             self.assertEqual(manifest["target"], production["target"])
-            for name in ("revm-primitives", "alloy-primitives"):
+            for name in ("revm-primitives", "alloy-primitives", "revm-bytecode"):
                 patch = manifest["patch"]["crates-io"][name]["path"]
                 source = production["patch"]["crates-io"][name]["path"]
                 self.assertEqual(

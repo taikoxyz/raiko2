@@ -1,9 +1,9 @@
 //! Owned native adapters; caller authentication and proof framing remain separate.
 
 use super::{
-    verify_blob_range_statement_consensus, verify_blob_range_statement_execution,
-    ConsensusParameters, ConsensusWitness, EtnaExecutionWitnesses, L1CommitteeWitness,
-    ParentConsensusWitness,
+    consensus::{verify_consensus, ConsensusBlocks},
+    verify_blob_range_statement_execution, ConsensusParameters, ConsensusWitness,
+    EtnaExecutionWitnesses, L1CommitteeWitness, ParentConsensusWitness,
 };
 use alethia_reth_block::config::TaikoEvmConfig;
 use alloy_primitives::B256;
@@ -15,7 +15,7 @@ use raiko2_protocol_etna::{
     input::{ConsensusRangeInput, RangeInput},
     l1_history::{L1HistoryLimits, L1HistoryProof},
     projection::EncodedTransaction,
-    range::{RangeBlock, RangeProjectionContext},
+    range::{ExecutionTransactions, RangeBlock, RangeProjectionContext},
 };
 
 /// Borrows an owned request into the existing DA, L1 ancestry, range and strict EVM component.
@@ -36,6 +36,16 @@ pub fn verify_range_input_execution(
     config: &TaikoEvmConfig,
 ) -> Result<B256> {
     validate_range_counts(input, context, execution_witnesses.blocks.len())?;
+    for block in &input.blocks {
+        // Nonempty entries let the byte limit bound the number of borrowed spans too.
+        let mut remaining = context.max_envelope_bytes;
+        for tx in &block.execution_transactions {
+            ensure!(!tx.is_empty(), "empty Etna transaction");
+            remaining = remaining
+                .checked_sub(tx.len())
+                .context("Etna owned transactions exceed the trusted envelope limit")?;
+        }
+    }
     with_borrowed_range(input, limits, |blocks, proof| {
         verify_blob_range_statement_execution(
             source,
@@ -56,7 +66,7 @@ pub fn verify_range_input_execution(
 /// caller separately authenticates the deployment/range/checkpoint/reference context, selects
 /// execution configuration and supplies decode/history budgets and remaining acceptance policy.
 /// All cryptographic storage-root, signer, body, LastCommit and QC checks are performed by
-/// [`verify_blob_range_statement_consensus`]; this adapter never accepts staking words or a
+/// [`super::verify_blob_range_statement_consensus`]; this adapter never accepts staking words or a
 /// host-approved schedule as authority. Existing block witnesses/shared nodes are reused directly.
 ///
 /// Encoded bytes must be capped before deserialization. Count and per-native-object byte budgets
@@ -162,10 +172,10 @@ pub fn verify_range_input_consensus(
         anchors: &anchors,
         parent,
     };
-    with_borrowed_range(&input.range, limits, |blocks, proof| {
-        verify_blob_range_statement_consensus(
+    input.range.l1_history.with_proof(limits, |proof| {
+        verify_consensus(
             source,
-            blocks,
+            ConsensusBlocks::<EncodedTransaction<'_>>::Headers(&input.range.blocks),
             context,
             &input.range.statement.as_statement(),
             &input.range.parent_execution_header,
@@ -175,11 +185,11 @@ pub fn verify_range_input_consensus(
             parameters,
             witness,
         )
-    })
+    })?
 }
 
-fn validate_range_counts(
-    input: &RangeInput,
+fn validate_range_counts<B>(
+    input: &RangeInput<B>,
     context: &RangeProjectionContext,
     witnesses: usize,
 ) -> Result<()> {
@@ -200,16 +210,6 @@ fn validate_range_counts(
         witnesses == input.blocks.len(),
         "Etna owned range execution witness count mismatch"
     );
-    for block in &input.blocks {
-        // Nonempty entries let the byte limit bound the number of borrowed spans too.
-        let mut remaining = context.max_envelope_bytes;
-        for tx in &block.execution_transactions {
-            ensure!(!tx.is_empty(), "empty Etna transaction");
-            remaining = remaining
-                .checked_sub(tx.len())
-                .context("Etna owned transactions exceed the trusted envelope limit")?;
-        }
-    }
     Ok(())
 }
 
@@ -243,7 +243,7 @@ fn with_borrowed_range<T>(
                 comet_header: &block.comet_header,
                 comet_transactions: &block.comet_transactions,
                 execution_header: &block.execution_header,
-                execution_transactions,
+                execution_transactions: ExecutionTransactions::Supplied(execution_transactions),
             })
             .collect();
         callback(&blocks, proof)

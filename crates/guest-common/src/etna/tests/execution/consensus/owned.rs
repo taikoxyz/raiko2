@@ -83,7 +83,19 @@ fn owned(
     };
     (
         ConsensusRangeInput {
-            range: input,
+            range: raiko2_protocol_etna::input::RangeInput {
+                blocks: input
+                    .blocks
+                    .into_iter()
+                    .map(|block| raiko2_protocol_etna::input::ConsensusBlockInput {
+                        comet_header: block.comet_header,
+                        execution_header: block.execution_header,
+                    })
+                    .collect(),
+                statement: input.statement,
+                parent_execution_header: input.parent_execution_header,
+                l1_history: input.l1_history,
+            },
             consensus,
         },
         source,
@@ -288,7 +300,12 @@ fn independent_owned_canonical_inputs_cannot_be_reordered_or_substituted() {
                 input.range.blocks[1].comet_header.validators_hash =
                     tendermint::Hash::Sha256([0xaa; 32])
             }
-            "transaction_projection" => input.range.blocks[1].comet_transactions[0].push(0),
+            "transaction_projection" => {
+                let raw = &mut input.consensus.original_blocks[1];
+                let mut block = RawBlock::decode(raw.as_slice()).unwrap();
+                block.data.as_mut().unwrap().txs[0].push(0);
+                *raw = block.encode_to_vec();
+            }
             _ => unreachable!(),
         }
         assert!(

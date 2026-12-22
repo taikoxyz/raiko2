@@ -21,12 +21,22 @@ use tendermint::{Hash, block::Header as CometHeader};
 use crate::{
     projection::{
         ExecutionProjection, ProjectionContext, ProjectionError, TransactionInput,
-        decode_anchor_number, verify_execution_header_round_trip, verify_execution_projection,
+        decode_anchor_number, project_envelope, verify_execution_header_round_trip,
+        verify_execution_projection,
     },
     statement::{LandStatement, LandStatementError, cut_leaf},
 };
 
-/// The two supplied headers and their transaction lists at one height.
+/// The node and standalone adapter compare an independent transaction list.
+/// Consensus replay takes the ordered payloads directly from the original envelope.
+pub enum ExecutionTransactions<'a, T> {
+    /// Require exact count, order and byte equality, including for an empty list.
+    Supplied(&'a [T]),
+    /// Replay the original payloads without an independent list.
+    FromEnvelope,
+}
+
+/// The two supplied headers and their transaction sources at one height.
 pub struct RangeBlock<'a, T> {
     /// Supplied Comet header.
     pub comet_header: &'a CometHeader,
@@ -34,8 +44,31 @@ pub struct RangeBlock<'a, T> {
     pub comet_transactions: &'a [Vec<u8>],
     /// Supplied execution header.
     pub execution_header: &'a ExecutionHeader,
-    /// Supplied execution transactions in committed order.
-    pub execution_transactions: &'a [T],
+    /// Origin of the execution transaction list.
+    pub execution_transactions: ExecutionTransactions<'a, T>,
+}
+
+impl<'a, T: TransactionInput> RangeBlock<'a, T> {
+    fn project(
+        &self,
+        context: &ProjectionContext,
+    ) -> Result<ExecutionProjection<'a>, ProjectionError> {
+        match self.execution_transactions {
+            ExecutionTransactions::Supplied(txs) => verify_execution_projection(
+                self.comet_header,
+                self.comet_transactions,
+                self.execution_header,
+                txs,
+                context,
+            ),
+            ExecutionTransactions::FromEnvelope => project_envelope(
+                self.comet_header,
+                self.comet_transactions,
+                self.execution_header,
+                context,
+            ),
+        }
+    }
 }
 
 /// Inputs the caller authenticates, and limits the caller sets for this range.
@@ -337,12 +370,8 @@ pub fn verify_range_projection<'a, T: TransactionInput>(
             });
         };
         let comet_hash = B256::from(comet_hash);
-        let projection = verify_execution_projection(
-            block.comet_header,
-            block.comet_transactions,
-            block.execution_header,
-            block.execution_transactions,
-            &ProjectionContext {
+        let projection = block
+            .project(&ProjectionContext {
                 domain: context.domain,
                 origin_height: context.origin_height,
                 height,
@@ -350,9 +379,8 @@ pub fn verify_range_projection<'a, T: TransactionInput>(
                 parent_comet_hash,
                 parent_el_hash,
                 max_envelope_bytes: context.max_envelope_bytes,
-            },
-        )
-        .map_err(|source| RangeProjectionError::Projection { height, source })?;
+            })
+            .map_err(|source| RangeProjectionError::Projection { height, source })?;
 
         let anchor_number = projection.anchor_number();
         let anchor_root = block.execution_header.parent_beacon_block_root;

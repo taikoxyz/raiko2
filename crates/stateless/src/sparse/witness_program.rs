@@ -6,7 +6,7 @@ use reth_revm::state::Bytecode;
 const PREWARM: u32 = 1 << 31;
 
 impl super::WitnessCodePool {
-    /// Private ETP7 length word. The packet cap keeps bit 31 free for a scheduling hint.
+    /// Private ETP8 length word. The packet cap keeps bit 31 free for a scheduling hint.
     #[must_use]
     pub fn sp1_code_header(code: &[u8]) -> Option<u32> {
         let len = u32::try_from(code.len()).ok().filter(|&n| n < PREWARM)?;

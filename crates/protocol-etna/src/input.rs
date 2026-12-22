@@ -178,9 +178,9 @@ pub struct RangeBlockInput {
 /// Provisional owned native input, excluding all caller authority and execution resources.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RangeInput {
+pub struct RangeInput<B = RangeBlockInput> {
     /// Complete supplied range in original order.
-    pub blocks: Vec<RangeBlockInput>,
+    pub blocks: Vec<B>,
     /// Complete requested landing statement.
     pub statement: LandStatementInput,
     /// Supplied excluded execution parent, authenticated by the caller's context.
@@ -241,6 +241,17 @@ pub struct ConsensusInput<W> {
     pub parent: Option<ParentConsensusInput>,
 }
 
+/// Headers paired by position with canonical protobufs in `ConsensusInput::original_blocks`.
+/// The guest derives both transaction lists from those bodies.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsensusBlockInput {
+    /// Checked against the canonical Comet block.
+    pub comet_header: CometHeader,
+    /// Checked against the original execution item in that block.
+    pub execution_header: Header,
+}
+
 /// Owned range plus its native committee, original-body and certificate proof resources.
 ///
 /// The caller supplies block execution witnesses, ancestor headers and shared nodes separately.
@@ -250,7 +261,7 @@ pub struct ConsensusInput<W> {
 #[serde(deny_unknown_fields)]
 pub struct ConsensusRangeInput<W> {
     /// Existing owned DA/range/L1 history request.
-    pub range: RangeInput,
+    pub range: RangeInput<ConsensusBlockInput>,
     /// Original native consensus bytes and existing state proof resources.
     pub consensus: ConsensusInput<W>,
 }

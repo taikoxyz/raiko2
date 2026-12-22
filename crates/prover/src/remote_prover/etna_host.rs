@@ -1,4 +1,4 @@
-//! Assemble an Etna v7 packet from a caller's compact conditional job.
+//! Assemble an Etna v8 packet from a caller's compact conditional job.
 
 use alloy_primitives::Address;
 use raiko2_guest_common::etna::{
@@ -45,7 +45,7 @@ pub async fn prepare_etna_request(
 /// Prepare the offline SP1 packet and its native replay input in one pass.
 ///
 /// # Errors
-/// Rejects an unsupported block budget, invalid resources or oversized v7 frames.
+/// Rejects an unsupported block budget, invalid resources or oversized v8 frames.
 pub async fn prepare_etna_sp1_request(
     job: &EtnaHostRequest,
     sources: &EtnaHostSources<'_>,

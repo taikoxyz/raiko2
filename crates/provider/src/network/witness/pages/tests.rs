@@ -205,3 +205,135 @@ async fn empty_manifest_needs_no_code_request_and_pins_the_range_to_v1() {
     assert!(reader.try_batch(&[block], 0).await.is_err());
     missing.assert_hits(1);
 }
+
+/// The fixture supplies a complete single-block state. Replay its code frames
+/// through bounded V1 RPCs and retain the signed packet's original metadata.
+#[tokio::test]
+#[ignore = "set ETNA_V7_PACKET to a large single-block ETN7 fixture"]
+async fn signed_packet_over_loopback() -> anyhow::Result<()> {
+    use std::{
+        fs,
+        io::{BufWriter, Write},
+    };
+
+    let original = Bytes::from(fs::read(std::env::var("ETNA_V7_PACKET")?)?);
+    assert_eq!(&original[..4], b"ETN7");
+    let start = 8 + u32::from_le_bytes(original[4..8].try_into()?) as usize;
+    let metadata: Value = serde_json::from_slice(&original[8..start])?;
+    let payload = &metadata["payload"];
+    assert_eq!(payload["executions"].as_array().unwrap().len(), 1);
+    let header: alloy::consensus::Header =
+        serde_json::from_value(payload["input"]["range"]["blocks"][0]["execution_header"].clone())?;
+    let block = Block {
+        header,
+        ..Default::default()
+    };
+    let witness = &payload["executions"][0]["witness"];
+    let mut state: Vec<Bytes> = serde_json::from_value(witness["state"].clone())?;
+    let mut codes = Vec::new();
+    let mut pos = start;
+    while pos < original.len() {
+        let size = u32::from_le_bytes(original[pos..pos + 4].try_into()?) as usize;
+        pos += 4;
+        codes.push(Bytes(original.0.slice(pos..pos + size)));
+        pos += size;
+    }
+    let hashes = codes.iter().map(keccak256).collect::<Vec<_>>();
+    let (server, network) = fixture();
+    let hash = block.header.hash_slow();
+    let mut payload = encode(hash);
+    block.header.parent_hash.encode(&mut payload);
+    Vec::<Bytes>::new().encode(&mut payload);
+    state.encode(&mut payload);
+    Vec::<Bytes>::new().encode(&mut payload);
+    hashes.encode(&mut payload);
+    let mut raw = Vec::new();
+    Header {
+        list: true,
+        payload_length: payload.len(),
+    }
+    .encode(&mut raw);
+    raw.extend(payload);
+    reply(
+        &server,
+        MANIFEST,
+        &json!([hash]),
+        &json!(STANDARD.encode(raw)),
+    );
+    let pages = mock_pages(&server, &block, &hashes, &codes);
+    let mut reader = network.etna_witness_reader().unwrap();
+    let limit = 512 * 1024 * 1024;
+    let batch = reader
+        .try_batch(std::slice::from_ref(&block), limit)
+        .await?
+        .unwrap();
+    let bytes = codes.iter().map(|b| b.len()).sum::<usize>();
+    anyhow::ensure!(batch.new_code_bytes == bytes, "unique code charge differs");
+    let result = batch.witnesses.into_iter().next().unwrap();
+    let cached = reader.try_batch(&[block], 0).await?.unwrap();
+    anyhow::ensure!(
+        cached.new_code_bytes == 0 && cached.witnesses[0].codes == codes,
+        "range cache mismatch"
+    );
+    let mut received = result
+        .state
+        .iter()
+        .map(|node| node.bytes().clone())
+        .collect::<Vec<_>>();
+    state.sort_unstable();
+    state.dedup();
+    received.sort_unstable();
+    anyhow::ensure!(received == state, "canonical state preimages differ");
+    anyhow::ensure!(result.codes == codes, "code frame contents or order differ");
+    if let Some(path) = std::env::var_os("ETNA_V7_OUTPUT") {
+        let mut out = BufWriter::new(fs::File::create_new(&path)?);
+        out.write_all(&original[..start])?;
+        for code in result.codes {
+            out.write_all(&u32::try_from(code.len())?.to_le_bytes())?;
+            out.write_all(&code)?;
+        }
+        out.flush()?;
+        anyhow::ensure!(
+            fs::read(path)?.as_slice() == original.as_ref(),
+            "reconstructed ETN7 packet differs"
+        );
+    }
+    println!(
+        "verified {} bytes, {} unique code bytes over {} pages",
+        original.len(),
+        bytes,
+        pages
+    );
+    Ok(())
+}
+
+fn mock_pages(server: &MockServer, block: &Block, hashes: &[B256], codes: &[Bytes]) -> u64 {
+    let mut pages = 0;
+    let mut offset = 0;
+    while offset < codes.len() {
+        let end = codes.len().min(offset + PAGE_HASHES);
+        let mut size = 0;
+        let count = codes[offset..end]
+            .iter()
+            .take_while(|code| {
+                size += code.length();
+                Header {
+                    list: true,
+                    payload_length: size,
+                }
+                .length_with_payload()
+                    <= PAGE_LIMIT
+            })
+            .count();
+        assert!(count > 0);
+        reply(
+            server,
+            CODES,
+            &json!([block.header.hash_slow(), &hashes[offset..end]]),
+            &page(&codes[offset..offset + count]),
+        );
+        pages += 1;
+        offset += count;
+    }
+    pages
+}

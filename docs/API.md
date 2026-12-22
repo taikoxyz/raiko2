@@ -119,7 +119,7 @@ limit applies to the whole JSON-RPC response including Base64 overhead.
 If the first manifest call returns JSON-RPC method-not-found (`-32601`),
 the entire range uses the existing `debug_executionWitness` path.
 Timeouts, invalid responses, missing pages and hash mismatches fail preflight.
-The public job format and the 64 MiB SGX packet limit are unchanged.
+The compact job stays within 2 MiB. Execution code is fetched separately.
 
 ## Etna SGX development endpoint
 
@@ -133,8 +133,12 @@ The response remains `raiko2-proof-v1` JSON.
 The host's `[prover.etna].max_blocks` and the backend's `serve --etna-max-blocks N` or
 `RAIKO2_SGX_ETNA_MAX_BLOCKS=N` are separate limits. Both default to 64, and
 the backend CLI overrides its environment setting. Set both explicitly for
-a 100-block run. The backend retains its 64 MiB packet limit, a 30-second
-body-read deadline and single-flight admission with HTTP 503 on contention.
+a 100-block run. Etna accepts up to 512 MiB per binary request, including
+at most 64 MiB for the magic, metadata length and JSON. Only raw execution
+code frames may use the additional capacity. The 30-second body-read
+deadline and single-flight admission with HTTP 503 on contention still apply.
+Size the host and worker for the full body plus verification memory. Upgrade
+both ends before sending larger packets. Other routes keep their own limits.
 
 The
 [host CLI](etna-client-handoff.md#diagnostic-cli) can separately produce and

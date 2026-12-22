@@ -35,8 +35,8 @@ For a larger offline input, run the [preparation CLI](etna-client-handoff.md#dia
 with `--sp1 "$SP1_CHILD"` and omit all SGX flags. It collects and verifies
 the range before writing the v7 packet. A [paging-capable witness node](API.md#etna-witness-rpc)
 can supply code across several responses. Legacy RPC responses still have to
-fit the configured per-response limit. The main service and SGX retain the
-64 MiB packet limit. Check prover memory and execution budgets separately.
+fit the configured per-response limit. SGX accepts the same v7 packet size.
+Check prover memory and execution budgets separately.
 
 ```bash
 just build-guest sp1
@@ -110,6 +110,10 @@ SHA-256 of the exact journal. Its own 32-byte journal is
 
 Use the Etna output fields when configuring a dedicated SP1 child.
 The Shasta registration helper targets other programs.
+
+Compared with `94367285`, the shared decoder changes the Etna range
+verification key and preserves the wrapper key. A saved compressed proof
+is still limited to 64 MiB.
 
 When upgrading from v6, regenerate packets with the v7
 [shared execution code pool](etna-client-integration.md#http-boundary).

@@ -3,7 +3,6 @@
 use alloy_primitives::Address;
 use raiko2_guest_common::etna::{
     EtnaAcceptancePolicy, SP1_ETNA_MAX_BLOCKS, etna_devnet_config, verify_range_input_acceptance,
-    wire::SP1_ETNA_MAX_REQUEST_BYTES,
 };
 use raiko2_pipeline::forks::etna::{EtnaHostResources, collect_etna_host_resources};
 use raiko2_primitives::{RaikoError, RaikoResult, WitnessStateNode};
@@ -34,19 +33,12 @@ pub async fn prepare_etna_request(
     policy: &EtnaAcceptancePolicy,
     verifier_address: Address,
 ) -> RaikoResult<Raiko2EtnaRequest> {
-    assemble(
-        job,
-        sources,
-        policy,
-        verifier_address,
-        RAIKO2_ETNA_MAX_REQUEST_BYTES,
-        |request| {
-            request.encoded_len().map_err(|err| {
-                RaikoError::Preflight(format!("Etna backend request encoding: {err}"))
-            })?;
-            Ok(request)
-        },
-    )
+    assemble(job, sources, policy, verifier_address, |request| {
+        request.encoded_len().map_err(|err| {
+            RaikoError::Preflight(format!("Etna backend request encoding: {err}"))
+        })?;
+        Ok(request)
+    })
     .await
 }
 
@@ -65,19 +57,12 @@ pub async fn prepare_etna_sp1_request(
             "Etna SP1 range limit exceeds {SP1_ETNA_MAX_BLOCKS} blocks"
         )));
     }
-    assemble(
-        job,
-        sources,
-        policy,
-        verifier_address,
-        SP1_ETNA_MAX_REQUEST_BYTES,
-        |request| {
-            let packet = request.encode_sp1().map_err(|err| {
-                RaikoError::Preflight(format!("Etna SP1 request encoding: {err}"))
-            })?;
-            Ok((request, packet))
-        },
-    )
+    assemble(job, sources, policy, verifier_address, |request| {
+        let packet = request
+            .encode()
+            .map_err(|err| RaikoError::Preflight(format!("Etna SP1 request encoding: {err}")))?;
+        Ok((request, packet))
+    })
     .await
 }
 
@@ -86,7 +71,6 @@ async fn assemble<T: Send + 'static>(
     sources: &EtnaHostSources<'_>,
     policy: &EtnaAcceptancePolicy,
     verifier_address: Address,
-    max_bytes: usize,
     finish: impl FnOnce(Raiko2EtnaRequest) -> RaikoResult<T> + Send + 'static,
 ) -> RaikoResult<T> {
     if verifier_address.is_zero() {
@@ -106,7 +90,13 @@ async fn assemble<T: Send + 'static>(
         input,
         witnesses,
         ancestor_headers,
-    } = collect_etna_host_resources(&job.statement, sources, policy, max_bytes).await?;
+    } = collect_etna_host_resources(
+        &job.statement,
+        sources,
+        policy,
+        RAIKO2_ETNA_MAX_REQUEST_BYTES,
+    )
+    .await?;
     let executions = witnesses
         .into_iter()
         .map(|witness| Raiko2EtnaExecutionWitness {

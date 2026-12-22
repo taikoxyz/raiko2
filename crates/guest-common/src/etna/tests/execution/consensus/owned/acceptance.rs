@@ -478,7 +478,7 @@ fn pooled_code_is_available_only_to_blocks_that_reference_it() {
     let (input, source, _) = owned(&fixture, 1);
     let digest = input.range.statement.as_statement().try_digest().unwrap();
     let request = range_request(&fixture, input, source, digest, Address::repeat_byte(0x37));
-    let run = |r: &Raiko2EtnaRequest| verify_sp1_range(r.encode_sp1()?);
+    let run = |r: &Raiko2EtnaRequest| verify_sp1_range(r.encode()?);
     run(&request).unwrap();
     let pool = &request.payload.shared_codes;
     assert!(!pool.is_empty());
@@ -567,7 +567,7 @@ fn single_block_packet_uses_raw_execution_code_and_rejects_bad_framing() {
     // Reference-state nodes are unordered. Compare the verified public input.
     let public = crate::etna::verify_sp1_range(packet.clone()).unwrap();
     assert_eq!(
-        crate::etna::verify_sp1_range(decoded.encode_sp1().unwrap()).unwrap(),
+        crate::etna::verify_sp1_range(decoded.encode().unwrap()).unwrap(),
         public
     );
 
@@ -580,43 +580,43 @@ fn single_block_packet_uses_raw_execution_code_and_rejects_bad_framing() {
         packet.len() - 1,
     ] {
         assert!(Raiko2EtnaRequest::decode(&packet[..end]).is_err());
-        assert!(Raiko2EtnaRequest::decode_sp1(packet[..end].to_vec()).is_err());
+        assert!(Raiko2EtnaRequest::decode_owned(packet[..end].to_vec()).is_err());
     }
     assert!(Raiko2EtnaRequest::decode(meta).is_err());
     for start in [0, 4, 8 + meta.len()] {
         let mut bad = packet.clone();
         bad[start..start + 4].fill(0xff);
         assert!(Raiko2EtnaRequest::decode(&bad).is_err());
-        assert!(Raiko2EtnaRequest::decode_sp1(bad).is_err());
+        assert!(Raiko2EtnaRequest::decode_owned(bad).is_err());
     }
     let mut extra = packet;
     extra.extend_from_slice(&[0; 4]);
     assert!(Raiko2EtnaRequest::decode(&extra).is_err());
-    assert!(Raiko2EtnaRequest::decode_sp1(extra).is_err());
+    assert!(Raiko2EtnaRequest::decode_owned(extra).is_err());
 }
 
 #[test]
-fn sp1_retains_large_code_frames_in_the_input_buffer_without_raising_sgx_limits() {
+fn both_backends_retain_large_code_frames_in_the_input_buffer() {
+    use crate::etna::wire::RAIKO2_ETNA_MAX_METADATA_BYTES;
     let fixture = fixture_in_generation(1, &[], 0);
     let (input, source, _) = owned(&fixture, 0);
     let digest = input.range.statement.as_statement().try_digest().unwrap();
     let mut request = range_request(&fixture, input, source, digest, Address::repeat_byte(0x37));
     let payload = &mut request.payload;
     const CODE_SIZE: usize = 24 * 1024;
-    for _ in 0..=RAIKO2_ETNA_MAX_REQUEST_BYTES / CODE_SIZE {
+    for _ in 0..=RAIKO2_ETNA_MAX_METADATA_BYTES / CODE_SIZE {
         let index = payload.shared_codes.len() as u32;
         let mut code = vec![0; CODE_SIZE];
         code[1..5].copy_from_slice(&index.to_le_bytes());
         payload.executions[0].code_indices.push(index);
         payload.shared_codes.push(Bytes::from(code));
     }
-    let packet = request.encode_sp1().unwrap();
-    assert!(packet.len() > RAIKO2_ETNA_MAX_REQUEST_BYTES);
-    assert!(request.encoded_len().is_err());
-    assert!(Raiko2EtnaRequest::decode(&packet).is_err());
+    let packet = request.encode().unwrap();
+    assert!(packet.len() > RAIKO2_ETNA_MAX_METADATA_BYTES);
+    assert_eq!(request.encoded_len().unwrap(), packet.len());
 
     let input_buffer = packet.as_ptr_range();
-    let decoded = Raiko2EtnaRequest::decode_sp1(packet).unwrap();
+    let decoded = Raiko2EtnaRequest::decode_owned(packet).unwrap();
     assert_eq!(decoded.payload.shared_codes, request.payload.shared_codes);
     for code in &decoded.payload.shared_codes {
         assert!(input_buffer.contains(&code.as_ptr()));
@@ -631,7 +631,7 @@ fn sp1_range_binds_verified_statement_to_child_and_rejects_incomplete_context() 
     let digest = input.range.statement.as_statement().try_digest().unwrap();
     let child = Address::repeat_byte(0x37);
     let request = range_request(&fixture, input, data_source, digest, child);
-    let run = |r: &Raiko2EtnaRequest| verify_sp1_range(r.encode_sp1()?);
+    let run = |r: &Raiko2EtnaRequest| verify_sp1_range(r.encode()?);
     // Independently encode Solidity's five ABI words, including the zero signer.
     let mut words = [0u8; 160];
     words[..12].copy_from_slice(b"VERIFY_PROOF");

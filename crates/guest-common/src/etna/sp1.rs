@@ -21,7 +21,7 @@ pub const SP1_ETNA_MAX_BLOCKS: usize = 120;
 /// Rejects malformed requests, unsupported profiles, invalid ranges and
 /// statement mismatches before any guest public input is committed.
 pub fn verify_sp1_range(bytes: Vec<u8>) -> Result<B256> {
-    let payload = Raiko2EtnaRequest::decode_sp1(bytes)?.payload;
+    let payload = Raiko2EtnaRequest::decode_owned(bytes)?.payload;
     ensure!(
         !payload.verifier_address.is_zero() && !payload.expected_statement_hash.is_zero(),
         "Etna verifier and statement must be nonzero"

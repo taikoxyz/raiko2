@@ -348,7 +348,7 @@ mod generated_fixture_independent_tests {
                     ..Default::default()
                 },
                 raiko2_sgx_ipc::Operation::Etna,
-                bytes,
+                bytes.to_vec(),
             )
             .unwrap();
             assert_eq!(reply.status, 400);

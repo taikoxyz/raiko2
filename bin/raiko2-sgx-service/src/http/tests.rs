@@ -223,9 +223,10 @@ async fn admission_checks_media_type_declared_and_actual_lengths() {
         .await;
     }
     let mut request = post_packet(ETNA, "{}");
-    request
-        .headers_mut()
-        .insert(header::CONTENT_LENGTH, "67108865".parse().unwrap());
+    request.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        (Operation::Etna.max_bytes() + 1).into(),
+    );
     assert_failure(
         send(&app, request).await,
         StatusCode::PAYLOAD_TOO_LARGE,

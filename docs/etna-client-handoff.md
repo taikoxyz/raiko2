@@ -255,4 +255,4 @@ The recorded simulation used the direct `BLOCKHASH` window. The host can link mu
 older anchors to Q with multiple EIP-2935 openings. Those links do not extend
 Q's own landing window. Combine
 the configured host/SGX block caps, the Inbox's batch cap and the independent
-64 MiB backend body limit when selecting ranges. [Detailed integration](etna-client-integration.md)
+512 MiB packet and 64 MiB metadata limits when selecting ranges. [Detailed integration](etna-client-integration.md)

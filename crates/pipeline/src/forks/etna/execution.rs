@@ -22,11 +22,11 @@ pub(super) struct ResourceBudget {
 impl ResourceBudget {
     #[cfg(feature = "etna-host")]
     pub(super) fn new(max_bytes: usize) -> Self {
-        use raiko2_guest_common::etna::wire::RAIKO2_ETNA_MAX_REQUEST_BYTES;
+        use raiko2_guest_common::etna::wire::RAIKO2_ETNA_MAX_METADATA_BYTES;
         Self {
             remaining: max_bytes,
-            // Only code frames may use the extra capacity of an offline SP1 packet.
-            metadata: max_bytes.min(RAIKO2_ETNA_MAX_REQUEST_BYTES),
+            // Only the raw execution code frames can exceed the metadata budget.
+            metadata: max_bytes.min(RAIKO2_ETNA_MAX_METADATA_BYTES),
         }
     }
 
@@ -286,6 +286,10 @@ async fn collect_witnesses(
             }
             if let Some(budget) = budget.as_deref_mut() {
                 budget.charge_metadata(witness)?;
+                budget.charge(
+                    witness.codes.len() * size_of::<u32>(),
+                    "witness code indices",
+                )?;
             }
         }
         // The provider takes execution heights and derives the parent height internally.

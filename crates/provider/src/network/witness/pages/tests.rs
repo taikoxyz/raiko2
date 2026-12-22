@@ -1,16 +1,24 @@
 use super::*;
-use crate::{NetworkProvider, Provider, RpcClientConfig};
+use crate::{NetworkProvider, Provider, RpcClientConfig, RpcRetryConfig};
 use alloy::rlp::{Encodable, encode};
 use httpmock::{Method::POST, MockServer};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 fn fixture() -> (MockServer, NetworkProvider) {
+    fixture_with_retry(RpcRetryConfig::default())
+}
+
+fn fixture_with_retry(retry: RpcRetryConfig) -> (MockServer, NetworkProvider) {
     let server = MockServer::start();
     let provider = NetworkProvider::new_etna_pair_with_witness_rpc(
         &server.url("/execution"),
         &server.url("/execution"),
         &server.url("/witness"),
-        &RpcClientConfig::default(),
+        &RpcClientConfig {
+            retry,
+            ..RpcClientConfig::default()
+        },
         8 * 1024 * 1024,
     )
     .unwrap();
@@ -204,6 +212,72 @@ async fn empty_manifest_needs_no_code_request_and_pins_the_range_to_v1() {
     });
     assert!(reader.try_batch(&[block], 0).await.is_err());
     missing.assert_hits(1);
+}
+
+#[tokio::test]
+async fn retries_only_the_busy_request() {
+    let block = Block::default();
+    let hash = block.header.hash_slow();
+    let codes = [Bytes::from_static(b"one"), Bytes::from_static(b"two")];
+    let hashes = codes.each_ref().map(keccak256);
+    let requests = [
+        (
+            MANIFEST,
+            json!([hash]),
+            json!(encoded_manifest(&block, &hashes)),
+        ),
+        (CODES, json!([hash, hashes]), page(&codes[..1])),
+        (CODES, json!([hash, hashes[1..]]), page(&codes[1..])),
+    ];
+    for status in [429, 503] {
+        for (method, params, _) in &requests {
+            let (server, provider) = fixture_with_retry(RpcRetryConfig {
+                max_attempts: 100,
+                initial_backoff_ms: 20,
+                ..RpcRetryConfig::default()
+            });
+            // The first registered match wins, so this hides the reply until it is deleted.
+            let busy = server.mock(|when, then| {
+                when.path("/witness")
+                    .json_body(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}));
+                then.status(status);
+            });
+            let replies = requests
+                .each_ref()
+                .map(|(method, params, result)| reply(&server, method, params, result));
+            let mut reader = provider.etna_witness_reader().unwrap();
+            let recover = async {
+                while busy.hits_async().await == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                busy.delete_async().await;
+            };
+            let (batch, ()) =
+                tokio::join!(reader.try_batch(std::slice::from_ref(&block), 6), recover);
+            assert_eq!(batch.unwrap().unwrap().witnesses[0].codes, codes);
+            for reply in replies {
+                reply.assert_hits(1);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn bounds_retries_and_never_repeats_other_http_failures() {
+    for (status, attempts) in [(429, 3), (503, 3), (500, 1)] {
+        let (server, provider) = fixture_with_retry(RpcRetryConfig {
+            max_attempts: 2,
+            initial_backoff_ms: 1,
+            ..RpcRetryConfig::default()
+        });
+        let failing = server.mock(|when, then| {
+            when.path("/witness").body_contains(MANIFEST);
+            then.status(status);
+        });
+        let mut reader = provider.etna_witness_reader().unwrap();
+        assert!(reader.try_batch(&[Block::default()], 0).await.is_err());
+        failing.assert_hits(attempts);
+    }
 }
 
 /// The fixture supplies a complete single-block state. Replay its code frames

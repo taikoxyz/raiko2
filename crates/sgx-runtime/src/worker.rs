@@ -207,7 +207,7 @@ mod tests {
             .payload
             .executions
             .push(raiko2_remote_protocol::Raiko2EtnaExecutionWitness {
-                witness: Default::default(),
+                witness: raiko2_primitives::ExecutionWitness::default(),
                 code_indices: vec![0],
             });
         request.payload.shared_codes = vec![vec![b','; COLLECTION_BUDGET + 1].into()];

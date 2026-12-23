@@ -1,8 +1,7 @@
 //! SP1 range acceptance for the internal Etna devnet.
 
 use super::{
-    etna_devnet_config, verify_range_input_acceptance,
-    wire::{Raiko2EtnaRequest, MAGIC, SP1_MAGIC},
+    etna_devnet_config, verify_range_input_acceptance, wire::Raiko2EtnaRequest,
     EtnaAcceptancePolicy, EtnaCodeFrames,
 };
 use alloy_primitives::{Address, B256};
@@ -21,12 +20,9 @@ pub const SP1_ETNA_MAX_BLOCKS: usize = 120;
 /// # Errors
 /// Rejects malformed requests, unsupported profiles, invalid ranges and
 /// statement mismatches before any guest public input is committed.
-pub fn verify_sp1_range(mut bytes: Vec<u8>) -> Result<B256> {
-    let aligned = bytes.starts_with(SP1_MAGIC);
-    if aligned {
-        bytes[..MAGIC.len()].copy_from_slice(MAGIC);
-    }
-    let payload = Raiko2EtnaRequest::decode_owned(bytes)?.payload;
+pub fn verify_sp1_range(bytes: Vec<u8>) -> Result<B256> {
+    let (request, aligned) = Raiko2EtnaRequest::decode_sp1(bytes)?;
+    let payload = request.payload;
     let mut witnesses = payload.execution_witnesses();
     if aligned {
         witnesses.shared_codes = EtnaCodeFrames::Sp1(&payload.shared_codes);

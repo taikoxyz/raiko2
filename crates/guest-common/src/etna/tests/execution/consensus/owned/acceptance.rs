@@ -566,30 +566,88 @@ fn trie_nodes_are_framed_once_and_restored_for_each_block() {
     assert!(request.payload.compact_execution_state().is_err());
 }
 
-#[test]
-fn aligned_sp1_frames_preserve_the_statement_and_fall_back_at_the_packet_cap() {
-    use crate::etna::verify_sp1_range;
-    let fixture = fixture_in_generation(1, &[], 0);
+fn sp1_request(count: usize) -> Raiko2EtnaRequest {
+    let fixture = fixture_with_context(count, &[]);
     let (input, source, _) = owned(&fixture, 0);
     let digest = input.range.statement.as_statement().try_digest().unwrap();
-    let request = range_request(&fixture, input, source, digest, Address::repeat_byte(0x37));
+    range_request(&fixture, input, source, digest, Address::repeat_byte(0x37))
+}
+
+fn sp1_packet(magic: &[u8; 4], metadata: &Raiko2EtnaRequest, frames: &[u8]) -> Vec<u8> {
+    let mut packet = magic.to_vec();
+    packet.extend_from_slice(&[0; 4]);
+    serde_json::to_writer(&mut packet, metadata).unwrap();
+    packet.resize(packet.len().next_multiple_of(8), b' ');
+    let len = (packet.len() - 8) as u32;
+    packet[4..8].copy_from_slice(&len.to_le_bytes());
+    packet.extend_from_slice(frames);
+    packet
+}
+
+#[test]
+fn aligned_sp1_frames_preserve_the_statement_and_reject_malformed_data() {
+    use crate::etna::verify_sp1_range;
+    let request = sp1_request(2);
     let packet = request.encode().unwrap();
-    let mut aligned = request.encode_sp1().unwrap();
-    assert!(aligned.starts_with(b"ETP9"));
+    let mut aligned = request.clone().encode_sp1().unwrap();
+    assert!(aligned.starts_with(b"EP10"));
+    assert!(aligned.len() < packet.len());
+    assert!(Raiko2EtnaRequest::metadata(&aligned).is_err());
     assert!(Raiko2EtnaRequest::decode(&aligned).is_err());
-    assert_eq!(
-        request.encode_sp1_with_limit(aligned.len()).unwrap(),
-        aligned
-    );
-    assert_eq!(
-        request.encode_sp1_with_limit(aligned.len() - 1).unwrap(),
-        packet
-    );
-    assert_eq!(request.encode_sp1_with_limit(packet.len()).unwrap(), packet);
-    assert!(request.encode_sp1_with_limit(packet.len() - 1).is_err());
+    assert!(Raiko2EtnaRequest::decode_owned(aligned.clone()).is_err());
+    let encode = |limit| request.clone().encode_sp1_with_limit(limit);
+    assert_eq!(encode(aligned.len()).unwrap(), aligned);
+    assert!(encode(aligned.len() - 1).is_err());
     let expected = verify_sp1_range(packet).unwrap();
     assert_eq!(verify_sp1_range(aligned.clone()).unwrap(), expected);
-    let mut offset = 8 + u32::from_le_bytes(aligned[4..8].try_into().unwrap()) as usize;
+
+    let start = 8 + u32::from_le_bytes(aligned[4..8].try_into().unwrap()) as usize;
+    let metadata: Raiko2EtnaRequest = serde_json::from_slice(&aligned[8..start]).unwrap();
+    assert!(metadata.payload.input.consensus.original_blocks.is_empty());
+    assert!(metadata.payload.data_source.tx_data_from_blob.is_empty());
+    let blocks = &request.payload.input.consensus.original_blocks;
+    let blobs = &request.payload.data_source.tx_data_from_blob;
+    let mut offset = start;
+    for frame in blocks.iter().chain(blobs) {
+        assert_eq!(offset % 8, 0);
+        assert_eq!(
+            &aligned[offset..offset + 4],
+            &(frame.len() as u32).to_le_bytes()
+        );
+        let end = offset + 4 + frame.len();
+        assert_eq!(&aligned[offset + 4..end], frame);
+        let next = end.next_multiple_of(8);
+        assert!(aligned[end..next].iter().all(|&b| b == 0));
+        for cut in [offset + 3, end - 1, next - 1] {
+            assert!(Raiko2EtnaRequest::decode_sp1(aligned[..cut].to_vec()).is_err());
+        }
+        let missing = [&aligned[..offset], &aligned[next..]].concat();
+        let extra = [&aligned[..next], &aligned[offset..]].concat();
+        assert!(Raiko2EtnaRequest::decode_sp1(missing).is_err());
+        assert!(Raiko2EtnaRequest::decode_sp1(extra).is_err());
+        let mut bad = aligned.clone();
+        bad[offset..offset + 4].fill(0xff);
+        assert!(Raiko2EtnaRequest::decode_sp1(bad).is_err());
+        if end < next {
+            let mut bad = aligned.clone();
+            bad[end] = 1;
+            assert!(Raiko2EtnaRequest::decode_sp1(bad).is_err());
+        }
+        let mut tampered = aligned.clone();
+        tampered[offset + 4 + 31] ^= 1;
+        assert!(verify_sp1_range(tampered).is_err());
+        offset = next;
+    }
+    let mut reordered = aligned.clone();
+    let first_len = (4 + blocks[0].len()).next_multiple_of(8);
+    let second_len = (4 + blocks[1].len()).next_multiple_of(8);
+    reordered[start..start + first_len + second_len].rotate_left(first_len);
+    assert!(verify_sp1_range(reordered).is_err());
+
+    // Recreate the retired format with inline JSON and only the aligned code/node frames.
+    let legacy = sp1_packet(b"ETP9", &request, &aligned[offset..]);
+    assert!(verify_sp1_range(legacy).is_err());
+
     let first = offset;
     assert!(verify_sp1_range(aligned[..first].to_vec()).is_err());
     for _ in &request.payload.shared_codes {
@@ -612,6 +670,52 @@ fn aligned_sp1_frames_preserve_the_statement_and_fall_back_at_the_packet_cap() {
     aligned[nodes - 1] = 1;
     let error = verify_sp1_range(aligned).unwrap_err();
     assert!(format!("{error:#}").contains("invalid SP1 execution padding"));
+}
+
+#[test]
+fn sp1_raw_frames_require_exact_counts_and_empty_inline_fields() {
+    let request = sp1_request(1);
+    let aligned = request.clone().encode_sp1().unwrap();
+    let start = 8 + u32::from_le_bytes(aligned[4..8].try_into().unwrap()) as usize;
+    for blocks in [true, false] {
+        let mut bad = request.clone();
+        let mut metadata: Raiko2EtnaRequest = serde_json::from_slice(&aligned[8..start]).unwrap();
+        let (frames, inline) = if blocks {
+            (
+                &mut bad.payload.input.consensus.original_blocks,
+                &mut metadata.payload.input.consensus.original_blocks,
+            )
+        } else {
+            (
+                &mut bad.payload.data_source.tx_data_from_blob,
+                &mut metadata.payload.data_source.tx_data_from_blob,
+            )
+        };
+        inline.push(frames.pop().unwrap());
+        assert!(bad.encode_sp1().is_err());
+        let bad = sp1_packet(b"EP10", &metadata, &aligned[start..]);
+        assert!(Raiko2EtnaRequest::decode_sp1(bad).is_err());
+    }
+}
+
+#[test]
+fn aligned_sp1_frames_fall_back_to_v9_at_the_packet_cap() {
+    let mut request = sp1_request(1);
+    // Many short programs make alignment overhead exceed the savings on a single blob.
+    let payload = &mut request.payload;
+    for n in 0..4096u16 {
+        let index = payload.shared_codes.len() as u32;
+        payload.executions[0].code_indices.push(index);
+        let [hi, lo] = n.to_be_bytes();
+        payload.shared_codes.push(Bytes::from(vec![0x61, hi, lo]));
+    }
+    let packet = request.encode().unwrap();
+    let aligned = request.clone().encode_sp1().unwrap();
+    assert!(aligned.len() > packet.len());
+    let encode = |limit| request.clone().encode_sp1_with_limit(limit);
+    assert_eq!(encode(aligned.len() - 1).unwrap(), packet);
+    assert_eq!(encode(packet.len()).unwrap(), packet);
+    assert!(encode(packet.len() - 1).is_err());
 }
 
 #[test]

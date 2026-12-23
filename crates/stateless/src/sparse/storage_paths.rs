@@ -2,8 +2,8 @@
 //! nodes by digest and follow only the requested key. A writer gets a private
 //! multiproof so `CachedTrie` can mutate it without changing any other account.
 
-use alloy_primitives::{B256, Bytes, U256, map::B256Map};
-use alloy_rlp::Error;
+use alloy_primitives::{B256, Bytes, map::B256Map};
+use alloy_rlp::{Decodable, Error};
 use alloy_trie::{
     EMPTY_ROOT_HASH, Nibbles,
     nodes::{BranchNode, RlpNode, TrieNode},
@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use crate::mpt_metrics::{MptMaterializationMetrics, MptReadMetrics};
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct StoragePaths {
+pub(super) struct TriePaths {
     pub(super) nodes: BTreeMap<B256, Box<TrieNode>>,
     pub(super) read_roots: BTreeSet<B256>,
     #[cfg(feature = "mpt-metrics")]
@@ -28,56 +28,57 @@ struct Update<'a> {
     delete: bool,
 }
 
-impl StoragePaths {
-    pub(super) fn read(
+impl TriePaths {
+    pub(super) fn read<T: Decodable>(
         &mut self,
         root: B256,
-        slot: B256,
+        key: B256,
         source: &B256Map<Bytes>,
-    ) -> alloy_rlp::Result<U256> {
+    ) -> alloy_rlp::Result<Option<T>> {
         self.read_roots.insert(root);
         #[cfg(feature = "mpt-metrics")]
         {
             self.materialization.operations = self.read_roots.len() as u64;
             self.reads.operations += 1;
         }
-        self.walk(root, slot, source, None)
+        self.walk(root, key, source, None)
     }
 
+    /// Collect the nodes that updating each `(key, delete)` needs.
     pub(super) fn collect(
         &mut self,
         root: B256,
-        slots: &[(B256, U256)],
+        keys: impl IntoIterator<Item = (B256, bool)>,
         source: &B256Map<Bytes>,
     ) -> alloy_rlp::Result<B256Map<Bytes>> {
         let mut proof = B256Map::default();
-        for &(slot, value) in slots {
+        for (key, delete) in keys {
             let update = Update {
                 proof: &mut proof,
-                delete: value.is_zero(),
+                delete,
             };
-            self.walk(root, slot, source, Some(update))?;
+            self.walk::<Bytes>(root, key, source, Some(update))?;
         }
         Ok(proof)
     }
 
-    fn walk(
+    fn walk<T: Decodable>(
         &mut self,
         root: B256,
-        slot: B256,
+        key: B256,
         source: &B256Map<Bytes>,
         mut update: Option<Update<'_>>,
-    ) -> alloy_rlp::Result<U256> {
+    ) -> alloy_rlp::Result<Option<T>> {
         if root == EMPTY_ROOT_HASH {
             #[cfg(feature = "mpt-metrics")]
             if update.is_none() {
                 self.reads.node_visits += 1;
                 self.reads.visited_nodes.null += 1;
             }
-            return Ok(U256::ZERO);
+            return Ok(None);
         }
 
-        let mut path = Nibbles::unpack(slot);
+        let mut path = Nibbles::unpack(key);
         let mut next = RlpNode::word_rlp(&root);
         let mut expect_branch = false;
         loop {
@@ -87,7 +88,7 @@ impl StoragePaths {
                 // this witness or from a completed local state transition.
                 let bytes = source
                     .get(&hash)
-                    .ok_or(Error::Custom("missing storage path in witness"))?;
+                    .ok_or(Error::Custom("missing trie path in witness"))?;
                 if let Some(write) = &mut update {
                     write.proof.insert(hash, bytes.clone());
                 }
@@ -119,30 +120,30 @@ impl StoragePaths {
             }
             expect_branch = false;
             next = match node {
-                TrieNode::EmptyRoot => return Err(Error::Custom("empty storage child")),
+                TrieNode::EmptyRoot => return Err(Error::Custom("empty trie child")),
                 TrieNode::Leaf(leaf) => {
                     return if path == leaf.key && update.is_none() {
-                        alloy_rlp::decode_exact(&leaf.value)
+                        alloy_rlp::decode_exact(&leaf.value).map(Some)
                     } else {
-                        Ok(U256::ZERO)
+                        Ok(None)
                     };
                 }
                 TrieNode::Extension(extension) => {
                     if extension.key.is_empty() {
-                        return Err(Error::Custom("empty storage extension"));
+                        return Err(Error::Custom("empty trie extension"));
                     }
                     if !path.starts_with(&extension.key) {
-                        return Ok(U256::ZERO);
+                        return Ok(None);
                     }
                     path = path.slice(extension.key.len()..);
                     expect_branch = true;
                     extension.child.clone()
                 }
                 TrieNode::Branch(branch) => {
-                    let digit = path.first().ok_or(Error::Custom("storage path too long"))?;
+                    let digit = path.first().ok_or(Error::Custom("trie path too long"))?;
                     path = path.slice(1..);
                     let Some(child) = branch_child(branch, digit, source, update.as_mut())? else {
-                        return Ok(U256::ZERO);
+                        return Ok(None);
                     };
                     child
                 }
@@ -150,7 +151,7 @@ impl StoragePaths {
             // A child is either a short embedded list or an RLP string of 32 bytes.
             if next.len() >= 32 && !(next.is_hash() && next[0] == alloy_rlp::EMPTY_STRING_CODE + 32)
             {
-                return Err(Error::Custom("invalid storage child reference"));
+                return Err(Error::Custom("invalid trie child reference"));
             }
         }
     }

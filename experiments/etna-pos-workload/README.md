@@ -1,5 +1,7 @@
 # Etna SP1 workload experiment
 
+See the [witness encoding comparison](transport/README.md) for full-range SP1 costs and Go interoperability after ETN9.
+
 See the [ordered state checks](state-growth.md) for the 2026-12-15 matched storage sweep, SP1 replay limits and conditional table bounds.
 
 The published 2026-12-04 campaign is historical endpoint/change-point QC data

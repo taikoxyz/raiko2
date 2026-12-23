@@ -130,3 +130,79 @@ fn reference_opens_the_start_once_and_rejects_missing_or_extra_words() {
     words[1] = U256::from(UINT48_MAX) + U256::ONE;
     assert!(reference_origin(0, &words[..5]).is_err());
 }
+
+#[test]
+fn signer_cache_reuses_only_the_last_decided_members_and_rechecks_fallback() {
+    let keys = fallback();
+    let key = keys.keys()[0];
+    let other = ConsensusKey::from_slice(&hex!(
+        "0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+    ))
+    .unwrap();
+    let record = |key: ConsensusKey, power: u64| {
+        [
+            U256::from_be_slice(&key.as_bytes()[1..]),
+            U256::from(key.as_bytes()[0]) | (U256::from(power) << 8),
+        ]
+    };
+    let mut cache = SignerCache::default();
+    let mut snapshot = StakingWords::header_only(U256::from(9), U256::from(100));
+    snapshot.records[0] = record(key, 5);
+    snapshot.records[127] = record(other, 6);
+    let first = cache
+        .derive(9, &snapshot, U256::ZERO, keys.hash(), &keys)
+        .unwrap();
+
+    snapshot.snapshot_height = U256::from(10);
+    snapshot.records.swap(0, 127);
+    assert!(matches!(
+        cache.derive(10, &snapshot, U256::ZERO, B256::ZERO, &keys),
+        Err(ConsensusError::FallbackHash)
+    ));
+    let same = cache
+        .derive(10, &snapshot, U256::ZERO, keys.hash(), &keys)
+        .unwrap();
+    assert!(Rc::ptr_eq(&first, &same));
+
+    // Reweight the same keys without changing total power, then change a key.
+    let mut check = |snapshot: &StakingWords, minimum| {
+        let got = cache
+            .derive(10, snapshot, minimum, keys.hash(), &keys)
+            .unwrap();
+        let decision = decide(10, snapshot, minimum, &keys);
+        let expected = Validators::from_members(&decision.members).unwrap();
+        assert_eq!(got.validators().len(), expected.validators().len());
+        assert_eq!(got.hash(), expected.hash());
+        assert_eq!(got.total_voting_power(), expected.total_voting_power());
+        assert!(
+            got.validators()
+                .iter()
+                .zip(expected.validators())
+                .all(|(a, b)| a.pub_key == b.pub_key
+                    && a.address == b.address
+                    && a.power() == b.power())
+        );
+        got
+    };
+    snapshot.records[0] = record(other, 5);
+    snapshot.records[127] = record(key, 6);
+    let changed = check(&snapshot, U256::ZERO);
+    assert_ne!(changed.hash(), first.hash());
+    snapshot.records[127] = [U256::ZERO; 2];
+    let one = check(&snapshot, U256::ZERO);
+    snapshot.records[0] = record(key, 5);
+    let replaced = check(&snapshot, U256::ZERO);
+    assert_ne!(one.hash(), replaced.hash());
+
+    let forced = check(&snapshot, U256::MAX);
+    assert_eq!(forced.total_voting_power(), 1);
+    let restored = check(&snapshot, U256::ZERO);
+    assert!(!Rc::ptr_eq(&replaced, &restored));
+    snapshot.records[127] = snapshot.records[0];
+    let invalid = check(&snapshot, U256::ZERO);
+    assert_eq!(invalid.hash(), forced.hash());
+    snapshot.records[127] = [U256::ZERO; 2];
+    snapshot.records[0] = record(key, 1);
+    let identical_candidate = check(&snapshot, U256::ZERO);
+    assert!(Rc::ptr_eq(&identical_candidate, &invalid));
+}

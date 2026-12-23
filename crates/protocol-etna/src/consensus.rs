@@ -4,10 +4,11 @@
 //! them with the existing sparse-state reader under its verified L1/L2 headers, then uses these
 //! pure helpers. A signer source label never contributes to the validator commitment.
 
+use alloc::rc::Rc;
 use alloy_primitives::{B256, U256, keccak256};
 use etna_core::{
     comet::validators::Validators,
-    committee::decide,
+    committee::{SignerSet, decide},
     fallback::FallbackKeys,
     params::{MIN_MAX_ANCHOR_AGE, UINT48_MAX},
     staking::StakingWords,
@@ -128,11 +129,51 @@ pub fn derive_signers(
     fallback_hash: B256,
     fallback: &FallbackKeys,
 ) -> Result<Validators, ConsensusError> {
-    if fallback.hash() != fallback_hash {
-        return Err(ConsensusError::FallbackHash);
+    let signers = SignerCache::default().derive(
+        deciding_height,
+        snapshot,
+        min_total_stake,
+        fallback_hash,
+        fallback,
+    )?;
+    Ok(Rc::unwrap_or_clone(signers))
+}
+
+/// One range's last successful committee decision and its validated Comet representation.
+#[derive(Default)]
+pub struct SignerCache {
+    previous: Option<(SignerSet, Rc<Validators>)>,
+}
+
+impl SignerCache {
+    /// Check the fallback commitment and decide the signing set afresh at every height.
+    /// Only the ordered keys and powers determine the native validators, regardless of source.
+    ///
+    /// # Errors
+    /// Returns the same fallback and native validator errors as [`derive_signers`].
+    pub fn derive(
+        &mut self,
+        deciding_height: u64,
+        snapshot: &StakingWords,
+        min_total_stake: U256,
+        fallback_hash: B256,
+        fallback: &FallbackKeys,
+    ) -> Result<Rc<Validators>, ConsensusError> {
+        if fallback.hash() != fallback_hash {
+            return Err(ConsensusError::FallbackHash);
+        }
+        let decision = decide(deciding_height, snapshot, min_total_stake, fallback);
+        if let Some((previous, validators)) = &self.previous
+            && previous.members == decision.members
+        {
+            return Ok(Rc::clone(validators));
+        }
+        let validators = Rc::new(
+            Validators::from_members(&decision.members).map_err(|_| ConsensusError::Validators)?,
+        );
+        self.previous = Some((decision, Rc::clone(&validators)));
+        Ok(validators)
     }
-    Validators::from_members(&decide(deciding_height, snapshot, min_total_stake, fallback).members)
-        .map_err(|_| ConsensusError::Validators)
 }
 
 #[cfg(test)]

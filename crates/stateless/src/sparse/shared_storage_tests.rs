@@ -1,4 +1,4 @@
-use super::{RlpTrie, SparseState, StoragePaths};
+use super::{RlpTrie, SparseState, TriePaths};
 use crate::trie::StatelessTrie;
 use alloy_consensus::TrieAccount;
 use alloy_primitives::{Address, B256, U256, keccak256};
@@ -151,9 +151,9 @@ fn independent_writers_match_full_tries_and_preserve_unchanged_slots() {
 fn shared_writer_only_reveals_required_paths_and_deletion_siblings() {
     let (sparse, mut storage, _) = fixture(2, 96);
     let root = storage.inner.hash();
-    let updates = [(key(8), U256::from(99)), (key(64), U256::ZERO)];
-    let proof = StoragePaths::default()
-        .collect(root, &updates, &sparse.storage_nodes.borrow().by_digest)
+    let updates = [(key(8), false), (key(64), true)];
+    let proof = TriePaths::default()
+        .collect(root, updates, &sparse.nodes.borrow().by_digest)
         .unwrap();
     assert!(proof.len() < storage.size());
     let mut view = RlpTrie::<U256>::from_prehashed(root, &proof).unwrap();
@@ -165,8 +165,8 @@ fn shared_writer_only_reveals_required_paths_and_deletion_siblings() {
     let mut missing = proof;
     missing.remove(&root);
     assert!(
-        StoragePaths::default()
-            .collect(root, &updates, &missing)
+        TriePaths::default()
+            .collect(root, updates, &missing)
             .is_err()
     );
 }
@@ -375,10 +375,10 @@ fn first_writers_of_overlapping_roots_only_open_update_paths() {
 
 #[test]
 fn partial_witness_distinguishes_absence_from_a_missing_path() {
-    let (mut full, addresses, _) = overlapping();
+    let (full, addresses, _) = overlapping();
     let address = addresses[0];
     assert_eq!(full.storage(address, U256::ZERO).unwrap(), U256::ONE);
-    let root = full.state.inner.hash();
+    let root = full.state_root;
     // Reopen just the exported read paths. The other branch is still a
     // commitment, so it cannot be treated as proof of a zero value.
     let witness = ExecutionWitness {
@@ -405,7 +405,7 @@ fn partial_witness_distinguishes_absence_from_a_missing_path() {
 #[test]
 fn inline_branch_and_leaves_match_full_trie_before_and_after_collapse() {
     use alloy_trie::EMPTY_ROOT_HASH;
-    let mut paths = StoragePaths::default();
+    let mut paths = TriePaths::default();
     let mut full = RlpTrie::default();
     let a = B256::ZERO;
     let b = B256::with_last_byte(1);
@@ -425,18 +425,63 @@ fn inline_branch_and_leaves_match_full_trie_before_and_after_collapse() {
     );
     for slot in [a, b, B256::with_last_byte(2), B256::repeat_byte(1)] {
         assert_eq!(
-            paths.read(root, slot, &source).unwrap(),
-            full.get(slot).unwrap().unwrap_or_default()
+            paths.read::<U256>(root, slot, &source).unwrap(),
+            full.get(slot).unwrap()
         );
     }
     assert_eq!(paths.nodes.len(), 1);
-    assert_eq!(paths.read(EMPTY_ROOT_HASH, a, &source).unwrap(), U256::ZERO);
-    let proof = paths.collect(root, &[(a, U256::ZERO)], &source).unwrap();
+    assert_eq!(
+        paths.read::<U256>(EMPTY_ROOT_HASH, a, &source).unwrap(),
+        None
+    );
+    let proof = paths.collect(root, [(a, true)], &source).unwrap();
     let mut projected = RlpTrie::<U256>::from_prehashed(root, &proof).unwrap();
     projected.inner.remove(a);
     full.inner.remove(a);
     assert_eq!(projected.inner.hash(), full.inner.hash());
     assert_eq!(projected.get(b).unwrap(), Some(U256::from(2)));
+}
+
+/// Two keys that split at each nibble give every compact path length, odd and even.
+#[test]
+fn reads_match_a_full_trie_wherever_the_keys_diverge() {
+    let with_nibble = |mut key: B256, i: usize, value: u8| {
+        key[i / 2] |= value << (4 * (1 - i % 2));
+        key
+    };
+    for split in 0..64 {
+        let keys = [B256::ZERO, with_nibble(B256::ZERO, split, 1)];
+        let mut full = RlpTrie::default();
+        for (key, value) in keys.into_iter().zip([1, 1000]) {
+            full.insert(key, U256::from(value));
+        }
+        let source = full
+            .rlp_nodes()
+            .into_iter()
+            .map(|node| (keccak256(&node), node))
+            .collect();
+        let probes = keys
+            .into_iter()
+            .chain((0..128).map(|i| with_nibble(keys[i / 64], i % 64, 2)));
+        let batch = TriePaths::default()
+            .read_batch(full.inner.hash(), probes.clone(), &source)
+            .unwrap();
+        for (probe, batched) in probes.zip(batch) {
+            let expected = full.get(probe).unwrap();
+            assert_eq!(
+                TriePaths::default()
+                    .read::<U256>(full.inner.hash(), probe, &source)
+                    .unwrap(),
+                expected,
+                "split {split}, key {probe}"
+            );
+            assert_eq!(
+                batched,
+                expected.unwrap_or_default(),
+                "split {split}, key {probe}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -472,6 +517,76 @@ fn writes_can_follow_a_transition_without_intervening_reads() {
             sparse.storage(address, U256::from(slot)).unwrap(),
             U256::from(expected)
         );
+    }
+}
+
+/// Reads must expand only the requested account paths, and every transition must give the root
+/// of a full trie.
+#[test]
+fn account_paths_match_a_full_trie_across_random_transitions() {
+    let address = |i: u64| Address::from_word(B256::from(U256::from(i + 1)));
+    for count in [1u64, 2, 17, 300] {
+        let (mut sparse, _, _) = fixture(count, 0);
+        let storage_root = RlpTrie::<U256>::default().inner.hash();
+        let mut full = RlpTrie::default();
+        for i in 0..count {
+            let account = TrieAccount {
+                storage_root,
+                ..Default::default()
+            };
+            full.insert(keccak256(address(i)), account);
+        }
+        assert_eq!(sparse.state_node_count(), 0);
+        assert!(sparse.account(address(0)).unwrap().is_some());
+        assert!(count < 17 || sparse.state_node_count() < full.size() / 4);
+
+        let mut seed = count;
+        let mut random = || {
+            seed = u64::from_be_bytes(keccak256(seed.to_be_bytes())[..8].try_into().unwrap());
+            seed
+        };
+        for round in 0..12 {
+            let mut accounts = std::collections::BTreeMap::new();
+            for _ in 0..random() % 24 {
+                let nonce = random();
+                accounts.insert(random() % (2 * count), (nonce % 3 != 0).then_some(nonce));
+            }
+            if round == 11 {
+                // Leave one account, then none.
+                accounts = (1..2 * count).map(|i| (i, None)).collect();
+            }
+            let mut post = HashedPostState::default();
+            for (&i, &nonce) in &accounts {
+                let hash = keccak256(address(i));
+                let account = nonce.map(|nonce| Account {
+                    nonce,
+                    ..Default::default()
+                });
+                post.accounts.insert(hash, account);
+                if let Some(nonce) = nonce {
+                    full.insert(
+                        hash,
+                        TrieAccount {
+                            nonce,
+                            storage_root,
+                            ..Default::default()
+                        },
+                    );
+                } else {
+                    full.inner.remove(hash);
+                }
+            }
+            assert_eq!(
+                sparse.calculate_state_root(post).unwrap(),
+                full.inner.hash()
+            );
+            for i in 0..2 * count {
+                assert_eq!(
+                    sparse.account(address(i)).unwrap(),
+                    full.get(keccak256(address(i))).unwrap()
+                );
+            }
+        }
     }
 }
 
@@ -529,7 +644,7 @@ fn cached_branch_validates_the_selected_child_lazily() {
     // 02 opens both branches but no child of the second one. 00 and 01 then
     // select the oversized inline leaf and the missing digest respectively.
     let absent = B256::repeat_byte(0x02);
-    let mut paths = StoragePaths::default();
+    let mut paths = TriePaths::default();
     assert_eq!(
         paths
             .read_batch(hash, [absent, absent].into_iter(), &source)
@@ -537,7 +652,7 @@ fn cached_branch_validates_the_selected_child_lazily() {
         [U256::ZERO; 2]
     );
     for slot in [B256::ZERO, B256::repeat_byte(0x01)] {
-        let err = paths.read(hash, slot, &source).unwrap_err();
+        let err = paths.read::<U256>(hash, slot, &source).unwrap_err();
         assert_eq!(
             paths
                 .read_batch(hash, [absent, slot].into_iter(), &source)

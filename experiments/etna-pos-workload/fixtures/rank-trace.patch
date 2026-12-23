@@ -1,30 +1,30 @@
 --- a/crates/stateless/src/sparse.rs
 +++ b/crates/stateless/src/sparse.rs
-@@ -266,6 +266,7 @@
-         #[cfg(feature = "mpt-metrics")]
+@@ -267,6 +267,7 @@
          let (rlp_by_digest, witness_hydration) = Self::rlp_by_digest(witness, shared_state_nodes)?;
          #[cfg(not(feature = "mpt-metrics"))]
          let rlp_by_digest = Self::rlp_by_digest(witness, shared_state_nodes)?;
 +        eprintln!("HYDRATING");
-
-         let state = RlpTrie::from_prehashed(pre_state_root, &rlp_by_digest)
-@@ -395,6 +396,7 @@
-         #[cfg(feature = "mpt-metrics")]
-         self.metrics.borrow_mut().account_reads.record(&observation);
+ 
+         Ok(Self {
+             state_root: pre_state_root,
+@@ -372,6 +373,7 @@
+                 ))
+             })?;
          if let Some(account) = &account {
 +            eprintln!("TRACE storage_roots {hashed_address}");
              self.storage_roots
                  .borrow_mut()
                  .insert(hashed_address, account.storage_root);
-@@ -574,6 +576,7 @@
+@@ -636,6 +638,7 @@
          // The mutation sequence is part of the measured workload: HashMap iteration order is not
          // portable between the native host and zkVM. Canonical sorting keeps split/merge paths and
          // their hashing work deterministic on both sides.
 +        eprintln!("BEFORE-WRITES");
          let state = state.into_sorted();
-         let mut removed_accounts = Vec::new();
+         let mut accounts = Vec::with_capacity(state.accounts.len());
          let mut writes = Vec::new();
-@@ -593,6 +596,7 @@
+@@ -655,6 +658,7 @@
                  // A balance or nonce update needs no storage nodes.
                  parent_root
              };
@@ -32,29 +32,58 @@
              self.storage_roots
                  .get_mut()
                  .insert(hashed_address, storage_root);
-@@ -619,6 +623,7 @@
-             #[cfg(not(feature = "mpt-metrics"))]
-             self.state.insert(hashed_address, account);
+@@ -668,6 +672,7 @@
+             accounts.push((hashed_address, Some(account)));
          }
+ 
 +        eprintln!("AFTER-WRITES");
-         self.storage_nodes.get_mut().pending.extend(writes);
-         for hashed_address in &removed_accounts {
-             self.remove_account(hashed_address)?;
+         // Materialize only the paths that change. Reads never expand a branch.
+         let proof = self
+             .account_paths
 --- a/crates/stateless/src/sparse/storage_paths.rs
 +++ b/crates/stateless/src/sparse/storage_paths.rs
-@@ -35,6 +35,7 @@
-         slot: B256,
+@@ -72,6 +72,10 @@
+         key: B256,
          source: &B256Map<Bytes>,
-     ) -> alloy_rlp::Result<U256> {
+     ) -> alloy_rlp::Result<Option<T>> {
++        // The tables cover storage only. Accounts share this walker.
++        if !std::any::type_name::<T>().ends_with("TrieAccount") {
++            eprintln!("TRACE read_roots {root}");
++        }
+         if !cfg!(target_os = "zkvm") {
+             self.read_roots.insert(root);
+         }
+@@ -90,6 +94,7 @@
+         slots: impl Iterator<Item = B256>,
+         source: &B256Map<Bytes>,
+     ) -> Result<Vec<U256>, (B256, Error)> {
 +        eprintln!("TRACE read_roots {root}");
-         self.read_roots.insert(root);
-         #[cfg(feature = "mpt-metrics")]
-         {
-@@ -91,6 +92,7 @@
-                 if let Some(write) = &mut update {
-                     write.proof.insert(hash, bytes.clone());
+         let mut top = (slots.size_hint().0 > 1).then(TopBranches::default);
+         if !cfg!(target_os = "zkvm") {
+             self.read_roots.insert(root);
+@@ -149,7 +154,12 @@
+         let path = Nibbles::unpack(key);
+         let (mut depth, start) = match top.as_ref().and_then(|top| top.resume(&key)) {
+             Some((depth, child)) => (depth, self.follow(child, source, update.as_mut())?),
+-            None => (0, Some(self.open(&root, source, update.as_mut())?)),
++            None => {
++                if !std::any::type_name::<T>().ends_with("TrieAccount") {
++                    eprintln!("TRACE storage_nodes {root}");
++                }
++                (0, Some(self.open(&root, source, update.as_mut())?))
++            }
+         };
+         let Some(mut node) = start else {
+             return Ok(None);
+@@ -218,6 +228,11 @@
+                     }
                  }
+             };
++            if !std::any::type_name::<T>().ends_with("TrieAccount")
++                && let Some(hash) = child_hash(child)
++            {
 +                eprintln!("TRACE storage_nodes {hash}");
-                 match self.nodes.entry(hash) {
-                     Entry::Occupied(entry) => entry.into_mut(),
-                     Entry::Vacant(entry) => {
++            }
+             node = match self.follow(child, source, update.as_mut())? {
+                 Some(node) => node,
+                 None => return Ok(None),

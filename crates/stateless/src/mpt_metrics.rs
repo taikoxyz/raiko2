@@ -155,14 +155,6 @@ impl MptMaterializationMetrics {
     }
 }
 
-impl MptReadMetrics {
-    pub(crate) const fn record(&mut self, observation: &PathObservation) {
-        self.operations += 1;
-        self.node_visits += observation.node_visits;
-        self.visited_nodes.add_assign(observation.visited_nodes);
-    }
-}
-
 impl MptMutationMetrics {
     pub(crate) fn record(&mut self, observation: &MutationObservation) {
         self.operations += 1;

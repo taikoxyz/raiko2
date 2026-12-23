@@ -504,9 +504,6 @@ pub enum StatelessValidationError {
     #[error("invalid ancestor chain")]
     InvalidAncestorChain,
 
-    #[error("failed to reveal witness data for pre-state root {pre_state_root}")]
-    WitnessRevealFailed { pre_state_root: B256 },
-
     #[error("shared witness state index {index} out of bounds for pool length {len}")]
     SharedWitnessStateIndexOutOfBounds { index: u32, len: usize },
 

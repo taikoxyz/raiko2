@@ -463,8 +463,7 @@ mod tests {
         assert!(
             message.contains("stateless block validation failed at index 0")
                 || message.contains("missing expected Shasta block at index 0")
-                || message.contains("MPT: Unresolved node access")
-                || message.contains("Unresolved node access"),
+                || message.contains("missing trie path in witness"),
             "{message}"
         );
     }

@@ -315,14 +315,12 @@ async fn bounds_retries_and_never_repeats_other_http_failures() {
 }
 
 /// The fixture supplies a complete single-block state. Replay its code and node
-/// frames through bounded V1 RPCs and retain the signed packet's original metadata.
+/// frames through bounded V1 RPCs, then rebuild the signed packet from the result
+/// and the original metadata.
 #[tokio::test]
 #[ignore = "set ETNA_V9_PACKET to a large single-block ETN9 fixture"]
 async fn signed_packet_over_loopback() -> anyhow::Result<()> {
-    use std::{
-        fs,
-        io::{BufWriter, Write},
-    };
+    use std::{fs, io::Write};
 
     let original = Bytes::from(fs::read(std::env::var("ETNA_V9_PACKET")?)?);
     assert_eq!(&original[..4], b"ETN9");
@@ -337,13 +335,18 @@ async fn signed_packet_over_loopback() -> anyhow::Result<()> {
         ..Default::default()
     };
     let execution = &payload["executions"][0];
+    let code_indices: Vec<usize> = serde_json::from_value(execution["code_indices"].clone())?;
     let mut codes = Vec::new();
     let mut pos = start;
-    for _ in execution["code_indices"].as_array().unwrap() {
-        let size = u32::from_le_bytes(original[pos..pos + 4].try_into()?) as usize;
-        pos += 4;
-        codes.push(Bytes(original.0.slice(pos..pos + size)));
-        pos += size;
+    // As in the packet decoder, only the first use of an index adds a code frame.
+    for &index in &code_indices {
+        anyhow::ensure!(index <= codes.len(), "code index out of bounds");
+        if index == codes.len() {
+            let size = u32::from_le_bytes(original[pos..pos + 4].try_into()?) as usize;
+            pos += 4;
+            codes.push(Bytes(original.0.slice(pos..pos + size)));
+            pos += size;
+        }
     }
     let mut state = Vec::new();
     while pos < original.len() {
@@ -352,7 +355,15 @@ async fn signed_packet_over_loopback() -> anyhow::Result<()> {
         state.push(Bytes(original.0.slice(pos..pos + size)));
         pos += size.next_multiple_of(8);
     }
+    anyhow::ensure!(
+        state.is_sorted_by_key(keccak256),
+        "fixture nodes are not in hash order"
+    );
+    // The node may return trie nodes in any order. The reader must restore hash order.
+    state.reverse();
     let hashes = codes.iter().map(keccak256).collect::<Vec<_>>();
+    let block_codes: Vec<_> = code_indices.iter().map(|&i| codes[i].clone()).collect();
+    let block_hashes: Vec<_> = code_indices.iter().map(|&i| hashes[i]).collect();
     let (server, _) = fixture();
     let network = limited_provider(&server, RpcRetryConfig::default(), 160 * 1024 * 1024);
     let hash = block.header.hash_slow();
@@ -360,7 +371,7 @@ async fn signed_packet_over_loopback() -> anyhow::Result<()> {
         &server,
         MANIFEST,
         &json!([hash]),
-        &json!(encoded_manifest_with_state(&block, &state, &hashes)),
+        &json!(encoded_manifest_with_state(&block, &state, &block_hashes)),
     );
     let pages = mock_pages(&server, &block, &hashes, &codes);
     let mut reader = network.etna_witness_reader().unwrap();
@@ -374,36 +385,31 @@ async fn signed_packet_over_loopback() -> anyhow::Result<()> {
     let result = batch.witnesses.into_iter().next().unwrap();
     let cached = reader.try_batch(&[block], 0).await?.unwrap();
     anyhow::ensure!(
-        cached.new_code_bytes == 0 && cached.witnesses[0].codes == codes,
+        cached.new_code_bytes == 0 && cached.witnesses[0].codes == block_codes,
         "range cache mismatch"
     );
-    let mut received = result
-        .state
-        .iter()
-        .map(|node| node.bytes().clone())
-        .collect::<Vec<_>>();
-    let mut expected = state.clone();
-    expected.sort_unstable();
-    received.sort_unstable();
-    anyhow::ensure!(received == expected, "canonical state preimages differ");
-    anyhow::ensure!(result.codes == codes, "code frame contents or order differ");
+    anyhow::ensure!(result.codes == block_codes, "code contents or order differ");
+    let mut rebuilt = original[..start].to_vec();
+    let mut frames = 0;
+    for (index, code) in code_indices.into_iter().zip(result.codes) {
+        if index == frames {
+            rebuilt.extend(u32::try_from(code.len())?.to_le_bytes());
+            rebuilt.extend(code);
+            frames += 1;
+        }
+    }
+    for node in &result.state {
+        let node = node.bytes();
+        rebuilt.extend((node.len() as u64).to_le_bytes());
+        rebuilt.extend(node);
+        rebuilt.extend(&[0; 7][..node.len().next_multiple_of(8) - node.len()]);
+    }
+    anyhow::ensure!(
+        rebuilt == original.as_ref(),
+        "reconstructed ETN9 packet differs"
+    );
     if let Some(path) = std::env::var_os("ETNA_V9_OUTPUT") {
-        let mut out = BufWriter::new(fs::File::create_new(&path)?);
-        out.write_all(&original[..start])?;
-        for code in result.codes {
-            out.write_all(&u32::try_from(code.len())?.to_le_bytes())?;
-            out.write_all(&code)?;
-        }
-        for node in state {
-            out.write_all(&(node.len() as u64).to_le_bytes())?;
-            out.write_all(&node)?;
-            out.write_all(&[0; 7][..node.len().next_multiple_of(8) - node.len()])?;
-        }
-        out.flush()?;
-        anyhow::ensure!(
-            fs::read(path)?.as_slice() == original.as_ref(),
-            "reconstructed ETN9 packet differs"
-        );
+        fs::File::create_new(path)?.write_all(&rebuilt)?;
     }
     println!(
         "verified {} bytes, {} unique code bytes over {} pages",

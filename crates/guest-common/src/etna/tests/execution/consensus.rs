@@ -9,7 +9,7 @@ use etna_core::{
     comet::{
         native::{Commit, CommitSig, EvidenceList, RawBlock, RawCommit},
         validators::Validators,
-        verify::{block_parts, commit_hash},
+        verify::commit_hash,
     },
     fallback::FallbackKeys,
     key::ConsensusKey,
@@ -20,7 +20,7 @@ use k256::ecdsa::SigningKey;
 use prost::Message;
 use raiko2_protocol_etna::consensus::origin_slots;
 use tendermint::{
-    block::Id,
+    block::{parts, Id},
     vote::{CanonicalVote, Type},
     Vote,
 };
@@ -28,6 +28,17 @@ use tendermint_proto::{
     v0_38::types::{CanonicalVote as RawVote, Data},
     Protobuf,
 };
+
+/// The part-set header that stock CometBFT computes over the block bytes a proposer sends.
+fn part_set(sent: &[u8]) -> parts::Header {
+    let chunks = sent.chunks(65_536).collect::<Vec<_>>();
+    let root = tendermint::merkle::simple_hash_from_byte_vectors::<sha2::Sha256>(&chunks);
+    parts::Header::new(
+        u32::try_from(chunks.len()).unwrap(),
+        tendermint::Hash::Sha256(root),
+    )
+    .unwrap()
+}
 
 fn signing_key(seed: u8) -> SigningKey {
     SigningKey::from_slice(&[seed; 32]).unwrap()
@@ -394,7 +405,7 @@ impl Fixture {
             };
             let id = Id {
                 hash: header_hash(&block.comet.header),
-                part_set_header: block_parts(&raw).unwrap(),
+                part_set_header: part_set(&raw.encode_to_vec()),
             };
             let commit = signed_commit(&block.comet.header, id, &self.sets[index]);
             previous = Some(commit.clone());
@@ -612,42 +623,6 @@ fn native_consensus_rejects_missing_interior_l2_state() {
     assert!(fixture.verify().is_err());
 }
 
-// Append to guest-common/src/etna/tests/execution/consensus.rs.
-#[test]
-fn independent_validly_signed_wrong_body_part_set_is_rejected_by_composer() {
-    for change_total in [false, true] {
-        let mut fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
-        let mut id = fixture.all_commits[1].block_id;
-        id.part_set_header = if change_total {
-            tendermint::block::parts::Header::new(
-                id.part_set_header.total + 1,
-                id.part_set_header.hash,
-            )
-            .unwrap()
-        } else {
-            tendermint::block::parts::Header::new(
-                id.part_set_header.total,
-                tendermint::Hash::Sha256([0xaa; 32]),
-            )
-            .unwrap()
-        };
-        let header = &fixture.execution.authenticated.range.blocks[1].comet.header;
-        let wrong = signed_commit(header, id, &fixture.sets[1]);
-        // This is a valid input QC for the claimed full BlockID: rejection must
-        // bind the real body's part set, not merely notice a broken signature.
-        etna_core::comet::verify::verify_native_commit(
-            &wrong,
-            header,
-            &fixture.sets[1],
-            header.chain_id.as_str(),
-        )
-        .unwrap();
-        fixture.commits[0] = RawCommit::from(wrong).encode_to_vec();
-        let error = fixture.verify().unwrap_err();
-        assert!(format!("{error:#}").contains("part-set"));
-    }
-}
-
 // Rebuild only the terminal Comet body/header/QC after modifying its embedded LastCommit.
 // EL blocks, EVM execution, MPT resources and envelope data remain genuine and unchanged.
 fn independent_reseal_terminal(fixture: &mut Fixture) {
@@ -683,7 +658,7 @@ fn independent_reseal_suffix(fixture: &mut Fixture, start: usize) {
         };
         let id = Id {
             hash: header_hash(&block.comet.header),
-            part_set_header: block_parts(&raw).unwrap(),
+            part_set_header: part_set(&raw.encode_to_vec()),
         };
         fixture.all_commits[index] = signed_commit(&block.comet.header, id, &fixture.sets[index]);
         fixture.originals[index] = raw.encode_to_vec();
@@ -746,32 +721,66 @@ fn embedded_exact_two_thirds_rejects_despite_a_valid_terminal_qc() {
     );
 }
 
+/// Certifies block `index` over the bytes its proposer sent, while the range keeps supplying the
+/// canonical encoding. Every later block is resealed on top of that certificate.
+fn certify_sent_bytes(fixture: &mut Fixture, index: usize, sent: &[u8]) {
+    let blocks = &mut fixture.execution.authenticated.range.blocks;
+    let header = &blocks[index].comet.header;
+    let id = Id {
+        hash: header_hash(header),
+        part_set_header: part_set(sent),
+    };
+    let commit = signed_commit(header, id, &fixture.sets[index]);
+    if let Some(successor) = blocks.get_mut(index + 1) {
+        successor.comet.last_commit = Some(commit.clone());
+    }
+    fixture.all_commits[index] = commit;
+    independent_reseal_suffix(fixture, index + 1);
+}
+
+// Stock CometBFT certifies the bytes the proposer sent and ignores protobuf fields it does not
+// know, so the certified part set can differ from the one of the canonical encoding.
 #[test]
-fn embedded_signed_wrong_part_set_rejects_despite_a_valid_terminal_qc() {
-    let mut fixture = Fixture::new(2, Candidate::SameAsFallback, U256::from(1), false);
-    let mut id = fixture.all_commits[0].block_id;
-    id.part_set_header = tendermint::block::parts::Header::new(
-        id.part_set_header.total,
-        tendermint::Hash::Sha256([0xaa; 32]),
-    )
-    .unwrap();
-    let header = &fixture.execution.authenticated.range.blocks[0].comet.header;
-    let wrong = signed_commit(header, id, &fixture.sets[0]);
-    etna_core::comet::verify::verify_native_commit(
-        &wrong,
-        header,
-        &fixture.sets[0],
-        header.chain_id.as_str(),
-    )
-    .unwrap();
-    let block = &mut fixture.execution.authenticated.range.blocks[1];
-    block.comet.header.last_block_id = Some(id);
-    block.comet.last_commit = Some(wrong);
-    independent_reseal_terminal(&mut fixture);
-    let error = fixture
-        .verify()
-        .expect_err("signed wrong predecessor part-set must reject");
-    assert!(format!("{error:#}").contains("part-set"), "{error:#}");
+fn a_certified_block_verifies_when_its_proposer_sent_an_unknown_field() {
+    // Block 1 carries a required standalone QC, and the last block has no successor.
+    for (count, index, start) in [
+        (1, 0, 0),
+        (3, 0, 0),
+        (3, 1, 0),
+        (3, 2, 0),
+        (3, 1, 1),
+        (3, 2, 1),
+    ] {
+        let mut fixture = Fixture::new(count, Candidate::Valid, U256::from(1), false);
+        let mut sent = fixture.originals[index].clone();
+        sent.extend_from_slice(&[0xf8, 0x07, 1]);
+        certify_sent_bytes(&mut fixture, index, &sent);
+        fixture
+            .verify_from(start)
+            .unwrap_or_else(|error| panic!("block {index} of {count} from {start}: {error:#}"));
+    }
+}
+
+// No header field commits the round and block id of the first block's unsigned last commit, and
+// stock CometBFT accepts any.
+#[test]
+fn a_certified_first_block_verifies_whatever_its_unsigned_last_commit_names() {
+    for count in [1, 3] {
+        let mut fixture = Fixture::new(count, Candidate::Valid, U256::from(1), false);
+        let mut raw = RawBlock::decode(fixture.originals[0].as_slice()).unwrap();
+        raw.last_commit = Some(RawCommit {
+            height: 0,
+            round: 7,
+            block_id: Some(fixture.all_commits[0].block_id.into()),
+            signatures: vec![],
+        });
+        let sent = raw.encode_to_vec();
+        fixture.originals[0].clone_from(&sent);
+        certify_sent_bytes(&mut fixture, 0, &sent);
+        fixture
+            .verify()
+            .unwrap_or_else(|error| panic!("count {count}: {error:#}"));
+    }
 }
 
 #[test]
@@ -797,10 +806,11 @@ fn deeper_embedded_qc_rejects_even_with_valid_detached_change_certificate() {
 }
 
 #[test]
-fn embedded_and_detached_change_qcs_may_use_different_valid_rounds() {
+fn embedded_and_detached_change_qcs_may_use_different_valid_rounds_and_part_sets() {
     let mut fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
     let header = &fixture.execution.authenticated.range.blocks[1].comet.header;
-    let id = fixture.all_commits[1].block_id;
+    let mut id = fixture.all_commits[1].block_id;
+    id.part_set_header = part_set(&[1]);
     let alternate = signed_commit_round(header, id, &fixture.sets[1], 2);
     fixture.execution.authenticated.range.blocks[2]
         .comet

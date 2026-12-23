@@ -334,6 +334,21 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_first_block_whatever_its_unsigned_last_commit_names() {
+        for height in ["1", "7651"] {
+            let mut value = captured_block();
+            value["header"]["height"] = height.into();
+            value["header"]["last_block_id"] =
+                json!({"hash": "", "parts": {"total": 0, "hash": ""}});
+            value["last_commit"]["height"] = "0".into();
+            value["last_commit"]["round"] = 7.into();
+            value["last_commit"]["signatures"] = json!([]);
+            let (_, block) = decode_rpc_block(value).unwrap();
+            assert_eq!(block.last_commit, None, "height {height}");
+        }
+    }
+
+    #[test]
     fn rejects_missing_vote_timestamp() {
         let mut value = captured_block();
         value["last_commit"]["signatures"][0]

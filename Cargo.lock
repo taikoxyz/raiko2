@@ -8576,6 +8576,7 @@ dependencies = [
  "risc0-ethereum-trie",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tendermint",
  "tendermint-proto",
 ]

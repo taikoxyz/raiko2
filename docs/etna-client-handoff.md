@@ -13,7 +13,7 @@ sends a v1 compact job with the new statement hash.
 The 15-word Inbox migration requires a devnet reset and new jobs and proofs.
 
 For an upgrade from an older backend packet, drain pending work and upgrade the
-host and Etna SGX service together. Regenerate backend packets with the v8 host.
+host and Etna SGX service together. Regenerate backend packets with the v9 host.
 The compact job, landing digest and SGX response stay the same. The host fetches [execution-layer ancestry](etna-client-integration.md#l1-ancestry-profile)
 for the caller's Q. Remove the old `[prover.etna].beacon_rpc` and `--beacon-rpc` options.
 
@@ -27,7 +27,7 @@ Even empty blocks have a new hash. Keep sending the original blobs without
 adding a list to the job. Regenerate fixtures from the matching chain.
 
 The HTTP route and lander adapter support SGX. For local SP1 execution and
-proving, use the [Etna SP1 guide](etna-sp1.md) with the same v8 packet.
+proving, use the [Etna SP1 guide](etna-sp1.md) with the same v9 packet.
 Keep the SGX and SP1 child verifier addresses separate.
 
 ## Checks after a fresh devnet reset
@@ -201,9 +201,9 @@ For an in-process Rust adapter, feature `etna-host` exposes
 [`remote_prover::prepare_etna_request`](../crates/prover/src/remote_prover/etna_host.rs)
 with explicit sources, policy and SGX child. It returns `Raiko2EtnaRequest`.
 The CLI adds native acceptance and `Gaiko2Prover::prove_etna_request` for SGX.
-Send the complete `raiko2-etna-request-v8` packet from `request.encode()?` to
+Send the complete `raiko2-etna-request-v9` packet from `request.encode()?` to
 `POST /prove/etna` with `Content-Type: application/octet-stream`.
-JSON serialization alone omits the execution code.
+JSON serialization alone omits the execution code and trie nodes.
 The main service hosts the compact entry at `POST /v4/proof/etna`.
 [HTTP contract](API.md#etna-range-tasks)
 

@@ -72,7 +72,7 @@ def check_pair(n, control, read):
 
 def read_payload(packet):
     data = packet.read_bytes()
-    if data[:4] != b"ETN8" or len(data) < 8:
+    if data[:4] != b"ETN9" or len(data) < 8:
         raise ValueError(f"invalid Etna packet at {packet}")
     end = 8 + int.from_bytes(data[4:8], "little")
     if end > len(data):
@@ -81,7 +81,7 @@ def read_payload(packet):
 
 
 def inspect_packet(packet, n, action):
-    payload, code = read_payload(packet)
+    payload, frames = read_payload(packet)
     block, = payload["input"]["range"]["blocks"]
     execution, = payload["executions"]
     header = block["execution_header"]
@@ -95,7 +95,7 @@ def inspect_packet(packet, n, action):
     return {
         "digest": digest,
         "parent": header["parentHash"],
-        "witness": (execution, code),
+        "witness": (execution, frames),
         "gas": int(header["gasUsed"], 16),
     }
 

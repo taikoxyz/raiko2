@@ -102,7 +102,7 @@ storage root. The other two tables exist only on the host.
 
 Use the source, native exporter, patch and checks from `a08c89e1` to reproduce
 the historical baseline above. Amsterdam headers change packet hashes even for
-empty Etna blocks. The v8 packet also changes the input hashes. Its native
+empty Etna blocks. The v9 packet also changes the input hashes. Its native
 exporter checks transaction counts before writing each packet. The driver
 checks the gas used against the call count and action for each single-block fixture.
 With one byte of calldata the control costs 15,064 gas after the floor and

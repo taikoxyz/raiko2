@@ -64,7 +64,7 @@ struct Cli {
     rpc_timeout_seconds: u64,
     #[arg(long, default_value_t = 600)]
     prepare_timeout_seconds: u64,
-    #[arg(long, default_value_t = 64 * 1024 * 1024)]
+    #[arg(long, default_value_t = 160 * 1024 * 1024)]
     max_rpc_response_bytes: usize,
     /// Historical fallback-key log lookback in L1 blocks. Omit to search to genesis, 0 to disable.
     #[arg(long)]

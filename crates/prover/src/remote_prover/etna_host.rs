@@ -1,11 +1,11 @@
-//! Assemble an Etna v8 packet from a caller's compact conditional job.
+//! Assemble an Etna v9 packet from a caller's compact conditional job.
 
 use alloy_primitives::Address;
 use raiko2_guest_common::etna::{
     EtnaAcceptancePolicy, SP1_ETNA_MAX_BLOCKS, etna_devnet_config, verify_range_input_acceptance,
 };
 use raiko2_pipeline::forks::etna::{EtnaHostResources, collect_etna_host_resources};
-use raiko2_primitives::{RaikoError, RaikoResult, WitnessStateNode};
+use raiko2_primitives::{RaikoError, RaikoResult};
 use tokio::sync::Semaphore;
 
 pub use raiko2_pipeline::forks::etna::EtnaHostSources;
@@ -45,7 +45,7 @@ pub async fn prepare_etna_request(
 /// Prepare the offline SP1 packet and its native replay input in one pass.
 ///
 /// # Errors
-/// Rejects an unsupported block budget, invalid resources or oversized v8 frames.
+/// Rejects an unsupported block budget, invalid resources or oversized v9 frames.
 pub async fn prepare_etna_sp1_request(
     job: &EtnaHostRequest,
     sources: &EtnaHostSources<'_>,
@@ -120,61 +120,14 @@ async fn assemble<T: Send + 'static>(
         },
     };
     run_preflight_cpu(&ETNA_PREFLIGHT_CPU, move || {
-        request.payload.shared_state_nodes =
-            compact_execution_state(&mut request.payload.executions)?;
-        request
-            .payload
-            .compact_execution_codes()
-            .map_err(|err| RaikoError::Preflight(format!("Etna code pool: {err}")))?;
+        let payload = &mut request.payload;
+        payload
+            .compact_execution_state()
+            .and_then(|()| payload.compact_execution_codes())
+            .map_err(|err| RaikoError::Preflight(format!("Etna witness pools: {err}")))?;
         finish(request)
     })
     .await
-}
-
-fn compact_execution_state(
-    executions: &mut [Raiko2EtnaExecutionWitness],
-) -> RaikoResult<Vec<WitnessStateNode>> {
-    // Collection provides canonical inline nodes. Never rebind an existing index to a new pool.
-    if executions
-        .iter()
-        .any(|e| !e.witness.state_indices.is_empty())
-    {
-        return Err(RaikoError::Preflight(
-            "Etna execution witness contains unresolved shared state indices".to_owned(),
-        ));
-    }
-    if executions.len() < 2 {
-        return Ok(Vec::new());
-    }
-
-    // Sort references, so even a range with no overlap needs no extra copies of the nodes.
-    let mut nodes: Vec<_> = executions.iter().flat_map(|e| &e.witness.state).collect();
-    let count = nodes.len();
-    let inline_bytes: usize = nodes.iter().map(|node| node.bytes().len()).sum();
-    nodes.sort_unstable_by_key(|node| node.hash());
-    nodes.dedup_by_key(|node| node.hash());
-    let unique_bytes: usize = nodes.iter().map(|node| node.bytes().len()).sum();
-
-    // Removed JSON hex digits alone must cover every u32 index (up to 10 digits plus
-    // one separator). Otherwise keep the inline packet, including near the size cap.
-    if 2 * (inline_bytes - unique_bytes) <= 11 * count {
-        return Ok(Vec::new());
-    }
-    let pool: Vec<_> = nodes.into_iter().cloned().collect();
-    for entry in executions {
-        let witness = &mut entry.witness;
-        for node in std::mem::take(&mut witness.state) {
-            let index = pool
-                .binary_search_by_key(&node.hash(), WitnessStateNode::hash)
-                .map_err(|_| RaikoError::Preflight("missing Etna shared state node".to_owned()))?;
-            witness
-                .state_indices
-                .push(u32::try_from(index).map_err(|_| {
-                    RaikoError::Preflight("Etna state pool index exceeds u32".to_owned())
-                })?);
-        }
-    }
-    Ok(pool)
 }
 
 /// Applies the complete native acceptance relation before a host submits the Etna packet.
@@ -241,84 +194,8 @@ mod independent_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use raiko2_primitives::ExecutionWitness;
     use std::{sync::mpsc, time::Duration};
     use tokio::sync::oneshot;
-
-    fn execution(state: Vec<WitnessStateNode>) -> Raiko2EtnaExecutionWitness {
-        Raiko2EtnaExecutionWitness {
-            code_indices: Vec::new(),
-            witness: ExecutionWitness {
-                state: ExecutionWitness::canonicalize_state_nodes(state),
-                ..Default::default()
-            },
-        }
-    }
-
-    #[test]
-    fn shared_execution_state_preserves_exact_nodes_per_block() {
-        let common = WitnessStateNode::from_bytes(vec![1; 128].into());
-        let mut executions = vec![
-            execution(vec![
-                common.clone(),
-                WitnessStateNode::from_bytes(vec![2].into()),
-            ]),
-            execution(Vec::new()),
-            execution(vec![common, WitnessStateNode::from_bytes(vec![3].into())]),
-        ];
-        let original = executions.clone();
-        let inline = serde_json::to_vec(&(&executions, Vec::<WitnessStateNode>::new())).unwrap();
-        let pool = compact_execution_state(&mut executions).unwrap();
-        assert_eq!(pool.len(), 3);
-        assert!(pool.windows(2).all(|pair| pair[0].hash() < pair[1].hash()));
-        let encoded = serde_json::to_vec(&(executions, pool)).unwrap();
-        assert!(encoded.len() < inline.len());
-        let (decoded, pool): (Vec<Raiko2EtnaExecutionWitness>, Vec<WitnessStateNode>) =
-            serde_json::from_slice(&encoded).unwrap();
-        assert_eq!(decoded.len(), original.len());
-        for (entry, before) in decoded.iter().zip(original) {
-            assert_eq!(entry.witness.state, []);
-            let restored = entry
-                .witness
-                .state_indices
-                .iter()
-                .map(|&index| pool[index as usize].clone())
-                .collect::<Vec<_>>();
-            assert_eq!(restored, before.witness.state);
-        }
-    }
-
-    #[test]
-    fn execution_state_stays_inline_without_savings() {
-        let first = WitnessStateNode::from_bytes(vec![1].into());
-        let second = WitnessStateNode::from_bytes(vec![2].into());
-        for mut entries in [
-            vec![execution(vec![first.clone()])],
-            vec![
-                execution(vec![first.clone()]),
-                execution(vec![second.clone()]),
-            ],
-            vec![
-                execution(
-                    (1..=8)
-                        .map(|i| WitnessStateNode::from_bytes(vec![i].into()))
-                        .collect(),
-                ),
-                execution(vec![first]),
-            ],
-        ] {
-            let before = serde_json::to_vec(&entries).unwrap();
-            assert_eq!(compact_execution_state(&mut entries).unwrap(), []);
-            assert_eq!(serde_json::to_vec(&entries).unwrap(), before);
-        }
-    }
-
-    #[test]
-    fn execution_state_rejects_unresolved_indices() {
-        let mut entries = [execution(Vec::new())];
-        entries[0].witness.state_indices.push(0);
-        assert!(compact_execution_state(&mut entries).is_err());
-    }
 
     #[tokio::test]
     async fn etna_followup_preparation_runs_off_the_async_worker() {

@@ -11,17 +11,7 @@ fn fixture() -> (MockServer, NetworkProvider) {
 
 fn fixture_with_retry(retry: RpcRetryConfig) -> (MockServer, NetworkProvider) {
     let server = MockServer::start();
-    let provider = NetworkProvider::new_etna_pair_with_witness_rpc(
-        &server.url("/execution"),
-        &server.url("/execution"),
-        &server.url("/witness"),
-        &RpcClientConfig {
-            retry,
-            ..RpcClientConfig::default()
-        },
-        8 * 1024 * 1024,
-    )
-    .unwrap();
+    let provider = limited_provider(&server, retry, 8 * 1024 * 1024);
     server.mock(|when, then| {
         when.method(POST)
             .path("/witness")
@@ -29,6 +19,24 @@ fn fixture_with_retry(retry: RpcRetryConfig) -> (MockServer, NetworkProvider) {
         then.json_body(json!({"jsonrpc":"2.0","id":0,"result":"0x1"}));
     });
     (server, provider)
+}
+
+fn limited_provider(
+    server: &MockServer,
+    retry: RpcRetryConfig,
+    max_response_bytes: usize,
+) -> NetworkProvider {
+    NetworkProvider::new_etna_pair_with_witness_rpc(
+        &server.url("/execution"),
+        &server.url("/execution"),
+        &server.url("/witness"),
+        &RpcClientConfig {
+            retry,
+            ..RpcClientConfig::default()
+        },
+        max_response_bytes,
+    )
+    .unwrap()
 }
 
 fn reply<'a>(
@@ -46,10 +54,14 @@ fn reply<'a>(
 }
 
 fn encoded_manifest(block: &Block, hashes: &[B256]) -> String {
+    encoded_manifest_with_state(block, &[Bytes::from_static(b"trie")], hashes)
+}
+
+fn encoded_manifest_with_state(block: &Block, state: &[Bytes], hashes: &[B256]) -> String {
     let mut payload = encode(block.header.hash_slow());
     block.header.parent_hash.encode(&mut payload);
     Vec::<Bytes>::new().encode(&mut payload);
-    vec![Bytes::from_static(b"trie")].encode(&mut payload);
+    state.to_vec().encode(&mut payload);
     vec![Bytes::from_static(b"key")].encode(&mut payload);
     hashes.to_vec().encode(&mut payload);
     let mut raw = Vec::new();
@@ -178,14 +190,36 @@ fn checks_both_hashes_and_exact_binary_limits() {
     let block = Block::default();
     let hash = block.header.hash_slow();
     let encoded = encoded_manifest(&block, &[]);
-    assert!(manifest(&encoded, B256::ZERO, block.header.parent_hash).is_err());
-    assert!(manifest(&encoded, hash, B256::repeat_byte(1)).is_err());
-    let (_, hashes) = manifest(&encoded, hash, block.header.parent_hash).unwrap();
+    let limit = 1024;
+    assert!(manifest(&encoded, limit, B256::ZERO, block.header.parent_hash).is_err());
+    assert!(manifest(&encoded, limit, hash, B256::repeat_byte(1)).is_err());
+    let (_, hashes) = manifest(&encoded, limit, hash, block.header.parent_hash).unwrap();
     assert_eq!(hashes, Vec::<B256>::new());
     let len = STANDARD.decode(&encoded).unwrap().len();
     assert!(list(&encoded, len).is_ok());
     assert!(list(&encoded, len - 1).is_err());
     assert!(list(&STANDARD.encode(vec![0; PAGE_LIMIT + 1]), PAGE_LIMIT).is_err());
+}
+
+#[tokio::test]
+async fn only_the_configured_response_limit_bounds_a_manifest() {
+    let (server, _) = fixture();
+    let block = Block::default();
+    let state = vec![Bytes::from(vec![7; 24 * 1024 * 1024]); 3];
+    let encoded = encoded_manifest_with_state(&block, &state, &[]);
+    let size = encoded.len();
+    reply(
+        &server,
+        MANIFEST,
+        &json!([block.header.hash_slow()]),
+        &json!(encoded),
+    );
+    for (limit, fits) in [(size, false), (size + 1024, true)] {
+        let provider = limited_provider(&server, RpcRetryConfig::default(), limit);
+        let mut reader = provider.etna_witness_reader().unwrap();
+        let batch = reader.try_batch(std::slice::from_ref(&block), 0).await;
+        assert_eq!(batch.is_ok(), fits, "{:?}", batch.err());
+    }
 }
 
 #[tokio::test]
@@ -280,18 +314,18 @@ async fn bounds_retries_and_never_repeats_other_http_failures() {
     }
 }
 
-/// The fixture supplies a complete single-block state. Replay its code frames
-/// through bounded V1 RPCs and retain the signed packet's original metadata.
+/// The fixture supplies a complete single-block state. Replay its code and node
+/// frames through bounded V1 RPCs and retain the signed packet's original metadata.
 #[tokio::test]
-#[ignore = "set ETNA_V8_PACKET to a large single-block ETN8 fixture"]
+#[ignore = "set ETNA_V9_PACKET to a large single-block ETN9 fixture"]
 async fn signed_packet_over_loopback() -> anyhow::Result<()> {
     use std::{
         fs,
         io::{BufWriter, Write},
     };
 
-    let original = Bytes::from(fs::read(std::env::var("ETNA_V8_PACKET")?)?);
-    assert_eq!(&original[..4], b"ETN8");
+    let original = Bytes::from(fs::read(std::env::var("ETNA_V9_PACKET")?)?);
+    assert_eq!(&original[..4], b"ETN9");
     let start = 8 + u32::from_le_bytes(original[4..8].try_into()?) as usize;
     let metadata: Value = serde_json::from_slice(&original[8..start])?;
     let payload = &metadata["payload"];
@@ -302,37 +336,31 @@ async fn signed_packet_over_loopback() -> anyhow::Result<()> {
         header,
         ..Default::default()
     };
-    let witness = &payload["executions"][0]["witness"];
-    let mut state: Vec<Bytes> = serde_json::from_value(witness["state"].clone())?;
+    let execution = &payload["executions"][0];
     let mut codes = Vec::new();
     let mut pos = start;
-    while pos < original.len() {
+    for _ in execution["code_indices"].as_array().unwrap() {
         let size = u32::from_le_bytes(original[pos..pos + 4].try_into()?) as usize;
         pos += 4;
         codes.push(Bytes(original.0.slice(pos..pos + size)));
         pos += size;
     }
-    let hashes = codes.iter().map(keccak256).collect::<Vec<_>>();
-    let (server, network) = fixture();
-    let hash = block.header.hash_slow();
-    let mut payload = encode(hash);
-    block.header.parent_hash.encode(&mut payload);
-    Vec::<Bytes>::new().encode(&mut payload);
-    state.encode(&mut payload);
-    Vec::<Bytes>::new().encode(&mut payload);
-    hashes.encode(&mut payload);
-    let mut raw = Vec::new();
-    Header {
-        list: true,
-        payload_length: payload.len(),
+    let mut state = Vec::new();
+    while pos < original.len() {
+        let size = usize::try_from(u64::from_le_bytes(original[pos..pos + 8].try_into()?))?;
+        pos += 8;
+        state.push(Bytes(original.0.slice(pos..pos + size)));
+        pos += size.next_multiple_of(8);
     }
-    .encode(&mut raw);
-    raw.extend(payload);
+    let hashes = codes.iter().map(keccak256).collect::<Vec<_>>();
+    let (server, _) = fixture();
+    let network = limited_provider(&server, RpcRetryConfig::default(), 160 * 1024 * 1024);
+    let hash = block.header.hash_slow();
     reply(
         &server,
         MANIFEST,
         &json!([hash]),
-        &json!(STANDARD.encode(raw)),
+        &json!(encoded_manifest_with_state(&block, &state, &hashes)),
     );
     let pages = mock_pages(&server, &block, &hashes, &codes);
     let mut reader = network.etna_witness_reader().unwrap();
@@ -354,22 +382,27 @@ async fn signed_packet_over_loopback() -> anyhow::Result<()> {
         .iter()
         .map(|node| node.bytes().clone())
         .collect::<Vec<_>>();
-    state.sort_unstable();
-    state.dedup();
+    let mut expected = state.clone();
+    expected.sort_unstable();
     received.sort_unstable();
-    anyhow::ensure!(received == state, "canonical state preimages differ");
+    anyhow::ensure!(received == expected, "canonical state preimages differ");
     anyhow::ensure!(result.codes == codes, "code frame contents or order differ");
-    if let Some(path) = std::env::var_os("ETNA_V8_OUTPUT") {
+    if let Some(path) = std::env::var_os("ETNA_V9_OUTPUT") {
         let mut out = BufWriter::new(fs::File::create_new(&path)?);
         out.write_all(&original[..start])?;
         for code in result.codes {
             out.write_all(&u32::try_from(code.len())?.to_le_bytes())?;
             out.write_all(&code)?;
         }
+        for node in state {
+            out.write_all(&(node.len() as u64).to_le_bytes())?;
+            out.write_all(&node)?;
+            out.write_all(&[0; 7][..node.len().next_multiple_of(8) - node.len()])?;
+        }
         out.flush()?;
         anyhow::ensure!(
             fs::read(path)?.as_slice() == original.as_ref(),
-            "reconstructed ETN8 packet differs"
+            "reconstructed ETN9 packet differs"
         );
     }
     println!(

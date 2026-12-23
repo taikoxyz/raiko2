@@ -239,8 +239,8 @@ ignore the Etna environment setting. This setting does not
 change protocol validity checks, request formats, or the independent byte/node
 budgets. The Etna host, SGX service and offline SP1 tool allow 512 MiB per
 packet, including at most 64 MiB of framed metadata. Only execution code
-frames can use the remaining space. The RPC response cap applies separately
-to each response. See [Etna integration](docs/etna-client-integration.md).
+and trie node frames can use the remaining space. The RPC response cap applies
+separately to each response. See [Etna integration](docs/etna-client-integration.md).
 
 The dedicated `raiko2-sgx-prover` runtime stores its Tee signing key only at
 `/var/lib/raiko2/sgx/secrets/priv.key`, inside the manifest's encrypted mount. Tee mode rejects a

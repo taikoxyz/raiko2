@@ -33,7 +33,7 @@ use crate::rpc::{RpcClientConfig, RpcRetryConfig, configure_rpc_transport};
 pub(crate) struct ReadRpc {
     client: reqwest::Client,
     endpoint: Url,
-    max_response_bytes: usize,
+    pub(crate) max_response_bytes: usize,
     retry: Option<RpcRetryConfig>,
     permits: Option<Arc<Semaphore>>,
 }

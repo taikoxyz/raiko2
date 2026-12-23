@@ -12,15 +12,15 @@ class GrowthTests(unittest.TestCase):
         self.reference = growth.load(growth.BASELINE)
         self.rows = {n: dict(row) for n, row in self.reference.items()}
 
-    def test_packet_separates_json_from_arbitrary_execution_code(self):
+    def test_packet_separates_json_from_arbitrary_raw_frames(self):
         metadata = b'{"payload":{"executions":[]}}'
-        code = b"\x02\x00\x00\x00\xff\x00"
-        header = b"ETN8" + len(metadata).to_bytes(4, "little")
+        frames = b"\x02\x00\x00\x00\xff\x00"
+        header = b"ETN9" + len(metadata).to_bytes(4, "little")
         with tempfile.TemporaryDirectory() as root:
             packet = Path(root) / "packet.bin"
-            packet.write_bytes(header + metadata + code)
-            self.assertEqual(growth.read_payload(packet), ({"executions": []}, code))
-            for invalid in (metadata, header + metadata[:-1], b"ETN7" + header[4:] + metadata):
+            packet.write_bytes(header + metadata + frames)
+            self.assertEqual(growth.read_payload(packet), ({"executions": []}, frames))
+            for invalid in (metadata, header + metadata[:-1], b"ETN8" + header[4:] + metadata):
                 packet.write_bytes(invalid)
                 with self.assertRaises(ValueError):
                     growth.read_payload(packet)
@@ -35,7 +35,7 @@ class GrowthTests(unittest.TestCase):
         metadata = json.dumps({"payload": payload}).encode()
         with tempfile.TemporaryDirectory() as root:
             packet = Path(root) / "packet.bin"
-            packet.write_bytes(b"ETN8" + len(metadata).to_bytes(4, "little") + metadata)
+            packet.write_bytes(b"ETN9" + len(metadata).to_bytes(4, "little") + metadata)
             self.assertEqual(growth.inspect_packet(packet, 2, "control")["gas"], 2 * 15_064)
             for n, action in [(1, "control"), (2, "read")]:
                 with self.assertRaisesRegex(ValueError, "unexpected fixture"):

@@ -123,7 +123,7 @@ accepts `raiko2-shasta-request-v1` up to 256 MiB on `/prove/shasta` and
 Uploads have a 30-second deadline. Oversize bodies return HTTP 413.
 Before decoding, the worker also caps the combined count of opening brackets,
 opening braces and commas at 8,388,608 per request. For Etna this applies
-only to JSON metadata. Raw execution code counts toward the byte limit. This
+only to JSON metadata. Raw code and trie nodes count toward the byte limit. This
 conservative estimate includes punctuation in strings and empty containers.
 Exceeding it returns HTTP 413 with `RESOURCE_LIMIT`. Shasta
 shares two body slots and up to six waiting callers across the two routes.
@@ -145,9 +145,10 @@ For each validated execution block, Raiko2 calls `debug_executionWitnessManifest
 with its hash and checks the returned block and parent identities. It requests
 up to 256 missing hashes at a time from `debug_executionWitnessCodesV1` at that
 same block. Each page may return a shorter prefix. Raiko2 verifies each code
-hash and shares the preimage only within that range. The manifest and page
-limits are 32 MiB and 4 MiB of RLP respectively. The configured response
-limit applies to the whole JSON-RPC response including Base64 overhead.
+hash and shares the preimage only within that range. A page holds at most
+4 MiB of RLP. `prover.etna.max_rpc_response_bytes` bounds the manifest and
+every other response, including the JSON and Base64 overhead. Its default is
+160 MiB, the default response limit of the Alethia-Reth RPC server.
 
 Manifest and code page requests share `rpc.client.concurrency_limit` with
 ordinary calls on the same client. A separate witness URL has its own pool.
@@ -166,8 +167,9 @@ The compact job stays within 2 MiB. Execution code is fetched separately.
 The dedicated SGX backend exposes `POST /prove/etna` only under
 `serve --fork etna`. Send the [binary witness packet](etna-client-integration.md#http-boundary)
 produced by host preflight with `Content-Type: application/octet-stream`.
-The `raiko2-etna-request-v8` packet carries the initial L2 history once,
-pools execution code and derives transactions from each original Comet block.
+The `raiko2-etna-request-v9` packet carries the initial L2 history once,
+pools execution code and trie nodes, and derives transactions from each original
+Comet block.
 Upgrade the host and SGX backend together and regenerate older backend packets.
 The compact `POST /v4/proof/etna` job is unchanged. Other media types on the
 SGX endpoint return HTTP 415.
@@ -177,8 +179,8 @@ The host's `[prover.etna].max_blocks` and the backend's `serve --etna-max-blocks
 `RAIKO2_SGX_ETNA_MAX_BLOCKS=N` are separate limits. Both default to 64, and
 the backend CLI overrides its environment setting. Set both explicitly for
 a 100-block run. Etna accepts up to 512 MiB per binary request, including
-at most 64 MiB for the magic, metadata length and JSON. Only raw execution
-code frames may use the additional capacity. The 30-second body-read
+at most 64 MiB for the magic, metadata length and JSON. Only raw code and
+trie node frames may use the additional capacity. The 30-second body-read
 deadline and single-flight admission with HTTP 503 on contention still apply.
 Size the host and worker for the full body plus verification memory. Upgrade
 both ends before sending larger packets. Other routes keep their own limits.

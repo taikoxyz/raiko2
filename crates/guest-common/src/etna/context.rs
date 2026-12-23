@@ -11,7 +11,7 @@ use etna_core::{
     extra_data::ExtraData,
     l1_header::L1HeaderView,
     params::{ChainParams, UINT48_MAX},
-    types::OriginRecord,
+    types::GenerationRecord,
 };
 use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
 use raiko2_protocol::InputDataSource;
@@ -369,7 +369,7 @@ fn verify_header_context(
     parent: &Header,
     time: Time,
     anchor: &AnchorContext,
-    origin: &OriginRecord,
+    origin: &GenerationRecord,
     generation: u64,
     unsettled_limit: u64,
     gas_limit: u64,

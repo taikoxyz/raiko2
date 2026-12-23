@@ -11,7 +11,7 @@ use etna_core::{
         codec::decode_canonical_commit,
         native::{Commit, CommitSig},
         validators::Validators,
-        verify::{decode_and_verify_body_at_origin, header_hash, verify_native_commit},
+        verify::{decode_and_verify_body_at_start, header_hash, verify_native_commit},
     },
     extra_data::ExtraData,
     fallback::FallbackKeys,
@@ -489,7 +489,7 @@ fn authenticate_bodies(
                 (&block.comet_header, block.execution_header.number, None)
             }
         };
-        let (raw_block, decoded) = decode_and_verify_body_at_origin(raw, height, origin_height)
+        let (raw_block, decoded) = decode_and_verify_body_at_start(raw, height, origin_height)
             .context("Etna original body mismatch")?;
         ensure!(
             decoded.header == *header

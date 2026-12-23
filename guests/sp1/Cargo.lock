@@ -2232,7 +2232,7 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 [[package]]
 name = "etna-core"
 version = "2.4.0"
-source = "git+https://github.com/taikoxyz/taiko-mono?rev=7d6ed25a5831693ded807d62058f57f62145d414#7d6ed25a5831693ded807d62058f57f62145d414"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=3c3ff4c54c0348f87737495975692f097bb4940b#3c3ff4c54c0348f87737495975692f097bb4940b"
 dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",

@@ -12,7 +12,7 @@ use etna_core::{
     fallback::FallbackKeys,
     params::{MIN_MAX_ANCHOR_AGE, UINT48_MAX},
     staking::StakingWords,
-    types::OriginRecord,
+    types::GenerationRecord,
 };
 
 /// Incorrect origin words, fallback preimage, or signer metadata.
@@ -87,7 +87,7 @@ pub fn authenticate_origin(
     words: &[U256; 5],
     expected_height: u64,
     fallback: &FallbackKeys,
-) -> Result<OriginRecord, ConsensusError> {
+) -> Result<GenerationRecord, ConsensusError> {
     let narrow = |word| {
         u64::try_from(word)
             .ok()
@@ -107,7 +107,7 @@ pub fn authenticate_origin(
     let max_anchor_age = narrow(words[4])
         .filter(|age| *age >= MIN_MAX_ANCHOR_AGE)
         .ok_or(ConsensusError::Origin)?;
-    Ok(OriginRecord {
+    Ok(GenerationRecord {
         start_height,
         l1_number,
         l1_timestamp,

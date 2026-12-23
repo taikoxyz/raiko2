@@ -4,7 +4,7 @@ use alloy_primitives::hex;
 use etna_core::comet::{
     codec::{decode_canonical_block, decode_canonical_commit},
     native::RawBlock,
-    verify::{BftError, verify_body_at_origin},
+    verify::{BftError, verify_body_at_start},
 };
 use prost::Message;
 
@@ -19,7 +19,7 @@ fn stock_native_body_yields_exact_committed_envelope_and_identity() {
     let commit =
         decode_canonical_commit(&fixture(include_str!("fixtures/first-commit.hex"))).unwrap();
     assert_eq!(
-        verify_body_at_origin(&raw, &block, 1, 0).unwrap(),
+        verify_body_at_start(&raw, &block, 1, 0).unwrap(),
         fixture(include_str!("fixtures/envelope.hex"))
     );
     assert_eq!(
@@ -31,8 +31,8 @@ fn stock_native_body_yields_exact_committed_envelope_and_identity() {
         commit.block_id.part_set_header.hash.as_bytes(),
         fixture("ee4e51195725a96ba14329c08b65a9e40f2eba4680db340d9ab1b8bc234568fd")
     );
-    assert!(verify_body_at_origin(&raw, &block, 2, 0).is_err());
-    assert!(verify_body_at_origin(&raw, &block, 1, 1).is_err());
+    assert!(verify_body_at_start(&raw, &block, 2, 0).is_err());
+    assert!(verify_body_at_start(&raw, &block, 1, 1).is_err());
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn body_rejects_a_changed_transaction() {
     let changed_raw = proto.encode_to_vec();
     let (_, changed_block) = decode_canonical_block(&changed_raw).unwrap();
     assert!(matches!(
-        verify_body_at_origin(&changed_raw, &changed_block, 1, 0),
+        verify_body_at_start(&changed_raw, &changed_block, 1, 0),
         Err(BftError::Commitment("data"))
     ));
 }

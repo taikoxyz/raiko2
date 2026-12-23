@@ -1,8 +1,8 @@
 use super::*;
 use tendermint::Time;
 
-fn origin() -> OriginRecord {
-    OriginRecord {
+fn origin() -> GenerationRecord {
+    GenerationRecord {
         start_height: 0,
         l1_number: 18,
         l1_timestamp: 100,

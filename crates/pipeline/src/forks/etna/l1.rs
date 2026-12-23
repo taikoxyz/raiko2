@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use alloy_primitives::{Address, B256, U256};
 use etna_core::{
-    fallback::FallbackKeys, l1_header::L1HeaderView, params::config_hash, types::OriginRecord,
+    fallback::FallbackKeys, l1_header::L1HeaderView, params::config_hash, types::GenerationRecord,
 };
 use raiko2_guest_common::etna::EtnaAcceptancePolicy;
 use raiko2_primitives::{ExecutionWitness, RaikoResult};
@@ -22,7 +22,7 @@ pub(super) struct ReferenceWitness {
     pub(super) header: Vec<u8>,
     pub(super) witness: ExecutionWitness,
     pub(super) genesis_height: u64,
-    pub(super) origin: OriginRecord,
+    pub(super) origin: GenerationRecord,
     pub(super) origin_keys: FallbackKeys,
 }
 
@@ -540,7 +540,7 @@ mod tests {
             }),
             witness: ExecutionWitness::default(),
             genesis_height: 0,
-            origin: OriginRecord {
+            origin: GenerationRecord {
                 start_height: 0,
                 l1_number: 1,
                 l1_timestamp: 1,

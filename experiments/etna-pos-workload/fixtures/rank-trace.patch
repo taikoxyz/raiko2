@@ -16,7 +16,7 @@
              self.storage_roots
                  .borrow_mut()
                  .insert(hashed_address, account.storage_root);
-@@ -641,6 +643,7 @@
+@@ -636,6 +638,7 @@
          // The mutation sequence is part of the measured workload: HashMap iteration order is not
          // portable between the native host and zkVM. Canonical sorting keeps split/merge paths and
          // their hashing work deterministic on both sides.
@@ -24,7 +24,7 @@
          let state = state.into_sorted();
          let mut accounts = Vec::with_capacity(state.accounts.len());
          let mut writes = Vec::new();
-@@ -660,6 +663,7 @@
+@@ -655,6 +658,7 @@
                  // A balance or nonce update needs no storage nodes.
                  parent_root
              };
@@ -32,7 +32,7 @@
              self.storage_roots
                  .get_mut()
                  .insert(hashed_address, storage_root);
-@@ -673,6 +677,7 @@
+@@ -668,6 +672,7 @@
              accounts.push((hashed_address, Some(account)));
          }
  
@@ -42,7 +42,7 @@
              .account_paths
 --- a/crates/stateless/src/sparse/storage_paths.rs
 +++ b/crates/stateless/src/sparse/storage_paths.rs
-@@ -42,6 +42,10 @@
+@@ -72,6 +72,10 @@
          key: B256,
          source: &B256Map<Bytes>,
      ) -> alloy_rlp::Result<Option<T>> {
@@ -53,23 +53,37 @@
          if !cfg!(target_os = "zkvm") {
              self.read_roots.insert(root);
          }
-@@ -89,6 +93,9 @@
- 
+@@ -90,6 +94,7 @@
+         slots: impl Iterator<Item = B256>,
+         source: &B256Map<Bytes>,
+     ) -> Result<Vec<U256>, (B256, Error)> {
++        eprintln!("TRACE read_roots {root}");
+         let mut top = (slots.size_hint().0 > 1).then(TopBranches::default);
+         if !cfg!(target_os = "zkvm") {
+             self.read_roots.insert(root);
+@@ -149,7 +154,12 @@
          let path = Nibbles::unpack(key);
-         let mut depth = 0;
-+        if !std::any::type_name::<T>().ends_with("TrieAccount") {
-+            eprintln!("TRACE storage_nodes {root}");
-+        }
-         let mut node = self.open(&root, source, update.as_mut())?;
-         loop {
-             #[cfg(feature = "mpt-metrics")]
-@@ -145,6 +152,9 @@
+         let (mut depth, start) = match top.as_ref().and_then(|top| top.resume(&key)) {
+             Some((depth, child)) => (depth, self.follow(child, source, update.as_mut())?),
+-            None => (0, Some(self.open(&root, source, update.as_mut())?)),
++            None => {
++                if !std::any::type_name::<T>().ends_with("TrieAccount") {
++                    eprintln!("TRACE storage_nodes {root}");
++                }
++                (0, Some(self.open(&root, source, update.as_mut())?))
++            }
+         };
+         let Some(mut node) = start else {
+             return Ok(None);
+@@ -218,6 +228,11 @@
+                     }
                  }
              };
-             node = if let Some(hash) = child_hash(child) {
-+                if !std::any::type_name::<T>().ends_with("TrieAccount") {
-+                    eprintln!("TRACE storage_nodes {hash}");
-+                }
-                 self.open(hash, source, update.as_mut())?
-             } else if child == [EMPTY_STRING_CODE] {
-                 return Ok(None);
++            if !std::any::type_name::<T>().ends_with("TrieAccount")
++                && let Some(hash) = child_hash(child)
++            {
++                eprintln!("TRACE storage_nodes {hash}");
++            }
+             node = match self.follow(child, source, update.as_mut())? {
+                 Some(node) => node,
+                 None => return Ok(None),

@@ -501,19 +501,14 @@ impl SparseState {
         }
         let root = self.storage_root(hashed_address).map_err(storage_error)?;
         let source = self.nodes.get_mut().index();
-        let paths = self.storage_paths.get_mut();
-        slots
-            .map(|slot| {
-                paths
-                    .read(root, slot, source)
-                    .map(Option::unwrap_or_default)
-                    .map_err(|err| {
-                        storage_error(format!(
-                            "storage trie error for hashed address {hashed_address} slot {slot}: {err}"
-                        ))
-                    })
+        self.storage_paths
+            .get_mut()
+            .read_batch(root, slots, source)
+            .map_err(|(slot, err)| {
+                storage_error(format!(
+                    "storage trie error for hashed address {hashed_address} slot {slot}: {err}"
+                ))
             })
-            .collect()
     }
 
     pub(super) fn storage_from_witness(

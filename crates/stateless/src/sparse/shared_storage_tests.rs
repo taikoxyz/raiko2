@@ -431,6 +431,39 @@ fn inline_branch_and_leaves_match_full_trie_before_and_after_collapse() {
     assert_eq!(projected.get(b).unwrap(), Some(U256::from(2)));
 }
 
+/// Two keys that split at each nibble give every compact path length, odd and even.
+#[test]
+fn reads_match_a_full_trie_wherever_the_keys_diverge() {
+    let with_nibble = |mut key: B256, i: usize, value: u8| {
+        key[i / 2] |= value << (4 * (1 - i % 2));
+        key
+    };
+    for split in 0..64 {
+        let keys = [B256::ZERO, with_nibble(B256::ZERO, split, 1)];
+        let mut full = RlpTrie::default();
+        for (key, value) in keys.into_iter().zip([1, 1000]) {
+            full.insert(key, U256::from(value));
+        }
+        let source = full
+            .rlp_nodes()
+            .into_iter()
+            .map(|node| (keccak256(&node), node))
+            .collect();
+        let probes = keys
+            .into_iter()
+            .chain((0..128).map(|i| with_nibble(keys[i / 64], i % 64, 2)));
+        for probe in probes {
+            assert_eq!(
+                TriePaths::default()
+                    .read::<U256>(full.inner.hash(), probe, &source)
+                    .unwrap(),
+                full.get(probe).unwrap(),
+                "split {split}, key {probe}"
+            );
+        }
+    }
+}
+
 #[test]
 fn writes_can_follow_a_transition_without_intervening_reads() {
     let (mut sparse, mut storage, addresses) = fixture(1, 32);

@@ -42,7 +42,7 @@
              .account_paths
 --- a/crates/stateless/src/sparse/storage_paths.rs
 +++ b/crates/stateless/src/sparse/storage_paths.rs
-@@ -35,6 +35,10 @@
+@@ -42,6 +42,10 @@
          key: B256,
          source: &B256Map<Bytes>,
      ) -> alloy_rlp::Result<Option<T>> {
@@ -50,16 +50,26 @@
 +        if !std::any::type_name::<T>().ends_with("TrieAccount") {
 +            eprintln!("TRACE read_roots {root}");
 +        }
-         self.read_roots.insert(root);
-         #[cfg(feature = "mpt-metrics")]
-         {
-@@ -92,6 +96,9 @@
-                 if let Some(write) = &mut update {
-                     write.proof.insert(hash, bytes.clone());
+         if !cfg!(target_os = "zkvm") {
+             self.read_roots.insert(root);
+         }
+@@ -89,6 +93,9 @@
+ 
+         let path = Nibbles::unpack(key);
+         let mut depth = 0;
++        if !std::any::type_name::<T>().ends_with("TrieAccount") {
++            eprintln!("TRACE storage_nodes {root}");
++        }
+         let mut node = self.open(&root, source, update.as_mut())?;
+         loop {
+             #[cfg(feature = "mpt-metrics")]
+@@ -145,6 +152,9 @@
                  }
+             };
+             node = if let Some(hash) = child_hash(child) {
 +                if !std::any::type_name::<T>().ends_with("TrieAccount") {
 +                    eprintln!("TRACE storage_nodes {hash}");
 +                }
-                 match self.nodes.entry(hash) {
-                     Entry::Occupied(entry) => entry.into_mut(),
-                     Entry::Vacant(entry) => {
+                 self.open(hash, source, update.as_mut())?
+             } else if child == [EMPTY_STRING_CODE] {
+                 return Ok(None);

@@ -466,8 +466,8 @@ impl SparseState {
         let storage = self.storage_paths.borrow();
         let nodes = accounts
             .nodes
-            .keys()
-            .chain(storage.nodes.keys())
+            .iter()
+            .chain(&storage.nodes)
             .map(|hash| WitnessStateNode::from_bytes(source.by_digest[hash].clone()))
             .collect();
         ExecutionWitness::canonicalize_state_nodes(nodes)

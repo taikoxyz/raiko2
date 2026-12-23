@@ -95,6 +95,9 @@ For the shared read case only three roots and five decoded nodes were seen.
 The control has two roots and four decoded nodes. The
 [table bounds](ordered-bounds.md) cover other lifetimes and insertion orders.
 
+The guest now reads encoded nodes and keeps only the table from address to
+storage root. The other two tables exist only on the host.
+
 ## Reproduce
 
 Use the source, native exporter, patch and checks from `a08c89e1` to reproduce

@@ -80,7 +80,7 @@ raiko2-guests = { path = "./crates/guests" }
 raiko2-sgx-runtime = { path = "./crates/sgx-runtime" }
 
 # Taiko client protocol
-etna-core = { git = "https://github.com/taikoxyz/taiko-mono", rev = "0c7755c860dd6628d6e4839ad2c570076afa0aa2", default-features = false }
+etna-core = { git = "https://github.com/taikoxyz/taiko-mono", rev = "a84e2144841007449285aba62d929a52b5788c2c", default-features = false }
 taiko-client-protocol = { git = "https://github.com/taikoxyz/taiko-mono", package = "protocol", rev = "06bd6b0ec8a6132a41253a2ba6ebe10b27ad26fd", default-features = false }
 
 # zkVM

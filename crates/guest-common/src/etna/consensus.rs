@@ -24,7 +24,7 @@ use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
     anchor::{COMMITTEE_INBOX_SLOTS, REFERENCE_INBOX_SLOTS},
-    consensus::{authenticate_origin, derive_signers, origin_slots},
+    consensus::{authenticate_origin, origin_slots, SignerCache},
     coverage::{verify_required_native_commits, CoverageContext, ExpectedValidatorSets},
     input::ConsensusBlockInput,
     projection::TransactionInput,
@@ -32,7 +32,7 @@ use raiko2_protocol_etna::{
     statement::LandStatement,
 };
 use raiko2_stateless::{read_storage_batch_with_witness_resources, StorageReadPlan};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 use tendermint::block::{parts, Header as CometHeader};
 
 /// Deployment parameters and decode budgets supplied by the authenticated caller.
@@ -280,6 +280,7 @@ pub(super) fn verify_consensus<T: TransactionInput>(
     )?;
     let origin_set = Validators::from_members(&consensus.origin_fallback_keys.validator_set())
         .context("invalid Etna origin fallback validators")?;
+    let origin_set = Rc::new(origin_set);
 
     let parent = authenticate_parent(context, consensus.parent)?;
     let governance = authenticate_governance(
@@ -290,14 +291,17 @@ pub(super) fn verify_consensus<T: TransactionInput>(
         shared_state_nodes,
     )?;
     let mut schedule = vec![if context.parent_height < context.origin_height + 2 {
-        origin_set.clone()
+        Rc::clone(&origin_set)
     } else {
-        parent
-            .context("missing Etna parent consensus bootstrap")?
-            .next
-            .clone()
+        Rc::new(
+            parent
+                .context("missing Etna parent consensus bootstrap")?
+                .next
+                .clone(),
+        )
     }];
 
+    let mut signers = SignerCache::default();
     let mut snapshot_reads = None;
     for (index, (block, body)) in blocks.iter().zip(&bodies).enumerate() {
         let state_header = if index == 0 {
@@ -309,7 +313,7 @@ pub(super) fn verify_consensus<T: TransactionInput>(
         let parent_signers = if index == 0 {
             parent.map(|parent| parent.active)
         } else {
-            Some(&schedule[index - 1])
+            Some(schedule[index - 1].as_ref())
         };
         let missing = missing_validators(body.last_commit.as_ref(), parent_signers)?;
         // Read the snapshot even for an unusable header: all 128 records are authenticated.
@@ -350,7 +354,7 @@ pub(super) fn verify_consensus<T: TransactionInput>(
             let proven = governance
                 .get(&anchor)
                 .context("missing Etna deciding-anchor governance")?;
-            derive_signers(
+            signers.derive(
                 state_height,
                 &snapshot,
                 proven.minimum,
@@ -358,7 +362,7 @@ pub(super) fn verify_consensus<T: TransactionInput>(
                 proven.fallback,
             )?
         } else {
-            origin_set.clone()
+            Rc::clone(&origin_set)
         };
         schedule.push(next);
     }
@@ -410,7 +414,7 @@ pub(super) fn verify_consensus<T: TransactionInput>(
 fn verify_embedded_commits(
     blocks: &[RangeBlock<'_, impl TransactionInput>],
     bodies: &[CheckedBody],
-    schedule: &[Validators],
+    schedule: &[Rc<Validators>],
     parent: Option<ParentConsensusWitness<'_>>,
     context: &RangeProjectionContext,
 ) -> Result<()> {
@@ -432,7 +436,7 @@ fn verify_embedded_commits(
             let parent = parent.context("missing Etna parent consensus bootstrap")?;
             (parent.header, parent.active)
         } else {
-            (blocks[index - 1].comet_header, &schedule[index - 1])
+            (blocks[index - 1].comet_header, schedule[index - 1].as_ref())
         };
         verify_native_commit(commit, header, active, &chain_id).with_context(|| {
             format!(

@@ -30,6 +30,7 @@ const IMPLEMENTATION_SLOT: B256 =
     b256!("360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc");
 const DEVNET_CHAIN_ID: u64 = 167_001;
 const DEVNET_BLOCK_GAS_LIMIT: u64 = 45_000_000;
+pub(super) const DEVNET_MAX_BLOCK_BYTES: usize = 2_097_152;
 
 /// Execution/profile constants and operator budgets, plus statement-bound deployment words.
 ///
@@ -86,7 +87,7 @@ impl EtnaAcceptancePolicy {
             .expect("the fixed devnet chain has a canonical SignalService proxy address"),
             max_blocks,
             max_envelope_bytes: 1_500_000,
-            max_block_bytes: 2_097_152,
+            max_block_bytes: DEVNET_MAX_BLOCK_BYTES,
             max_commit_bytes: 524_288,
             history_limits: L1HistoryLimits {
                 max_headers: 1024,

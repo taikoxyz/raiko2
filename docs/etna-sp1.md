@@ -32,16 +32,34 @@ code and trie node frames can use the extra space. The guest keeps these frames
 as slices of the input buffer. It hashes each node and verifies the code hashes
 during execution.
 
-After native verification the CLI can pass private `ETP9` frames to SP1.
-The CLI aligns the metadata and reserves zero-filled space after each code
-body so REVM can execute directly from the guest input. This also aligns each
-trie node to 8 bytes for hashing. The guest checks every code length and code
-padding byte, hashes only the original bytes and computes jump destinations
-locally. If the padded input would exceed the same caps,
-the CLI sends v9 unchanged. Saved packets, RPC clients and SGX still use
-`ETN9`. Deploy the matching guest before enabling the updated CLI.
+After native verification the CLI consumes the request to encode private
+`EP10` stdin. The external `ETN9` format and SGX requests stay unchanged.
+The range guest accepts `EP10` and `ETN9`. Recreate private `ETP9` inputs
+from the saved `ETN9` packet with the matching CLI. The Rust method
+`Raiko2EtnaRequest::encode_sp1` now takes ownership so it can move the
+original bytes out of the metadata without cloning the witness.
 
-In an aligned frame, bit 31 of the inner length word asks the guest to
+For a fixed statement and child, switching from `ETP9` to `EP10` preserves
+the range journal. The range program ID changes, so the wrapper journal
+also changes. Register the new range ID with the matching wrapper ID before
+deployment and regenerate proofs produced with the previous range key.
+
+`EP10` starts with the four magic bytes and the little-endian u32 length of
+the JSON metadata, including space padding to eight bytes. The schema stays
+v9 with `original_blocks` and `tx_data_from_blob` set to empty arrays. The
+guest reads one original Comet block per range block, in height order, then
+one blob per commitment, in commitment order. Each frame stores its byte
+length as a little-endian u32 followed by the exact bytes and enough zeroes
+to round the whole frame up to eight bytes. The guest checks the lengths
+and padding, then applies the same consensus, DA and execution checks.
+
+Aligned code frames and trie nodes follow. REVM executes directly from the
+input buffer. The guest checks code lengths and padding, hashes only the
+original bytes and computes jump destinations locally. If the aligned packet
+exceeds the metadata or packet limit, the CLI falls back to the ordinary
+v9 encoding under its original limits.
+
+In an aligned code frame, bit 31 of the inner length word asks the guest to
 index jumps immediately after hashing. The other 31 bits give the original
 code length. The host scans from the entry point and sets the hint at the
 first `JUMP` or `JUMPI`, with one exception. If a `PUSH` immediately before

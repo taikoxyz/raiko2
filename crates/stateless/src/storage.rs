@@ -5,7 +5,8 @@ use alloy_primitives::{Address, B256, U256, keccak256};
 use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessStateNode};
 
 /// Reusable trie keys for a fixed prefix of storage reads on one account.
-/// Only key hashes survive across calls. Each read authenticates its own account and values.
+/// Only key hashes survive across calls. Each nonempty batch authenticates its account and values.
+/// An empty batch still hydrates the witness but does not look up the account.
 pub struct StorageReadPlan {
     hashed_address: B256,
     hashed_slots: Vec<B256>,

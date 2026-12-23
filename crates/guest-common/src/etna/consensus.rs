@@ -33,7 +33,7 @@ use raiko2_protocol_etna::{
 };
 use raiko2_stateless::{read_storage_batch_with_witness_resources, StorageReadPlan};
 use std::{collections::BTreeMap, rc::Rc};
-use tendermint::block::{parts, Header as CometHeader};
+use tendermint::block::Header as CometHeader;
 
 /// Deployment parameters and decode budgets supplied by the authenticated caller.
 #[derive(Clone, Copy, Debug)]
@@ -204,12 +204,7 @@ pub(super) fn verify_consensus<T: TransactionInput>(
         .iter()
         .map(|raw| decode_canonical_commit(raw))
         .collect::<Result<Vec<_>, _>>()?;
-    let bodies = authenticate_bodies(
-        &input,
-        context.origin_height,
-        consensus.original_blocks,
-        commits.last().context("missing Etna terminal QC")?,
-    )?;
+    let bodies = authenticate_bodies(&input, context.origin_height, consensus.original_blocks)?;
     let derived;
     let blocks = match input {
         ConsensusBlocks::Supplied(blocks) => blocks,
@@ -378,21 +373,6 @@ pub(super) fn verify_consensus<T: TransactionInput>(
             next: &pair[1],
         })
         .collect();
-    // Native commit verification binds header/height/domain/keys; additionally bind its part set
-    // to the original canonical body, even when a different valid standalone round is supplied.
-    for commit in &commits {
-        let offset = commit
-            .height
-            .value()
-            .checked_sub(context.parent_height + 1)
-            .and_then(|offset| usize::try_from(offset).ok())
-            .context("Etna QC outside range")?;
-        let body = bodies.get(offset).context("Etna QC outside range")?;
-        ensure!(
-            commit.block_id.part_set_header == body.part_set,
-            "Etna QC original block part-set mismatch"
-        );
-    }
     verify_required_native_commits(
         &headers,
         &expected,
@@ -408,9 +388,8 @@ pub(super) fn verify_consensus<T: TransactionInput>(
 }
 
 /// Verify the actual predecessor certificate committed by every supplied body.
-/// The body pass already bound every covered predecessor's part set to the
-/// original body. The excluded parent has no body witness; its authenticated
-/// header and active set still bind the incoming QC's hash, signatures and power.
+/// The excluded parent has no body witness; its authenticated header and active
+/// set still bind the incoming QC's hash, signatures and power.
 fn verify_embedded_commits(
     blocks: &[RangeBlock<'_, impl TransactionInput>],
     bodies: &[CheckedBody],
@@ -484,20 +463,18 @@ fn authenticate_parent<'a>(
 struct CheckedBody {
     transactions: Vec<Vec<u8>>,
     last_commit: Option<Commit>,
-    part_set: parts::Header,
 }
 
+/// Bind every supplied body to its header. The supplied bytes are the canonical encoding, which
+/// can differ from the bytes the validators certified: stock `CometBFT` ignores protobuf fields it
+/// does not know. So a certificate's part-set header is never compared with them.
 fn authenticate_bodies(
     input: &ConsensusBlocks<'_, impl TransactionInput>,
     origin_height: u64,
     originals: &[Vec<u8>],
-    terminal: &Commit,
 ) -> Result<Vec<CheckedBody>> {
-    // The terminal has a standalone QC. Walking backwards lets the upstream
-    // verifier check every earlier body's part set against its successor's
-    // actual LastCommit without hashing the same protobuf again.
-    let mut bodies: Vec<CheckedBody> = Vec::with_capacity(originals.len());
-    for (index, raw) in originals.iter().enumerate().rev() {
+    let mut bodies = Vec::with_capacity(originals.len());
+    for (index, raw) in originals.iter().enumerate() {
         let (header, height, supplied) = match input {
             ConsensusBlocks::Supplied(blocks) => {
                 let block = &blocks[index];
@@ -512,16 +489,8 @@ fn authenticate_bodies(
                 (&block.comet_header, block.execution_header.number, None)
             }
         };
-        let commit = match bodies.last() {
-            Some(successor) => successor
-                .last_commit
-                .as_ref()
-                .context("missing Etna embedded QC")?,
-            None => terminal,
-        };
-        let (raw_block, decoded) =
-            decode_and_verify_body_at_origin(raw, commit, height, origin_height)
-                .context("Etna original body or part-set mismatch")?;
+        let (raw_block, decoded) = decode_and_verify_body_at_origin(raw, height, origin_height)
+            .context("Etna original body mismatch")?;
         ensure!(
             decoded.header == *header
                 && supplied.is_none_or(|transactions| decoded.data == transactions),
@@ -541,10 +510,8 @@ fn authenticate_bodies(
                 decoded.data
             },
             last_commit: decoded.last_commit,
-            part_set: commit.block_id.part_set_header,
         });
     }
-    bodies.reverse();
     Ok(bodies)
 }
 

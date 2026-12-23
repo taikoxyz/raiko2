@@ -4751,7 +4751,7 @@ dependencies = [
 [[package]]
 name = "etna-core"
 version = "2.4.0"
-source = "git+https://github.com/taikoxyz/taiko-mono?rev=987a325e306fda99cda79935fecf15d730482953#987a325e306fda99cda79935fecf15d730482953"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=7d6ed25a5831693ded807d62058f57f62145d414#7d6ed25a5831693ded807d62058f57f62145d414"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",

@@ -349,7 +349,7 @@
          self.commits.clear();
 @@ -388,7 +434,7 @@
                  hash: header_hash(&block.comet.header),
-                 part_set_header: block_parts(&raw).unwrap(),
+                 part_set_header: part_set(&raw.encode_to_vec()),
              };
 -            let commit = signed_commit(&block.comet.header, id, &self.sets[index]);
 +            let commit = sign_commit(&block.comet.header, id, &self.sets[index], 1, signers);

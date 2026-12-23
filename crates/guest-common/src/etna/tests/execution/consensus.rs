@@ -402,15 +402,16 @@ impl Fixture {
                 }),
                 evidence: Some(EvidenceList { evidence: vec![] }),
                 last_commit: last.map(RawCommit::from),
-            };
+            }
+            .encode_to_vec();
             let id = Id {
                 hash: header_hash(&block.comet.header),
-                part_set_header: part_set(&raw.encode_to_vec()),
+                part_set_header: part_set(&raw),
             };
             let commit = signed_commit(&block.comet.header, id, &self.sets[index]);
             previous = Some(commit.clone());
             self.all_commits.push(commit);
-            self.originals.push(raw.encode_to_vec());
+            self.originals.push(raw);
         }
         range.context.last_comet_hash =
             B256::from_slice(header_hash(&range.blocks.last().unwrap().comet.header).as_bytes());
@@ -655,13 +656,14 @@ fn independent_reseal_suffix(fixture: &mut Fixture, start: usize) {
             }),
             evidence: Some(EvidenceList { evidence: vec![] }),
             last_commit: block.comet.last_commit.clone().map(RawCommit::from),
-        };
+        }
+        .encode_to_vec();
         let id = Id {
             hash: header_hash(&block.comet.header),
-            part_set_header: part_set(&raw.encode_to_vec()),
+            part_set_header: part_set(&raw),
         };
         fixture.all_commits[index] = signed_commit(&block.comet.header, id, &fixture.sets[index]);
-        fixture.originals[index] = raw.encode_to_vec();
+        fixture.originals[index] = raw;
     }
     range.context.last_comet_hash =
         B256::from_slice(header_hash(&range.blocks.last().unwrap().comet.header).as_bytes());

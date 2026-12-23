@@ -44,7 +44,7 @@ Historical source baseline: Raiko2 draft PR #305; client PR #22280 at `87f95412`
 at `4bb5cff1`; protocol PR #22286 at `9b8d5b4c`. These are development sources,
 not a frozen release or a deployed verifier claim.
 
-The shared `etna-core` revision `3c3ff4c54` uses five generation origin words.
+The shared `etna-core` revision `0c7755c86` uses five generation origin words.
 The fifth holds only `maxAnchorAge` in the low 48 bits, at least 1,152 seconds.
 The guest rejects reserved high bits, including the former paired timing
 encoding. Each generation snapshots the implementation's immutable age limit.

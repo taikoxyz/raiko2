@@ -25,7 +25,7 @@ impl ResourceBudget {
         use raiko2_guest_common::etna::wire::RAIKO2_ETNA_MAX_METADATA_BYTES;
         Self {
             remaining: max_bytes,
-            // Only the raw execution code frames can exceed the metadata budget.
+            // Only the raw execution code and node frames can exceed the metadata budget.
             metadata: max_bytes.min(RAIKO2_ETNA_MAX_METADATA_BYTES),
         }
     }
@@ -50,27 +50,28 @@ impl ResourceBudget {
 
     #[cfg(feature = "etna-host")]
     pub(super) fn charge_witness(&mut self, witness: &ExecutionWitness) -> RaikoResult<()> {
-        self.charge_metadata(witness)?;
+        for node in &witness.state {
+            self.charge(node.bytes().len(), "L1 witness state nodes")?;
+            self.charge(32, "L1 witness node hashes")?;
+        }
         for code in &witness.codes {
             self.charge(code.len(), "L1 witness code")?;
         }
-        Ok(())
+        self.charge_keys(witness)
     }
 
-    fn charge_metadata(&mut self, witness: &ExecutionWitness) -> RaikoResult<()> {
-        self.charge_nodes(&witness.state)?;
+    fn charge_keys(&mut self, witness: &ExecutionWitness) -> RaikoResult<()> {
         for key in &witness.keys {
             self.charge(key.len(), "witness keys")?;
         }
         Ok(())
     }
 
-    fn charge_nodes(&mut self, nodes: &[WitnessStateNode]) -> RaikoResult<()> {
+    fn charge_execution_nodes(&mut self, nodes: &[WitnessStateNode]) -> RaikoResult<()> {
         for node in nodes {
-            self.charge(node.bytes().len(), "witness state nodes")?;
-            self.charge(32, "witness node hashes")?;
+            self.charge_total(node.bytes().len(), "witness state nodes")?;
         }
-        Ok(())
+        self.charge(nodes.len() * size_of::<u32>(), "witness state indices")
     }
 }
 
@@ -285,7 +286,8 @@ async fn collect_witnesses(
                 )));
             }
             if let Some(budget) = budget.as_deref_mut() {
-                budget.charge_metadata(witness)?;
+                budget.charge_execution_nodes(&witness.state)?;
+                budget.charge_keys(witness)?;
                 budget.charge(
                     witness.codes.len() * size_of::<u32>(),
                     "witness code indices",
@@ -306,7 +308,7 @@ async fn collect_witnesses(
         require_batch_len("storage proof", proof_nodes.len(), heights.len())?;
         for (witness, nodes) in chunk.iter_mut().zip(proof_nodes) {
             if let Some(budget) = budget.as_deref_mut() {
-                budget.charge_nodes(&nodes)?;
+                budget.charge_execution_nodes(&nodes)?;
             }
             let mut state = std::mem::take(&mut witness.state);
             state.extend(nodes);

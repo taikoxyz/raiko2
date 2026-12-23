@@ -13,7 +13,6 @@ use crate::etna::ReadRpc;
 
 const MANIFEST: &str = "debug_executionWitnessManifestV1";
 const CODES: &str = "debug_executionWitnessCodesV1";
-const MANIFEST_LIMIT: usize = 32 * 1024 * 1024;
 const PAGE_LIMIT: usize = 4 * 1024 * 1024;
 const PAGE_HASHES: usize = 256;
 
@@ -65,18 +64,19 @@ fn strings(input: &mut &[u8], limit: usize) -> RaikoResult<Vec<Bytes>> {
 
 fn manifest(
     encoded: &str,
+    limit: usize,
     block: B256,
     parent: B256,
 ) -> RaikoResult<(ExecutionWitness, Vec<B256>)> {
-    let body = list(encoded, MANIFEST_LIMIT)?;
+    let body = list(encoded, limit)?;
     let mut input = body.as_ref();
     if B256::decode(&mut input) != Ok(block) || B256::decode(&mut input) != Ok(parent) {
         return Err(invalid("manifest block or parent hash mismatch"));
     }
     let raw = alloy_rpc_types_debug::ExecutionWitness {
         headers: strings(&mut input, 256)?,
-        state: strings(&mut input, MANIFEST_LIMIT / size_of::<Bytes>())?,
-        keys: strings(&mut input, MANIFEST_LIMIT / size_of::<Bytes>())?,
+        state: strings(&mut input, limit / size_of::<Bytes>())?,
+        keys: strings(&mut input, limit / size_of::<Bytes>())?,
         codes: Vec::new(),
     };
     let mut refs = field(&mut input)?;
@@ -164,7 +164,8 @@ impl<'a> EtnaWitnessReader<'a> {
                 }
                 return Err(invalid("manifest method disappeared during range"));
             };
-            let (mut witness, hashes) = manifest(&encoded, hash, block.header.parent_hash)?;
+            let limit = self.rpc.max_response_bytes;
+            let (mut witness, hashes) = manifest(&encoded, limit, hash, block.header.parent_hash)?;
             drop(encoded);
             if self.targets.is_none() {
                 self.targets = Some(self.l2.witness_context().await?.2);

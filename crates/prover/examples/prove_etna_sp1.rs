@@ -42,7 +42,7 @@ enum Mode {
 /// circuit artifacts and the SP1 gnark image.
 #[derive(Parser)]
 struct Cli {
-    /// Binary v8 backend request from `prepare_etna_request`.
+    /// Binary v9 backend request from `prepare_etna_request`.
     #[arg(long)]
     request: PathBuf,
     /// Concrete SP1 child verifier. Replaces the packet's SGX child address.

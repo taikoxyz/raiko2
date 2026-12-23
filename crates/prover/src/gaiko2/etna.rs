@@ -435,7 +435,6 @@ mod tests {
                 },
                 "executions": [{"witness": witness, "code_indices":[0]}, {"witness": witness, "code_indices":[]}],
                 "ancestor_headers": [],
-                "shared_state_nodes": [],
                 "staking": Address::repeat_byte(0x22),
                 "unsettled_limit": 128,
                 "verifier_address": Address::repeat_byte(0x33),
@@ -623,7 +622,7 @@ mod tests {
                 "v4" => request.schema = "raiko2-etna-request-v4".to_owned(),
                 "v5" => request.schema = "raiko2-etna-request-v5".to_owned(),
                 "v6" => request.schema = "raiko2-etna-request-v6".to_owned(),
-                "previous" => request.schema = "raiko2-etna-request-v7".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v8".to_owned(),
                 "wide chain" => {
                     range.statement.l2_chain_id = U256::from(u64::MAX) + U256::ONE;
                     apply_digest(&mut request);

@@ -216,7 +216,7 @@ const fn default_etna_max_blocks() -> usize {
     64
 }
 const fn default_etna_max_response_bytes() -> usize {
-    64 * 1024 * 1024
+    160 * 1024 * 1024
 }
 
 impl EtnaProverConfig {

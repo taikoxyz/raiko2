@@ -389,7 +389,7 @@
 +        digest,
 +        input.range.statement.as_statement().try_digest().unwrap()
 +    );
-+    // v8 derives transactions from the original block. Count them at the producer.
++    // v9 derives transactions from the original block. Count them at the producer.
 +    for block in &fixture.execution.authenticated.range.blocks {
 +        assert_eq!(block.transactions.len(), usize::try_from(case.n).unwrap());
 +    }

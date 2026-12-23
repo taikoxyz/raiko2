@@ -492,8 +492,44 @@ async fn only_a_missing_manifest_method_uses_the_legacy_witness_batch() {
 }
 
 #[cfg(feature = "etna-host")]
+#[tokio::test]
+async fn execution_nodes_spend_the_packet_budget_and_l1_nodes_the_metadata() {
+    use raiko2_guest_common::etna::wire::{
+        RAIKO2_ETNA_MAX_METADATA_BYTES as METADATA, RAIKO2_ETNA_MAX_REQUEST_BYTES as PACKET,
+    };
+    let (mut provider, statement) = fixture(0, 1, 3);
+    let node = WitnessStateNode::from_bytes(vec![0; METADATA].into());
+    provider.witnesses[0].state.push(node.clone());
+    provider.storage_nodes[1].push(node);
+    for (limit, fits) in [(PACKET, true), (2 * METADATA, false)] {
+        let result = collect_execution(
+            &provider,
+            &statement,
+            &provider.storage_targets,
+            2,
+            Some(&mut ResourceBudget::new(limit)),
+        )
+        .await;
+        assert_eq!(result.is_ok(), fits);
+        assert!(fits || matches!(result, Err(RaikoError::EtnaResourceLimit(_))));
+    }
+    assert!(matches!(
+        ResourceBudget::new(PACKET).charge_witness(&provider.witnesses[0]),
+        Err(RaikoError::EtnaResourceLimit(_))
+    ));
+
+    // Each execution node still costs metadata for its index.
+    let mut budget = ResourceBudget::new(PACKET);
+    budget.charge(METADATA, "metadata").unwrap();
+    assert!(matches!(
+        budget.charge_execution_nodes(&[proof_node(0)]),
+        Err(RaikoError::EtnaResourceLimit(_))
+    ));
+}
+
+#[cfg(feature = "etna-host")]
 #[test]
-fn only_code_can_spend_the_extra_packet_budget() {
+fn only_raw_frames_can_spend_the_extra_packet_budget() {
     use raiko2_guest_common::etna::wire::{
         RAIKO2_ETNA_MAX_METADATA_BYTES as METADATA, RAIKO2_ETNA_MAX_REQUEST_BYTES as PACKET,
     };
@@ -503,14 +539,14 @@ fn only_code_can_spend_the_extra_packet_budget() {
         budget.charge(1, "metadata"),
         Err(RaikoError::EtnaResourceLimit(_))
     ));
-    budget.charge_total(PACKET - METADATA, "code").unwrap();
+    budget.charge_total(PACKET - METADATA, "frames").unwrap();
     assert!(matches!(
-        budget.charge_total(1, "code"),
+        budget.charge_total(1, "frames"),
         Err(RaikoError::EtnaResourceLimit(_))
     ));
     assert!(
         ResourceBudget::new(METADATA)
-            .charge_total(METADATA + 1, "code")
+            .charge_total(METADATA + 1, "frames")
             .is_err()
     );
 }

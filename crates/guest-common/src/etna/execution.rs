@@ -36,7 +36,7 @@ pub struct Raiko2EtnaExecutionWitness {
 /// In both cases the guest derives the code hash and jump destinations locally.
 #[derive(Clone, Copy, Debug)]
 pub enum EtnaCodeFrames<'a> {
-    /// Raw v8 code bytes.
+    /// Raw v9 code bytes.
     Raw(&'a [Bytes]),
     /// Private SP1 frames containing a length, raw code and checked zero padding.
     Sp1(&'a [Bytes]),

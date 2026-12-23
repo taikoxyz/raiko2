@@ -35,7 +35,7 @@ The host derives no FI cursors. The shared blob source must have its legacy
 `is_forced_inclusion` flag clear.
 
 The internal-devnet HTTP path uses SGX. The [local SP1 prover](etna-sp1.md)
-uses the same v8 packet and the dedicated Etna programs. Existing
+uses the same v9 packet and the dedicated Etna programs. Existing
 `shasta` API and pipeline names cover the Unzen path. Etna reuses its execution,
 witness, signer, quote and response infrastructure with an explicit Etna request
 because the statement and consensus inputs differ.
@@ -131,9 +131,9 @@ needed. Intermediate roots are never accepted from the host on their own.
   covers about 3.4 hours. Long gaps require working historical proofs and
   initialized slots. Q's landing freshness remains a separate L1 check.
 - Drain pending backend work before upgrading the host, Etna SGX service and
-  worker together. Regenerate stored packets. A v8 reader rejects v7 packets
+  worker together. Regenerate stored packets. A v9 reader rejects v8 packets
   and a route probe cannot distinguish versions. The packet schema is
-  `raiko2-etna-request-v8`. The task policy domain remains `raiko2-etna-devnet-v6`.
+  `raiko2-etna-request-v9`. The task policy domain remains `raiko2-etna-devnet-v6`.
   The 2 MiB compact job limit, landing digest and response frame stay the same.
   Check the enclave identity and the [SP1 range key](etna-sp1.md#landing-contract)
   before rollout.
@@ -232,7 +232,7 @@ cargo run --locked --offline --profile dev -p raiko2-sgx-runtime \
   --inbox 0x3b5C873F4B22C96D835D0D15fD6d1b132A068C05
 ```
 
-Set `ETNA_REQUEST` to a current binary v8 packet. Linked worktrees should use the shared
+Set `ETNA_REQUEST` to a current binary v9 packet. Linked worktrees should use the shared
 Cargo target described in `AGENTS.md`. The example pins the operator's L1 chain
 and Inbox, bounds the input before deserialization, invokes the same full
 `verify_range_input_acceptance` function as the SGX runtime and compares the
@@ -249,7 +249,7 @@ state root after every block. This exercises Etna system calls and state replay,
 not user-transaction throughput. The capture covers one inherited anchor, not
 an anchor change or historical-summary recovery. This historical packet carried
 full headers in `executions[].ancestor_headers` and left `ExecutionWitness.headers`
-empty. See the [current packet format](#http-boundary) for v8.
+empty. See the [current packet format](#http-boundary) for v9.
 
 ## Captured-range hardware SGX replay (2026-12-02)
 
@@ -320,11 +320,14 @@ is rejected. The generic acceptance verifier supports trusted switch profiles.
 `POST /prove/etna` accepts `application/octet-stream`. Use
 [`Raiko2EtnaRequest::encode` and `decode`](../crates/guest-common/src/etna/wire.rs)
 for both SGX and [offline SP1](etna-sp1.md#execute-the-range). Use `decode_owned`
-to retain code slices from an owned input buffer. Both paths use ASCII `ETN8`,
-one JSON metadata frame and one raw frame per unique execution code. Each
-frame starts with its byte length as a little-endian `u32`. The host and both
+to retain code and node slices from an owned input buffer. Both paths use ASCII
+`ETN9`, one JSON metadata frame, one raw frame per unique execution code and one
+raw frame per unique execution trie node, in that order. The metadata and code
+frames start with their byte length as a little-endian `u32`. A node frame starts
+with a little-endian `u64` length, and zeros pad the RLP to a multiple of 8 bytes.
+The guest hashes only the RLP and ignores the padding. The host and both
 backends allow 512 MiB total with at most 64 MiB for the magic and framed
-metadata. Only the raw code frames can use the additional space.
+metadata. Only the raw code and node frames can use the additional space.
 
 The [Etna witness RPC](API.md#etna-witness-rpc) fetches code by hash and
 reuses verified preimages within a range. Rust callers upgrading from the
@@ -334,7 +337,7 @@ first v7 build should use `encode()` in place of `encode_sp1()` and
 
 The JSON metadata contains the following fields.
 
-- `schema`: `raiko2-etna-request-v8`.
+- `schema`: `raiko2-etna-request-v9`.
 - `payload.input` carries the statement, native commits, fallback lists, parent
   bootstrap and state proofs. Each `range.blocks` entry contains only
   `comet_header` and `execution_header`. The guest verifies the corresponding
@@ -348,17 +351,22 @@ The JSON metadata contains the following fields.
   Each `witness.headers` must be empty.
 - Each `executions[].code_indices` lists zero-based code indices for that block.
   The first occurrence of each new index must be the next consecutive number
-  starting at zero. This determines the exact number and order of raw frames.
+  starting at zero. This determines the exact number and order of code frames.
   Even single-block requests must leave `witness.codes` empty. The in-memory
   `shared_codes` pool is absent from JSON. Missing or trailing frames fail decoding.
   The guest hashes each pool entry and exposes only the referenced entries to
   that block. Account code hashes still come from authenticated state.
+- `executions[].witness.state_indices` refer to the unique trie nodes of the whole
+  range. Encoders sort these nodes by hash, which keeps guest execution cheap. The
+  largest index determines the number of node frames and cannot exceed the number
+  of listed indices. Every `witness.state` must be empty and the in-memory
+  `shared_state_nodes` pool is absent from JSON.
+  The L1 state proofs in `payload.input.consensus` keep their nodes in the JSON.
 - `payload.ancestor_headers` contains the `min(parent_height, 255)` full L2 headers
   immediately before `payload.input.range.parent_execution_header`, oldest first.
   At genesis the list is empty. Replay checks the numbers and hash links through
   the authenticated parent and appends each verified block. The EVM receives the
   latest 256 headers, or all available headers since genesis.
-- `payload.shared_state_nodes`: the existing optional shared witness pool.
 - `payload.staking`, `payload.unsettled_limit`: configuration preimage, checked
   against the statement and proven Inbox state rather than trusted as settings.
 - `payload.verifier_address`: concrete SGX subverifier, not the compose/router
@@ -369,7 +377,7 @@ The JSON metadata contains the following fields.
 
 The SGX worker also limits JSON metadata to 8,388,608 opening brackets,
 opening braces and commas combined, including punctuation in strings.
-Raw code frames count toward the packet byte limit only. A packet within
+Raw code and node frames count toward the packet byte limit only. A packet within
 both byte limits can still receive HTTP 413 `RESOURCE_LIMIT`.
 See [handling capacity failures](etna-client-handoff.md) for range selection.
 
@@ -414,13 +422,12 @@ of those public words, collect QCs, choose Q or submit transactions.
 
 ### Local paging regression
 
-Set `PACKET` to an existing single-block v8 fixture
-with inline state nodes and `OUTPUT` to a fresh file path. The test serves
-the code over loopback, checks reuse on a second read and rebuilds the
-packet with the original metadata.
+Set `PACKET` to an existing single-block v9 fixture and `OUTPUT` to a fresh
+file path. The test serves the nodes and code over loopback, checks code reuse
+on a second read and rebuilds the packet with the original metadata.
 
 ```sh
-ETNA_V8_PACKET="$PACKET" ETNA_V8_OUTPUT="$OUTPUT" \
+ETNA_V9_PACKET="$PACKET" ETNA_V9_OUTPUT="$OUTPUT" \
   cargo test --locked --offline -p raiko2-provider --features etna-host --lib \
   network::witness::pages::tests::signed_packet_over_loopback -- --ignored --exact --nocapture
 cmp "$PACKET" "$OUTPUT"

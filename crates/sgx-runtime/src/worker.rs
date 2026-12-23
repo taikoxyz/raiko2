@@ -125,7 +125,7 @@ fn check_collection_budget(body: &[u8]) -> Result<(), RequestFailure> {
 }
 
 fn decode_etna(body: Vec<u8>) -> Result<Raiko2EtnaRequest, RequestFailure> {
-    // Charge only the JSON metadata. Raw bytecode may contain any punctuation.
+    // Charge only the JSON metadata. Raw frames may contain any punctuation.
     let invalid = |_| RequestFailure::invalid_request("Invalid Etna request packet");
     let metadata = Raiko2EtnaRequest::metadata(&body).map_err(invalid)?;
     check_collection_budget(metadata)?;
@@ -201,16 +201,23 @@ mod tests {
     }
 
     #[test]
-    fn raw_code_does_not_consume_the_json_collection_budget() {
+    fn raw_frames_do_not_consume_the_json_collection_budget() {
         let mut request = request();
         request
             .payload
             .executions
             .push(raiko2_remote_protocol::Raiko2EtnaExecutionWitness {
-                witness: raiko2_primitives::ExecutionWitness::default(),
+                witness: raiko2_primitives::ExecutionWitness {
+                    state_indices: vec![0],
+                    ..Default::default()
+                },
                 code_indices: vec![0],
             });
-        request.payload.shared_codes = vec![vec![b','; COLLECTION_BUDGET + 1].into()];
+        let frame = alloy_primitives::Bytes::from(vec![b','; COLLECTION_BUDGET + 1]);
+        request.payload.shared_state_nodes = vec![raiko2_primitives::WitnessStateNode::from_bytes(
+            frame.clone(),
+        )];
+        request.payload.shared_codes = vec![frame];
         let packet = request.encode().unwrap();
         assert!(decode_etna(packet).is_ok());
     }

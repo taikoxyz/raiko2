@@ -136,7 +136,7 @@ pub(crate) mod independent_tests {
                     }
                 },
                 "data_source": {"tx_data_from_calldata": [], "tx_data_from_blob": [], "blob_commitments": [], "blob_proofs": [], "is_forced_inclusion": false},
-                "executions": [], "ancestor_headers": [], "shared_state_nodes": [], "staking": Address::repeat_byte(0x22),
+                "executions": [], "ancestor_headers": [], "staking": Address::repeat_byte(0x22),
                 "unsettled_limit": 128, "verifier_address": Address::repeat_byte(0x33),
                 "expected_statement_hash": B256::repeat_byte(0x44)
             }
@@ -159,13 +159,23 @@ pub(crate) mod independent_tests {
         ];
         request.payload.shared_codes = vec![vec![0x60, 0xff, 0x00].into()];
         request.payload.executions[0].code_indices.push(0);
+        request.payload.shared_state_nodes = vec![raiko2_primitives::WitnessStateNode::from_bytes(
+            vec![0x80].into(),
+        )];
+        request.payload.executions[1].witness.state_indices.push(0);
         let packet = request.encode().unwrap();
         let decoded = Raiko2EtnaRequest::decode(&packet).unwrap();
         assert_eq!(decoded.payload.shared_codes, request.payload.shared_codes);
         assert_eq!(decoded.payload.executions[0].code_indices, [0]);
+        assert_eq!(
+            decoded.payload.shared_state_nodes,
+            request.payload.shared_state_nodes
+        );
+        assert_eq!(decoded.payload.executions[1].witness.state_indices, [0]);
         let json: serde_json::Value =
             serde_json::from_slice(Raiko2EtnaRequest::metadata(&packet).unwrap()).unwrap();
         assert!(json["payload"].get("shared_codes").is_none());
+        assert!(json["payload"].get("shared_state_nodes").is_none());
         assert_eq!(serde_json::to_value(&decoded).unwrap(), json);
         assert_eq!(
             decoded.payload.input.consensus.original_blocks,
@@ -225,7 +235,7 @@ pub(crate) mod independent_tests {
                 "v4" => request.schema = "raiko2-etna-request-v4".to_owned(),
                 "v5" => request.schema = "raiko2-etna-request-v5".to_owned(),
                 "v6" => request.schema = "raiko2-etna-request-v6".to_owned(),
-                "previous" => request.schema = "raiko2-etna-request-v7".to_owned(),
+                "previous" => request.schema = "raiko2-etna-request-v8".to_owned(),
                 "wide_chain" => {
                     request.payload.input.range.statement.l2_chain_id = U256::ONE << 64usize;
                 }

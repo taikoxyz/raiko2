@@ -28,6 +28,29 @@ struct Update<'a> {
     delete: bool,
 }
 
+/// A branch's 16 child references indexed by nibble. An empty row is still cold.
+/// Only branches reached through the normal authenticated walk are installed.
+#[derive(Default)]
+struct BatchPrefixes {
+    root: Vec<Option<RlpNode>>,
+    children: [Vec<Option<RlpNode>>; 16],
+}
+
+impl BatchPrefixes {
+    fn remember(&mut self, first: usize, remaining: usize, branch: &BranchNode) {
+        let row = match remaining {
+            64 => &mut self.root,
+            63 if !self.root.is_empty() => &mut self.children[first],
+            _ => return,
+        };
+        *row = branch
+            .as_ref()
+            .children()
+            .map(|(_, child)| child.cloned())
+            .collect();
+    }
+}
+
 impl StoragePaths {
     pub(super) fn read(
         &mut self,
@@ -41,7 +64,32 @@ impl StoragePaths {
             self.materialization.operations = self.read_roots.len() as u64;
             self.reads.operations += 1;
         }
-        self.walk(root, slot, source, None)
+        self.walk(root, slot, source, None, None)
+    }
+
+    /// Keep prefixes private to this single root and witness. Never use them for writes.
+    pub(super) fn read_batch(
+        &mut self,
+        root: B256,
+        slots: impl Iterator<Item = B256>,
+        source: &B256Map<Bytes>,
+    ) -> Result<Vec<U256>, (B256, Error)> {
+        let mut prefixes = (slots.size_hint().0 > 1).then(BatchPrefixes::default);
+        self.read_roots.insert(root);
+        #[cfg(feature = "mpt-metrics")]
+        {
+            self.materialization.operations = self.read_roots.len() as u64;
+        }
+        slots
+            .map(|slot| {
+                #[cfg(feature = "mpt-metrics")]
+                {
+                    self.reads.operations += 1;
+                }
+                self.walk(root, slot, source, None, prefixes.as_mut())
+                    .map_err(|err| (slot, err))
+            })
+            .collect()
     }
 
     pub(super) fn collect(
@@ -56,7 +104,7 @@ impl StoragePaths {
                 proof: &mut proof,
                 delete: value.is_zero(),
             };
-            self.walk(root, slot, source, Some(update))?;
+            self.walk(root, slot, source, Some(update), None)?;
         }
         Ok(proof)
     }
@@ -67,6 +115,7 @@ impl StoragePaths {
         slot: B256,
         source: &B256Map<Bytes>,
         mut update: Option<Update<'_>>,
+        mut prefixes: Option<&mut BatchPrefixes>,
     ) -> alloy_rlp::Result<U256> {
         if root == EMPTY_ROOT_HASH {
             #[cfg(feature = "mpt-metrics")]
@@ -78,7 +127,26 @@ impl StoragePaths {
         }
 
         let mut path = Nibbles::unpack(slot);
-        let mut next = RlpNode::word_rlp(&root);
+        let first = usize::from(slot[0] >> 4);
+        let mut next = if let Some(cache) = &prefixes
+            && !cache.root.is_empty()
+        {
+            let children = &cache.children[first];
+            let (skip, child) = if children.is_empty() {
+                (1, &cache.root[first])
+            } else {
+                (2, &children[usize::from(slot[0] & 15)])
+            };
+            let Some(child) = child else {
+                return Ok(U256::ZERO);
+            };
+            // Siblings are cached without following them. Validate this selected edge now.
+            check_child(child)?;
+            path = path.slice(skip..);
+            child.clone()
+        } else {
+            RlpNode::word_rlp(&root)
+        };
         let mut expect_branch = false;
         loop {
             let inline;
@@ -140,20 +208,28 @@ impl StoragePaths {
                 }
                 TrieNode::Branch(branch) => {
                     let digit = path.first().ok_or(Error::Custom("storage path too long"))?;
+                    let child = branch_child(branch, digit, source, update.as_mut())?;
+                    if let Some(cache) = &mut prefixes {
+                        cache.remember(first, path.len(), branch);
+                    }
                     path = path.slice(1..);
-                    let Some(child) = branch_child(branch, digit, source, update.as_mut())? else {
+                    let Some(child) = child else {
                         return Ok(U256::ZERO);
                     };
                     child
                 }
             };
-            // A child is either a short embedded list or an RLP string of 32 bytes.
-            if next.len() >= 32 && !(next.is_hash() && next[0] == alloy_rlp::EMPTY_STRING_CODE + 32)
-            {
-                return Err(Error::Custom("invalid storage child reference"));
-            }
+            check_child(&next)?;
         }
     }
+}
+
+/// A child is either a short embedded list or an RLP string of 32 bytes.
+fn check_child(next: &RlpNode) -> alloy_rlp::Result<()> {
+    if next.len() >= 32 && !(next.is_hash() && next[0] == alloy_rlp::EMPTY_STRING_CODE + 32) {
+        return Err(Error::Custom("invalid storage child reference"));
+    }
+    Ok(())
 }
 
 /// A deletion can collapse a branch. Include available immediate siblings

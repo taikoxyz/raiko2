@@ -387,6 +387,11 @@ fn partial_witness_distinguishes_absence_from_a_missing_path() {
     };
     let (mut partial, _) = SparseState::new(&witness, root).unwrap();
     assert_eq!(partial.storage(address, U256::ZERO).unwrap(), U256::ONE);
+    assert!(
+        partial
+            .storage_batch_from_witness(keccak256(address), [key(0), key(1)].into_iter())
+            .is_err()
+    );
     assert!(partial.storage(address, U256::ONE).is_err());
     assert!(partial.storage(addresses[1], U256::ZERO).is_err());
     let hash = keccak256(address);
@@ -412,6 +417,12 @@ fn inline_branch_and_leaves_match_full_trie_before_and_after_collapse() {
         .into_iter()
         .map(|node| (keccak256(&node), node))
         .collect();
+    assert_eq!(
+        paths
+            .read_batch(root, [b, a, b, B256::repeat_byte(1)].into_iter(), &source)
+            .unwrap(),
+        [U256::from(2), U256::ONE, U256::from(2), U256::ZERO]
+    );
     for slot in [a, b, B256::with_last_byte(2), B256::repeat_byte(1)] {
         assert_eq!(
             paths.read(root, slot, &source).unwrap(),
@@ -460,6 +471,78 @@ fn writes_can_follow_a_transition_without_intervening_reads() {
         assert_eq!(
             sparse.storage(address, U256::from(slot)).unwrap(),
             U256::from(expected)
+        );
+    }
+}
+
+#[test]
+fn batch_shares_branches_and_preserves_mixed_reads_in_request_order() {
+    let (mut sparse, _, accounts) = fixture(1, 258);
+    let slots = (0..258).rev().chain([4, 258, 200, 259, 200]);
+    let expected = slots
+        .clone()
+        .map(|i| U256::from(if i < 258 { i + 1 } else { 0 }))
+        .collect::<Vec<_>>();
+    #[cfg(feature = "mpt-metrics")]
+    let single = sparse.clone();
+    let actual = sparse
+        .storage_batch_from_witness(keccak256(accounts[0]), slots.clone().map(key))
+        .unwrap();
+    assert_eq!(actual, expected);
+    #[cfg(feature = "mpt-metrics")]
+    {
+        for i in slots {
+            single.storage(accounts[0], U256::from(i)).unwrap();
+        }
+        let batch = sparse.mpt_workload_metrics().storage_reads;
+        let scalar = single.mpt_workload_metrics().storage_reads;
+        assert_eq!(batch.operations, scalar.operations);
+        assert_eq!(batch.visited_nodes.leaf, scalar.visited_nodes.leaf);
+        assert!(batch.visited_nodes.branch < scalar.visited_nodes.branch);
+    }
+}
+
+#[test]
+fn cached_branch_validates_the_selected_child_lazily() {
+    use alloy_trie::{
+        TrieMask,
+        nodes::{BranchNode, RlpNode},
+    };
+    // This inline leaf is 32 bytes long. It cannot be embedded even when
+    // its key differs from the requested slot.
+    let mut leaf = [1u8; 32];
+    leaf[..3].copy_from_slice(&[0xdf, 0x20, 0x9d]);
+    let missing = RlpNode::word_rlp(&B256::repeat_byte(7));
+    let branch = |child| {
+        alloy_rlp::encode(BranchNode::new(
+            vec![child, missing.clone()],
+            TrieMask::new(3),
+        ))
+    };
+    let inner = branch(RlpNode::from_raw(&leaf).unwrap());
+    let root = branch(RlpNode::word_rlp(&keccak256(&inner)));
+    let hash = keccak256(&root);
+    let source = [inner, root]
+        .into_iter()
+        .map(|node| (keccak256(&node), node.into()))
+        .collect();
+    // 02 opens both branches but no child of the second one. 00 and 01 then
+    // select the oversized inline leaf and the missing digest respectively.
+    let absent = B256::repeat_byte(0x02);
+    let mut paths = StoragePaths::default();
+    assert_eq!(
+        paths
+            .read_batch(hash, [absent, absent].into_iter(), &source)
+            .unwrap(),
+        [U256::ZERO; 2]
+    );
+    for slot in [B256::ZERO, B256::repeat_byte(0x01)] {
+        let err = paths.read(hash, slot, &source).unwrap_err();
+        assert_eq!(
+            paths
+                .read_batch(hash, [absent, slot].into_iter(), &source)
+                .unwrap_err(),
+            (slot, err)
         );
     }
 }

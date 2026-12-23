@@ -108,9 +108,10 @@ pub(super) fn initial_staking_state(
 fn assert_all_supplied_commits_are_genuine(fixture: &Fixture) {
     let range = &fixture.execution.authenticated.range;
     for (index, commit) in fixture.all_commits.iter().enumerate() {
-        let (raw, _) =
-            etna_core::comet::codec::decode_canonical_block(&fixture.originals[index]).unwrap();
-        assert_eq!(commit.block_id.part_set_header, block_parts(&raw).unwrap());
+        assert_eq!(
+            commit.block_id.part_set_header,
+            part_set(&fixture.originals[index])
+        );
         verify_native_commit(
             commit,
             &range.blocks[index].comet.header,

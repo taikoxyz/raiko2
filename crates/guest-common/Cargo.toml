@@ -42,6 +42,7 @@ serde.workspace = true
 k256 = { workspace = true, features = ["ecdsa"] }
 keccak = "0.1"
 prost = { version = "0.13", default-features = false }
+sha2.workspace = true
 tendermint-proto = { version = "0.40", default-features = false }
 alloy-trie.workspace = true
 reth-evm.workspace = true

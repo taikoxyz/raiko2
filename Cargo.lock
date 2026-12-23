@@ -4751,7 +4751,7 @@ dependencies = [
 [[package]]
 name = "etna-core"
 version = "2.4.0"
-source = "git+https://github.com/taikoxyz/taiko-mono?rev=987a325e306fda99cda79935fecf15d730482953#987a325e306fda99cda79935fecf15d730482953"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=a84e2144841007449285aba62d929a52b5788c2c#a84e2144841007449285aba62d929a52b5788c2c"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -8576,6 +8576,7 @@ dependencies = [
  "risc0-ethereum-trie",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tendermint",
  "tendermint-proto",
 ]

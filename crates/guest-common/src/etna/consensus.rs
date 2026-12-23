@@ -31,7 +31,7 @@ use raiko2_protocol_etna::{
     range::{ExecutionTransactions, RangeBlock, RangeProjectionContext},
     statement::LandStatement,
 };
-use raiko2_stateless::read_storage_batch_with_witness_resources;
+use raiko2_stateless::{read_storage_batch_with_witness_resources, StorageReadPlan};
 use std::collections::BTreeMap;
 use tendermint::block::{parts, Header as CometHeader};
 
@@ -298,6 +298,7 @@ pub(super) fn verify_consensus<T: TransactionInput>(
             .clone()
     }];
 
+    let mut snapshot_reads = None;
     for (index, (block, body)) in blocks.iter().zip(&bodies).enumerate() {
         let state_header = if index == 0 {
             parent_execution_header
@@ -313,27 +314,16 @@ pub(super) fn verify_consensus<T: TransactionInput>(
         let missing = missing_validators(body.last_commit.as_ref(), parent_signers)?;
         // Read the snapshot even for an unusable header: all 128 records are authenticated.
         let read_snapshot = state_height > context.origin_height;
-        let mut requests = Vec::with_capacity(
-            if read_snapshot {
-                SNAPSHOT_SLOT_COUNT
-            } else {
-                0
-            } + missing.len(),
-        );
-        if read_snapshot {
-            requests.extend(
-                snapshot_slots().map(|slot| (parameters.staking, U256::from_be_bytes(slot.0))),
-            );
-        }
-        requests.extend(missing.iter().map(|&address| {
-            (
-                parameters.staking,
-                U256::from_be_bytes(key_to_seat_slot(address).0),
-            )
-        }));
-        let values = read_storage_batch_with_witness_resources(
+        let reads = if read_snapshot {
+            snapshot_reads
+                .get_or_insert_with(|| StorageReadPlan::new(parameters.staking, snapshot_slots()))
+        } else {
+            // The origin still requires a valid witness, even with no snapshot slots.
+            &StorageReadPlan::new(parameters.staking, [])
+        };
+        let values = reads.read(
             state_header.state_root,
-            &requests,
+            missing.iter().copied().map(key_to_seat_slot),
             &execution_witnesses.blocks[index].witness,
             shared_state_nodes,
         )?;

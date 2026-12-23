@@ -13,7 +13,7 @@ mod analysis;
 mod mpt_metrics;
 mod sparse;
 mod storage;
-pub use storage::read_storage_batch_with_witness_resources;
+pub use storage::{StorageReadPlan, read_storage_batch_with_witness_resources};
 mod trie;
 mod validation;
 mod witness_db;

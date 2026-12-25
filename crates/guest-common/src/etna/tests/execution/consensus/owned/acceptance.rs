@@ -139,6 +139,102 @@ fn range_request(
     request
 }
 
+fn qc_request(fixture: &Fixture, start: usize) -> Raiko2EtnaRequest {
+    let (input, source, _) = owned(fixture, start);
+    let digest = input.range.statement.as_statement().try_digest().unwrap();
+    range_request(
+        fixture,
+        input,
+        source,
+        digest,
+        Address::with_last_byte(0x99),
+    )
+}
+
+fn sgx_digest(request: &Raiko2EtnaRequest) -> anyhow::Result<B256> {
+    let payload = &request.payload;
+    let first = &payload.input.range.blocks[0].execution_header;
+    crate::etna::verify_sgx_range_input_acceptance(
+        &payload.input,
+        &payload.data_source,
+        payload.execution_witnesses(),
+        &etna_devnet_config(L2_CHAIN_ID.get(), first.timestamp)?,
+        &policy(&payload.input),
+    )
+}
+
+#[test]
+fn sgx_checks_embedded_qcs_even_when_required_commits_verify() {
+    // Exercise both committees, the change point with its own valid standalone QC,
+    // and the incoming parent QC of a suffix containing just one block.
+    for (count, index, start) in [(4, 1, 0), (4, 2, 0), (4, 3, 0), (3, 2, 2)] {
+        let mut fixture = fixture_with_context(count, &[]);
+        let commit = fixture.execution.authenticated.range.blocks[index]
+            .comet
+            .last_commit
+            .as_mut()
+            .unwrap();
+        let height = commit.height.value();
+        forge_signature(commit);
+        independent_reseal_suffix(&mut fixture, index);
+        let request = qc_request(&fixture, start);
+        let packet = request.encode().unwrap();
+        if let (1, Some(path)) = (
+            index,
+            std::env::var_os("RAIKO2_ETNA_INVALID_QC_TEST_REQUEST_OUTPUT"),
+        ) {
+            std::fs::write(path, &packet).unwrap();
+        }
+        crate::etna::verify_sp1_range(packet).unwrap();
+        let error = sgx_digest(&request).unwrap_err();
+        let reason = format!("{error:#}");
+        assert!(
+            reason.contains(&format!("embedded QC at predecessor height {height}")),
+            "{reason}"
+        );
+        assert!(reason.contains("signature"), "{reason}");
+    }
+}
+
+#[test]
+fn sgx_requires_strictly_more_than_two_thirds_in_an_embedded_qc() {
+    // One of three equal-power votes is absent. The miss bitmap accounts for it,
+    // and the other two votes are genuine.
+    let fixture = Fixture::with_fixture_parameters(
+        2,
+        Candidate::Valid,
+        U256::from(1),
+        true,
+        &[],
+        U256::from(0x0701),
+        Some(FixtureContext {
+            generation: 2,
+            interval: 4,
+        }),
+    );
+    let request = qc_request(&fixture, 0);
+    crate::etna::verify_sp1_range(request.encode().unwrap()).unwrap();
+    let error = sgx_digest(&request).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("insufficient commit power"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn sgx_preserves_the_digest_and_still_requires_standalone_commits() {
+    for (count, start) in [(1, 0), (4, 0), (4, 2)] {
+        let fixture = fixture_with_context(count, &[]);
+        let mut request = qc_request(&fixture, start);
+        assert_eq!(
+            sgx_digest(&request).unwrap(),
+            request.payload.expected_statement_hash
+        );
+        request.payload.input.consensus.required_commits.remove(0);
+        assert!(sgx_digest(&request).is_err());
+    }
+}
+
 fn export_request(
     fixture: &Fixture,
     input: &ConsensusRangeInput<ExecutionWitness>,

@@ -1,7 +1,7 @@
 //! Etna requests reuse the supplied-block verifier and existing SGX signer.
 
 use raiko2_guest_common::etna::{
-    EtnaAcceptancePolicy, etna_devnet_config, verify_range_input_acceptance,
+    EtnaAcceptancePolicy, etna_devnet_config, verify_sgx_range_input_acceptance,
 };
 use raiko2_remote_protocol::{RAIKO2_ETNA_REQUEST_SCHEMA, Raiko2EtnaRequest, Raiko2ProofResponse};
 
@@ -53,7 +53,7 @@ pub(crate) fn prove_etna_request<P: TeeProvider>(
         payload.unsettled_limit,
         max_blocks,
     );
-    let digest = verify_range_input_acceptance(
+    let digest = verify_sgx_range_input_acceptance(
         &payload.input,
         &payload.data_source,
         payload.execution_witnesses(),
@@ -66,7 +66,7 @@ pub(crate) fn prove_etna_request<P: TeeProvider>(
             "Etna verified statement differs from client job identity",
         ));
     }
-    // Key/quote access and signing occur only after the full verification relation succeeds.
+    // The worker holds a session key. Sign and request the quote only after all QC checks pass.
     let result = proof_result_from_etna_statement(
         provider,
         instance_id,
@@ -380,6 +380,20 @@ mod generated_fixture_independent_tests {
     }
 
     fn assert_invalid_requests_rejected(request: &Raiko2EtnaRequest, max_blocks: usize) {
+        let path = std::env::var_os("RAIKO2_ETNA_INVALID_QC_TEST_REQUEST_OUTPUT")
+            .expect("sgx-split.sh must supply the invalid embedded QC packet");
+        let invalid_qc = Raiko2EtnaRequest::decode(&std::fs::read(path).unwrap()).unwrap();
+        let rejecting = super::independent_tests::NoSignProvider::default();
+        let failure =
+            prove_etna_request(&rejecting, INSTANCE_ID, max_blocks, &invalid_qc).unwrap_err();
+        assert_eq!(failure.code, "INVALID_REQUEST");
+        assert!(
+            failure.message.contains("embedded QC"),
+            "{}",
+            failure.message
+        );
+        assert_eq!(rejecting.0.load(Ordering::SeqCst), 0);
+
         for mutation in [
             "job_identity",
             "missing_qc",

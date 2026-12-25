@@ -133,7 +133,10 @@ needed. Intermediate roots are never accepted from the host on their own.
 - Drain pending backend work before upgrading the host, Etna SGX service and
   worker together. Regenerate stored packets. A v9 reader rejects v8 packets
   and a route probe cannot distinguish versions. The packet schema is
-  `raiko2-etna-request-v9`. The task policy domain remains `raiko2-etna-devnet-v6`.
+  `raiko2-etna-request-v9`. The task policy domain is `raiko2-etna-devnet-v7`.
+  Reposting a v6 job creates a distinct task so the SGX worker checks the
+  embedded commits before issuing a new proof. Old task IDs retain their
+  original meaning.
   The 2 MiB compact job limit, landing digest and response frame stay the same.
   Check the enclave identity and the [SP1 range key](etna-sp1.md#landing-contract)
   before rollout.
@@ -235,7 +238,7 @@ cargo run --locked --offline --profile dev -p raiko2-sgx-runtime \
 Set `ETNA_REQUEST` to a current binary v9 packet. Linked worktrees should use the shared
 Cargo target described in `AGENTS.md`. The example pins the operator's L1 chain
 and Inbox, bounds the input before deserialization, invokes the same full
-`verify_range_input_acceptance` function as the SGX runtime and compares the
+`verify_sgx_range_input_acceptance` function as the SGX runtime and compares the
 result with `expected_statement_hash`. For a saved service response, also pass
 `--response reply.json --instance-id "$ID" --signer "$SIGNER" --verifier "$SGX_CHILD"`.
 Obtain all three identity values independently from the target deployment.
@@ -412,7 +415,8 @@ to its selected on-chain verifier; a raw subproof is not a complete compose proo
 
 Requests must pass complete DA, L1 ancestry, EVM, QC and context verification, including
 origin, per-anchor generation/checkpoint/U/rules, exact timestamp, anchor age,
-fixed gas/mix hash and applicable switch-start checks, before key/quote access.
+fixed gas/mix hash and applicable switch-start checks, before the worker signs
+or requests a quote for the job. The worker loads its session key at startup.
 Carried anchor `inboxWitness` bytes must prove exactly six ordered storage
 slots under the anchor root (`251, 253, 254, 255, 256, 260`).
 A parent-only committee opening uses slots 255 and 256.
@@ -569,9 +573,20 @@ composer returns the existing `Raiko2EtnaRequest`; native/guest acceptance
 remains authoritative. The concrete verifier must be the SGX child, not the
 Inbox's outer compose-verifier getter.
 
-The guest verifies the commit of the last block, and of each block whose
-successor has a different signing set (PROOF-6.2-17). It reads miss flags from
-each block's LastCommit but does not verify the signatures there (PROOF-6.2-29a).
+Native preflight, SP1 and SGX verify standalone commits for the last block and
+each block whose successor has a different signing set (PROOF-6.2-17). All three
+derive miss flags from the header-bound `LastCommit` (PROOF-6.2-29a).
+
+Before signing, SGX also verifies each embedded `LastCommit` against the
+predecessor header and its authenticated signing set. The valid votes for the
+block must carry strictly more than two thirds of the voting power. This includes
+the incoming commit for p when the range starts after the generation origin.
+Only the first block of a generation has no predecessor commit. A valid standalone
+commit at a set change cannot replace an invalid embedded one.
+
+This additional check is fixed in the SGX image. The packet and landing digest
+are unchanged. To rely on this check, verify the deployed measurement and ensure
+all accepted SGX signers use an image that enforces it.
 
 The collector fetches the original native blocks and required certificates,
 archived parent current/next validator sets, Q's generation/origin/config,

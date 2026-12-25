@@ -1,6 +1,6 @@
 //! Deterministic Etna acceptance context for the native PoC.
 
-use super::{verify_range_input_consensus, ConsensusParameters, EtnaExecutionWitnesses};
+use super::{input::verify_owned_consensus, ConsensusParameters, EtnaExecutionWitnesses};
 use alethia_reth_block::config::TaikoEvmConfig;
 use alethia_reth_chainspec::{spec::TaikoDevnetConfigExt, TAIKO_DEVNET};
 use alloy_consensus::Header;
@@ -132,12 +132,39 @@ pub fn etna_devnet_config(chain_id: u64, first_timestamp: u64) -> Result<TaikoEv
 /// The p-only anchor exception supplies committee inputs only, never these context predicates.
 ///
 /// Stock `app_hash`, proposer priority and wall-clock admission remain outside the guest statement.
-/// SGX verifier-domain hashing and signing belong to the runtime after this function succeeds.
+/// This checks only the standalone QCs required by the landing rule. The SGX runtime uses
+/// `verify_sgx_range_input_acceptance` to additionally authenticate each embedded LastCommit.
 ///
 /// # Errors
 /// Rejects any native component, trusted-policy, public-word, origin/storage, timestamp/age,
 /// generation/backpressure, supported-rules/stop, gas/mix-hash or switch-implementation failure.
 pub fn verify_range_input_acceptance(
+    input: &ConsensusRangeInput<ExecutionWitness>,
+    source: &InputDataSource,
+    execution_witnesses: EtnaExecutionWitnesses<'_>,
+    config: &TaikoEvmConfig,
+    policy: &EtnaAcceptancePolicy,
+) -> Result<B256> {
+    verify_acceptance::<false>(input, source, execution_witnesses, config, policy)
+}
+
+/// Applies the SGX signing policy to the same landing statement as [`verify_range_input_acceptance`].
+/// The enclave selects this entry point unconditionally, independently of the request.
+///
+/// # Errors
+/// Rejects any failure of the common checks or of an embedded predecessor certificate.
+#[cfg(not(target_os = "zkvm"))]
+pub fn verify_sgx_range_input_acceptance(
+    input: &ConsensusRangeInput<ExecutionWitness>,
+    source: &InputDataSource,
+    execution_witnesses: EtnaExecutionWitnesses<'_>,
+    config: &TaikoEvmConfig,
+    policy: &EtnaAcceptancePolicy,
+) -> Result<B256> {
+    verify_acceptance::<true>(input, source, execution_witnesses, config, policy)
+}
+
+fn verify_acceptance<const VERIFY_EMBEDDED_COMMITS: bool>(
     input: &ConsensusRangeInput<ExecutionWitness>,
     source: &InputDataSource,
     execution_witnesses: EtnaExecutionWitnesses<'_>,
@@ -220,7 +247,7 @@ pub fn verify_range_input_acceptance(
         max_block_bytes: policy.max_block_bytes,
         max_commit_bytes: policy.max_commit_bytes,
     };
-    let digest = verify_range_input_consensus(
+    let digest = verify_owned_consensus::<VERIFY_EMBEDDED_COMMITS>(
         input,
         source,
         &context,

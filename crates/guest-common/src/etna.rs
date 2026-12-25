@@ -1,6 +1,8 @@
 //! Etna blob payload projection and native strict execution.
 
 mod context;
+#[cfg(not(target_os = "zkvm"))]
+pub use context::verify_sgx_range_input_acceptance;
 pub use context::{etna_devnet_config, verify_range_input_acceptance, EtnaAcceptancePolicy};
 mod consensus;
 pub use consensus::{

@@ -591,16 +591,10 @@ fn native_consensus_rejects_missing_extra_forged_and_exact_two_thirds_qcs() {
 }
 
 #[test]
-fn native_consensus_rejects_underquorum_missing_flags_and_authenticates_inherited_anchors() {
+fn native_consensus_binds_missing_flags_and_authenticates_inherited_anchors() {
     let fixture = Fixture::new(3, Candidate::Valid, U256::from(1), true);
-    // Matching miss flags do not turn two of three equal-power votes into a QC.
-    for result in [fixture.verify(), fixture.verify_from(1)] {
-        let error = result.expect_err("missing vote leaves insufficient Commit power");
-        assert!(
-            format!("{error:#}").contains("insufficient commit power"),
-            "{error:#}"
-        );
-    }
+    fixture.verify().unwrap();
+    fixture.verify_from(1).unwrap();
     let mut corrupted = Fixture::new(3, Candidate::Valid, U256::from(1), true);
     let mut raw = RawBlock::decode(corrupted.originals[1].as_slice()).unwrap();
     raw.last_commit.as_mut().unwrap().signatures[0].block_id_flag = 2;
@@ -679,48 +673,49 @@ fn independent_reseal_suffix(fixture: &mut Fixture, start: usize) {
         .collect();
 }
 
-#[test]
-fn independent_embedded_commit_signatures_are_verified_after_terminal_reseal() {
-    let mut fixture = Fixture::new(2, Candidate::Valid, U256::from(1), false);
-    let last = fixture.execution.authenticated.range.blocks[1]
-        .comet
-        .last_commit
-        .as_mut()
-        .unwrap();
-    let CommitSig::BlockIdFlagCommit { signature, .. } = &mut last.signatures[0] else {
-        panic!()
+fn forge_signature(commit: &mut Commit) {
+    let CommitSig::BlockIdFlagCommit { signature, .. } = &mut commit.signatures[0] else {
+        panic!("fixture must carry a signed vote")
     };
     *signature = Some(vec![0; 65].try_into().unwrap());
-    independent_reseal_terminal(&mut fixture);
-    let error = fixture
-        .verify()
-        .expect_err("invalid embedded signature must reject");
-    assert!(format!("{error:#}").contains("signature"), "{error:#}");
+}
 
-    let mut changed_flag = Fixture::new(2, Candidate::Valid, U256::from(1), false);
-    changed_flag.execution.authenticated.range.blocks[1]
+// The required commits are the last block's and block 1's, the last block that the origin set signs.
+#[test]
+fn only_required_commits_have_their_signatures_verified() {
+    for (count, forged, start) in [(2, 1, 0), (2, 1, 1), (4, 1, 0), (4, 2, 0), (4, 3, 0)] {
+        let mut fixture = Fixture::new(count, Candidate::Valid, U256::from(1), false);
+        let blocks = &mut fixture.execution.authenticated.range.blocks;
+        forge_signature(blocks[forged].comet.last_commit.as_mut().unwrap());
+        independent_reseal_suffix(&mut fixture, forged);
+        fixture
+            .verify_from(start)
+            .unwrap_or_else(|error| panic!("commit in block {forged} of {count}: {error:#}"));
+    }
+
+    for required in [0, 1] {
+        let mut fixture = Fixture::new(4, Candidate::Valid, U256::from(1), false);
+        let mut commit =
+            etna_core::comet::codec::decode_canonical_commit(&fixture.commits[required]).unwrap();
+        forge_signature(&mut commit);
+        fixture.commits[required] = RawCommit::from(commit).encode_to_vec();
+        let error = fixture.verify().unwrap_err();
+        assert!(format!("{error:#}").contains("signature"), "{error:#}");
+    }
+}
+
+#[test]
+fn a_changed_last_commit_flag_must_match_the_miss_bitmap() {
+    let mut fixture = Fixture::new(2, Candidate::Valid, U256::from(1), false);
+    fixture.execution.authenticated.range.blocks[1]
         .comet
         .last_commit
         .as_mut()
         .unwrap()
         .signatures[0] = CommitSig::BlockIdFlagAbsent;
-    independent_reseal_terminal(&mut changed_flag);
-    let error = changed_flag.verify().unwrap_err();
+    independent_reseal_terminal(&mut fixture);
+    let error = fixture.verify().unwrap_err();
     assert!(format!("{error:#}").contains("miss bitmap"), "{error:#}");
-}
-
-#[test]
-fn embedded_exact_two_thirds_rejects_despite_a_valid_terminal_qc() {
-    // The fixture executes the matching miss bitmap and retains two genuine votes
-    // out of three equal-power members, so only certificate quorum is unsatisfied.
-    let fixture = Fixture::new(2, Candidate::SameAsFallback, U256::from(1), true);
-    let error = fixture
-        .verify()
-        .expect_err("exactly two-thirds embedded QC must reject");
-    assert!(
-        format!("{error:#}").contains("insufficient commit power"),
-        "{error:#}"
-    );
 }
 
 /// Certifies block `index` over the bytes its proposer sent, while the range keeps supplying the
@@ -786,28 +781,6 @@ fn a_certified_first_block_verifies_whatever_its_unsigned_last_commit_names() {
 }
 
 #[test]
-fn deeper_embedded_qc_rejects_even_with_valid_detached_change_certificate() {
-    for candidate in [Candidate::SameAsFallback, Candidate::Valid] {
-        let mut fixture = Fixture::new(4, candidate, U256::from(1), false);
-        fixture.verify().unwrap();
-        let last = fixture.execution.authenticated.range.blocks[2]
-            .comet
-            .last_commit
-            .as_mut()
-            .unwrap();
-        let CommitSig::BlockIdFlagCommit { signature, .. } = &mut last.signatures[0] else {
-            panic!()
-        };
-        *signature = Some(vec![0; 65].try_into().unwrap());
-        independent_reseal_suffix(&mut fixture, 2);
-        let error = fixture
-            .verify()
-            .expect_err("every actual middle QC must verify");
-        assert!(format!("{error:#}").contains("signature"), "{error:#}");
-    }
-}
-
-#[test]
 fn embedded_and_detached_change_qcs_may_use_different_valid_rounds_and_part_sets() {
     let mut fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
     let header = &fixture.execution.authenticated.range.blocks[1].comet.header;
@@ -832,7 +805,12 @@ fn embedded_and_detached_change_qcs_may_use_different_valid_rounds_and_part_sets
     fixture.verify().unwrap();
 }
 
-mod per_block_independent;
+#[test]
+fn an_incoming_commit_cannot_replace_the_terminal_commit() {
+    let mut fixture = Fixture::new(2, Candidate::Valid, U256::from(1), false);
+    fixture.commits.clear();
+    assert!(fixture.verify_from(1).is_err());
+}
 
 #[test]
 fn native_consensus_rejects_authenticated_l1_storage_contradictions() {

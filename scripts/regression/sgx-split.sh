@@ -10,10 +10,17 @@ cleanup() {
         kill -TERM "$pid" 2>/dev/null || true
         wait "$pid" || true
     fi
-    rm -f "$work/service.log" "$work/response.json" "$work/test.log"
+    rm -f "$work/service.log" "$work/response.json" "$work/test.log" "$work/invalid-qc.bin"
     rmdir "$work"
 }
 trap cleanup EXIT
+
+# This packet passes the SP1 range checks, including the detached certificates.
+export RAIKO2_ETNA_INVALID_QC_TEST_REQUEST_OUTPUT="$work/invalid-qc.bin"
+cargo test --locked -p raiko2-guest-common --lib \
+    etna::tests::execution::consensus::owned::acceptance::sgx_checks_embedded_qcs_even_when_required_commits_verify \
+    -- --exact
+test -s "$RAIKO2_ETNA_INVALID_QC_TEST_REQUEST_OUTPUT"
 
 cargo build --locked --profile test -p raiko2-sgx-prover -p raiko2-sgx-service
 target=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.target_directory')
@@ -35,6 +42,8 @@ post() {
 }
 [[ $(post '{}') == 400 ]]
 jq -e '.status == "error" and .error.code == "INVALID_REQUEST" and .result == null' "$work/response.json" >/dev/null
+[[ $(post "@$RAIKO2_ETNA_INVALID_QC_TEST_REQUEST_OUTPUT") == 400 ]]
+jq -e '.error.code == "INVALID_REQUEST" and (.error.message | contains("embedded QC")) and .result == null' "$work/response.json" >/dev/null
 [[ $(post "@$RAIKO2_ETNA_TEST_REQUEST_OUTPUT") == 200 ]]
 kill -TERM "$pid"
 wait "$pid"

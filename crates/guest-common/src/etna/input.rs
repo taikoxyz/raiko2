@@ -86,6 +86,26 @@ pub fn verify_range_input_consensus(
     config: &TaikoEvmConfig,
     parameters: &ConsensusParameters,
 ) -> Result<B256> {
+    verify_owned_consensus::<false>(
+        input,
+        source,
+        context,
+        execution_witnesses,
+        limits,
+        config,
+        parameters,
+    )
+}
+
+pub(super) fn verify_owned_consensus<const VERIFY_EMBEDDED_COMMITS: bool>(
+    input: &ConsensusRangeInput<ExecutionWitness>,
+    source: &InputDataSource,
+    context: &RangeProjectionContext,
+    execution_witnesses: EtnaExecutionWitnesses<'_>,
+    limits: L1HistoryLimits,
+    config: &TaikoEvmConfig,
+    parameters: &ConsensusParameters,
+) -> Result<B256> {
     validate_range_counts(&input.range, context, execution_witnesses.blocks.len())?;
     let consensus = &input.consensus;
     ensure!(
@@ -173,7 +193,7 @@ pub fn verify_range_input_consensus(
         parent,
     };
     input.range.l1_history.with_proof(limits, |proof| {
-        verify_consensus(
+        verify_consensus::<_, VERIFY_EMBEDDED_COMMITS>(
             source,
             ConsensusBlocks::<EncodedTransaction<'_>>::Headers(&input.range.blocks),
             context,

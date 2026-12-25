@@ -557,6 +557,18 @@ mod tests {
         };
         assert_ne!(task_id(&baseline), task_id(&changed));
 
+        // Reposting this same job must not reuse a proof signed under the v6 QC policy.
+        let mut previous = baseline.clone();
+        previous.policy_hash = alloy_primitives::b256!(
+            "03c84205e7ca514b21b40bc2e42c7182e00981e735e01e379f15a42e43f21f92"
+        );
+        assert_ne!(task_id(&baseline), task_id(&previous));
+        assert_ne!(baseline.input_ref(), previous.input_ref());
+        assert_ne!(
+            crate::server::task_metadata::etna_proof_ref(&baseline),
+            crate::server::task_metadata::etna_proof_ref(&previous)
+        );
+
         let mut override_job = serde_json::to_value(job).unwrap();
         override_job["l1_genesis_hash"] = json!(reset.l1_genesis_hash);
         assert!(serde_json::from_value::<EtnaHostRequest>(override_job).is_err());

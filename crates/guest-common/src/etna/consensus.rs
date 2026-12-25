@@ -11,7 +11,7 @@ use etna_core::{
         codec::decode_canonical_commit,
         native::{Commit, CommitSig},
         validators::Validators,
-        verify::{decode_and_verify_body_at_start, header_hash},
+        verify::{decode_and_verify_body_at_start, header_hash, verify_native_commit},
     },
     extra_data::ExtraData,
     fallback::FallbackKeys,
@@ -127,7 +127,7 @@ pub fn verify_blob_range_statement_consensus(
     parameters: &ConsensusParameters,
     consensus: ConsensusWitness<'_>,
 ) -> Result<B256> {
-    verify_consensus(
+    verify_consensus::<_, false>(
         source,
         ConsensusBlocks::Supplied(blocks),
         context,
@@ -149,7 +149,7 @@ pub(super) enum ConsensusBlocks<'a, T> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn verify_consensus<T: TransactionInput>(
+pub(super) fn verify_consensus<T: TransactionInput, const VERIFY_EMBEDDED_COMMITS: bool>(
     source: &InputDataSource,
     input: ConsensusBlocks<'_, T>,
     context: &RangeProjectionContext,
@@ -296,6 +296,9 @@ pub(super) fn verify_consensus<T: TransactionInput>(
         )
     }];
 
+    let embedded_chain_id = VERIFY_EMBEDDED_COMMITS
+        .then(|| etna_core::domain::chain_id(&context.domain))
+        .transpose()?;
     let mut signers = SignerCache::default();
     let mut snapshot_reads = None;
     for (index, (block, body)) in blocks.iter().zip(&bodies).enumerate() {
@@ -305,12 +308,24 @@ pub(super) fn verify_consensus<T: TransactionInput>(
             blocks[index - 1].execution_header
         };
         let state_height = state_header.number;
-        let parent_signers = if index == 0 {
-            parent.map(|parent| parent.active)
+        // Only the generation's first block has no predecessor certificate. A range
+        // starting later must also verify the incoming QC against p's active set.
+        let predecessor = if index == 0 {
+            parent.map(|parent| (parent.header, parent.active))
         } else {
-            Some(schedule[index - 1].as_ref())
+            Some((blocks[index - 1].comet_header, schedule[index - 1].as_ref()))
         };
-        let missing = missing_validators(body.last_commit.as_ref(), parent_signers)?;
+        let last = body.last_commit.as_ref();
+        if let (Some(chain_id), Some((header, active))) = (&embedded_chain_id, predecessor) {
+            let commit = last.context("missing Etna embedded QC")?;
+            verify_native_commit(commit, header, active, chain_id).with_context(|| {
+                format!(
+                    "Etna embedded QC at predecessor height {}",
+                    header.height.value()
+                )
+            })?;
+        }
+        let missing = missing_validators(last, predecessor.map(|(_, active)| active))?;
         // Read the snapshot even for an unusable header: all 128 records are authenticated.
         let read_snapshot = state_height > context.origin_height;
         let reads = if read_snapshot {
@@ -417,8 +432,7 @@ fn authenticate_parent<'a>(
     Ok(Some(parent))
 }
 
-/// Keep only the fields used after the native body checks. The header commits to `last_commit`,
-/// but its signatures are unverified: only its miss flags are used.
+/// Both paths use the header-bound LastCommit for miss flags. SGX also verifies its signatures.
 struct CheckedBody {
     transactions: Vec<Vec<u8>>,
     last_commit: Option<Commit>,

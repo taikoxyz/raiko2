@@ -21,7 +21,8 @@ mod serde_bincode;
 mod stateless;
 
 pub use chain_spec::{
-    ChainSpec, SupportedChainSpecs, builtin_taiko_chain_spec, shasta_checkpoint_store_address,
+    ChainSpec, SupportedChainSpecs, TAIKO_DEVNET_CHAIN_ID, TAIKO_HOODI_DEVNET,
+    TAIKO_HOODI_DEVNET_CHAIN_ID, builtin_taiko_chain_spec, shasta_checkpoint_store_address,
     shasta_taiko_l2_address,
 };
 pub use context::{

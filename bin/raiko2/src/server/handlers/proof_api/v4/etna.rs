@@ -5,7 +5,7 @@ use super::{
     ServerAclFeature, State, StatusCode, TaskData, authorize_optional_acl_feature_with_rate_limit,
     ensure_engine_available, load_task_data, wire,
 };
-use crate::config::{ETNA_L1_NETWORK, ETNA_NETWORK, EtnaProverConfig};
+use crate::config::EtnaProverConfig;
 use crate::server::task_metadata::{
     EtnaTaskMetadata, RuntimeMetadata, TaskMetadata, etna_fingerprint,
     publication_proof_artifact_refs,
@@ -67,10 +67,11 @@ pub(crate) async fn request_etna_proof(
         return Err(Error::unsupported_proof_type("Etna supports only SGX"));
     }
     let request = checked_job(&submission.job, config)?;
+    let deployment = config.network.deployment();
     let pair = state
         .config
         .rpc
-        .resolve_pair(ETNA_NETWORK, ETNA_L1_NETWORK)
+        .resolve_pair(deployment.network, deployment.l1_network)
         .map_err(|err| Error::from_api_error(ApiError::bad_request(err.to_string())))?;
     let engine = ensure_engine_available(&state, &pair.key, PipelineKey::EtnaSgx, "sgx")?;
     let task_id = admit(&state, &pair, &engine, request)
@@ -120,7 +121,7 @@ fn checked_job(job: &EtnaHostRequest, config: &EtnaProverConfig) -> Result<Check
         reference_hash: statement.l1_reference_block_hash,
         statement_hash: job.expected_statement_hash,
         input_hash: keccak256(&bytes),
-        policy_hash: EtnaSpec::policy_hash(&policy, config.sgx_verifier, config.l1_genesis_hash),
+        policy_hash: EtnaSpec::policy_hash(&policy, config.sgx_verifier, config.l1_genesis_hash()),
     };
     Ok(CheckedJob { request, bytes })
 }
@@ -260,7 +261,7 @@ fn registration_for_job(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::{Config, EtnaNetwork};
     use crate::server::state::{
         PairPipelineSelection, StaticPipelineFactory, pair_pipeline_selection,
     };
@@ -280,8 +281,8 @@ mod tests {
         config.prover.native.enabled = false;
         config.rpc.pairs = vec![
             serde_json::from_value(json!({
-                "network": ETNA_NETWORK,
-                "l1_network": ETNA_L1_NETWORK,
+                "network": "taiko_dev",
+                "l1_network": "taiko_dev_l1",
                 "l1_rpc": "http://127.0.0.1:12345",
                 "l2_rpc": "http://127.0.0.1:12346",
             }))
@@ -380,7 +381,7 @@ mod tests {
     #[test]
     fn etna_review_native_override_disables_the_remote_lane() -> anyhow::Result<()> {
         let mut config = test_config();
-        let pair = config.rpc.resolve_pair(ETNA_NETWORK, ETNA_L1_NETWORK)?;
+        let pair = config.rpc.resolve_pair("taiko_dev", "taiko_dev_l1")?;
         assert!(config.prover.enabled_etna().is_some());
         assert!(
             matches!(
@@ -403,10 +404,7 @@ mod tests {
             "the disabled Etna pair must remain reserved"
         );
 
-        for (l2, l1) in [
-            (ETNA_NETWORK, "ethereum"),
-            ("taiko_mainnet", ETNA_L1_NETWORK),
-        ] {
+        for (l2, l1) in [("taiko_dev", "ethereum"), ("taiko_mainnet", "taiko_dev_l1")] {
             let mut other = config.rpc.pairs[0].clone();
             other.network = l2.to_owned();
             other.l1_network = l1.to_owned();
@@ -450,7 +448,7 @@ mod tests {
         let mut config = test_config();
         let etna = config.prover.etna.as_mut().unwrap();
         assert_eq!(
-            etna.l1_genesis_hash,
+            etna.l1_genesis_hash(),
             alloy_primitives::b256!(
                 "28143b64626728a956ca2888fb861a298a143793f46272fd5482131ab09732c1"
             )
@@ -459,9 +457,54 @@ mod tests {
         invalid["l1_genesis_hash"] = json!("0x1234");
         assert!(serde_json::from_value::<EtnaProverConfig>(invalid).is_err());
 
-        etna.l1_genesis_hash = alloy_primitives::B256::ZERO;
+        etna.l1_genesis_hash = Some(alloy_primitives::B256::ZERO);
         let error = config.prover.validate().unwrap_err();
         assert!(error.to_string().contains("prover.etna.l1_genesis_hash"));
+    }
+
+    #[test]
+    fn etna_serves_only_the_configured_devnet() {
+        let mut config = test_config();
+        config.prover.etna.as_mut().unwrap().network = EtnaNetwork::TaikoHoodiDev;
+        let error = config.validate().unwrap_err();
+        assert!(
+            error.to_string().contains("taiko_hoodi_dev/hoodi"),
+            "{error}"
+        );
+
+        for network in ["taiko_hoodi", "taiko_hoodi_dev"] {
+            let mut pair = config.rpc.pairs[0].clone();
+            pair.network = network.to_owned();
+            pair.l1_network = "hoodi".to_owned();
+            config.rpc.pairs.push(pair);
+        }
+        config.validate().unwrap();
+        for (l2, l1, served) in [
+            ("taiko_dev", "taiko_dev_l1", false),
+            ("taiko_hoodi", "hoodi", false),
+            ("taiko_hoodi_dev", "hoodi", true),
+        ] {
+            let pair = config.rpc.resolve_pair(l2, l1).unwrap();
+            assert_eq!(
+                matches!(
+                    pair_pipeline_selection(&config, &pair),
+                    PairPipelineSelection::Etna(PipelineKey::EtnaSgx)
+                ),
+                served,
+                "{l2}/{l1}"
+            );
+        }
+
+        let etna = config.prover.etna.as_ref().unwrap();
+        let chain = etna.policy().chain;
+        assert_eq!(chain.l1_chain_id, U256::from(560_048));
+        assert_eq!(chain.l2_chain_id, 167_100);
+        assert_eq!(
+            etna.l1_genesis_hash(),
+            alloy_primitives::b256!(
+                "bbe312868b376a3001692a646dd2d7d1e4406380dfd86b98aa8a34d1557c971b"
+            )
+        );
     }
 
     #[test]
@@ -505,7 +548,7 @@ mod tests {
         job.expected_statement_hash = job.statement.as_statement().try_digest().unwrap();
         let baseline = checked_job(&job, etna).unwrap().request;
         let mut reset = etna.clone();
-        reset.l1_genesis_hash = alloy_primitives::B256::repeat_byte(0xab);
+        reset.l1_genesis_hash = Some(alloy_primitives::B256::repeat_byte(0xab));
         let changed = checked_job(&job, &reset).unwrap().request;
         assert_eq!(baseline.input_hash, changed.input_hash);
         assert_ne!(baseline.policy_hash, changed.policy_hash);

@@ -138,9 +138,9 @@ enabled = true
 base_url = "http://127.0.0.1:8090"
 timeout_ms = 300000
 
-# Optional compact /v4/proof/etna admission on the main listener. Add the
-# taiko_dev/taiko_dev_l1 pair under [[rpc.pairs]]. For a server with both forks,
-# keep the Unzen default first for /v4/proof/proposal.
+# Optional compact /v4/proof/etna admission on the main listener. Add the network's pair
+# under [[rpc.pairs]]: taiko_dev/taiko_dev_l1 or taiko_hoodi_dev/hoodi. For a server with
+# both forks, keep the Unzen default first for /v4/proof/proposal.
 # Build with etna-host. Supply the deployment addresses from the operator environment.
 # On an Etna-only server, set enabled = false in all five unused legacy
 # prover tables above. Enabled legacy lanes still undergo readiness checks.
@@ -154,7 +154,8 @@ timeout_ms = 300000
 # l2_rpc = { env = "ETNA_L2_RPC" }
 #
 # [prover.etna]
-# Set this from trusted deployment records after an L1 reset. Omitting it keeps the original devnet pin.
+# network = "taiko_dev"
+# Defaults to the network's own pin. After an L1 reset, set it from trusted deployment records.
 # l1_genesis_hash = { env = "ETNA_L1_GENESIS_HASH" }
 # inbox = { env = "ETNA_INBOX" }
 # staking = { env = "ETNA_STAKING" }

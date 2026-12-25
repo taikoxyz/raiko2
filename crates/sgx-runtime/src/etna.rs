@@ -36,7 +36,7 @@ pub(crate) fn prove_etna_request<P: TeeProvider>(
         ));
     }
     // The image selects the execution implementation; the caller cannot replace the chain
-    // specification. This initial internal-devnet profile enables Etna throughout this range.
+    // specification. The devnet profiles have Etna active throughout this range.
     let first = payload
         .input
         .range
@@ -47,6 +47,7 @@ pub(crate) fn prove_etna_request<P: TeeProvider>(
         .map_err(|err| RequestFailure::invalid_request(err.to_string()))?;
     let policy = EtnaAcceptancePolicy::devnet(
         statement.l1_chain_id,
+        chain_id,
         statement.inbox,
         payload.staking,
         payload.unsettled_limit,

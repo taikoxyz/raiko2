@@ -311,7 +311,7 @@ See the [registered devnet evidence](etna-sgx-verifier-readiness.md).
 ## HTTP boundary
 
 Run the existing SGX service with `--fork etna` and its registered Etna instance
-ID. The initial execution profile is the built-in 167001 devnet with Etna active
+ID. The execution profile is a built-in devnet, 167001 or 167100, with Etna active
 throughout the supplied range, a fixed 45,000,000 block gas limit and ruleset 0.
 No request-supplied arbitrary chain specification is accepted. A switching-start
 range still needs the correct compiled deployment constants; an absent profile

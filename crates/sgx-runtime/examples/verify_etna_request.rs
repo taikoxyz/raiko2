@@ -140,6 +140,7 @@ fn main() -> Result<()> {
     let config = etna_devnet_config(chain_id, first.execution_header.timestamp)?;
     let policy = EtnaAcceptancePolicy::devnet(
         U256::from(cli.l1_chain_id),
+        chain_id,
         cli.inbox,
         payload.staking,
         payload.unsettled_limit,

@@ -59,7 +59,7 @@ fn keys() -> FallbackKeys {
 }
 fn parameters() -> ConsensusParameters {
     ConsensusParameters {
-        staking: STAKING,
+        staking: staking(),
         max_uncheckpointed: 128,
         max_block_bytes: 2_097_152,
         max_commit_bytes: 524_288,
@@ -196,7 +196,9 @@ impl Fixture {
             (U256::from(251), U256::from(range.context.domain.generation)),
             (
                 U256::from(252),
-                U256::from_be_bytes(config_hash(167_001, STAKING, params.max_uncheckpointed).0),
+                U256::from_be_bytes(
+                    config_hash(L2_CHAIN_ID.get(), staking(), params.max_uncheckpointed).0,
+                ),
             ),
             (U256::from(255), U256::from_be_bytes(fallback.hash().0)),
             (U256::from(256), minimum),
@@ -362,7 +364,7 @@ impl Fixture {
             })
             .collect::<Vec<_>>();
         let mut fixture = Self {
-            configured_staking: STAKING,
+            configured_staking: staking(),
             execution,
             fallback,
             l1,
@@ -470,7 +472,7 @@ impl Fixture {
         statement.parent_comet_hash = context.parent_comet_hash;
         statement.input.parent_height = U256::from(parent.number);
         statement.config_hash = config_hash(
-            167_001,
+            L2_CHAIN_ID.get(),
             consensus_parameters.staking,
             consensus_parameters.max_uncheckpointed,
         );

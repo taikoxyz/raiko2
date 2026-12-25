@@ -1,6 +1,6 @@
 # Etna SP1 single-range proving
 
-This offline path covers one contiguous internal devnet range. The HTTP
+This offline path covers one contiguous devnet range. The HTTP
 endpoint and the lander still use SGX. The caller chooses the range, the L1
 reference Q and the ordered blobs. [Prepare a v9 packet](etna-client-handoff.md)
 without submitting it to SGX, then pass its filename as `ETNA_PACKET`.
@@ -159,7 +159,7 @@ result. Only a verified final SNARK produces the `proof` field.
 ## Landing contract
 
 The range journal is the 32-byte result of
-`LibPublicInput.hashPublicInputs(statement_hash, SP1_CHILD, address(0), 167001)`.
+`LibPublicInput.hashPublicInputs(statement_hash, SP1_CHILD, address(0), l2_chain_id)`.
 The wrapper verifies one deferred SP1 proof using the range VK words and
 SHA-256 of the exact journal. Its own 32-byte journal is
 `keccak256(block_program_id || range_pi)`.
@@ -199,11 +199,10 @@ live submissions. Keep the SGX-only path available while this wiring is pending.
 
 ## Hoodi follow-up
 
-This image pins the internal devnet L2 chain ID `167001` and its execution
-profile. Before the Hoodi proof run, check the target L2 chain parameters,
-fork schedule, Inbox layout and any nonzero switch height. Build and register
-the corresponding guest keys if the profile changes. The CLI's L1 chain ID
-flag alone cannot change guest execution rules.
+This image accepts the internal devnet (L2 chain ID `167001`) and the Hoodi
+devnet (`167100`), which runs the same rules with Etna from genesis. Before the
+Hoodi proof run, check the Inbox layout and register the guest keys. The CLI's
+L1 chain ID flag alone cannot change guest execution rules.
 
 Use the target SP1 child address and one fixed range. Verify the compressed
 proof and final SNARK, then check that a different statement or child is

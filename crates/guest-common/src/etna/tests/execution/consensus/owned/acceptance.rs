@@ -30,8 +30,9 @@ fn fixture_in_generation(count: usize, overrides: &[(U256, U256)], generation: u
 fn policy(input: &ConsensusRangeInput<ExecutionWitness>) -> EtnaAcceptancePolicy {
     EtnaAcceptancePolicy::devnet(
         input.range.statement.l1_chain_id,
+        L2_CHAIN_ID.get(),
         input.range.statement.inbox,
-        STAKING,
+        staking(),
         parameters().max_uncheckpointed,
         input.range.blocks.len(),
     )
@@ -44,7 +45,10 @@ fn verify_acceptance(
     policy: &EtnaAcceptancePolicy,
 ) -> anyhow::Result<B256> {
     let resources = fixture.execution.resources(start);
-    let config = etna_devnet_config(167_001, input.range.blocks[0].execution_header.timestamp)?;
+    let config = etna_devnet_config(
+        L2_CHAIN_ID.get(),
+        input.range.blocks[0].execution_header.timestamp,
+    )?;
     verify_range_input_acceptance(input, source, resources, &config, policy)
 }
 
@@ -124,7 +128,7 @@ fn range_request(
             ancestor_headers: resources.ancestor_headers.to_vec(),
             shared_state_nodes: Vec::new(),
             shared_codes: Vec::new(),
-            staking: STAKING,
+            staking: staking(),
             unsettled_limit: parameters().max_uncheckpointed,
             verifier_address,
             expected_statement_hash: digest,
@@ -909,6 +913,21 @@ fn both_backends_retain_large_frames_in_the_input_buffer() {
     for frame in decoded.shared_codes.iter().chain(nodes) {
         assert!(input_buffer.contains(&frame.as_ptr()));
     }
+}
+
+#[test]
+fn sp1_range_accepts_the_hoodi_devnet() {
+    L2_CHAIN_ID.set(167_100);
+    let request = sp1_request(3);
+    let payload = &request.payload;
+    let expected = raiko2_protocol_shasta::libhash::hash_public_input(
+        payload.expected_statement_hash,
+        167_100,
+        payload.verifier_address,
+        Address::ZERO,
+    );
+    let packet = request.encode().unwrap();
+    assert_eq!(crate::etna::verify_sp1_range(packet).unwrap(), expected);
 }
 
 #[test]

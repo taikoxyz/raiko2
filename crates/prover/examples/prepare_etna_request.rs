@@ -158,6 +158,7 @@ async fn run(cli: Cli) -> Result<()> {
     };
     let policy = EtnaAcceptancePolicy::devnet(
         U256::from(cli.l1_chain_id),
+        u64::try_from(job.statement.l2_chain_id).context("Etna L2 chain ID exceeds uint64")?,
         cli.inbox,
         cli.staking,
         cli.unsettled_limit,

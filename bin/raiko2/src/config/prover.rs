@@ -23,7 +23,7 @@ pub struct ProverConfig {
     pub sgxgeth: RemoteProverConfig,
     /// Request sampling policy for `proof_type=zk_any`.
     pub zk_any: ZkAnyConfig,
-    /// Dedicated Etna profile for the built-in internal devnet.
+    /// Dedicated Etna devnet profile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub etna: Option<EtnaProverConfig>,
     #[serde(skip)]
@@ -168,16 +168,58 @@ impl ProverConfig {
     }
 }
 
-pub(crate) const ETNA_NETWORK: &str = "taiko_dev";
-pub(crate) const ETNA_L1_NETWORK: &str = "taiko_dev_l1";
+/// Devnets that the Etna profile supports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EtnaNetwork {
+    /// Internal devnet.
+    #[default]
+    TaikoDev,
+    /// Devnet on public Hoodi.
+    TaikoHoodiDev,
+}
+
+pub(crate) struct EtnaDeployment {
+    pub(crate) network: &'static str,
+    pub(crate) l1_network: &'static str,
+    pub(crate) l1_chain_id: u64,
+    pub(crate) l2_chain_id: u64,
+    l1_genesis_hash: alloy_primitives::B256,
+}
+
+impl EtnaNetwork {
+    pub(crate) const fn deployment(self) -> EtnaDeployment {
+        match self {
+            Self::TaikoDev => EtnaDeployment {
+                network: "taiko_dev",
+                l1_network: "taiko_dev_l1",
+                l1_chain_id: 32_382,
+                l2_chain_id: raiko2_primitives::TAIKO_DEVNET_CHAIN_ID,
+                l1_genesis_hash: alloy_primitives::b256!(
+                    "28143b64626728a956ca2888fb861a298a143793f46272fd5482131ab09732c1"
+                ),
+            },
+            Self::TaikoHoodiDev => EtnaDeployment {
+                network: "taiko_hoodi_dev",
+                l1_network: "hoodi",
+                l1_chain_id: 560_048,
+                l2_chain_id: raiko2_primitives::TAIKO_HOODI_DEVNET_CHAIN_ID,
+                l1_genesis_hash: alloy_primitives::b256!(
+                    "bbe312868b376a3001692a646dd2d7d1e4406380dfd86b98aa8a34d1557c971b"
+                ),
+            },
+        }
+    }
+}
 
 /// Operator-only endpoints and parameters for the current Etna devnet profile.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EtnaProverConfig {
-    /// Operator-pinned L1 block zero hash. Devnet resets can reuse the same chain IDs.
-    #[serde(default = "default_etna_l1_genesis_hash")]
-    pub l1_genesis_hash: alloy_primitives::B256,
+    #[serde(default)]
+    pub network: EtnaNetwork,
+    /// Operator-pinned L1 block zero hash; defaults to the network's built-in one.
+    pub l1_genesis_hash: Option<alloy_primitives::B256>,
     pub inbox: alloy_primitives::Address,
     pub staking: alloy_primitives::Address,
     pub unsettled_limit: u64,
@@ -206,9 +248,6 @@ impl std::fmt::Debug for EtnaProverConfig {
     }
 }
 
-const fn default_etna_l1_genesis_hash() -> alloy_primitives::B256 {
-    alloy_primitives::b256!("28143b64626728a956ca2888fb861a298a143793f46272fd5482131ab09732c1")
-}
 const fn default_etna_timeout_ms() -> u64 {
     600_000
 }
@@ -220,10 +259,21 @@ const fn default_etna_max_response_bytes() -> usize {
 }
 
 impl EtnaProverConfig {
+    pub(crate) fn serves(&self, pair: &super::ResolvedNetworkPair) -> bool {
+        let deployment = self.network.deployment();
+        pair.network == deployment.network && pair.l1_network == deployment.l1_network
+    }
+
+    #[cfg(feature = "etna-host")]
+    pub(crate) fn l1_genesis_hash(&self) -> alloy_primitives::B256 {
+        self.l1_genesis_hash
+            .unwrap_or_else(|| self.network.deployment().l1_genesis_hash)
+    }
+
     #[cfg(feature = "etna-host")]
     fn validate(&self) -> Result<()> {
         anyhow::ensure!(
-            !self.l1_genesis_hash.is_zero(),
+            !self.l1_genesis_hash().is_zero(),
             "prover.etna.l1_genesis_hash must be nonzero"
         );
         anyhow::ensure!(
@@ -248,8 +298,10 @@ impl EtnaProverConfig {
 
     #[cfg(feature = "etna-host")]
     pub(crate) fn policy(&self) -> raiko2_prover::etna::EtnaAcceptancePolicy {
+        let deployment = self.network.deployment();
         raiko2_prover::etna::EtnaAcceptancePolicy::devnet(
-            alloy_primitives::U256::from(32_382),
+            alloy_primitives::U256::from(deployment.l1_chain_id),
+            deployment.l2_chain_id,
             self.inbox,
             self.staking,
             self.unsettled_limit,

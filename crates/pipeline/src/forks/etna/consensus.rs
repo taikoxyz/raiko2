@@ -492,7 +492,8 @@ mod tests {
             members,
             commit_heights: Mutex::new(Vec::new()),
         };
-        let policy = EtnaAcceptancePolicy::devnet(U256::from(32_382), inbox, staking, 128, 3);
+        let policy =
+            EtnaAcceptancePolicy::devnet(U256::from(32_382), 167_001, inbox, staking, 128, 3);
         let mut budget = ResourceBudget::new(32 * 1024);
         let resources =
             collect_consensus(&source, &statement, &range, 0, None, &policy, &mut budget)

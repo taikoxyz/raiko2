@@ -15,9 +15,10 @@ mod server;
 mod validation;
 
 pub use preflight::PreflightConfig;
+#[cfg(all(test, feature = "etna-host"))]
+pub(crate) use prover::EtnaNetwork;
 #[cfg(feature = "etna-host")]
 pub(crate) use prover::EtnaProverConfig;
-pub(crate) use prover::{ETNA_L1_NETWORK, ETNA_NETWORK};
 pub use prover::{ProverConfig, ZkAnyConfig, ZkAnyTargetConfig};
 pub use queue::QueueConfig;
 pub use raiko2_pipeline::{GuestSystem, RunnerKind};
@@ -164,16 +165,18 @@ impl Config {
         self.prover
             .validate()
             .context("Prover configuration error")?;
-        if self.prover.enabled_etna().is_some() {
+        if let Some(etna) = self.prover.enabled_etna() {
+            let deployment = etna.network.deployment();
             anyhow::ensure!(
                 resolved_pairs.iter().any(|pair| {
-                    pair.network == ETNA_NETWORK
-                        && pair.l1_network == ETNA_L1_NETWORK
-                        && pair.l1_chain_id() == 32_382
-                        && pair.l2_chain_id() == 167_001
+                    etna.serves(pair)
+                        && pair.l1_chain_id() == deployment.l1_chain_id
+                        && pair.l2_chain_id() == deployment.l2_chain_id
                         && pair.l2_provider == raiko2_provider::L2ProviderKind::Reth
                 }),
-                "prover.etna requires the built-in taiko_dev/taiko_dev_l1 RPC pair with Reth witnesses"
+                "prover.etna requires the built-in {}/{} RPC pair with Reth witnesses",
+                deployment.network,
+                deployment.l1_network
             );
         }
         self.runtime

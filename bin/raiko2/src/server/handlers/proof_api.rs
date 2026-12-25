@@ -199,9 +199,12 @@ fn build_canonical_batch_submission(
 ) -> Result<Option<CanonicalBatchSubmission>, ApiError> {
     validate_request_shape(&req)?;
     let pair = resolved_pair(state, req.network.as_deref(), req.l1_network.as_deref())?;
-    if state.config.prover.etna.is_some()
-        && pair.network == crate::config::ETNA_NETWORK
-        && pair.l1_network == crate::config::ETNA_L1_NETWORK
+    if state
+        .config
+        .prover
+        .etna
+        .as_ref()
+        .is_some_and(|etna| etna.serves(&pair))
     {
         return Err(ApiError::bad_request(
             "this pair serves Etna; submit a compact Etna range",

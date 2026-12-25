@@ -14,8 +14,7 @@ pub(crate) use runtime_observer::RuntimeObserver;
 pub use types::{EngineStatusView, ProofStatus};
 
 use crate::config::{
-    Config, ETNA_L1_NETWORK, ETNA_NETWORK, GuestSystem, PreflightCacheMode, ResolvedNetworkPair,
-    RunnerKind, RuntimeStoreBackend,
+    Config, GuestSystem, PreflightCacheMode, ResolvedNetworkPair, RunnerKind, RuntimeStoreBackend,
 };
 use anyhow::{Context, Result};
 use raiko2_engine::{Engine, EngineObserver};
@@ -341,9 +340,11 @@ pub(crate) fn pair_pipeline_selection(
     config: &Config,
     pair: &ResolvedNetworkPair,
 ) -> PairPipelineSelection {
-    if config.prover.etna.is_some()
-        && pair.network == ETNA_NETWORK
-        && pair.l1_network == ETNA_L1_NETWORK
+    if config
+        .prover
+        .etna
+        .as_ref()
+        .is_some_and(|etna| etna.serves(pair))
     {
         #[cfg(feature = "etna-host")]
         if config.prover.enabled_etna().is_some() {

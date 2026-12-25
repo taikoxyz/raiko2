@@ -32,13 +32,12 @@ fn main() {
     let statement = &input.range.statement;
     let first = input.range.blocks.first().expect("empty range");
     assert!(input.range.blocks.len() <= max_blocks);
-    let config = etna_devnet_config(
-        u64::try_from(statement.l2_chain_id).expect("L2 chain ID width"),
-        first.execution_header.timestamp,
-    )
-    .expect("Etna devnet config");
+    let chain_id = u64::try_from(statement.l2_chain_id).expect("L2 chain ID width");
+    let config = etna_devnet_config(chain_id, first.execution_header.timestamp)
+        .expect("Etna devnet config");
     let policy = EtnaAcceptancePolicy::devnet(
         statement.l1_chain_id,
+        chain_id,
         statement.inbox,
         payload.staking,
         payload.unsettled_limit,

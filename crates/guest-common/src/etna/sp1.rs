@@ -1,4 +1,4 @@
-//! SP1 range acceptance for the internal Etna devnet.
+//! SP1 range acceptance for the Etna devnets.
 
 use super::{
     etna_devnet_config, verify_range_input_acceptance, wire::Raiko2EtnaRequest,
@@ -40,6 +40,7 @@ pub fn verify_sp1_range(bytes: Vec<u8>) -> Result<B256> {
     // landing statement and opens the Inbox configuration under its L1 reference.
     let policy = EtnaAcceptancePolicy::devnet(
         range.statement.l1_chain_id,
+        chain_id,
         range.statement.inbox,
         payload.staking,
         payload.unsettled_limit,

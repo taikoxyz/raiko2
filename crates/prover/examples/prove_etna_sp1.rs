@@ -136,6 +136,8 @@ fn preflight(cli: &Cli) -> Result<(SP1Stdin, B256, B256)> {
     request.payload.verifier_address = cli.verifier;
     let policy = EtnaAcceptancePolicy::devnet(
         U256::from(cli.l1_chain_id),
+        u64::try_from(request.payload.input.range.statement.l2_chain_id)
+            .context("Etna L2 chain ID exceeds uint64")?,
         cli.inbox,
         request.payload.staking,
         request.payload.unsettled_limit,

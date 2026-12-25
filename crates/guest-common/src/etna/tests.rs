@@ -34,10 +34,16 @@ use raiko2_protocol_etna::{
 };
 use reth_ethereum_primitives::TransactionSigned;
 use std::{
+    cell::Cell,
     io::{self, Read, Write},
     sync::OnceLock,
 };
 use taiko_client_protocol::shasta::BlobCoder;
+
+thread_local! {
+    /// L2 chain of the fixtures that the running test builds.
+    static L2_CHAIN_ID: Cell<u64> = const { Cell::new(167_001) };
+}
 
 fn pack(payload: &[u8]) -> Vec<Vec<u8>> {
     SidecarBuilder::<BlobCoder>::from_slice(payload)
@@ -411,7 +417,7 @@ impl RangeFixture {
         .unwrap();
         let domain = DeploymentDomain {
             l1_chain_id: U256::from(1),
-            l2_chain_id: U256::from(167_001),
+            l2_chain_id: U256::from(L2_CHAIN_ID.get()),
             inbox: Address::repeat_byte(0x11),
             generation,
         };

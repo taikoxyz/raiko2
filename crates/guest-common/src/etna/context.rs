@@ -5,7 +5,7 @@ use alethia_reth_block::config::TaikoEvmConfig;
 use alethia_reth_chainspec::{spec::TaikoDevnetConfigExt, TAIKO_DEVNET};
 use alloy_consensus::Header;
 use alloy_primitives::{b256, keccak256, Address, B256, U256};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use etna_core::{
     domain::DeploymentDomain,
     extra_data::ExtraData,
@@ -13,7 +13,10 @@ use etna_core::{
     params::{ChainParams, UINT48_MAX},
     types::GenerationRecord,
 };
-use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
+use raiko2_primitives::{
+    ExecutionWitness, WitnessStateNode, TAIKO_DEVNET_CHAIN_ID, TAIKO_HOODI_DEVNET,
+    TAIKO_HOODI_DEVNET_CHAIN_ID,
+};
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
     anchor::CONTEXT_INBOX_SLOTS,
@@ -28,7 +31,6 @@ use tendermint::Time;
 
 const IMPLEMENTATION_SLOT: B256 =
     b256!("360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc");
-const DEVNET_CHAIN_ID: u64 = 167_001;
 const DEVNET_BLOCK_GAS_LIMIT: u64 = 45_000_000;
 pub(super) const DEVNET_MAX_BLOCK_BYTES: usize = 2_097_152;
 
@@ -55,16 +57,20 @@ pub struct EtnaAcceptancePolicy {
 }
 
 impl EtnaAcceptancePolicy {
-    /// Builds the internal-devnet PoC profile with a caller-supplied block budget.
+    /// Builds the devnet PoC profile with a caller-supplied block budget.
     ///
     /// Deployment words are statement-bound; `max_blocks` is operator policy, not request data.
     ///
     /// The runtime still checks the statement digest and SGX verifier domain before signing.
     /// This profile has no production switching constants; a range starting at a nonzero S
     /// fails closed until a caller supplies a reviewed switching profile instead.
+    ///
+    /// # Panics
+    /// Panics if `l2_chain_id` is zero.
     #[must_use]
     pub fn devnet(
         l1_chain_id: U256,
+        l2_chain_id: u64,
         inbox: Address,
         staking: Address,
         unsettled_limit: u64,
@@ -72,7 +78,7 @@ impl EtnaAcceptancePolicy {
     ) -> Self {
         Self {
             chain: ChainParams {
-                l2_chain_id: DEVNET_CHAIN_ID,
+                l2_chain_id,
                 inbox,
                 staking,
                 l1_chain_id,
@@ -81,10 +87,8 @@ impl EtnaAcceptancePolicy {
                 block_gas_limit: DEVNET_BLOCK_GAS_LIMIT,
                 switch: None,
             },
-            signal_service_proxy: raiko2_primitives::shasta_checkpoint_store_address(
-                DEVNET_CHAIN_ID,
-            )
-            .expect("the fixed devnet chain has a canonical SignalService proxy address"),
+            signal_service_proxy: raiko2_primitives::shasta_checkpoint_store_address(l2_chain_id)
+                .expect("a nonzero chain ID has a canonical SignalService proxy address"),
             max_blocks,
             max_envelope_bytes: 1_500_000,
             max_block_bytes: DEVNET_MAX_BLOCK_BYTES,
@@ -97,24 +101,25 @@ impl EtnaAcceptancePolicy {
     }
 }
 
-/// Selects the reviewed built-in devnet EVM and enables Etna for this complete range.
+/// Selects the reviewed built-in devnet EVM with Etna active for this complete range.
 ///
-/// Only Etna activation changes; all other fork parameters come from the existing built-in spec.
+/// The internal devnet's spec does not schedule Etna, so `first_timestamp` activates it there.
 /// This does not interpret an arbitrary serialized chainspec or enable unsupported production
 /// staking profiles. Context predicates still validate every supplied timestamp and header.
 ///
 /// # Errors
 /// Rejects unsupported chain IDs or an invalid built-in Etna activation override.
 pub fn etna_devnet_config(chain_id: u64, first_timestamp: u64) -> Result<TaikoEvmConfig> {
-    ensure!(
-        chain_id == DEVNET_CHAIN_ID,
-        "Etna PoC supports only the built-in internal devnet profile"
-    );
-    Ok(TaikoEvmConfig::new(Arc::new(
-        TAIKO_DEVNET
-            .clone_with_devnet_etna_timestamp(first_timestamp)
-            .context("invalid built-in devnet Etna activation")?,
-    )))
+    let spec = match chain_id {
+        TAIKO_DEVNET_CHAIN_ID => Arc::new(
+            TAIKO_DEVNET
+                .clone_with_devnet_etna_timestamp(first_timestamp)
+                .context("invalid built-in devnet Etna activation")?,
+        ),
+        TAIKO_HOODI_DEVNET_CHAIN_ID => TAIKO_HOODI_DEVNET.clone(),
+        _ => bail!("Etna PoC supports only the built-in devnet profiles, not chain {chain_id}"),
+    };
+    Ok(TaikoEvmConfig::new(spec))
 }
 
 /// Verifies the native Etna relation and all retained deterministic acceptance predicates.

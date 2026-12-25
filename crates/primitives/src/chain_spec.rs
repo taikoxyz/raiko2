@@ -1,4 +1,5 @@
 use crate::proof_type::ProofType;
+pub use alethia_reth_chainspec::TAIKO_DEVNET_CHAIN_ID;
 pub use alethia_reth_chainspec::spec::TaikoChainSpec;
 use alethia_reth_chainspec::{TAIKO_DEVNET, TAIKO_HOODI, TAIKO_MAINNET};
 use alethia_reth_chainspec::{
@@ -11,12 +12,30 @@ use reth_chainspec::{ChainSpec as RethChainSpec, HOODI as RETH_HOODI, MAINNET as
 use reth_revm::primitives::hardfork::SpecId;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::PathBuf, str::FromStr, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    str::FromStr,
+    sync::{Arc, LazyLock},
+};
 
 #[cfg(feature = "chain-spec-json")]
 const DEFAULT_CHAIN_SPECS: &str = include_str!("../../../config/chain_spec_list_default.json");
 #[cfg(not(feature = "chain-spec-json"))]
 const DEFAULT_CHAIN_SPECS: &str = "[]";
+
+/// L2 chain ID of the devnet on public Hoodi.
+pub const TAIKO_HOODI_DEVNET_CHAIN_ID: ChainId = 167_100;
+
+/// The devnet rules with Etna from genesis. `alloc` and the genesis hash are still the devnet's.
+pub static TAIKO_HOODI_DEVNET: LazyLock<Arc<TaikoChainSpec>> = LazyLock::new(|| {
+    let mut spec = TAIKO_DEVNET
+        .clone_with_devnet_etna_timestamp(0)
+        .expect("the built-in devnet accepts an Etna activation");
+    spec.inner.chain = TAIKO_HOODI_DEVNET_CHAIN_ID.into();
+    spec.inner.genesis.config.chain_id = TAIKO_HOODI_DEVNET_CHAIN_ID;
+    Arc::new(spec)
+});
 
 const SHASTA_TAIKO_L2_ADDRESS_SUFFIX: &str = "10001";
 const SHASTA_CHECKPOINT_STORE_ADDRESS_SUFFIX: &str = "5";
@@ -29,7 +48,8 @@ const SHASTA_CHECKPOINT_STORE_ADDRESS_SUFFIX: &str = "5";
 pub fn builtin_taiko_chain_spec(chain_id: ChainId) -> Result<Arc<TaikoChainSpec>> {
     match chain_id {
         167_000 => Ok(TAIKO_MAINNET.clone()),
-        167_001 => Ok(TAIKO_DEVNET.clone()),
+        TAIKO_DEVNET_CHAIN_ID => Ok(TAIKO_DEVNET.clone()),
+        TAIKO_HOODI_DEVNET_CHAIN_ID => Ok(TAIKO_HOODI_DEVNET.clone()),
         167_013 => Ok(TAIKO_HOODI.clone()),
         other => bail!(
             "unsupported Taiko chain_id={other}; no built-in genesis is available for conversion"
@@ -638,6 +658,7 @@ fn canonical_chain_spec(name: &str) -> Option<CanonicalChainSpec> {
         "hoodi" => Some(canonical_l1_chain_spec(RETH_HOODI.as_ref())),
         "taiko_mainnet" => Some(canonical_taiko_chain_spec(TAIKO_MAINNET.as_ref())),
         "taiko_dev" => Some(canonical_taiko_chain_spec(TAIKO_DEVNET.as_ref())),
+        "taiko_hoodi_dev" => Some(canonical_taiko_chain_spec(TAIKO_HOODI_DEVNET.as_ref())),
         "taiko_hoodi" => Some(canonical_taiko_chain_spec(TAIKO_HOODI.as_ref())),
         _ => None,
     }
@@ -1020,6 +1041,7 @@ impl ChainSpec {
     ///
     /// - `167000` (Taiko Mainnet)
     /// - `167001` (Taiko Devnet)
+    /// - `167100` (Taiko Hoodi devnet)
     /// - `167013` (Taiko Hoodi)
     ///
     /// Returns an error for non-Taiko chains or unknown Taiko chain IDs.
@@ -1062,7 +1084,7 @@ impl ChainSpec {
         &self,
         base: &TaikoChainSpec,
     ) -> Result<TaikoChainSpec> {
-        if self.chain_id != 167_001 {
+        if self.chain_id != TAIKO_DEVNET_CHAIN_ID {
             return Ok(base.clone());
         }
 
@@ -1873,6 +1895,22 @@ mod etna_schedule_tests {
         .unwrap();
         assert!(!old.is_etna_active(100));
         assert!(!old.is_amsterdam_active_at_timestamp(100));
+    }
+
+    #[test]
+    fn hoodi_devnet_runs_the_devnet_rules_with_etna_from_genesis() {
+        let spec = builtin_taiko_chain_spec(TAIKO_HOODI_DEVNET_CHAIN_ID).unwrap();
+        assert_eq!(spec.inner.chain.id(), 167_100);
+        assert_eq!(spec.inner.genesis.config.chain_id, 167_100);
+        let devnet = TAIKO_DEVNET.clone_with_devnet_etna_timestamp(0).unwrap();
+        assert_eq!(spec.inner.hardforks, devnet.inner.hardforks);
+        assert!(spec.is_etna_active(0) && spec.is_amsterdam_active_at_timestamp(0));
+        assert_eq!(
+            alethia_reth_chainspec::spec::TaikoExecutorSpec::etna_staking_address(spec.as_ref()),
+            Some(alloy_primitives::address!(
+                "1671000000000000000000000000000000010003"
+            ))
+        );
     }
 
     #[test]

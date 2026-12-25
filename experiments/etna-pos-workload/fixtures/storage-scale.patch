@@ -1,7 +1,7 @@
 --- a/crates/guest-common/src/etna/tests/execution.rs
 +++ b/crates/guest-common/src/etna/tests/execution.rs
 @@ -39,6 +39,37 @@
-     ))
+     TaikoEvmConfig::new(Arc::new(spec))
  }
 
 +/// One successful call to each preloaded contract, with matched read and skip paths.
@@ -103,7 +103,7 @@
 -            TARGET,
 -            HISTORY_STORAGE_ADDRESS,
 -            BEACON_ROOTS_ADDRESS,
--            STAKING,
+-            staking(),
 -        ]
 -        .into_iter()
 -        .zip(&codes)
@@ -137,7 +137,7 @@
                  code: Some(Bytecode::new_raw(code.clone())),
                  ..Default::default()
              };
--            let storage_root = if address == STAKING && !staking_storage.is_empty() {
+-            let storage_root = if address == staking() && !staking_storage.is_empty() {
 +            let storage_root = if !slots.is_empty() {
                  let storage = storage_tries.entry(address).or_default();
 -                for &(slot, value) in staking_storage {

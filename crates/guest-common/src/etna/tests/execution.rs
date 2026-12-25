@@ -11,6 +11,7 @@ use alethia_reth_block::{
 };
 use alethia_reth_chainspec::{spec::TaikoDevnetConfigExt, TAIKO_DEVNET};
 use alethia_reth_consensus::eip4396::{calculate_next_block_eip4396_base_fee, MIN_BASE_FEE};
+use alethia_reth_primitives::addresses::etna_staking_address;
 use alloy_consensus::{SignableTransaction, TrieAccount, TxEip1559};
 use alloy_eips_execution::{
     eip2718::Encodable2718,
@@ -37,10 +38,14 @@ use std::{collections::BTreeMap, sync::Arc};
 const TARGET: Address = Address::with_last_byte(0x22);
 const STAKING: Address = alloy_primitives::address!("1670010000000000000000000000000000010003");
 
+fn staking() -> Address {
+    etna_staking_address(L2_CHAIN_ID.get()).unwrap()
+}
+
 fn config() -> TaikoEvmConfig {
-    TaikoEvmConfig::new(Arc::new(
-        TAIKO_DEVNET.clone_with_devnet_etna_timestamp(100).unwrap(),
-    ))
+    let mut spec = TAIKO_DEVNET.clone_with_devnet_etna_timestamp(100).unwrap();
+    spec.inner.chain = L2_CHAIN_ID.get().into();
+    TaikoEvmConfig::new(Arc::new(spec))
 }
 
 fn transaction(nonce: u64) -> TransactionSigned {
@@ -49,7 +54,7 @@ fn transaction(nonce: u64) -> TransactionSigned {
 
 fn signed_call(nonce: u64, gas_limit: u64, to: Address, value: U256) -> TransactionSigned {
     let tx = TxEip1559 {
-        chain_id: 167_001,
+        chain_id: L2_CHAIN_ID.get(),
         nonce,
         gas_limit,
         max_fee_per_gas: 25_000_000,
@@ -117,7 +122,7 @@ impl ExecutingRange {
             TARGET,
             HISTORY_STORAGE_ADDRESS,
             BEACON_ROOTS_ADDRESS,
-            STAKING,
+            staking(),
         ]
         .into_iter()
         .zip(&codes)
@@ -129,7 +134,7 @@ impl ExecutingRange {
                 code: Some(Bytecode::new_raw(code.clone())),
                 ..Default::default()
             };
-            let storage_root = if address == STAKING && !staking_storage.is_empty() {
+            let storage_root = if address == staking() && !staking_storage.is_empty() {
                 let storage = storage_tries.entry(address).or_default();
                 for &(slot, value) in staking_storage {
                     if !value.is_zero() {

@@ -44,7 +44,7 @@ fn build_spec(
         )?),
         policy: config.policy(),
         verifier: config.sgx_verifier,
-        l1_genesis_hash: config.l1_genesis_hash,
+        l1_genesis_hash: config.l1_genesis_hash(),
         prepare_timeout: Duration::from_millis(config.prepare_timeout_ms),
         prover: EtnaProver {
             client: Gaiko2Prover::new_for_proof_type(
@@ -83,7 +83,6 @@ pub(super) fn build_engine(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ETNA_L1_NETWORK, ETNA_NETWORK};
     use raiko2_pipeline::PipelineSpec;
     use serde_json::json;
 
@@ -91,13 +90,13 @@ mod tests {
     fn etna_worker_uses_configured_genesis() -> Result<()> {
         let rpc: RpcConfig = serde_json::from_value(json!({
             "pairs": [{
-                "network": ETNA_NETWORK,
-                "l1_network": ETNA_L1_NETWORK,
+                "network": "taiko_dev",
+                "l1_network": "taiko_dev_l1",
                 "l1_rpc": "http://127.0.0.1:12345",
                 "l2_rpc": "http://127.0.0.1:12346"
             }]
         }))?;
-        let pair = rpc.resolve_pair(ETNA_NETWORK, ETNA_L1_NETWORK)?;
+        let pair = rpc.resolve_pair("taiko_dev", "taiko_dev_l1")?;
         let genesis = alloy_primitives::B256::repeat_byte(0xab);
         let config: EtnaProverConfig = serde_json::from_value(json!({
             "l1_genesis_hash": genesis,

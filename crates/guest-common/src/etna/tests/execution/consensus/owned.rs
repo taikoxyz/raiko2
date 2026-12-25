@@ -36,7 +36,7 @@ fn owned(
     input.statement.parent_comet_hash = context.parent_comet_hash;
     input.statement.input.parent_height = U256::from(context.parent_height);
     input.statement.config_hash = config_hash(
-        167_001,
+        L2_CHAIN_ID.get(),
         fixture.configured_staking,
         parameters().max_uncheckpointed,
     );

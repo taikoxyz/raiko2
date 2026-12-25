@@ -11,7 +11,7 @@ use etna_core::{
         codec::decode_canonical_commit,
         native::{Commit, CommitSig},
         validators::Validators,
-        verify::{decode_and_verify_body_at_start, header_hash, verify_native_commit},
+        verify::{decode_and_verify_body_at_start, header_hash},
     },
     extra_data::ExtraData,
     fallback::FallbackKeys,
@@ -112,8 +112,8 @@ struct Governance<'a> {
 ///
 /// # Errors
 /// Rejects any DA, L1 ancestry, range, strict-EVM, origin/config/storage proof, signer commitment,
-/// LastCommit/miss bitmap, embedded predecessor certificate, exact standalone
-/// required-certificate coverage or native certificate failure.
+/// LastCommit/miss bitmap, exact standalone required-certificate coverage or native
+/// certificate failure.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_blob_range_statement_consensus(
     source: &InputDataSource,
@@ -361,7 +361,6 @@ pub(super) fn verify_consensus<T: TransactionInput>(
         };
         schedule.push(next);
     }
-    verify_embedded_commits(blocks, &bodies, &schedule, parent, context)?;
     let headers: Vec<_> = blocks
         .iter()
         .map(|block| block.comet_header.clone())
@@ -385,46 +384,6 @@ pub(super) fn verify_consensus<T: TransactionInput>(
         &context.domain,
     )?;
     Ok(digest)
-}
-
-/// Verify the actual predecessor certificate committed by every supplied body.
-/// The excluded parent has no body witness; its authenticated header and active
-/// set still bind the incoming QC's hash, signatures and power.
-fn verify_embedded_commits(
-    blocks: &[RangeBlock<'_, impl TransactionInput>],
-    bodies: &[CheckedBody],
-    schedule: &[Rc<Validators>],
-    parent: Option<ParentConsensusWitness<'_>>,
-    context: &RangeProjectionContext,
-) -> Result<()> {
-    let chain_id = etna_core::domain::chain_id(&context.domain)?;
-    for (index, body) in bodies.iter().enumerate() {
-        if index == 0 && context.parent_height == context.origin_height {
-            // Body authentication enforces the generation's explicit no-parent case.
-            ensure!(
-                body.last_commit.is_none(),
-                "Etna origin first block has LastCommit"
-            );
-            continue;
-        }
-        let commit = body
-            .last_commit
-            .as_ref()
-            .context("missing Etna embedded QC")?;
-        let (header, active) = if index == 0 {
-            let parent = parent.context("missing Etna parent consensus bootstrap")?;
-            (parent.header, parent.active)
-        } else {
-            (blocks[index - 1].comet_header, schedule[index - 1].as_ref())
-        };
-        verify_native_commit(commit, header, active, &chain_id).with_context(|| {
-            format!(
-                "Etna embedded QC at predecessor height {}",
-                header.height.value()
-            )
-        })?;
-    }
-    Ok(())
 }
 
 fn authenticate_parent<'a>(
@@ -458,8 +417,8 @@ fn authenticate_parent<'a>(
     Ok(Some(parent))
 }
 
-/// Keep only the fields used after the native body checks. Every actual
-/// certificate still needs its own signature and voting-power verification.
+/// Keep only the fields used after the native body checks. The header commits to `last_commit`,
+/// but its signatures are unverified: only its miss flags are used.
 struct CheckedBody {
     transactions: Vec<Vec<u8>>,
     last_commit: Option<Commit>,

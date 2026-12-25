@@ -1,5 +1,7 @@
 # Per-block QC SP1 workload, 2026-12-05
 
+> The guest stopped verifying embedded QCs on 2026-12-25. These results are historical.
+
 > The 2026-12-06 integration carries forward the per-block QC verifier and uses the
 > [mainline Alethia Reth pin](../superpowers/plans/2026-12-03-etna-review-followup.md#mainline-alethia-alignment-2026-12-06).
 > The measurements below apply to the experimental ELF and source snapshot listed

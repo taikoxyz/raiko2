@@ -1,37 +1,12 @@
 # Shared upstream Etna proving implementation
 
-## Per-block actual QC requirement (2026-12-04)
+## Required commits (2026-12-25)
 
-The author requires Raiko2 to verify actual per-block QCs cryptographically,
-without inferring predecessor certificate validity from later validators'
-honest behavior. This supersedes the unresolved fewer-QC assumption in the
-historical checkpoints below. Implementation and independent verification are
-tracked in the [per-block QC plan](../plans/2026-12-04-etna-per-block-qc.md).
-
-For `(p,h]`, verify every embedded `LastCommit` against the exact predecessor
-header and its authenticated active committee. For the first supplied block
-above an arbitrary parent p, verify its actual QC(p) using authenticated parent
-bootstrap data. Retain the explicit generation-first-block exception: origin+1
-has no predecessor certificate. For each covered predecessor, also compare its QC part-set with the original
-canonical body. Parent p is excluded from the supplied original bodies: its
-incoming QC is bound to the authenticated parent header/active set and the
-first header's full last_block_id, but p's body part-set is not recomputed.
-This does not omit any covered block's body binding.
-
-The existing standalone endpoint/change-point
-certificates remain checked, including QC(h); they supplement actual embedded
-checks rather than replacing them. Native verification binds signing domain,
-height, BlockID, signer slots/keys and strictly more than two-thirds Commit
-voting power. Nil signatures are verified but do not contribute Commit power.
-
-Existing canonical block bodies already carry the embedded certificates. No
-new vote collection, client request schema or witness endpoint is required.
-Reuse the upstream native verifier and existing committee/EVM/trie logic.
-Reduced standalone witness count does not imply reduced per-block verification.
-Protocol-spec alignment with the stronger Raiko2 predicate needs explicit
-review; old protocol-conformance arguments do not establish this property.
-Source acceptance, rebuilt SGX/zkVM artifacts and deployed services are distinct
-states; this correction does not upgrade previously running images.
+The guest verifies the commits that PROOF-6.2-17 requires: the last block's, and
+that of each block whose successor has a different signing set. It binds every
+block's `LastCommit` to its header and derives the miss bitmap from the flags,
+without verifying the signatures there (PROOF-6.2-29a). This replaces the
+[per-block QC requirement](../plans/2026-12-04-etna-per-block-qc.md) of 2026-12-04.
 
 ## Current ancestry scope decision (2026-12-03)
 

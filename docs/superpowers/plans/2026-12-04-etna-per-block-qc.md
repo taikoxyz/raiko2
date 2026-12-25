@@ -1,5 +1,8 @@
 # Etna Per-block QC Verification Implementation Plan
 
+> Superseded on 2026-12-25. The guest verifies only the commits that PROOF-6.2-17
+> requires. See [required commits](../specs/2026-11-17-etna-shared-proving-design.md#required-commits-2026-12-25).
+
 > **For agentic workers:** Use superpowers:subagent-driven-development for one
 > implementation owner, independent adversarial review and independent behavior
 > verification. Steps use checkbox syntax. Reuse the existing isolated worktree.

@@ -126,11 +126,13 @@ proof and the wrapped proof before treating the result as verified.
 
 ### What the guest establishes
 
-The same acceptance checks apply to the SGX and SP1 paths. A successor's
-embedded commit certifies the preceding block, and the final block needs its
-own certificate. The guest verifies the active set and voting power for each
-required commit. The supplied staking address and unsettled limit must open
-the configuration hash in the statement and in the Inbox state under Q.
+The same acceptance checks apply to the SGX and SP1 paths. The guest verifies
+the signatures and voting power of the last block's commit, and of the commit of
+each block whose successor has a different signing set. Every other block is an
+ancestor of one of those blocks under the same set. The guest does not verify the
+signatures in a block's LastCommit. The supplied staking address and unsettled
+limit must open the configuration hash in the statement and in the Inbox state
+under Q.
 The relation excludes stock Comet app hash, proposer priority and wall-clock
 admission. It assumes L1 checks the parent landing, the public statement and Q.
 

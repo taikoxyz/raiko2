@@ -4,20 +4,10 @@
 
 The [current landing format](../../etna-client-integration.md#current-etna-landing-format)
 supersedes earlier FI and timing assumptions. The client and Inbox share a
-17-word statement and three-word cut leaves. Retain per-block QC verification
-and execution-history proofs. Recreate old jobs and validate a fresh range on
-a matching devnet before treating the earlier SGX captures as deployment evidence.
-
-## Current per-block QC correction (2026-12-04)
-
-The author requires cryptographic validation of every actual embedded QC plus
-terminal coverage; endpoint-only/fewer-QC notes below are historical where they
-conflict. See the [active correction plan](2026-12-04-etna-per-block-qc.md).
-Existing block bodies provide the certificates, including the incoming parent
-QC except at the explicit generation start. No extra client API or EVM/trie
-implementation is planned. The previous workload results do not measure this
-stronger predicate.
-
+17-word statement and three-word cut leaves. Verify the commits that PROOF-6.2-17
+requires and retain execution-history proofs. Recreate old jobs and validate a
+fresh range on a matching devnet before treating the earlier SGX captures as
+deployment evidence.
 
 ## Current ancestry scope (2026-12-03)
 

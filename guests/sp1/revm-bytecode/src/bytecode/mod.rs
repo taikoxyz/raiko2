@@ -380,6 +380,12 @@ impl Bytecode {
     pub fn iter_opcodes(&self) -> crate::BytecodeIterator<'_> {
         crate::BytecodeIterator::new(self)
     }
+
+    /// Creates legacy bytecode and analyzes all jump destinations immediately.
+    #[inline]
+    pub fn new_legacy_eager(raw: Bytes) -> Self {
+        Self::legacy(raw, analyze_legacy)
+    }
 }
 
 #[cfg(test)]

@@ -362,11 +362,16 @@ mod tests {
                 .validate()
                 .is_err()
         );
-        assert!(
-            args(&["--mode", "plonk", "--save-range", "out", "--output", "out"])
-                .validate()
-                .is_err()
-        );
+    }
+
+    #[test]
+    fn output_files_must_all_differ() {
+        let plonk = |extra: &[&str]| args(&[&["--mode", "plonk"], extra].concat()).validate();
+        plonk(&["--output", "a", "--save-range", "b", "--zisk-input", "c"]).unwrap();
+        assert!(plonk(&["--output", "a", "--save-range", "a"]).is_err());
+        assert!(plonk(&["--output", "a", "--zisk-input", "a"]).is_err());
+        assert!(plonk(&["--save-range", "a", "--zisk-input", "a"]).is_err());
+        assert!(plonk(&["--output", "a", "--zisk-input", "./a"]).is_err());
     }
 
     #[test]

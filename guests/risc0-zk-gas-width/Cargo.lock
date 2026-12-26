@@ -17,7 +17,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-evm"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=e17efeb0e5aaa35a4a50c2c755a3bf2abaa8aace#e17efeb0e5aaa35a4a50c2c755a3bf2abaa8aace"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=8587ec1dea6a845017ba87c0894d9a911d91628d#8587ec1dea6a845017ba87c0894d9a911d91628d"
 dependencies = [
  "alethia-reth-primitives",
  "alloy-consensus",
@@ -32,7 +32,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-primitives"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=e17efeb0e5aaa35a4a50c2c755a3bf2abaa8aace#e17efeb0e5aaa35a4a50c2c755a3bf2abaa8aace"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=8587ec1dea6a845017ba87c0894d9a911d91628d#8587ec1dea6a845017ba87c0894d9a911d91628d"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives 1.6.1",

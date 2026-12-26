@@ -47,9 +47,9 @@ bench = ["raiko2-guest-common/bench"]
 
 # Use the same execution types for taiko-client-protocol and the prover.
 [replace]
-"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-chainspec:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "e17efeb0e5aaa35a4a50c2c755a3bf2abaa8aace" }
-"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-consensus:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "e17efeb0e5aaa35a4a50c2c755a3bf2abaa8aace" }
-"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-primitives:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "e17efeb0e5aaa35a4a50c2c755a3bf2abaa8aace" }
+"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-chainspec:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8587ec1dea6a845017ba87c0894d9a911d91628d" }
+"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-consensus:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8587ec1dea6a845017ba87c0894d9a911d91628d" }
+"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-primitives:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8587ec1dea6a845017ba87c0894d9a911d91628d" }
 "alloy-primitives:1.6.1" = { path = "../ordered-primitives/alloy" }
 "k256:0.13.4" = { git = "https://github.com/risc0/RustCrypto-elliptic-curves", tag = "k256/v0.13.4-risczero.1" }
 "sha2:0.10.9" = { git = "https://github.com/risc0/RustCrypto-hashes", tag = "sha2-v0.10.9-risczero.0" }

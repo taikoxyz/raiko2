@@ -12,30 +12,79 @@ The host does not drive them yet. Nothing here is a production prover.
 
 ## Build
 
-Install the ZisK 1.5.0-alpha toolchain with `ziskup`, then build from this directory:
+These steps ran in a clean Ubuntu 24.04 container. Install the
+[ZisK dependencies](https://github.com/0xPolygonHermez/zisk/blob/v1.5.0-alpha/book/getting_started/installation.md#installing-dependencies)
+first. They include the RISC-V GCC but no C library for it, and the guests compile zlib from C:
+
+```bash
+sudo apt-get install -y picolibc-riscv64-unknown-elf
+```
+
+Install the ZisK tools and their Rust toolchain. Cost measurements need no proving key:
+
+```bash
+curl -sSfO https://raw.githubusercontent.com/0xPolygonHermez/zisk/v1.5.0-alpha/ziskup/ziskup
+bash ziskup --version 1.5.0-alpha --cpu --nokey
+export PATH="$HOME/.zisk/bin:$PATH"
+```
+
+Build from this directory, because Cargo reads the C compiler and archiver from `.cargo/config.toml`
+here:
 
 ```bash
 cargo-zisk build --release
 ```
 
-The ELFs are written to `target/riscv64ima-zisk-zkvm-elf/release/`. `cargo-zisk` passes
+To use another RISC-V GCC, for example one with newlib on macOS, export
+`CC_riscv64ima_zisk_zkvm_elf` and `AR_riscv64ima_zisk_zkvm_elf`. macOS is not tested.
+
+The ELFs are written to `target/elf/riscv64ima-zisk-zkvm-elf/release/`. `cargo-zisk` passes
 `-C target-feature=+unaligned-scalar-mem,+zba`, `--cfg zisk_guest` and the default linker script, which
 gives the guest 512 MiB of RAM and 1 GiB of input.
 
-## Run
+## Measure a range
 
-An input file holds the payload length as 8 little-endian bytes, then the payload, padded with zeros to
-a multiple of 8. The payload is the same file the SP1 executor reads as stdin.
+Run these commands from the repository root. The first one exports a synthetic one-block packet. The
+second one executes it on SP1 and saves the same private input for ZisK. The SP1 executor crashes with
+signal 7 on the 64 MB of shared memory that Docker gives by default, so start a container with
+`--shm-size=8g`:
 
 ```bash
-ziskemu -e zisk-etna-range -i packet.bin --max-input-mem 1073741824 -X -o public.bin
-zisk-estimate -e zisk-etna-range -i packet.bin --no-asm --proof-type stark \
-  --workers 1,2,4,8,16,32,64 --coordinator-on-worker
+work="$(mktemp -d)"
+RAIKO2_ETNA_SINGLE_BLOCK_TEST_REQUEST_OUTPUT="$work/packet.bin" \
+  cargo test --locked -p raiko2-guest-common --lib \
+  native_acceptance_verifies_genuine_ranges_and_exports_sgx_request
+cargo run --locked --release -p raiko2-prover --example prove_etna_sp1 \
+  --no-default-features --features sp1,etna-host,chain-spec-json -- \
+  --request "$work/packet.bin" --l1-chain-id 1 --max-blocks 1 \
+  --inbox 0x1111111111111111111111111111111111111111 \
+  --verifier 0x0000000000000000000000000000000000000099 \
+  --zisk-input "$work/range.zisk" --output "$work/sp1.json"
 ```
 
-`ziskemu -X` prints the steps and the trace cost. Its default input limit is 128 MiB.
-`zisk-estimate` predicts the STARK proof time, without the final SNARK, on workers of one RTX 5090
-each, from one execution.
+Then run the ZisK guest and estimate its proof time:
+
+```bash
+elf=guests/zisk/target/elf/riscv64ima-zisk-zkvm-elf/release/zisk-etna-range
+ziskemu -e "$elf" -i "$work/range.zisk" --max-input-mem 1073741824 -X -o "$work/public.bin"
+zisk-estimate -e "$elf" -i "$work/range.zisk" --no-asm --proof-type stark \
+  --workers 1,2,4,8,16,32,64 --coordinator-on-worker
+od -An -tx1 -v -N32 "$work/public.bin" | tr -d ' \n'
+```
+
+The last command must print the `range_pi` of `sp1.json`. The `gas` there is the SP1 cost in PGU.
+`ziskemu -X` prints the steps and the trace cost. Its default input limit is 128 MiB. `zisk-estimate`
+predicts the STARK proof time, without the final SNARK, on workers of one RTX 5090 each. This packet
+costs about 34.5M PGU on SP1. On ZisK it takes about 9.4M steps and 4.6 s on one worker.
+
+[A packet from the preparation CLI](../../docs/etna-sp1.md) works the same way, with its own chain ID,
+Inbox and block limit. Do not pass a v9 packet to the guest directly. The guest accepts it, but JSON
+decoding triples the steps of the packet above. The heaviest blocks of
+[taiko-mono#22553](https://github.com/taikoxyz/taiko-mono/issues/22553) come from an exporter that is
+not in this repository.
+
+An input file holds the payload length as 8 little-endian bytes, then the payload, padded with zeros to
+a multiple of 8. `zisk-shasta-proposal` reads its bincode `GuestInput` from the same format.
 
 ## What runs on the ZisK circuits
 

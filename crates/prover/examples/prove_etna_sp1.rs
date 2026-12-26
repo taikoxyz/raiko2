@@ -63,6 +63,9 @@ struct Cli {
     /// Resume Plonk or Groth16 from a compressed proof. The original request is still required.
     #[arg(long)]
     load_range: Option<PathBuf>,
+    /// Save the same private range input as a fresh input file for the guest in `guests/zisk`.
+    #[arg(long)]
+    zisk_input: Option<PathBuf>,
     /// Fresh JSON file. Defaults to stdout. Only SNARK modes return a landing proof.
     #[arg(long)]
     output: Option<PathBuf>,
@@ -93,7 +96,12 @@ impl Cli {
             self.output.is_none() || self.output != self.save_range,
             "output paths must differ"
         );
-        for path in self.output.iter().chain(self.save_range.iter()) {
+        for path in self
+            .output
+            .iter()
+            .chain(&self.save_range)
+            .chain(&self.zisk_input)
+        {
             ensure!(
                 !path.try_exists()?,
                 "output already exists at {}",
@@ -118,6 +126,16 @@ fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= limit, "input exceeds {limit} bytes");
     Ok(bytes)
+}
+
+/// The ziskos input format: the length, the bytes, then zeros up to a multiple of eight.
+fn frame_zisk_input(input: &[u8]) -> Vec<u8> {
+    let padded = input.len().next_multiple_of(8);
+    let mut framed = Vec::with_capacity(8 + padded);
+    framed.extend_from_slice(&(input.len() as u64).to_le_bytes());
+    framed.extend_from_slice(input);
+    framed.resize(8 + padded, 0);
+    framed
 }
 
 // Match the SDK's fixed-width bincode save format, accepting exactly one proof.
@@ -151,8 +169,12 @@ fn preflight(cli: &Cli) -> Result<(SP1Stdin, B256, B256)> {
         cli.verifier,
         Address::ZERO,
     );
+    let input = request.encode_sp1()?;
+    if let Some(path) = &cli.zisk_input {
+        write_fresh(path, &frame_zisk_input(&input))?;
+    }
     let mut stdin = SP1Stdin::new();
-    stdin.write_vec(request.encode_sp1()?);
+    stdin.write_vec(input);
     Ok((stdin, digest, range_pi))
 }
 
@@ -345,6 +367,16 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn zisk_input_holds_the_length_and_whole_words() {
+        assert_eq!(frame_zisk_input(&[]), [0; 8]);
+        assert_eq!(
+            frame_zisk_input(&[7; 3]),
+            [3, 0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(frame_zisk_input(&[7; 8]).len(), 16);
     }
 
     #[test]

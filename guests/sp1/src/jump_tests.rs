@@ -11,9 +11,12 @@ fn reference(code: Bytes) -> JumpTable {
 }
 
 fn compare(raw: &[u8]) {
-    let code = Bytes::copy_from_slice(raw);
-    let expected = reference(code.clone());
-    for prewarm in [false, true] {
+    let even = Bytes::copy_from_slice(raw);
+    // The scan reads code at an odd address byte by byte.
+    let odd = Bytes::from([&[0], raw].concat()).slice(1..);
+    assert!(raw.is_empty() || odd.as_ptr().addr() % 2 == 1);
+    let expected = reference(even.clone());
+    for (code, prewarm) in [(&even, false), (&even, true), (&odd, true)] {
         let jumps = JumpTable::deferred(code.clone(), prewarm);
         assert_eq!(jumps.len(), raw.len());
         assert_eq!(jumps.is_empty(), raw.is_empty());

@@ -338,3 +338,250 @@
      }
 
      /// # Safety
+--- a/evm2/src/evm/config.rs
++++ b/evm2/src/evm/config.rs
+@@ -4,12 +4,12 @@
+     Evm, OpcodeConfig, OpcodeView, SpecId,
+     ethereum::TxEnvelope,
+     interpreter::{
+-        Host,
++        Host, Interpreter,
+         dispatch::{ConfigInstrTables, InstrTable, SelectorInstrTables},
+     },
+     version::Version,
+ };
+-use core::fmt::Debug;
++use core::{any::TypeId, fmt::Debug};
+ use derive_where::derive_where;
+
+ #[cfg(dispatch_match)]
+@@ -23,6 +23,23 @@
+ // TODO: Custom hosts aren't that well supported yet.
+ #[doc(hidden)]
+ pub trait EvmTypesHost: Sized + 'static {
++    /// Only instructions below this bound can finish inspection within one dispatch.
++    const LOCAL_STEP_LIMIT: u8 = 0;
++
++    /// Whether local inspection observes the saved PC or stack length.
++    fn local_step_needs_cursor(_op: u8) -> bool {
++        true
++    }
++
++    /// Capture owned operands before the stack borrow. The returned callback must settle
++    /// exactly one step after dispatch, without retaining any interpreter references.
++    fn capture_local_step(
++        _interp: &Interpreter<'_, '_, Self>,
++        _op: u8,
++    ) -> impl FnOnce(&mut Interpreter<'_, '_, Self>, u64) + use<Self> {
++        |_, _| unreachable!("local steps disabled")
++    }
++
+     /// Configuration selector used by this EVM.
+     type ConfigSelector: EvmConfigSelector<Self>;
+
+@@ -74,6 +91,9 @@
+ /// Names the inherited base `SpecId` and the type-specific `OpcodeConfig` needed to build a
+ /// dispatch table. Custom configs are modeled as overlays on a base spec, not as new base specs.
+ pub trait EvmConfig<T: EvmTypesHost> {
++    /// Exact inspector whose ordinary step hooks can be combined on this specific table.
++    const LOCAL_INSPECTOR: Option<TypeId> = None;
++
+     /// Inherited base specification ID.
+     const BASE_SPEC_ID: SpecId;
+
+@@ -140,6 +160,7 @@
+ /// an EVM instance. The interpreter reads it from the host when it runs.
+ #[derive_where(Clone, Debug)]
+ pub struct ExecutionConfig<T: EvmTypesHost> {
++    pub(crate) local_inspector: Option<TypeId>,
+     base_spec_id: SpecId,
+     pub(crate) version: Version,
+     #[derive_where(skip)]
+@@ -196,6 +217,7 @@
+     ) -> Self {
+         let i = base_spec_id as usize;
+         Self {
++            local_inspector: None,
+             base_spec_id,
+             version: Version::new(base_spec_id),
+             opcode_config: SelectorOpcodeConfig::<T, F, CUSTOM_SPEC_ID>::OPCODE_CONFIG[i],
+@@ -214,6 +236,21 @@
+         Self {
+             base_spec_id,
+             version: Version::new(base_spec_id),
++            // A new hook in the prefix must fall back to the normal inspector. In particular,
++            // child dispatch needs access to the parent's pending step before entering the child.
++            local_inspector: const {
++                let mut inspector = C::LOCAL_INSPECTOR;
++                let mut op = 0;
++                while op < T::LOCAL_STEP_LIMIT {
++                    let flags = C::OPCODE_CONFIG.instruction(op).flags;
++                    if flags.contains(crate::interpreter::private::InstructionFlags::HOOKED) {
++                        inspector = None;
++                        break;
++                    }
++                    op += 1;
++                }
++                inspector
++            },
+             opcode_config: C::OPCODE_CONFIG,
+             instructions: ConfigInstrTables::<T, C>::INSTRUCTIONS,
+             inspect_instructions: ConfigInstrTables::<T, C>::INSPECT_INSTRUCTIONS,
+--- a/evm2/src/interpreter/dispatch/table/mod.rs
++++ b/evm2/src/interpreter/dispatch/table/mod.rs
+@@ -163,15 +163,18 @@
+     // An inspector that steps nothing runs the plain loop.
+     if state.is_inspecting() && state.steps() != OpcodeSet::EMPTY {
+         if state.steps() == OpcodeSet::ALL {
+-            return run_inner::<T, DynInspector<true>>(state, pc, stack, instructions);
+-        }
+-        return run_inner::<T, DynInspector<false>>(state, pc, stack, instructions);
+-    }
+-    run_inner::<T, NoInspector>(state, pc, stack, instructions)
++            if state.can_step_locally() {
++                return run_inner::<T, DynInspector<true>, true>(state, pc, stack, instructions);
++            }
++            return run_inner::<T, DynInspector<true>, false>(state, pc, stack, instructions);
++        }
++        return run_inner::<T, DynInspector<false>, false>(state, pc, stack, instructions);
++    }
++    run_inner::<T, NoInspector, false>(state, pc, stack, instructions)
+ }
+
+ #[allow(clippy::let_unit_value)]
+-fn run_inner<T: EvmTypesHost, M: InspectMode<T>>(
++fn run_inner<T: EvmTypesHost, M: InspectMode<T>, const LOCAL: bool>(
+     state: &mut InterpreterState<'_, '_, T>,
+     pc: Pc,
+     mut stack: RawStack<'_>,
+@@ -193,7 +196,15 @@
+         // elsewhere, so each path calls the handlers it matches.
+         if M::INSPECT && (M::ALL_STEPS || steps.contains(op)) {
+             let stepped = if M::ALL_STEPS {
+-                run_stepped::<T, M>(state, cursor, stack, instructions[op as usize], loop_state)
++                let local_op = (LOCAL && op < T::LOCAL_STEP_LIMIT).then_some(op);
++                run_stepped::<T, M>(
++                    state,
++                    cursor,
++                    stack,
++                    instructions[op as usize],
++                    loop_state,
++                    local_op,
++                )
+             } else {
+                 run_stepped_out_of_line::<T, M>(
+                     state,
+@@ -237,13 +248,22 @@
+     mut stack: RawStack<'_>,
+     instr: imp::RawInstrFn<T>,
+     mut loop_state: imp::LoopState,
++    local_op: Option<u8>,
+ ) -> core::result::Result<(imp::Cursor, imp::LoopState), InstrStop> {
+     imp::sync_loop_state(state, loop_state);
+-    M::step(state, cursor.pc(), cursor.stack_len());
+-    loop_state = imp::loop_state(state.gas_mut());
+-    if state.result().is_err() {
+-        return Err(finish_run(state, cursor, loop_state));
+-    }
++    let finish = if let Some(op) = local_op {
++        if T::local_step_needs_cursor(op) {
++            state.set_pc_stack_len(cursor.pc().as_ptr(), cursor.stack_len());
++        }
++        Some(T::capture_local_step(&state.0, op))
++    } else {
++        M::step(state, cursor.pc(), cursor.stack_len());
++        loop_state = imp::loop_state(state.gas_mut());
++        if state.result().is_err() {
++            return Err(finish_run(state, cursor, loop_state));
++        }
++        None
++    };
+
+     cursor = {
+         // SAFETY: This is the only stack borrow outside inspector callbacks.
+@@ -252,7 +272,18 @@
+     };
+
+     imp::sync_loop_state(state, loop_state);
+-    M::step_end(state, cursor.pc(), cursor.stack_len());
++    if let Some(finish) = finish {
++        // Successful local steps read only gas and the captured operands. Publish the
++        // cursor on all stops, including exceptional halts with special gas accounting.
++        if state.result().is_err() {
++            state.prepare_step_end(cursor.pc(), cursor.stack_len());
++        }
++        let gas_after = state.gas_mut().remaining();
++        finish(&mut state.0, gas_after);
++        state.check_step_reload();
++    } else {
++        M::step_end(state, cursor.pc(), cursor.stack_len());
++    }
+     loop_state = imp::loop_state(state.gas_mut());
+     if state.result().is_err() {
+         return Err(finish_run(state, cursor, loop_state));
+@@ -270,7 +301,7 @@
+     instr: imp::RawInstrFn<T>,
+     loop_state: imp::LoopState,
+ ) -> core::result::Result<(imp::Cursor, imp::LoopState), InstrStop> {
+-    run_stepped::<T, M>(state, cursor, stack, instr, loop_state)
++    run_stepped::<T, M>(state, cursor, stack, instr, loop_state, None)
+ }
+
+ #[inline(always)]
+--- a/evm2/src/interpreter/runtime.rs
++++ b/evm2/src/interpreter/runtime.rs
+@@ -765,6 +765,22 @@
+         self.0.steps
+     }
+
++    /// Called on full inspection only. Recheck the concrete inspector and table on reload.
++    #[cfg(not(tco))]
++    #[inline]
++    pub(crate) fn can_step_locally(&mut self) -> bool {
++        if !cfg!(dispatch_packed) || T::LOCAL_STEP_LIMIT == 0 {
++            return false;
++        }
++        let Some(expected) = self.host().execution_config().local_inspector else {
++            return false;
++        };
++        self.0.inspector.is_some_and(|inspector| {
++            // SAFETY: The frame owns the inspector borrow until the dispatch loop returns.
++            crate::evm::NonStaticAny::type_id(unsafe { inspector.as_ref() }) == expected
++        })
++    }
++
+     /// Requests a reload if the inspector's config no longer matches the table this frame runs on.
+     /// The dispatch calls it after each `hooked` instruction returns, and leaves for the reload.
+     #[inline(always)]
+@@ -925,6 +941,16 @@
+
+     #[inline]
+     pub(crate) fn inspect_step_end(&mut self, pc: Pc, stack_len: usize) {
++        self.prepare_step_end(pc, stack_len);
++        unsafe {
++            let mut inspector = self.0.inspector.unwrap_unchecked();
++            inspector.as_mut().step_end(&mut self.0);
++        }
++        self.check_step_reload();
++    }
++
++    #[inline(always)]
++    pub(crate) fn prepare_step_end(&mut self, pc: Pc, stack_len: usize) {
+         self.set_pc_stack_len(pc.as_ptr(), stack_len);
+         if self.0.result.is_err() {
+             cold_path();
+@@ -933,10 +959,10 @@
+                 self.0.gas.set_remaining(0);
+             }
+         }
+-        unsafe {
+-            let mut inspector = self.0.inspector.unwrap_unchecked();
+-            inspector.as_mut().step_end(&mut self.0);
+-        }
++    }
++
++    #[inline(always)]
++    pub(crate) fn check_step_reload(&mut self) {
+         // A stop the hook set wins over the reload.
+         if self.0.reload && self.0.result.is_ok() {
+             cold_path();

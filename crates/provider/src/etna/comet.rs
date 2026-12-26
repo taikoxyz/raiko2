@@ -39,10 +39,6 @@ pub struct EtnaCometCommit {
 
 /// Read-only historical Comet sources for an exact Etna range.
 #[async_trait::async_trait]
-#[expect(
-    clippy::double_must_use,
-    reason = "async-trait adds must_use to already must-use boxed futures"
-)]
 pub trait EtnaCometSource: Send + Sync {
     async fn block(&self, height: u64) -> RaikoResult<EtnaCometBlock>;
     async fn commit(&self, height: u64) -> RaikoResult<EtnaCometCommit>;

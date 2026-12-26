@@ -97,7 +97,7 @@ pub fn proposal_event_digest(event: &ShastaEventData) -> Result<B256> {
 pub fn chain_rules_fingerprint(l1: &ChainSpec, l2: &ChainSpec) -> Result<B256> {
     let mut hasher = Sha256::new();
     update_rule_field(&mut hasher, "l1.chain_id", &l1.chain_id)?;
-    update_rule_field(&mut hasher, "l1.max_spec_id", &l1.max_spec_id)?;
+    update_rule_field(&mut hasher, "l1.max_spec_id", &u32::from(l1.max_spec_id))?;
     update_rule_field(&mut hasher, "l1.hard_forks", &l1.hard_forks)?;
     update_rule_field(&mut hasher, "l1.eip_1559_constants", &l1.eip_1559_constants)?;
     update_rule_field(&mut hasher, "l1.l1_contract", &l1.l1_contract)?;
@@ -112,7 +112,7 @@ pub fn chain_rules_fingerprint(l1: &ChainSpec, l2: &ChainSpec) -> Result<B256> {
     update_rule_field(&mut hasher, "l1.is_taiko", &l1.is_taiko)?;
 
     update_rule_field(&mut hasher, "l2.chain_id", &l2.chain_id)?;
-    update_rule_field(&mut hasher, "l2.max_spec_id", &l2.max_spec_id)?;
+    update_rule_field(&mut hasher, "l2.max_spec_id", &u32::from(l2.max_spec_id))?;
     update_rule_field(&mut hasher, "l2.hard_forks", &l2.hard_forks)?;
     update_rule_field(&mut hasher, "l2.eip_1559_constants", &l2.eip_1559_constants)?;
     update_rule_field(&mut hasher, "l2.l1_contract", &l2.l1_contract)?;

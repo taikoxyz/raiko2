@@ -13,7 +13,7 @@ use alethia_reth_chainspec::{spec::TaikoDevnetConfigExt, TAIKO_DEVNET};
 use alethia_reth_consensus::eip4396::{calculate_next_block_eip4396_base_fee, MIN_BASE_FEE};
 use alethia_reth_primitives::addresses::etna_staking_address;
 use alloy_consensus::{SignableTransaction, TrieAccount, TxEip1559};
-use alloy_eips_execution::{
+use alloy_eips::{
     eip2718::Encodable2718,
     eip2935::{HISTORY_STORAGE_ADDRESS, HISTORY_STORAGE_CODE},
     eip4788::{BEACON_ROOTS_ADDRESS, BEACON_ROOTS_CODE},
@@ -22,15 +22,11 @@ use alloy_eips_execution::{
 use alloy_primitives::{keccak256, Bytes, TxKind};
 use alloy_signer::SignerSync;
 use alloy_signer_local::PrivateKeySigner;
+use evm2::{block::BundleSource, bytecode::Bytecode, evm::InMemoryDB, AccountInfo};
 use raiko2_primitives::{ExecutionWitness, WitnessHeader, WitnessStateNode};
 use reth_ethereum_primitives::{Block, BlockBody};
-use reth_evm::ConfigureEvm;
+use reth_evm::{BlockExecutor, ConfigureEvm};
 use reth_primitives_traits::{RecoveredBlock, SealedHeader, SignerRecoverable};
-use reth_revm::{
-    db::{states::bundle_state::BundleRetention, InMemoryDB},
-    state::{AccountInfo, Bytecode},
-    State,
-};
 use reth_trie_common::{HashedPostState, KeccakKeyHasher};
 use risc0_ethereum_trie::Trie;
 use std::{collections::BTreeMap, sync::Arc};
@@ -127,20 +123,19 @@ impl ExecutingRange {
         .into_iter()
         .zip(&codes)
         {
-            let info = AccountInfo {
-                nonce: 1,
-                balance: U256::ZERO,
-                code_hash: keccak256(code),
-                code: Some(Bytecode::new_raw(code.clone())),
-                ..Default::default()
-            };
+            let info = AccountInfo::new(
+                U256::ZERO,
+                1,
+                keccak256(code),
+                Some(Bytecode::new_raw(code.clone())),
+            );
             let storage_root = if address == staking() && !staking_storage.is_empty() {
                 let storage = storage_tries.entry(address).or_default();
                 for &(slot, value) in staking_storage {
                     if !value.is_zero() {
                         storage.insert(keccak256(B256::from(slot)), alloy_rlp::encode(value));
                     }
-                    db.insert_account_storage(address, slot, value).unwrap();
+                    db.insert_account_storage(&address, &slot, &value);
                 }
                 storage.hash_slow()
             } else {
@@ -155,14 +150,14 @@ impl ExecutingRange {
                     code_hash: info.code_hash,
                 }),
             );
-            db.insert_account_info(address, info);
+            db.insert_account_info(&address, info);
         }
         let signer = transaction(0).recover_signer().unwrap();
         let info = AccountInfo {
             balance: U256::from(1_000_000_000_000_000_000u64),
             ..Default::default()
         };
-        db.insert_account_info(signer, info.clone());
+        db.insert_account_info(&signer, info.clone());
         state_trie.insert(
             keccak256(signer),
             alloy_rlp::encode(TrieAccount {
@@ -250,28 +245,25 @@ impl ExecutingRange {
             db.cache
                 .block_hashes
                 .insert(U256::from(sealed.number), sealed.hash());
-            let mut state = State::builder()
-                .with_database(&mut db)
-                .with_bundle_update()
-                .with_bal_builder()
-                .build();
             let env = config.next_evm_env(&sealed, &attrs).unwrap();
             let ctx = config
                 .context_for_next_block(&sealed, attrs.clone())
                 .unwrap();
             let finalized = ctx.finalized_block_zk_gas.clone();
-            let evm = config.evm_with_env(&mut state, env);
+            let evm = config.evm_factory().create_evm(&mut db, env);
             // Use the upstream builder's transaction indices and require the exact input list.
-            let committed = TaikoBlockExecutor::new(
+            let mut executor = TaikoBlockExecutor::new(
                 evm,
                 ctx,
                 config.executor_factory.spec().clone(),
-                config.executor_factory.receipt_builder(),
-            )
-            .execute_block_with_committed_transactions(
-                recovered.iter().map(|tx| tx.as_recovered_ref()),
-            )
-            .unwrap();
+                *config.executor_factory.receipt_builder(),
+            );
+            executor.enable_block_access_list_builder();
+            let committed = executor
+                .execute_block_with_committed_transactions(
+                    recovered.iter().map(|tx| tx.as_recovered_ref()),
+                )
+                .unwrap();
             assert_eq!(committed.committed_transactions, recovered);
             let output = committed.execution_result;
             assert_eq!(output.receipts.len(), transactions.len());
@@ -283,11 +275,10 @@ impl ExecutingRange {
                     recipient != Some(TARGET)
                 );
             }
-            state.merge_transitions(BundleRetention::Reverts);
-            let bundle = state.take_bundle();
-            let bal = Bal::from(state.take_built_alloy_bal().unwrap());
+            let bundle = committed.state;
+            db.commit_source(&BundleSource(&bundle));
+            let bal = Bal::from(committed.block_access_list.unwrap());
             bal.validate_gas_limit(attrs.gas_limit).unwrap();
-            drop(state);
             // Independently apply real EVM state changes to complete test tries. Production
             // verification still uses the existing sparse witnessed trie and its own mutation.
             for (address, account) in bundle.state() {
@@ -304,10 +295,7 @@ impl ExecutingRange {
                     } else {
                         storage.insert(key, alloy_rlp::encode(value.present_value));
                     }
-                    db.insert_account_storage(*address, *slot, value.present_value)
-                        .unwrap();
                 }
-                db.insert_account_info(*address, info.clone());
                 state_trie.insert(
                     keccak256(address),
                     alloy_rlp::encode(TrieAccount {
@@ -357,11 +345,7 @@ impl ExecutingRange {
             let encoded: Vec<_> = fixture
                 .transactions
                 .iter()
-                .map(|tx| {
-                    alloy_rlp::encode(
-                        alloy_eips_execution::eip2718::Encodable2718::encoded_2718(tx).as_slice(),
-                    )
-                })
+                .map(|tx| alloy_rlp::encode(tx.encoded_2718().as_slice()))
                 .collect();
             let encoded_refs: Vec<_> = encoded.iter().map(Vec::as_slice).collect();
             fixture.item = list(&[&alloy_rlp::encode(&fixture.execution), &list(&encoded_refs)]);
@@ -411,11 +395,7 @@ impl ExecutingRange {
             let encoded: Vec<_> = block
                 .transactions
                 .iter()
-                .map(|tx| {
-                    alloy_rlp::encode(
-                        alloy_eips_execution::eip2718::Encodable2718::encoded_2718(tx).as_slice(),
-                    )
-                })
+                .map(|tx| alloy_rlp::encode(tx.encoded_2718().as_slice()))
                 .collect();
             let encoded_refs: Vec<_> = encoded.iter().map(Vec::as_slice).collect();
             block.item = list(&[&alloy_rlp::encode(&block.execution), &list(&encoded_refs)]);

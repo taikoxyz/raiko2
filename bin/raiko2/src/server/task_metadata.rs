@@ -617,9 +617,8 @@ pub(crate) fn publication_proof_artifact_refs(
     metadata: &TaskMetadata,
     pipeline_key: PipelineKey,
 ) -> Vec<String> {
-    let mut refs = root_proof_artifact_refs(metadata, pipeline_key)
-        .map(|root| root.refs)
-        .unwrap_or_default();
+    let mut refs =
+        root_proof_artifact_refs(metadata, pipeline_key).map_or_default(|root| root.refs);
     for proposal in &metadata.proposals {
         for proof_ref in proposal_proof_artifact_refs(pipeline_key, proposal) {
             if !refs.contains(&proof_ref) {

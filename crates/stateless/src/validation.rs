@@ -24,7 +24,7 @@ use reth_consensus::{Consensus, ConsensusError, HeaderValidator};
 use reth_consensus_common::validation::validate_block_pre_execution;
 use reth_ethereum_consensus::validate_block_post_execution;
 use reth_ethereum_primitives::{Block, BlockBody, Receipt, TransactionSigned};
-use reth_evm::{ConfigureEvm, block::BlockExecutionError, execute::Executor};
+use reth_evm::{BlockExecutionError, ConfigureEvm, Database, Executor};
 use reth_execution_types::BlockExecutionResult;
 use reth_primitives_traits::{Block as _, RecoveredBlock, SealedHeader, SignerRecoverable};
 use reth_trie_common::{HashedPostState, KeccakKeyHasher};
@@ -40,7 +40,7 @@ pub trait DerivedBlockExecutor {
     /// # Errors
     ///
     /// Returns the block executor's error when the candidate cannot be executed.
-    fn execute<DB: reth_revm::Database + std::fmt::Debug>(
+    fn execute<DB: Database + std::fmt::Debug>(
         &mut self,
         evm_config: &TaikoEvmConfig,
         parent_header: &SealedHeader,
@@ -53,7 +53,7 @@ pub trait DerivedBlockExecutor {
 struct AlethiaDerivedBlockExecutor;
 
 impl DerivedBlockExecutor for AlethiaDerivedBlockExecutor {
-    fn execute<DB: reth_revm::Database + std::fmt::Debug>(
+    fn execute<DB: Database + std::fmt::Debug>(
         &mut self,
         evm_config: &TaikoEvmConfig,
         parent_header: &SealedHeader,
@@ -616,8 +616,8 @@ where
     }
 
     // Compute and check the post state root
-    let bundle = executor.into_state().take_bundle();
-    let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(&bundle.state);
+    let bundle = executor.into_state();
+    let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
     let state_root = trie.calculate_state_root(hashed_state)?;
     if state_root != current_block.state_root {
         return Err(StatelessValidationError::PostStateRootMismatch {

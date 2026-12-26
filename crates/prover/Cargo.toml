@@ -72,7 +72,7 @@ required-features = ["etna-host", "chain-spec-json", "sp1"]
 clap.workspace = true
 alloy-signer-local.workspace = true
 httpmock = "0.7"
-alloy-signer = "=1.8.3"
+alloy-signer = "=2.9.1"
 alloy-sol-types.workspace = true
 alloy-consensus.workspace = true
 reth-ethereum-primitives.workspace = true

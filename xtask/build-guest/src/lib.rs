@@ -22,7 +22,10 @@ pub mod guest_digests;
 mod provenance;
 mod util;
 
-const DEFAULT_RISC0_RUSTFLAGS: &str = "-C passes=lower-atomic -C link-arg=-Ttext=0x00200800 -C link-arg=--fatal-warnings -C panic=abort --cfg getrandom_backend=\"custom\"";
+// evm2 uses core::mem::DropGuard, still gated on the guest toolchains.
+const DEFAULT_RISC0_RUSTFLAGS: &str = "-Zcrate-attr=feature(drop_guard) -C passes=lower-atomic -C link-arg=-Ttext=0x00200800 -C link-arg=--fatal-warnings -C panic=abort --cfg getrandom_backend=\"custom\"";
+// cargo prove sets CARGO_ENCODED_RUSTFLAGS, which takes precedence over target rustflags.
+const SP1_DROP_GUARD: &str = "--rustflags=-Zcrate-attr=feature(drop_guard)";
 const DEFAULT_SP1_RUSTFLAGS: &str = "-C passes=lower-atomic -C link-arg=-Ttext=0x00200800 -C panic=abort --cfg getrandom_backend=\"custom\"";
 const DEFAULT_RISC0_TOOLCHAIN_IMAGE: &str = "raiko2-risc0-toolchain:local";
 const DEFAULT_SP1_TOOLCHAIN_IMAGE: &str = "raiko2-sp1-toolchain:local";
@@ -849,7 +852,8 @@ fn build_sp1(root: &Path, bench: bool, sp1_docker_tag: Option<&str>) -> Result<(
             .arg("--docker")
             .arg("--tag")
             .arg(&sp1_tag)
-            .arg("--ignore-rust-version");
+            .arg("--ignore-rust-version")
+            .arg(SP1_DROP_GUARD);
         if !features.is_empty() {
             cmd.arg("--features").arg(features.join(","));
         }
@@ -1001,6 +1005,8 @@ fn build_sp1_with_toolchain_image(root: &Path, bench: bool, image: &str) -> Resu
     let quote_arg = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
     for (features, binaries) in sp1_build_groups(&manifest, bench) {
         script.push_str("cargo prove build --ignore-rust-version ");
+        script.push_str(&quote_arg(SP1_DROP_GUARD));
+        script.push(' ');
         if !features.is_empty() {
             script.push_str("--features ");
             script.push_str(&quote_arg(&features.join(",")));
@@ -1374,9 +1380,9 @@ mod tests {
 
     const ALETHIA_RETH_REPO: &str = "https://github.com/taikoxyz/alethia-reth";
     const TAIKO_MONO_REPO: &str = "https://github.com/taikoxyz/taiko-mono";
-    const OP_RETH_REPO: &str = "https://github.com/ethereum-optimism/reth";
-    const OP_RETH_TAG: &str = "op-v2.8.1-1";
-    const OP_RETH_SHA: &str = "da2e2c8ce84762f04788860d4c55ef1b5a13071a";
+    const RETH_REPO: &str = "https://github.com/paradigmxyz/reth";
+    const RETH_TAG: &str = "v2.12.1";
+    const RETH_SHA: &str = "749867fecaafa39bdc1b176976df0cee2c8f8f37";
     type GitRevs<'a> = BTreeMap<(&'static str, &'a str), &'a str>;
 
     #[test]
@@ -1394,12 +1400,12 @@ mod tests {
         let guest_revs = checked_guest_manifest_revs(&workspace, &guest)?;
         let workspace_revs = parse_git_revs(std::iter::once(workspace_deps), Some(workspace_deps))?;
         let xtask_revs = checked_xtask_manifest_revs(&workspace_revs, &xtask, workspace_deps)?;
-        check_op_reth_manifest(
+        check_upstream_reth_manifest(
             std::iter::once(workspace_deps).chain(dependency_tables(&workspace, true)),
             workspace_deps,
         )?;
         for manifest in [&guest, &xtask] {
-            check_op_reth_manifest(dependency_tables(manifest, true), workspace_deps)?;
+            check_upstream_reth_manifest(dependency_tables(manifest, true), workspace_deps)?;
         }
         for relative in [
             "Cargo.lock",
@@ -1411,8 +1417,13 @@ mod tests {
                 .with_context(|| format!("read required lock {}", lock_path.display()))?;
             check_guest_lock_revs(&contents, &guest_revs)
                 .with_context(|| format!("check git pins in {}", lock_path.display()))?;
-            check_op_reth_lock(&contents)
-                .with_context(|| format!("check OP-reth pins in {}", lock_path.display()))?;
+            check_alethia_lock(
+                &contents,
+                alethia_rev(&workspace_revs).context("missing Alethia pin")?,
+            )
+            .with_context(|| format!("check Alethia replacements in {}", lock_path.display()))?;
+            check_upstream_reth_lock(&contents)
+                .with_context(|| format!("check upstream reth pins in {}", lock_path.display()))?;
             if relative == "Cargo.lock" {
                 check_owner_lock_revs(&contents, "xtask", &xtask_revs)?;
             }
@@ -1442,7 +1453,7 @@ mod tests {
         Ok(pins)
     }
 
-    fn check_op_reth_manifest<'a>(
+    fn check_upstream_reth_manifest<'a>(
         tables: impl IntoIterator<Item = &'a toml::Table>,
         workspace: &'a toml::Table,
     ) -> Result<()> {
@@ -1463,21 +1474,52 @@ mod tests {
                 .get("git")
                 .and_then(toml::Value::as_str)
                 .map(|repo| repo.trim_end_matches(".git"))
-                != Some(OP_RETH_REPO)
+                != Some(RETH_REPO)
             {
                 continue;
             }
             ensure!(
-                dep.get("tag").and_then(toml::Value::as_str) == Some(OP_RETH_TAG)
+                dep.get("tag").and_then(toml::Value::as_str) == Some(RETH_TAG)
                     && !dep.contains_key("rev")
                     && !dep.contains_key("branch"),
-                "OP-reth dependency {alias} must select reviewed tag {OP_RETH_TAG}"
+                "upstream reth dependency {alias} must select reviewed tag {RETH_TAG}"
             );
         }
         Ok(())
     }
 
-    fn check_op_reth_lock(contents: &str) -> Result<()> {
+    // A replacement leaves the original package in Cargo.lock. Only its target is compiled.
+    fn check_alethia_lock(contents: &str, rev: &str) -> Result<()> {
+        let lock: GuestLock = toml::from_str(contents)?;
+        let target = format!("git+{ALETHIA_RETH_REPO}?rev={rev}");
+        let source = format!("{target}#{rev}");
+        for pkg in lock
+            .package
+            .iter()
+            .filter(|p| p.name.starts_with("alethia-reth-"))
+        {
+            if let Some(replacement) = &pkg.replace {
+                ensure!(
+                    replacement == &format!("{} {} ({target})", pkg.name, pkg.version)
+                        && lock.package.iter().any(|p| p.name == pkg.name
+                            && p.version == pkg.version
+                            && p.source.as_deref() == Some(&source)
+                            && p.replace.is_none()),
+                    "{} must be replaced by the workspace revision {rev}",
+                    pkg.name
+                );
+            } else {
+                ensure!(
+                    pkg.source.as_deref() == Some(&source),
+                    "{} must resolve to {rev}",
+                    pkg.name
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn check_upstream_reth_lock(contents: &str) -> Result<()> {
         let lock: GuestLock = toml::from_str(contents)?;
         let mut count = 0;
         for package in &lock.package {
@@ -1488,24 +1530,24 @@ mod tests {
                 continue;
             };
             let (repo, selector) = id.split_once('?').unwrap_or((id, ""));
-            if repo.trim_end_matches(".git") != OP_RETH_REPO {
+            if repo.trim_end_matches(".git") != RETH_REPO {
                 continue;
             }
             count += 1;
             ensure!(
-                selector == format!("tag={OP_RETH_TAG}"),
-                "OP-reth {} must lock tag {OP_RETH_TAG}",
+                selector == format!("tag={RETH_TAG}"),
+                "upstream reth {} must lock tag {RETH_TAG}",
                 package.name
             );
             ensure!(
                 source
                     .split_once('#')
-                    .is_some_and(|(_, sha)| sha.eq_ignore_ascii_case(OP_RETH_SHA)),
-                "OP-reth {} must lock precise commit {OP_RETH_SHA}",
+                    .is_some_and(|(_, sha)| sha.eq_ignore_ascii_case(RETH_SHA)),
+                "upstream reth {} must lock precise commit {RETH_SHA}",
                 package.name
             );
         }
-        ensure!(count > 0, "lock is missing required OP-reth packages");
+        ensure!(count > 0, "lock is missing required upstream reth packages");
         Ok(())
     }
 
@@ -1660,6 +1702,7 @@ mod tests {
         name: String,
         version: String,
         source: Option<String>,
+        replace: Option<String>,
         #[serde(default)]
         dependencies: Vec<String>,
     }
@@ -1786,7 +1829,7 @@ mod tests {
             fs::create_dir_all(fixture.0.join(path)).unwrap();
         }
         let workspace = format!(
-            "{}\nreth-ethereum-primitives = {{ git = \"{OP_RETH_REPO}\", tag = \"{OP_RETH_TAG}\" }}\n",
+            "{}\nreth-ethereum-primitives = {{ git = \"{RETH_REPO}\", tag = \"{RETH_TAG}\" }}\n",
             TEST_WORKSPACE_PINS.replace("alethia-rev", REV)
         );
         fs::write(fixture.0.join("Cargo.toml"), workspace).unwrap();
@@ -1828,6 +1871,7 @@ source = "git+{ALETHIA_RETH_REPO}?rev={REV}#{REV}"
 name = "alethia-reth-evm"
 version = "1.0.0"
 source = "git+{ALETHIA_RETH_REPO}?rev=older#0000"
+replace = "alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev={REV})"
 [[package]]
 name = "protocol"
 version = "1.0.0"
@@ -1836,7 +1880,7 @@ dependencies = ["alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev=older)"]
 [[package]]
 name = "reth-ethereum-primitives"
 version = "1.0.0"
-source = "git+{OP_RETH_REPO}?tag={OP_RETH_TAG}#{OP_RETH_SHA}"
+source = "git+{RETH_REPO}?tag={RETH_TAG}#{RETH_SHA}"
 "#
         );
         for path in [
@@ -1850,7 +1894,25 @@ source = "git+{OP_RETH_REPO}?tag={OP_RETH_TAG}#{OP_RETH_SHA}"
     }
 
     #[test]
-    fn pin_guard_checks_root_and_both_guest_op_tag_fragments() {
+    fn pin_guard_rejects_unreplaced_and_misdirected_protocol_dependencies() {
+        let fixture = pin_fixture();
+        let path = fixture.0.join("guests/sp1/Cargo.lock");
+        let original = fs::read_to_string(&path).unwrap();
+        let replacement = original
+            .lines()
+            .find(|line| line.starts_with("replace ="))
+            .unwrap();
+        for invalid in [
+            String::new(),
+            replacement.replace("alethia-reth-evm", "alethia-reth-block"),
+        ] {
+            fs::write(&path, original.replace(replacement, &invalid)).unwrap();
+            assert!(check_repository_git_pins(&fixture.0).is_err());
+        }
+    }
+
+    #[test]
+    fn pin_guard_checks_root_and_both_guest_reth_tag_fragments() {
         let fixture = pin_fixture();
         check_repository_git_pins(&fixture.0).unwrap();
         for path in [
@@ -1862,7 +1924,7 @@ source = "git+{OP_RETH_REPO}?tag={OP_RETH_TAG}#{OP_RETH_SHA}"
             let original = fs::read_to_string(&path).unwrap();
             fs::write(
                 &path,
-                original.replace(OP_RETH_SHA, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+                original.replace(RETH_SHA, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
             )
             .unwrap();
             assert!(
@@ -1882,32 +1944,32 @@ source = "git+{OP_RETH_REPO}?tag={OP_RETH_TAG}#{OP_RETH_SHA}"
     }
 
     #[test]
-    fn pin_guard_rejects_wrong_op_selectors_missing_and_mixed_packages() {
+    fn pin_guard_rejects_wrong_reth_selectors_missing_and_mixed_packages() {
         let fixture = pin_fixture();
         let original = fs::read_to_string(fixture.0.join("Cargo.lock")).unwrap();
         for contents in [
-            original.replace(OP_RETH_TAG, "other-tag"),
-            original.replace(&format!("#{OP_RETH_SHA}"), ""),
-            original.replace(&format!("?tag={OP_RETH_TAG}"), ""),
-            original.replace(OP_RETH_REPO, "https://example.invalid/other-reth"),
+            original.replace(RETH_TAG, "other-tag"),
+            original.replace(&format!("#{RETH_SHA}"), ""),
+            original.replace(&format!("?tag={RETH_TAG}"), ""),
+            original.replace(RETH_REPO, "https://example.invalid/other-reth"),
             format!(
-                "{original}\n[[package]]\nname = \"reth-no-selector\"\nversion = \"1.0.0\"\nsource = \"git+{OP_RETH_REPO}#{OP_RETH_SHA}\"\n"
+                "{original}\n[[package]]\nname = \"reth-no-selector\"\nversion = \"1.0.0\"\nsource = \"git+{RETH_REPO}#{RETH_SHA}\"\n"
             ),
             format!(
-                "{original}\n[[package]]\nname = \"reth-other\"\nversion = \"1.0.0\"\nsource = \"git+{OP_RETH_REPO}?tag={OP_RETH_TAG}#bad\"\n"
+                "{original}\n[[package]]\nname = \"reth-other\"\nversion = \"1.0.0\"\nsource = \"git+{RETH_REPO}?tag={RETH_TAG}#bad\"\n"
             ),
         ] {
-            assert!(check_op_reth_lock(&contents).is_err());
+            assert!(check_upstream_reth_lock(&contents).is_err());
         }
-        assert!(check_op_reth_lock("package = []").is_err());
+        assert!(check_upstream_reth_lock("package = []").is_err());
     }
 
     #[test]
-    fn pin_guard_checks_op_manifest_inheritance_and_conflicting_selectors() {
+    fn pin_guard_checks_reth_manifest_inheritance_and_conflicting_selectors() {
         let fixture = pin_fixture();
         let path = fixture.0.join("Cargo.toml");
         let original = fs::read_to_string(&path).unwrap();
-        let selector = format!("tag = \"{OP_RETH_TAG}\"");
+        let selector = format!("tag = \"{RETH_TAG}\"");
         let conflicting = format!("{selector}, branch = \"main\"");
         assert!(original.contains(&selector));
         for replacement in ["tag = \"other-tag\"", "rev = \"some-rev\"", &conflicting] {
@@ -1917,7 +1979,7 @@ source = "git+{OP_RETH_REPO}?tag={OP_RETH_TAG}#{OP_RETH_SHA}"
         fs::write(&path, original).unwrap();
         let target = fixture.0.join("xtask/Cargo.toml");
         let original = fs::read_to_string(&target).unwrap();
-        fs::write(target, format!("{original}\n[target.'cfg(unix)'.build-dependencies]\nreth-alias = {{ package = \"reth-ethereum-primitives\", git = \"{OP_RETH_REPO}\", tag = \"wrong\" }}\n")).unwrap();
+        fs::write(target, format!("{original}\n[target.'cfg(unix)'.build-dependencies]\nreth-alias = {{ package = \"reth-ethereum-primitives\", git = \"{RETH_REPO}\", tag = \"wrong\" }}\n")).unwrap();
         assert!(check_repository_git_pins(&fixture.0).is_err());
     }
 

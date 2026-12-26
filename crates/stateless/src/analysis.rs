@@ -14,7 +14,7 @@ use raiko2_primitives::{
     ExecutionWitness, StatelessValidationError, WitnessHeader, WitnessStateNode,
 };
 use reth_ethereum_primitives::Block;
-use reth_evm::{ConfigureEvm, execute::Executor};
+use reth_evm::{ConfigureEvm, Executor};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

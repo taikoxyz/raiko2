@@ -8,8 +8,8 @@ use alethia_reth_chainspec::{
 use alloy_hardforks::{EthereumHardfork, ForkCondition as AlethiaForkCondition};
 use alloy_primitives::{Address, BlockNumber, ChainId, U256, map::HashMap, uint};
 use anyhow::{Result, anyhow, bail, ensure};
+use evm2::SpecId;
 use reth_chainspec::{ChainSpec as RethChainSpec, HOODI as RETH_HOODI, MAINNET as RETH_MAINNET};
-use reth_revm::primitives::hardfork::SpecId;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::{
@@ -388,9 +388,12 @@ impl ForkId {
         if let Ok(fork) = TaikoFork::from_str(value) {
             return Ok(Self::Taiko(fork));
         }
-        serde_json::from_str(&format!("\"{value}\""))
+        value
+            .parse::<SpecId>()
+            .ok()
+            .filter(|id| id.name() == value)
             .map(Self::Standard)
-            .map_err(|_| format!("unknown SpecId variant: {value}"))
+            .ok_or_else(|| format!("unknown SpecId variant: {value}"))
     }
 }
 
@@ -402,18 +405,20 @@ impl Serialize for ForkId {
         if !serializer.is_human_readable() {
             #[derive(Serialize)]
             enum BinaryForkId {
-                Standard(SpecId),
+                Standard(u32),
                 Taiko(TaikoFork),
             }
 
             return match self {
-                Self::Standard(spec_id) => BinaryForkId::Standard(*spec_id).serialize(serializer),
+                Self::Standard(spec_id) => {
+                    BinaryForkId::Standard(u32::from(*spec_id)).serialize(serializer)
+                }
                 Self::Taiko(fork) => BinaryForkId::Taiko(*fork).serialize(serializer),
             };
         }
 
         match self {
-            Self::Standard(spec_id) => spec_id.serialize(serializer),
+            Self::Standard(spec_id) => serializer.serialize_str(spec_id.name()),
             Self::Taiko(fork) => serializer.serialize_str(fork.as_str()),
         }
     }
@@ -427,12 +432,12 @@ impl<'de> Deserialize<'de> for ForkId {
         if !deserializer.is_human_readable() {
             #[derive(Deserialize)]
             enum BinaryForkId {
-                Standard(SpecId),
+                Standard(u32),
                 Taiko(TaikoFork),
             }
 
             return match BinaryForkId::deserialize(deserializer)? {
-                BinaryForkId::Standard(spec_id) => Ok(Self::Standard(spec_id)),
+                BinaryForkId::Standard(id) => decode_spec_id(id).map(Self::Standard),
                 BinaryForkId::Taiko(fork) => Ok(Self::Taiko(fork)),
             };
         }
@@ -440,6 +445,23 @@ impl<'de> Deserialize<'de> for ForkId {
         let s = String::deserialize(deserializer)?;
         Self::from_str(&s).map_err(serde::de::Error::custom)
     }
+}
+
+// The original enum encoded the fork name in JSON and its u32 variant index in bincode.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes fields by reference"
+)]
+fn serialize_spec_id<S: Serializer>(&spec: &SpecId, serializer: S) -> Result<S::Ok, S::Error> {
+    if serializer.is_human_readable() {
+        serializer.serialize_str(spec.name())
+    } else {
+        serializer.serialize_u32(spec.into())
+    }
+}
+
+fn decode_spec_id<E: serde::de::Error>(id: u32) -> Result<SpecId, E> {
+    SpecId::try_from_u32(id).ok_or_else(|| E::custom(format!("unknown SpecId index: {id}")))
 }
 
 fn parse_spec_id_str(value: &str) -> Result<SpecId, String> {
@@ -451,7 +473,9 @@ where
     D: Deserializer<'de>,
 {
     if !deserializer.is_human_readable() {
-        return Option::<SpecId>::deserialize(deserializer);
+        return Option::<u32>::deserialize(deserializer)?
+            .map(decode_spec_id)
+            .transpose();
     }
 
     let Some(value) = Option::<String>::deserialize(deserializer)? else {
@@ -468,10 +492,8 @@ fn deserialize_spec_id<'de, D>(deserializer: D) -> Result<SpecId, D::Error>
 where
     D: Deserializer<'de>,
 {
-    // For binary formats (bincode), deserialize the enum directly so it stays symmetric
-    // with `Serialize` (and works across host/guest).
     if !deserializer.is_human_readable() {
-        return SpecId::deserialize(deserializer);
+        return decode_spec_id(u32::deserialize(deserializer)?);
     }
 
     // For JSON, accept fork names as strings (including Taiko-specific names).
@@ -531,6 +553,7 @@ where
 pub struct ChainSpec {
     pub name: String,
     pub chain_id: ChainId,
+    #[serde(serialize_with = "serialize_spec_id")]
     pub max_spec_id: SpecId,
     pub hard_forks: BTreeMap<ForkId, ForkCondition>,
     pub eip_1559_constants: Eip1559Constants,
@@ -1182,6 +1205,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fork_ids_keep_the_pre_migration_wire_format() {
+        for (spec, name, index) in [
+            (SpecId::SHANGHAI, "SHANGHAI", 10_u32),
+            (SpecId::OSAKA, "OSAKA", 13),
+            (SpecId::AMSTERDAM, "AMSTERDAM", 14),
+        ] {
+            let fork = ForkId::Standard(spec);
+            let encoded = [0_u32.to_le_bytes(), index.to_le_bytes()].concat();
+            assert_eq!(bincode::serialize(&fork).unwrap(), encoded);
+            assert_eq!(bincode::deserialize::<ForkId>(&encoded).unwrap(), fork);
+            assert_eq!(serde_json::to_value(fork).unwrap(), name);
+            assert_eq!(ForkId::from_str(name).unwrap(), fork);
+        }
+        assert!(bincode::deserialize::<ForkId>(&[0, 0, 0, 0, 255, 255, 255, 255]).is_err());
+        assert!(ForkId::from_str("osaka").is_err());
+    }
+
     #[cfg(feature = "chain-spec-json")]
     #[test]
     fn chain_spec_json_to_bincode_roundtrip_default_list() -> Result<()> {
@@ -1309,7 +1350,13 @@ mod tests {
             .ok_or_else(|| anyhow!("missing hoodi spec"))?;
 
         assert_eq!(ethereum.chain_id, RETH_MAINNET.chain.id());
-        assert_eq!(ethereum.max_spec_id, SpecId::OSAKA);
+        assert_eq!(ethereum.max_spec_id, SpecId::AMSTERDAM);
+        assert_eq!(
+            ethereum
+                .hard_forks
+                .get(&ForkId::Standard(SpecId::AMSTERDAM)),
+            Some(&ForkCondition::Timestamp(1_800_974_423))
+        );
         assert_eq!(
             ethereum
                 .hard_forks
@@ -1334,7 +1381,11 @@ mod tests {
         );
 
         assert_eq!(hoodi.chain_id, RETH_HOODI.chain.id());
-        assert_eq!(hoodi.max_spec_id, SpecId::OSAKA);
+        assert_eq!(hoodi.max_spec_id, SpecId::AMSTERDAM);
+        assert_eq!(
+            hoodi.hard_forks.get(&ForkId::Standard(SpecId::AMSTERDAM)),
+            Some(&ForkCondition::Timestamp(1_797_361_944))
+        );
         assert_eq!(
             hoodi.hard_forks.get(&ForkId::Standard(SpecId::PRAGUE)),
             Some(&ForkCondition::Timestamp(1_742_999_832))

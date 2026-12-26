@@ -16,7 +16,7 @@ kzg-host = ["dep:c-kzg"]
 
 alethia-reth-chainspec.workspace = true
 
-reth-revm.workspace = true
+evm2 = { workspace = true, features = ["serde"] }
 reth-chainspec.workspace = true
 reth-consensus.workspace = true
 reth-ethereum-primitives.workspace = true

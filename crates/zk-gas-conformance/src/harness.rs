@@ -1,26 +1,24 @@
 //! Runs one harness vector through alethia-reth's production `TaikoEvmFactory`.
 //!
-//! The factory installs the Unzen zk gas schedule and, on 32-bit targets, the wide-length charging
-//! adapter, so the same code measures a 64-bit host and the riscv32 RISC Zero guest.
+//! The factory installs the Unzen zk gas schedule and charges lengths as u64 on both the
+//! 64-bit host and the riscv32 RISC Zero guest.
 
 use std::collections::BTreeMap;
 
 use alethia_reth_evm::{
+    evm::TaikoEvm,
     factory::TaikoEvmFactory,
     spec::TaikoSpecId,
-    zk_gas::{adapter::ZK_GAS_LIMIT_ERR, unzen::BLOCK_ZK_GAS_LIMIT},
+    zk_gas::{adapter::ZkGasLimitExceeded, unzen::BLOCK_ZK_GAS_LIMIT},
 };
-use alloy_evm::{Evm, EvmEnv, EvmFactory};
-use alloy_primitives::{Address, Bytes, U64, U256};
-use reth_revm::{
-    context::{
-        BlockEnv, CfgEnv, TxEnv,
-        result::{EVMError, ExecutionResult},
-    },
-    db::InMemoryDB,
-    inspector::NoOpInspector,
-    primitives::TxKind,
-    state::{AccountInfo, Bytecode},
+use alloy_consensus::TxLegacy;
+use alloy_primitives::{Address, Bytes, TxKind, U64, U256};
+use evm2::{
+    AccountInfo,
+    bytecode::Bytecode,
+    env::BlockEnvExt,
+    ethereum::{RecoveredTxEnvelope, TxEnvelope},
+    evm::InMemoryDB,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,9 +27,6 @@ const HARNESS_CHAIN_ID: u64 = 167_001;
 
 /// Intrinsic gas of a call with empty calldata; the top frame starts with exactly `frame_gas`.
 const EMPTY_CALL_INTRINSIC_GAS: u64 = 21_000;
-
-/// The plain (no-inspector) EVM the production factory builds over an in-memory pre-state.
-type FactoryEvm = <TaikoEvmFactory as EvmFactory>::Evm<InMemoryDB, NoOpInspector>;
 
 /// The input of a harness vector: one tx from `caller` to `to` with empty calldata, value 0,
 /// gas price 0 and base fee 0.
@@ -222,8 +217,8 @@ pub fn run_cases(cases: &[GuestCase]) -> Result<GuestOutput, String> {
     })
 }
 
-/// Builds the factory EVM over the vector's pre-state.
-fn factory_evm(input: &HarnessInput) -> Result<FactoryEvm, String> {
+/// Build the Unzen EVM over the vector's pre-state with both gas caps raised to `u64::MAX`.
+fn factory_evm(input: &HarnessInput) -> Result<TaikoEvm<'static>, String> {
     let limit: u64 = input.zk_block_limit.to();
     if limit != BLOCK_ZK_GAS_LIMIT {
         return Err(format!(
@@ -231,18 +226,26 @@ fn factory_evm(input: &HarnessInput) -> Result<FactoryEvm, String> {
              production factory meters with"
         ));
     }
-    Ok(TaikoEvmFactory.create_evm(harness_db(&input.alloc)?, harness_env(input)))
+    let block = BlockEnvExt {
+        number: input.number,
+        beneficiary: input.coinbase,
+        timestamp: input.timestamp,
+        gas_limit: U256::from(u64::MAX),
+        basefee: U256::ZERO,
+        ..Default::default()
+    };
+    let mut env = TaikoEvmFactory.evm_env(TaikoSpecId::UNZEN, block, HARNESS_CHAIN_ID);
+    env.version.tx_gas_limit_cap = u64::MAX;
+    Ok(TaikoEvmFactory.create_evm(harness_db(&input.alloc)?, env))
 }
 
 /// Executes the harness tx and reads the frame's zk gas from the production meter.
-fn transact(evm: &mut FactoryEvm, input: &HarnessInput) -> Result<FrameResult, String> {
-    let status = match evm.transact(harness_tx(input)?) {
-        Ok(result) => match result.result {
-            ExecutionResult::Success { .. } => FrameStatus::Success,
-            ExecutionResult::Revert { .. } => FrameStatus::Revert,
-            ExecutionResult::Halt { .. } => FrameStatus::Halt,
-        },
-        Err(EVMError::Custom(message)) if message == ZK_GAS_LIMIT_ERR => {
+fn transact(evm: &mut TaikoEvm<'_>, input: &HarnessInput) -> Result<FrameResult, String> {
+    let status = match evm.call_tx(&harness_tx(input)?) {
+        Ok(result) if result.is_success() => FrameStatus::Success,
+        Ok(result) if result.is_revert() => FrameStatus::Revert,
+        Ok(_) => FrameStatus::Halt,
+        Err(err) if ZkGasLimitExceeded::matches(&err) => {
             return Ok(FrameResult {
                 frame_zk_gas: None,
                 status: FrameStatus::ZkLimit,
@@ -257,24 +260,6 @@ fn transact(evm: &mut FactoryEvm, input: &HarnessInput) -> Result<FrameResult, S
         frame_zk_gas: Some(meter.tx_zk_gas_used()),
         status,
     })
-}
-
-/// Unzen environment with the tx gas cap and the block gas limit raised to `u64::MAX` and a zero
-/// base fee.
-fn harness_env(input: &HarnessInput) -> EvmEnv<TaikoSpecId> {
-    let mut cfg_env = CfgEnv::new()
-        .with_chain_id(HARNESS_CHAIN_ID)
-        .with_spec_and_mainnet_gas_params(TaikoSpecId::UNZEN);
-    cfg_env.tx_gas_limit_cap = Some(u64::MAX);
-    let block_env = BlockEnv {
-        number: input.number,
-        beneficiary: input.coinbase,
-        timestamp: input.timestamp,
-        gas_limit: u64::MAX,
-        basefee: 0,
-        ..Default::default()
-    };
-    EvmEnv::new(cfg_env, block_env)
 }
 
 /// In-memory pre-state holding every `alloc` account.
@@ -292,17 +277,16 @@ fn harness_db(alloc: &BTreeMap<Address, AllocAccount>) -> Result<InMemoryDB, Str
             info.code_hash = bytecode.hash_slow();
             info.code = Some(bytecode);
         }
-        db.insert_account_info(*address, info);
+        db.insert_account_info(address, info);
         for (slot, value) in &account.storage {
-            db.insert_account_storage(*address, *slot, *value)
-                .map_err(|err| format!("storage insert at {address}: {err:?}"))?;
+            db.insert_account_storage(address, slot, value);
         }
     }
     Ok(db)
 }
 
 /// The harness tx: `caller` calls `to` with empty calldata, value 0 and gas price 0.
-fn harness_tx(input: &HarnessInput) -> Result<TxEnv, String> {
+fn harness_tx(input: &HarnessInput) -> Result<RecoveredTxEnvelope, String> {
     let frame_gas: u64 = input.frame_gas.to();
     let gas_limit = frame_gas
         .checked_add(EMPTY_CALL_INTRINSIC_GAS)
@@ -311,17 +295,16 @@ fn harness_tx(input: &HarnessInput) -> Result<TxEnv, String> {
         .alloc
         .get(&input.caller)
         .map_or(0, |account| account.nonce.to());
-    TxEnv::builder()
-        .caller(input.caller)
-        .kind(TxKind::Call(input.to))
-        .chain_id(Some(HARNESS_CHAIN_ID))
-        .nonce(nonce)
-        .gas_limit(gas_limit)
-        .gas_price(0)
-        .value(U256::ZERO)
-        .data(Bytes::new())
-        .build()
-        .map_err(|err| format!("harness tx env: {err:?}"))
+    Ok(RecoveredTxEnvelope::new_unchecked(
+        TxEnvelope::Legacy(TxLegacy {
+            chain_id: Some(HARNESS_CHAIN_ID),
+            to: TxKind::Call(input.to),
+            nonce,
+            gas_limit,
+            ..Default::default()
+        }),
+        input.caller,
+    ))
 }
 
 /// Maps a harness run's trace records to its charges: a leading reset, then only step and

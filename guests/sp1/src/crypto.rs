@@ -17,8 +17,8 @@ mod modexp;
 mod modexp_tests;
 
 use alloy_primitives::keccak256;
-use revm_precompile::bls12_381::{G1Point, G1PointScalar, G2Point, G2PointScalar};
-use revm_precompile::{install_crypto, Crypto, PrecompileHalt};
+use bls::{G1Point, G1PointScalar, G2Point, G2PointScalar};
+use evm2::{install_crypto, Crypto, PrecompileHalt};
 
 #[derive(Debug)]
 pub struct Sp1GuestCrypto;
@@ -83,22 +83,35 @@ impl Crypto for Sp1GuestCrypto {
     ) -> Result<[u8; 32], PrecompileHalt> {
         use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
 
-        let mut sig = Signature::from_slice(sig).map_err(|_| {
-            PrecompileHalt::other_static("patched k256 deserialize signature failed")
-        })?;
+        let mut sig =
+            Signature::from_slice(sig).map_err(|_| PrecompileHalt::Secp256k1RecoverFailed)?;
         if let Some(sig_normalized) = sig.normalize_s() {
             sig = sig_normalized;
             recid ^= 1;
         }
 
-        let recid = RecoveryId::from_byte(recid)
-            .ok_or_else(|| PrecompileHalt::other_static("invalid recovery ID"))?;
+        let recid = RecoveryId::from_byte(recid).ok_or(PrecompileHalt::Secp256k1RecoverFailed)?;
         let recovered_key = VerifyingKey::recover_from_prehash(msg, &sig, recid)
             .map_err(|_| PrecompileHalt::Secp256k1RecoverFailed)?;
 
         let mut hash = keccak256(&recovered_key.to_encoded_point(false).as_bytes()[1..]);
         hash[..12].fill(0);
         Ok(*hash)
+    }
+
+    // evm2 uses p256 0.14. Keep SP1's patched 0.13 provider for P256VERIFY.
+    fn secp256r1_verify_signature(&self, msg: &[u8; 32], sig: &[u8; 64], pk: &[u8; 64]) -> bool {
+        use p256::{
+            ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey},
+            EncodedPoint,
+        };
+
+        let Ok(signature) = Signature::from_slice(sig) else {
+            return false;
+        };
+        let point = EncodedPoint::from_untagged_bytes(&(*pk).into());
+        VerifyingKey::from_encoded_point(&point)
+            .is_ok_and(|key| key.verify_prehash(msg, &signature).is_ok())
     }
 
     fn verify_kzg_proof(
@@ -112,7 +125,7 @@ impl Crypto for Sp1GuestCrypto {
     }
 
     // bn254_g1_add / bn254_g1_mul / bn254_pairing_check intentionally use the
-    // trait defaults → revm substrate-bn backend, which is Cargo-patched to
+    // trait defaults → evm2 substrate-bn backend, which is Cargo-patched to
     // sp1-patches/bn and hits SP1 BN254 syscalls.
 }
 
@@ -124,7 +137,25 @@ pub fn install_guest_crypto() {
 mod tests {
     use super::*;
     use alloy_primitives::hex;
-    use revm_precompile::crypto;
+    use evm2::crypto;
+
+    #[test]
+    fn p256_verifies_a_prehash_and_rejects_malformed_inputs() {
+        // RIP-7212 vector used by evm2.
+        let msg = hex!("4cee90eb86eaa050036147a12d49004b6b9c72bd725d39d4785011fe190f0b4d");
+        let sig = hex!(
+            "a73bd4903f0ce3b639bbbf6e8e80d16931ff4bcf5993d58468e8fb19086e8cac"
+            "36dbcd03009df8c59286b162af3bd7fcc0450c9aa81be5d10d312af6c66b1d60"
+        );
+        let pk = hex!(
+            "4aebd3099c618202fcfe16ae7770b0c49ab5eadf74b754204a3bb6060e44eff3"
+            "7618b065f9832de4ca6ca971a7a1adc826d0f7c00181a5fb2ddf79ae00b4e10e"
+        );
+        assert!(Sp1GuestCrypto.secp256r1_verify_signature(&msg, &sig, &pk));
+        assert!(!Sp1GuestCrypto.secp256r1_verify_signature(&[0; 32], &sig, &pk));
+        assert!(!Sp1GuestCrypto.secp256r1_verify_signature(&msg, &[0; 64], &pk));
+        assert!(!Sp1GuestCrypto.secp256r1_verify_signature(&msg, &sig, &[0; 64]));
+    }
 
     #[test]
     fn install_guest_crypto_registers_sp1_provider() {
@@ -173,7 +204,7 @@ mod tests {
             "2243525c5efd4b9c3d3c45ac0ca3fe4dd85e830a4ce6b65fa1eeaee202839703\
              301d1d33be6da8e509df21cc35964723180eed7532537db9ae5e7d48f195c915"
         );
-        // EVM always feeds 32-byte big-endian scalars (revm pads inputs).
+        // EVM always feeds 32-byte big-endian scalars (evm2 pads inputs).
         let mut scalar_one = [0u8; 32];
         scalar_one[31] = 1;
         let mut scalar_two = [0u8; 32];

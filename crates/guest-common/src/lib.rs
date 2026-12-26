@@ -15,7 +15,7 @@ use alloy_consensus::{
     transaction::{SignerRecoverable, Transaction as _},
     BlockHeader as _, Header,
 };
-use alloy_eips_execution::eip2718::Decodable2718;
+use alloy_eips::eip2718::Decodable2718;
 use alloy_primitives::{Address, B256, U256};
 use anyhow::{ensure, Context, Result};
 use raiko2_primitives::{

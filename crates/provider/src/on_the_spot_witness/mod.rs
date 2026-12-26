@@ -83,19 +83,14 @@ where
     debug!(%block_hash, "Executing block on dedicated thread");
     let current_span = Span::current();
 
-    let (execution_result, db) = tokio::task::spawn_blocking(move || {
+    let (execution_result, mut db) = tokio::task::spawn_blocking(move || {
         current_span.in_scope(|| {
-            let executor = evm_config.executor(db);
-            let mut database_capture: Option<Box<db::PreflightDb<db::ProviderDb<N, P>>>> = None;
-            let outcome = executor.execute_with_state_closure(&recovered_block, |state| {
-                database_capture = Some(Box::new(state.database.clone()));
-            });
-            (outcome, database_capture)
+            let outcome = evm_config.executor(&mut db).execute(&recovered_block);
+            (outcome, db)
         })
     })
     .await?;
     let execution_outcome = execution_result?;
-    let mut db = db.context("preflight db capture missing after execution")?;
 
     debug!("Building pre-state proofs");
     let (mut state_trie, mut storage_tries) = db.state_proof().await?;

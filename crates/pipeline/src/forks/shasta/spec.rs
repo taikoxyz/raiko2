@@ -189,8 +189,7 @@ where
                 .preflight
                 .rpc_client_config
                 .as_ref()
-                .map(preflight_rpc_client_config)
-                .unwrap_or_default();
+                .map_or_default(preflight_rpc_client_config);
             verify_guest_input_checkpoint_against_l2_rpc(&input, verify_rpc, &rpc_client_config)
                 .await?;
         }
@@ -543,7 +542,7 @@ async fn build_canonical_preflight_from_parts<P: Provider>(
     info!(
         proposal_id = ctx.request.proposal_id,
         block_count = block_numbers.len(),
-        tx_list_count = tx_lists.as_ref().map(Vec::len).unwrap_or_default(),
+        tx_list_count = tx_lists.as_ref().map_or_default(Vec::len),
         "derived shasta tx-list witness inputs"
     );
     let witnesses = fetch_preflight_witnesses(
@@ -2117,7 +2116,7 @@ mod tests {
             self.witness_calls.fetch_add(1, Ordering::SeqCst);
             if self
                 .witness_failures
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
                     (remaining > 0).then(|| remaining - 1)
                 })
                 .is_ok()

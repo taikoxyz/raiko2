@@ -1,6 +1,6 @@
 --- a/ale-evm/src/zk_gas/adapter.rs
 +++ b/ale-evm/src/zk_gas/adapter.rs
-@@ -86,6 +86,8 @@
+@@ -86,9 +86,37 @@
  }
 
  /// Raises an execution error that cannot be caught by a parent CALL.
@@ -9,7 +9,36 @@
  fn abort(interp: &mut Interpreter<'_, '_, TaikoEvmTypes>) {
      let stop = interp.fail(ExecutionError::Fatal(AnyError::new(ZkGasLimitExceeded)));
      interp.set_stop(stop);
-@@ -99,10 +101,11 @@
++}
++
++impl<I: Inspector<TaikoEvmTypes>> ZkGasInspector<I> {
++    // Keep the normal step free of register spills for gas restoration. The inner
++    // inspector must see the restored gas before we charge the step.
++    #[cold]
++    #[inline(never)]
++    fn finish_halt(&mut self, interp: &mut Interpreter<'_, '_, TaikoEvmTypes>, stop: InstrStop) {
++        if let Some(step) = &self.pending {
++            step.operands.restore_halt_gas(interp, step.opcode, step.gas_before, stop);
++        }
++        self.finish_step(interp);
++    }
++
++    #[inline(always)]
++    fn finish_step(&mut self, interp: &mut Interpreter<'_, '_, TaikoEvmTypes>) {
++        let pending = self.pending.take();
++        self.inner.step_end(interp);
++        let Some(step) = pending else { return };
++        let gas_after = interp.gas().remaining();
++        if let Some(meter) = interp.host().ext_mut().meter.as_mut() &&
++            step.charge(meter, gas_after, false).is_err()
++        {
++            abort(interp);
++        }
++    }
+ }
+
+ impl<I: Inspector<TaikoEvmTypes>> Inspector<TaikoEvmTypes> for ZkGasInspector<I> {
+@@ -99,10 +127,11 @@
 
      /// Saves the instruction and its available gas before any execution or inspector changes.
      fn step(&mut self, interp: &mut Interpreter<'_, '_, TaikoEvmTypes>) {
@@ -23,7 +52,7 @@
              #[cfg(any(test, feature = "zk-gas-trace"))]
              depth: usize::from(interp.message().depth) + 1,
              #[cfg(any(test, feature = "zk-gas-trace"))]
-@@ -118,17 +121,18 @@
+@@ -118,23 +147,13 @@
 
      /// Charges the completed step unless a dispatch hook already charged it.
      fn step_end(&mut self, interp: &mut Interpreter<'_, '_, TaikoEvmTypes>) {
@@ -31,22 +60,117 @@
 -            self.inner.step_end(interp);
 -            return;
 -        };
-+        // Borrow the saved operands only on a halt. Taking the step first would copy them
-+        // onto the guest stack even for successful instructions.
          if let Err(stop) = interp.result() &&
              stop.is_out_of_gas() &&
--            stop != InstrStop::OutOfGas
-+            stop != InstrStop::OutOfGas &&
-+            let Some(step) = &self.pending
+             stop != InstrStop::OutOfGas
          {
-             step.operands.restore_halt_gas(interp, step.opcode, step.gas_before, stop);
+-            step.operands.restore_halt_gas(interp, step.opcode, step.gas_before, stop);
+-        }
+-        self.inner.step_end(interp);
+-        let gas_after = interp.gas().remaining();
+-        if let Some(meter) = interp.host().ext_mut().meter.as_mut() &&
+-            step.charge(meter, gas_after, false).is_err()
+-        {
+-            abort(interp);
+-        }
++            return self.finish_halt(interp, stop);
++        }
++        self.finish_step(interp);
+     }
+
+     /// Forwards the log while its emitting frame is still active.
+--- a/ale-evm/src/zk_gas/meter.rs
++++ b/ale-evm/src/zk_gas/meter.rs
+@@ -21,8 +21,8 @@
+     block_zk_gas_used: u64,
+     /// In-flight zk gas accumulated for the currently executing transaction.
+     tx_zk_gas_used: u64,
+-    /// Remaining block zk gas budget after finalized and in-flight transaction charges.
+-    remaining_zk_gas: u64,
++    /// Block limit minus finalized usage. Only commits and reservations change this cap.
++    tx_zk_limit: u64,
+     /// Test-only receiver of every zk gas event; see [`super::trace`].
+     #[cfg(any(test, feature = "zk-gas-trace"))]
+     trace: Option<Box<dyn ZkGasTraceSink>>,
+@@ -35,7 +35,7 @@
+             schedule,
+             block_zk_gas_used: 0,
+             tx_zk_gas_used: 0,
+-            remaining_zk_gas: schedule.block_limit,
++            tx_zk_limit: schedule.block_limit,
+             #[cfg(any(test, feature = "zk-gas-trace"))]
+             trace: None,
          }
-+        let pending = self.pending.take();
-         self.inner.step_end(interp);
-+        let Some(step) = pending else { return };
-         let gas_after = interp.gas().remaining();
-         if let Some(meter) = interp.host().ext_mut().meter.as_mut() &&
-             step.charge(meter, gas_after, false).is_err()
+@@ -57,10 +57,7 @@
+             schedule,
+             block_zk_gas_used,
+             tx_zk_gas_used,
+-            remaining_zk_gas: schedule
+-                .block_limit
+-                .saturating_sub(block_zk_gas_used)
+-                .saturating_sub(tx_zk_gas_used),
++            tx_zk_limit: schedule.block_limit.saturating_sub(block_zk_gas_used),
+             trace: None,
+         }
+     }
+@@ -68,7 +65,6 @@
+     /// Resets the in-flight zk gas for the current transaction.
+     pub fn reset_transaction(&mut self) {
+         self.tx_zk_gas_used = 0;
+-        self.remaining_zk_gas = self.schedule.block_limit.saturating_sub(self.block_zk_gas_used);
+         #[cfg(any(test, feature = "zk-gas-trace"))]
+         self.trace_event(ZkGasTraceEvent::TxReset);
+     }
+@@ -85,6 +81,7 @@
+         #[cfg(any(test, feature = "zk-gas-trace"))]
+         self.trace_event(ZkGasTraceEvent::TxCommit { tx_zk: self.tx_zk_gas_used });
+         self.block_zk_gas_used = next_block;
++        self.tx_zk_limit = self.schedule.block_limit - next_block;
+         self.tx_zk_gas_used = 0;
+         Ok(())
+     }
+@@ -97,11 +94,13 @@
+     pub fn reserve_block_budget(&mut self, amount: u64) -> Result<(), ZkGasOutcome> {
+         let next_block =
+             self.block_zk_gas_used.checked_add(amount).ok_or(ZkGasOutcome::LimitExceeded)?;
+-        if next_block > self.schedule.block_limit || amount > self.remaining_zk_gas {
++        let limit =
++            self.schedule.block_limit.checked_sub(next_block).ok_or(ZkGasOutcome::LimitExceeded)?;
++        if self.tx_zk_gas_used > limit {
+             return Err(ZkGasOutcome::LimitExceeded);
+         }
+         self.block_zk_gas_used = next_block;
+-        self.remaining_zk_gas -= amount;
++        self.tx_zk_limit = limit;
+         Ok(())
+     }
+
+@@ -120,8 +119,7 @@
+     /// In-flight usage is ignored: the check is meant for the point between transactions, after
+     /// the previous transaction's zk gas was committed or discarded.
+     pub const fn can_fit_tx_intrinsic(&self) -> bool {
+-        self.schedule.block_limit.saturating_sub(self.block_zk_gas_used) >=
+-            self.schedule.tx_intrinsic_zk_gas
++        self.tx_zk_limit >= self.schedule.tx_intrinsic_zk_gas
+     }
+
+     /// Returns the finalized zk gas from fully committed transactions.
+@@ -186,12 +184,11 @@
+     /// Applies a checked zk gas charge against the current transaction and block budget.
+     #[inline(always)]
+     fn charge_amount(&mut self, charge: u64) -> Result<(), ZkGasOutcome> {
+-        if charge > self.remaining_zk_gas {
++        let used = self.tx_zk_gas_used.checked_add(charge).ok_or(ZkGasOutcome::LimitExceeded)?;
++        if used > self.tx_zk_limit {
+             return Err(ZkGasOutcome::LimitExceeded);
+         }
+-        self.tx_zk_gas_used =
+-            self.tx_zk_gas_used.checked_add(charge).ok_or(ZkGasOutcome::LimitExceeded)?;
+-        self.remaining_zk_gas -= charge;
++        self.tx_zk_gas_used = used;
+         Ok(())
+     }
+ }
 --- a/ale-evm/src/zk_gas/operands.rs
 +++ b/ale-evm/src/zk_gas/operands.rs
 @@ -60,21 +60,40 @@
@@ -103,6 +227,35 @@
          };
          Self {
              len: len.and_then(|word| u64::try_from(word).ok()),
+--- a/ale-evm/src/zk_gas/tests.rs
++++ b/ale-evm/src/zk_gas/tests.rs
+@@ -114,6 +114,26 @@
+
+     assert_eq!(meter.reserve_block_budget(2), Err(ZkGasOutcome::LimitExceeded));
+     assert_eq!(meter.block_zk_gas_used(), schedule.block_limit - 1);
++}
++
++#[test]
++fn reservations_and_commits_bound_subsequent_charges_after_reset() {
++    let schedule = &UNZEN_ZK_GAS_SCHEDULE;
++    let mut meter = ZkGasMeter::new(schedule);
++    meter.charge_opcode(0xf0, 3).expect("in-flight charge");
++    assert_eq!(
++        meter.reserve_block_budget(schedule.block_limit - 2),
++        Err(ZkGasOutcome::LimitExceeded)
++    );
++    meter.reserve_block_budget(schedule.block_limit - 4).expect("reserve");
++    assert_eq!(meter.charge_opcode(0xf0, 2), Err(ZkGasOutcome::LimitExceeded));
++    meter.commit_transaction().expect("commit");
++    assert_eq!(meter.block_zk_gas_used(), schedule.block_limit - 1);
++
++    meter.charge_opcode(0xf0, 1).expect("last unit");
++    meter.reset_transaction();
++    assert_eq!(meter.charge_opcode(0xf0, 2), Err(ZkGasOutcome::LimitExceeded));
++    meter.charge_opcode(0xf0, 1).expect("last unit");
+ }
+
+ #[test]
 --- a/ale-evm/Cargo.toml
 +++ b/ale-evm/Cargo.toml
 @@ -1,9 +1,9 @@

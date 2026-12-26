@@ -131,5 +131,16 @@ fn locked_sp1_guest_resolves_both_engine_overrides() -> Result<()> {
         fs::read(stage.0.join("Cargo.lock"))?,
         fs::read(root.join("guests/sp1/Cargo.lock"))?
     );
-    Ok(())
+
+    // The unpatched host and a tracing build both miss the SP1 cursor fast path.
+    // Keep the stage alive and let Cargo resolve the same two path overrides here.
+    let mut test = Command::new(env!("CARGO"));
+    test.current_dir(&stage.0)
+        .env("EVM2_DISPATCH_BACKEND", "packed")
+        .args(["test", "--locked", "--manifest-path"])
+        .arg(root.join("crates/zk-gas-conformance/Cargo.toml"))
+        .arg("--target-dir")
+        .arg(root.join("guests/sp1/target"))
+        .args(["--lib", "harness::steps"]);
+    util::run(test)
 }

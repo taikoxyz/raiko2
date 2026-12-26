@@ -81,6 +81,11 @@ Only the SP1 workspace patches revm-bytecode 43.0.0. The local copy under
 upstream source are confined to `src/legacy/jump_map.rs` and its submodule.
 When updating REVM, rerun the SP1 differential tests against the new decoder.
 
+The SP1 workspace also patches embedded-alloc 0.6.0, the heap that `sp1-zkvm`
+links. The replacement in `guests/sp1/embedded-alloc` keeps one free list for
+each block size and never splits or merges a block. When updating `sp1-zkvm`,
+check that it still depends on this version, or Cargo ignores the patch.
+
 ```bash
 cargo test --locked --manifest-path guests/sp1/Cargo.toml --lib jump_tests
 ```

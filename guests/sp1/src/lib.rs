@@ -6,6 +6,8 @@ pub mod precompile_lab_impl;
 pub mod revm_opcode_lab_impl;
 
 #[cfg(test)]
+mod alloc_tests;
+#[cfg(test)]
 mod jump_tests;
 
 #[cfg(test)]

@@ -4,10 +4,10 @@ use std::alloc::{GlobalAlloc, Layout};
 const REGION: usize = 1 << 24;
 
 fn with_heap(size: usize, test: impl FnOnce(&TlsfHeap)) {
-    let region = vec![0u128; size / 16];
+    let mut region = vec![0u128; size / 16];
     let heap = TlsfHeap::empty();
     // SAFETY: `region` outlives the heap, and only the heap uses it.
-    unsafe { heap.init(region.as_ptr() as usize, size) };
+    unsafe { heap.init(region.as_mut_ptr() as usize, size) };
     test(&heap);
 }
 

@@ -3,7 +3,7 @@ use core::{cmp::Ordering, fmt, hash};
 use primitives::{hex, Bytes};
 use std::{borrow::Cow, sync::Arc, vec::Vec};
 
-mod deferred;
+#[cfg_attr(zisk_guest, path = "jump_map/deferred_zisk.rs")] mod deferred;
 use deferred::Deferred;
 
 /// Valid legacy jump destinations, stored as a bitmap or derived from code.

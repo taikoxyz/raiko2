@@ -2,9 +2,10 @@
 
 use std::{
     cell::LazyCell,
+    collections::HashSet,
     fs::File,
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::{Path, PathBuf, absolute},
 };
 
 use alloy_primitives::{Address, B256, U256};
@@ -92,16 +93,14 @@ impl Cli {
             ),
             Mode::Plonk | Mode::Groth16 => {}
         }
-        ensure!(
-            self.output.is_none() || self.output != self.save_range,
-            "output paths must differ"
-        );
+        let mut outputs = HashSet::new();
         for path in self
             .output
             .iter()
             .chain(&self.save_range)
             .chain(&self.zisk_input)
         {
+            ensure!(outputs.insert(absolute(path)?), "output paths must differ");
             ensure!(
                 !path.try_exists()?,
                 "output already exists at {}",

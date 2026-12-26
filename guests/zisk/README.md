@@ -28,6 +28,16 @@ bash ziskup --version 1.5.0-alpha --cpu --nokey
 export PATH="$HOME/.zisk/bin:$PATH"
 ```
 
+The 1.5.0-alpha archives were replaced on 24 December 2026. The first ones had no `zisk-estimate`, and
+both report the same version. If the command is missing, run `ziskup` again or build it from the tag,
+outside this repository:
+
+```bash
+git clone --depth 1 -b v1.5.0-alpha https://github.com/0xPolygonHermez/zisk.git
+(cd zisk && cargo build --release --locked -p zisk-estimator --bin zisk-estimate)
+export PATH="$PWD/zisk/target/release:$PATH"
+```
+
 Build from this directory, because Cargo reads the C compiler and archiver from `.cargo/config.toml`
 here:
 

@@ -37,7 +37,7 @@ impl AncestorHashes {
 /// database is not available or desired.
 #[derive(Debug)]
 #[allow(clippy::redundant_pub_crate)]
-pub(super) struct WitnessDatabase<'a, T>
+pub(super) struct WitnessDatabase<'a, T, const BLOCK_CACHE: bool = false>
 where
     T: StatelessTrie,
 {
@@ -59,6 +59,17 @@ impl<'a, T> WitnessDatabase<'a, T>
 where
     T: StatelessTrie,
 {
+    /// Strict replay uses one block-local cache above the executor's batch cache.
+    /// Direct execution has no such layer and keeps caching storage reads.
+    #[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]
+    pub(super) fn with_block_cache(self) -> WitnessDatabase<'a, T, true> {
+        WitnessDatabase {
+            block_hashes: self.block_hashes,
+            bytecode: self.bytecode,
+            trie: self.trie,
+        }
+    }
+
     /// Creates a new [`WitnessDatabase`] instance.
     ///
     /// # Assumptions
@@ -87,12 +98,17 @@ where
     }
 }
 
-impl<T> Database for WitnessDatabase<'_, T>
+impl<T, const BLOCK_CACHE: bool> Database for WitnessDatabase<'_, T, BLOCK_CACHE>
 where
     T: StatelessTrie,
 {
     /// The database error type.
     type Error = ProviderError;
+
+    #[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]
+    fn storage_reads_cached_by_caller(&self) -> bool {
+        BLOCK_CACHE
+    }
 
     // The SP1 cache can use our checked contiguous window directly.
     #[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]

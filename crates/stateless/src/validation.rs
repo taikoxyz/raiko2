@@ -588,6 +588,8 @@ where
 
     // Create an in-memory database that will use the reads to validate the block
     let db = WitnessDatabase::new(&trie, bytecode, ancestor_hashes);
+    #[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]
+    let db = db.with_block_cache();
 
     // Strict replay executes every committed transaction. Take the BAL before consuming
     // the executor so post-execution validation compares an independently computed hash.

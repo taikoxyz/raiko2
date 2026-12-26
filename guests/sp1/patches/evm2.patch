@@ -128,7 +128,34 @@
                  let _ = cached.set(jump_table);
 --- a/evm2/src/evm/db/cache.rs
 +++ b/evm2/src/evm/db/cache.rs
-@@ -423,6 +423,10 @@
+@@ -404,7 +404,10 @@
+                             return Ok(Word::ZERO);
+                         }
+                         let value = self.db.get_storage(address, key)?;
+-                        Ok(*slot.insert(value))
++                        if !self.db.storage_reads_cached_by_caller() {
++                            slot.insert(value);
++                        }
++                        Ok(value)
+                     }
+                 }
+             }
+@@ -413,9 +416,11 @@
+                     return Ok(Word::ZERO);
+                 }
+                 let value = self.db.get_storage(address, key)?;
+-                let mut storage = AccountStorageCache::default();
+-                storage.slots.insert(*key, value);
+-                entry.insert(storage);
++                if !self.db.storage_reads_cached_by_caller() {
++                    let mut storage = AccountStorageCache::default();
++                    storage.slots.insert(*key, value);
++                    entry.insert(storage);
++                }
+                 Ok(value)
+             }
+         }
+@@ -423,6 +428,10 @@
 
      #[inline]
      fn get_block_hash(&mut self, number: &Word) -> DbResult<B256> {
@@ -139,18 +166,23 @@
          match self.cache.block_hashes.entry(*number) {
              Entry::Occupied(entry) => Ok(*entry.get()),
              Entry::Vacant(entry) => Ok(*entry.insert(self.db.get_block_hash(number)?)),
-@@ -558,6 +562,7 @@
+@@ -558,6 +567,8 @@
          code_loads: usize,
          storage_loads: usize,
          block_hash_loads: usize,
 +        has_window: bool,
++        cached_by_caller: bool,
      }
 
      impl crate::evm::Database for CountingDB {
-@@ -583,10 +588,26 @@
+@@ -583,10 +594,30 @@
              Ok(self.storage)
          }
 
++        fn storage_reads_cached_by_caller(&self) -> bool {
++            self.cached_by_caller
++        }
++
 +        fn has_block_hash_window(&self) -> bool {
 +            self.has_window
 +        }
@@ -174,12 +206,56 @@
      }
 
      #[test]
+@@ -783,6 +814,38 @@
+             ..CountingDB::default()
+         };
+         CacheDB::new(crate::evm::Db::new(db))
++    }
++
++    #[test]
++    fn caller_cached_reads_preserve_overrides_and_wipes() {
++        let address = Address::with_last_byte(1);
++        let key = Word::from(7);
++        let mut cache = counting_cache();
++        cache.db.inner_mut().cached_by_caller = true;
++
++        assert_eq!(cache.get_storage(&address, &key).unwrap(), Word::from(9));
++        assert!(cache.cache.storage.is_empty());
++        cache.insert_account_storage(&address, &key, &Word::from(5));
++        assert_eq!(cache.get_storage(&address, &key).unwrap(), Word::from(5));
++        assert_eq!(cache.get_storage(&address, &Word::ONE).unwrap(), Word::from(9));
++        assert_eq!(cache.cache.storage[&address].slots.len(), 1);
++
++        cache.cache.storage.get_mut(&address).unwrap().wipe();
++        assert_eq!(cache.get_storage(&address, &key).unwrap(), Word::ZERO);
++        assert_eq!(cache.db.inner().storage_loads, 2);
++    }
++
++    #[test]
++    fn caller_cached_reads_still_require_bal_coverage() {
++        let address = Address::with_last_byte(1);
++        let mut cache = cache_with_read_bal(address, false);
++        cache.db.inner_mut().cached_by_caller = true;
++        cache.insert_account_storage(&address, &Word::from(7), &Word::ONE);
++        cache.insert_account_storage(&address, &Word::from(8), &Word::ONE);
++        assert_eq!(cache.get_storage(&address, &Word::from(7)).unwrap(), Word::from(42));
++        let err = cache.get_storage(&address, &Word::from(8)).unwrap_err();
++        assert!(err.downcast_ref::<crate::evm::bal::BalError>().is_some());
++        assert_eq!(cache.db.inner().storage_loads, 0);
+     }
+
+     #[test]
 --- a/evm2/src/evm/db/mod.rs
 +++ b/evm2/src/evm/db/mod.rs
-@@ -39,6 +39,11 @@
+@@ -39,6 +39,16 @@
      /// Callers only request numbers inside the `BLOCKHASH` window, so a hash the database cannot
      /// provide is a database failure reported through the error, never a benign miss.
      fn get_block_hash(&mut self, number: &Word) -> Result<B256, Self::Error>;
++
++    /// The caller caches clean slots for this immutable snapshot. Local writes still win.
++    fn storage_reads_cached_by_caller(&self) -> bool {
++        false
++    }
 +
 +    /// True for a database that already owns the immutable ancestor window.
 +    fn has_block_hash_window(&self) -> bool {
@@ -188,10 +264,15 @@
  }
 
  /// Object-safe database adapter for typed database implementations.
-@@ -81,6 +86,11 @@
+@@ -81,6 +91,16 @@
  }
 
  impl<T: Database> DynDatabase for Db<T> {
++    #[inline]
++    fn storage_reads_cached_by_caller(&self) -> bool {
++        self.db.storage_reads_cached_by_caller()
++    }
++
 +    #[inline]
 +    fn has_block_hash_window(&self) -> bool {
 +        self.db.has_block_hash_window()
@@ -200,10 +281,15 @@
      #[inline]
      fn get_account(&mut self, address: &Address) -> DbResult<Option<AccountInfo>> {
          self.db.get_account(address).map_err(|err| {
-@@ -131,6 +141,11 @@
+@@ -131,6 +151,16 @@
      /// Callers only request numbers inside the `BLOCKHASH` window, so a hash the database cannot
      /// provide is a database failure reported through the error, never a benign miss.
      fn get_block_hash(&mut self, number: &Word) -> DbResult<B256>;
++
++    /// The caller caches clean slots for this immutable snapshot. Local writes still win.
++    fn storage_reads_cached_by_caller(&self) -> bool {
++        false
++    }
 +
 +    /// True for a database that already owns the immutable ancestor window.
 +    fn has_block_hash_window(&self) -> bool {

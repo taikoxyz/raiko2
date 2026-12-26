@@ -110,7 +110,7 @@ Consequences:
   `0x07`, and `0x08`.
 - RISC0 uses `ark-bls12-381` for BLS12-381. SP1 selects the patched `bls12_381` crate
   through its crypto hooks. The experimental feature exposes the field-to-curve maps.
-- For KZG (`0x0A`), RISC0 uses arkworks and SP1 uses the `kzg-rs` SP1 backend.
+- For KZG (`0x0A`), RISC0 uses arkworks and SP1 uses the patched `bls12_381` crate.
 
 `Sp1GuestCrypto::sha256` delegates to `sha2` and `secp256k1_ecrecover` to `k256`.
 `guests/sp1/Cargo.toml` selects SP1 forks of both crates.
@@ -158,12 +158,13 @@ host tests compare the result with revm and try dishonest hints.
 ## KZG Clarification
 
 For EVM calls to `0x0A`, revm handles gas, input length, the versioned hash and the return
-value. Both guests accelerate the SHA-256 step. SP1 also delegates proof verification to
-`KzgProof::verify_kzg_proof`, which needs only the first two G2 setup points. It checks the
-supplied field encodings and compressed points before the pairing check.
+value. Both guests accelerate the SHA-256 step. SP1 also verifies the proof in
+`guests/sp1/src/bls.rs`. It checks the supplied field encodings and compressed points, then checks
+`e(C - y G1 + z proof, G2) = e(proof, tau G2)`. Both G2 points are constants of the trusted setup,
+so the guest computes their line coefficients once and needs no G2 multiplication.
 
-Raiko2 verifies blob data separately in `crates/primitives/src/blob/util.rs`. That path
-shares the pinned `kzg-rs` library but never calls the EVM precompile.
+Raiko2 verifies blob data separately in `crates/primitives/src/blob/util.rs`. That path uses the
+pinned `kzg-rs` library but never calls the EVM precompile.
 
 ## What This Document Does Not Establish
 

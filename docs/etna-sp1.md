@@ -76,18 +76,19 @@ the saved boundary to exclude PUSH data. Without a hint the index stays
 empty until a jump needs a later span. The first span starts at byte zero.
 Changing the hint can change the work but cannot make an invalid jump valid.
 
-Only the SP1 workspace patches revm-bytecode 43.0.0. The local copy under
-`guests/sp1/revm-bytecode` carries the crate's MIT license. The jump tables
-change `src/legacy/jump_map.rs` and its submodule. `Bytecode::new_legacy` in
-`src/bytecode/mod.rs` and `defer_legacy` in `src/legacy/analysis.rs` also defer
-the index of CREATE initcode and deployed code of at least 256 bytes to the
-first jump. When updating REVM, rerun the SP1 differential tests against the new
-decoder.
+The SP1 and [ZisK](../guests/zisk/README.md) workspaces patch revm-bytecode
+43.0.0. The local copy under `guests/sp1/revm-bytecode` carries the crate's MIT
+license. Each VM implements its own deferred jump table in a submodule of
+`src/legacy/jump_map.rs`. For CREATE initcode and deployed code of at least
+256 bytes, `Bytecode::new_legacy` in `src/bytecode/mod.rs` calls `defer_legacy`
+in `src/legacy/analysis.rs` to pad the code and defer jump analysis until needed.
+When updating REVM, rerun the SP1 differential tests against the new decoder.
 
-The SP1 workspace also patches embedded-alloc 0.6.0, the heap that `sp1-zkvm`
-links. The replacement in `guests/sp1/embedded-alloc` keeps one free list for
-each block size and never splits or merges a block. When updating `sp1-zkvm`,
-check that it still depends on this version, or Cargo ignores the patch.
+Both workspaces also patch embedded-alloc 0.6.0, the heap that `sp1-zkvm` and
+`ziskos` link. The replacement in `guests/sp1/embedded-alloc` keeps one free
+list for each block size and never splits or merges a block. When updating
+either SDK, check that it still depends on this version, or Cargo ignores the
+patch.
 
 ```bash
 cargo test --locked --manifest-path guests/sp1/Cargo.toml --lib jump_tests

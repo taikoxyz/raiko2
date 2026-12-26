@@ -40,9 +40,17 @@ each, from one execution.
 ## What runs on the ZisK circuits
 
 - All EVM precompiles, transaction signatures, SHA-256 and Keccak, through `zisk-zkvm-interface`.
-- MODEXP through `modexp_u64_c`, which skips the byte conversion of the generic entry point.
+- MODEXP. A modulus of five or six words uses the 384-bit modular circuit directly. Other sizes
+  use `modexp_u64_c`.
 - Blob KZG. `kzg-rs/` replaces the parts of `kzg-rs` that `raiko2-primitives` uses. It evaluates the
   blob polynomial with the 256-bit modular circuit and checks the opening with the ZisK KZG routine.
 - Jump destinations of cold code, through the ZisK `JUMPDEST` circuit
-  (`../sp1/revm-bytecode/src/legacy/jump_map/deferred_zisk.rs`).
-- The range packet is read in place, so a 480 MB packet does not need a second copy in RAM.
+  (`../sp1/revm-bytecode/src/legacy/jump_map/deferred_zisk.rs`). CREATE initcode still uses the
+  software analysis of `Bytecode::new_legacy`.
+
+## Memory
+
+The range packet stays in the input region, so a 480 MB packet does not need a second copy in RAM.
+The heap is the size-class allocator of the SP1 guest (`../sp1/embedded-alloc`), installed through the
+TLSF hook of ziskos. The default ZisK bump allocator never frees memory, and a block of 2,128
+CREATE calls with 128 KiB of initcode exhausted it.

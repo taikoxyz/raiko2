@@ -213,7 +213,7 @@ dependencies = [
  "alloy-eips 1.8.3",
  "alloy-genesis 1.8.3",
  "alloy-serde 1.8.3",
- "alloy-trie 0.9.8",
+ "alloy-trie",
 ]
 
 [[package]]
@@ -239,7 +239,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 1.8.3",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "alloy-tx-macros 1.8.3",
  "auto_impl",
  "borsh",
@@ -266,7 +266,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 2.5.0",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "alloy-tx-macros 2.5.0",
  "auto_impl",
  "c-kzg",
@@ -531,7 +531,7 @@ dependencies = [
  "alloy-eips 1.8.3",
  "alloy-primitives 1.6.1",
  "alloy-serde 1.8.3",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "borsh",
  "serde",
  "serde_with",
@@ -546,7 +546,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives 1.6.1",
  "alloy-serde 2.5.0",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "serde",
 ]
 
@@ -843,7 +843,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-serde 2.5.0",
  "alloy-sol-types",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "itertools 0.14.0",
  "serde",
  "serde_json",
@@ -965,7 +965,7 @@ checksum = "8098f965442a9feb620965ba4b4be5e2b320f4ec5a3fff6bfa9e1ff7ef42bed1"
 dependencies = [
  "alloy-json-rpc",
  "auto_impl",
- "base64 0.22.1",
+ "base64",
  "derive_more",
  "futures",
  "futures-utils-wasm",
@@ -982,22 +982,6 @@ dependencies = [
 
 [[package]]
 name = "alloy-trie"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "983d99aa81f586cef9dae38443245e585840fcf0fc58b09aee0b1f27aed1d500"
-dependencies = [
- "alloy-primitives 1.6.1",
- "alloy-rlp",
- "arrayvec",
- "derive_more",
- "nybbles 0.3.4",
- "serde",
- "smallvec",
- "tracing",
-]
-
-[[package]]
-name = "alloy-trie"
 version = "0.9.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b94e3e0a88f8db47250ac8a95fb825d020719f833eb1dc661bd3609c3bbece7d"
@@ -1005,7 +989,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "derive_more",
- "nybbles 0.4.8",
+ "nybbles",
  "serde",
  "smallvec",
  "thiserror 2.0.18",
@@ -1523,12 +1507,6 @@ checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
 
 [[package]]
 name = "base64"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
-
-[[package]]
-name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
@@ -1780,12 +1758,6 @@ dependencies = [
  "serde",
  "windows-link",
 ]
-
-[[package]]
-name = "const-default"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b396d1f76d455557e1218ec8066ae14bba60b4b36ecd55577ba979f5db7ecaa"
 
 [[package]]
 name = "const-hex"
@@ -2194,14 +2166,6 @@ dependencies = [
 [[package]]
 name = "embedded-alloc"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f2de9133f68db0d4627ad69db767726c99ff8585272716708227008d3f1bddd"
-dependencies = [
- "const-default",
- "critical-section",
- "linked_list_allocator",
- "rlsf",
-]
 
 [[package]]
 name = "enum-ordinalize"
@@ -2237,7 +2201,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-sol-types",
- "base64 0.22.1",
+ "base64",
  "k256",
  "prost",
  "serde",
@@ -2993,12 +2957,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "linked_list_allocator"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b23ac50abb8261cb38c6e2a7192d3302e0836dac1628f6a93b82b4fad185897"
-
-[[package]]
 name = "litemap"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3205,19 +3163,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "nybbles"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8983bb634df7248924ee0c4c3a749609b5abcb082c28fffe3254b3eb3602b307"
-dependencies = [
- "alloy-rlp",
- "const-hex",
- "proptest",
- "serde",
- "smallvec",
 ]
 
 [[package]]
@@ -3813,6 +3758,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "bincode",
  "bls12_381 0.8.0 (git+https://github.com/sp1-patches/bls12_381?tag=patch-0.8.0-sp1-6.0.0)",
+ "embedded-alloc",
  "k256",
  "kzg-rs",
  "raiko2-guest-common",
@@ -3861,7 +3807,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-sol-types",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "anyhow",
  "raiko2-primitives",
  "raiko2-protocol",
@@ -3890,7 +3836,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-sol-types",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "etna-core",
  "serde",
  "sha2 0.10.9",
@@ -3925,7 +3871,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "raiko2-primitives",
  "reth-consensus",
  "reth-consensus-common",
@@ -3937,7 +3883,6 @@ dependencies = [
  "reth-primitives-traits 0.8.2",
  "reth-revm 2.8.1",
  "reth-trie-common 2.8.1",
- "risc0-ethereum-trie",
 ]
 
 [[package]]
@@ -4066,7 +4011,7 @@ dependencies = [
  "alloy-evm 0.37.1",
  "alloy-genesis 2.5.0",
  "alloy-primitives 1.6.1",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "auto_impl",
  "derive_more",
  "reth-ethereum-forks 2.4.0",
@@ -4086,7 +4031,7 @@ dependencies = [
  "alloy-evm 0.39.0",
  "alloy-genesis 2.5.0",
  "alloy-primitives 1.6.1",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "auto_impl",
  "derive_more",
  "reth-ethereum-forks 2.8.1",
@@ -4118,7 +4063,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-genesis 2.5.0",
  "alloy-primitives 1.6.1",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "bytes",
  "modular-bitfield",
  "reth-codecs-derive 0.8.2",
@@ -4343,7 +4288,7 @@ dependencies = [
  "alloy-evm 0.37.1",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "nybbles 0.4.8",
+ "nybbles",
  "reth-storage-errors 2.4.0",
  "thiserror 2.0.18",
 ]
@@ -4356,7 +4301,7 @@ dependencies = [
  "alloy-evm 0.39.0",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "nybbles 0.4.8",
+ "nybbles",
  "reth-storage-errors 2.8.1",
  "thiserror 2.0.18",
 ]
@@ -4429,7 +4374,7 @@ dependencies = [
  "alloy-genesis 2.5.0",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "bytes",
  "derive_more",
  "once_cell",
@@ -4452,7 +4397,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-rpc-types-eth 2.5.0",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "bytes",
  "dashmap",
  "derive_more",
@@ -4647,10 +4592,10 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "derive_more",
  "itertools 0.14.0",
- "nybbles 0.4.8",
+ "nybbles",
  "reth-primitives-traits 0.5.2",
  "revm 41.0.0",
 ]
@@ -4663,10 +4608,10 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "derive_more",
  "itertools 0.14.0",
- "nybbles 0.4.8",
+ "nybbles",
  "reth-primitives-traits 0.8.2",
  "revm 43.0.3",
  "thiserror 2.0.18",
@@ -5090,19 +5035,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "risc0-ethereum-trie"
-version = "0.2.0"
-source = "git+https://github.com/risc0/risc0-ethereum.git?tag=v3.0.1#365e7b2db4f620fa256580c27558d2623362b9ae"
-dependencies = [
- "alloy-primitives 1.6.1",
- "alloy-rlp",
- "alloy-trie 0.8.1",
- "arrayvec",
- "itertools 0.14.0",
- "thiserror 2.0.18",
-]
-
-[[package]]
 name = "rlp"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5110,19 +5042,6 @@ checksum = "bb919243f34364b6bd2fc10ef797edbfa75f33c252e7998527479c6d6b47e1ec"
 dependencies = [
  "bytes",
  "rustc-hex",
-]
-
-[[package]]
-name = "rlsf"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1646a59a9734b8b7a0ac51689388a60fe1625d4b956348e9de07591a1478457a"
-dependencies = [
- "cfg-if",
- "const-default",
- "libc",
- "rustversion",
- "svgbobdoc",
 ]
 
 [[package]]
@@ -5384,7 +5303,7 @@ version = "3.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd5414fad8e6907dbdd5bc441a50ae8d6e26151a03b1de04d89a5576de61d01f"
 dependencies = [
- "base64 0.22.1",
+ "base64",
  "chrono",
  "hex",
  "indexmap 1.9.3",
@@ -5728,19 +5647,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7dcb1ed7b8330c5eed5441052651dd7a12c75e2ed88f2ec024ae1fa3a5e59945"
 dependencies = [
  "zeroize",
-]
-
-[[package]]
-name = "svgbobdoc"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2c04b93fc15d79b39c63218f15e3fdffaa4c227830686e3b7c5f41244eb3e50"
-dependencies = [
- "base64 0.13.1",
- "proc-macro2",
- "quote",
- "syn 1.0.109",
- "unicode-width",
 ]
 
 [[package]]
@@ -6115,12 +6021,6 @@ name = "unicode-segmentation"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9629274872b2bfaf8d66f5f15725007f635594914870f65218920345aa11aa8c"
-
-[[package]]
-name = "unicode-width"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "unicode-xid"

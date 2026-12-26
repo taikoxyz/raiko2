@@ -10,9 +10,13 @@ mod bls;
 #[cfg(test)]
 #[path = "bls_tests.rs"]
 mod bls_tests;
+#[path = "modexp.rs"]
+mod modexp;
+#[cfg(test)]
+#[path = "modexp_tests.rs"]
+mod modexp_tests;
 
 use alloy_primitives::keccak256;
-use kzg_rs::{Bytes32, Bytes48, KzgProof, KzgSettings};
 use revm_precompile::bls12_381::{G1Point, G1PointScalar, G2Point, G2PointScalar};
 use revm_precompile::{install_crypto, Crypto, PrecompileHalt};
 
@@ -61,6 +65,10 @@ impl Crypto for Sp1GuestCrypto {
         blake2::compress(rounds, h, m, t, f);
     }
 
+    fn modexp(&self, base: &[u8], exp: &[u8], modulus: &[u8]) -> Result<Vec<u8>, PrecompileHalt> {
+        Ok(modexp::modexp(base, exp, modulus))
+    }
+
     fn sha256(&self, input: &[u8]) -> [u8; 32] {
         use sha2::Digest;
 
@@ -100,23 +108,7 @@ impl Crypto for Sp1GuestCrypto {
         commitment: &[u8; 48],
         proof: &[u8; 48],
     ) -> Result<(), PrecompileHalt> {
-        // Point evaluation needs only the first two G2 setup points. Decoding the
-        // full blob setup here would dominate the first call in each guest.
-        let settings = KzgSettings {
-            roots_of_unity: &[],
-            g1_points: &[],
-            g2_points: kzg_rs::get_g2_verification_points(),
-        };
-        match KzgProof::verify_kzg_proof(
-            &Bytes48(*commitment),
-            &Bytes32(*z),
-            &Bytes32(*y),
-            &Bytes48(*proof),
-            &settings,
-        ) {
-            Ok(true) => Ok(()),
-            Ok(false) | Err(_) => Err(PrecompileHalt::BlobVerifyKzgProofFailed),
-        }
+        bls::verify_kzg(z, y, commitment, proof)
     }
 
     // bn254_g1_add / bn254_g1_mul / bn254_pairing_check intentionally use the

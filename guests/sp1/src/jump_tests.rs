@@ -3,17 +3,19 @@ use revm::{
     primitives::Bytes,
 };
 
+/// The bitmap of the full software analysis.
 fn reference(code: Bytes) -> JumpTable {
-    Bytecode::new_legacy(code)
-        .legacy_jump_table()
-        .unwrap()
-        .clone()
+    let code = Bytecode::new_legacy_eager(code);
+    code.legacy_jump_table().unwrap().clone()
 }
 
 fn compare(raw: &[u8]) {
-    let code = Bytes::copy_from_slice(raw);
-    let expected = reference(code.clone());
-    for prewarm in [false, true] {
+    let even = Bytes::copy_from_slice(raw);
+    // The scan reads code at an odd address byte by byte.
+    let odd = Bytes::from([&[0], raw].concat()).slice(1..);
+    assert!(raw.is_empty() || odd.as_ptr().addr() % 2 == 1);
+    let expected = reference(even.clone());
+    for (code, prewarm) in [(&even, false), (&even, true), (&odd, true)] {
         let jumps = JumpTable::deferred(code.clone(), prewarm);
         assert_eq!(jumps.len(), raw.len());
         assert_eq!(jumps.is_empty(), raw.is_empty());
@@ -108,4 +110,32 @@ fn serialization_matches_bitmap() {
         serde_json::to_vec(&jumps).unwrap(),
         serde_json::to_vec(&expected).unwrap()
     );
+}
+
+#[test]
+fn legacy_code_is_padded_for_any_last_instruction() {
+    for len in [255, 256, 257, 4096] {
+        for last in 0..=u8::MAX {
+            let mut raw = vec![opcode::JUMPDEST; len];
+            raw[len - 1] = last;
+            // A PUSH32 whose immediate ends right before the last byte.
+            raw[len - 34] = opcode::PUSH32;
+            let code = Bytecode::new_legacy(raw.clone().into());
+            assert_eq!(code.original_byte_slice(), raw);
+            let needed = match last {
+                opcode::STOP => 0,
+                opcode::PUSH1..=opcode::PUSH32 => usize::from(last - opcode::PUSH1) + 2,
+                opcode::DUPN | opcode::SWAPN | opcode::EXCHANGE => 2,
+                _ => 1,
+            };
+            let padding = &code.bytes_slice()[len..];
+            assert!(padding.len() >= needed, "len={len}, last={last}");
+            assert!(padding.iter().all(|&byte| byte == opcode::STOP));
+            let jumps = code.legacy_jump_table().unwrap();
+            let expected = reference(raw.into());
+            for pc in 0..code.bytes_slice().len() {
+                assert_eq!(jumps.is_valid(pc), expected.is_valid(pc), "pc={pc}");
+            }
+        }
+    }
 }

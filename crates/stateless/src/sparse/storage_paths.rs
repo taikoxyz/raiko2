@@ -15,7 +15,7 @@ use alloy_trie::{
 use std::collections::BTreeSet;
 
 #[cfg(feature = "mpt-metrics")]
-use crate::mpt_metrics::{MptMaterializationMetrics, MptReadMetrics};
+use crate::mpt_metrics::{MptHashMetrics, MptMaterializationMetrics, MptReadMetrics};
 
 pub(super) const HASH_CODE: u8 = EMPTY_STRING_CODE + 32;
 
@@ -28,6 +28,8 @@ pub(super) struct TriePaths {
     pub(super) materialization: MptMaterializationMetrics,
     #[cfg(feature = "mpt-metrics")]
     pub(super) reads: MptReadMetrics,
+    #[cfg(feature = "mpt-metrics")]
+    pub(super) hashes: MptHashMetrics,
     /// Every node opened since a caller last took them.
     #[cfg(feature = "mpt-metrics")]
     pub(super) opened: B256Map<Bytes>,

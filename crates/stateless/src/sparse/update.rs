@@ -102,6 +102,10 @@ impl<'a> TrieUpdate<'a, '_> {
     /// The root after `writes`, which are sorted by key and name each key once.
     pub(super) fn apply(mut self, root: B256, writes: &'a [Write]) -> alloy_rlp::Result<B256> {
         debug_assert!(writes.is_sorted_by(|a, b| a.0 < b.0));
+        #[cfg(feature = "mpt-metrics")]
+        {
+            self.paths.hashes.operations += 1;
+        }
         let subtree = if writes.is_empty() {
             return Ok(root);
         } else if root == EMPTY_ROOT_HASH {
@@ -319,6 +323,8 @@ impl<'a> TrieUpdate<'a, '_> {
     }
 
     fn create(&mut self, node: Vec<u8>) -> Reference<'a> {
+        #[cfg(feature = "mpt-metrics")]
+        self.paths.hashes.record_node(node.len());
         let mut item = [HASH_CODE; 33];
         if node.len() < 32 {
             item[..node.len()].copy_from_slice(&node);

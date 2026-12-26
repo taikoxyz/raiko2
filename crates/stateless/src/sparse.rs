@@ -7,8 +7,6 @@ use reth_revm::state::Bytecode;
 use reth_trie_common::HashedPostState;
 #[cfg(any(test, feature = "mpt-metrics"))]
 use risc0_ethereum_trie::CachedTrie;
-#[cfg(feature = "mpt-metrics")]
-use std::collections::BTreeSet;
 #[cfg(any(test, feature = "mpt-metrics"))]
 use std::marker::PhantomData;
 use std::{cell::RefCell, collections::BTreeMap};
@@ -17,9 +15,8 @@ use std::{cell::RefCell, collections::BTreeMap};
 use crate::mpt_metrics::PathObservation;
 #[cfg(feature = "mpt-metrics")]
 use crate::mpt_metrics::{
-    HashObservation, MptHashMetrics, MptHydrationMetrics, MptMaterializationMetrics,
-    MptMutationMetrics, MptObservationError, MptWorkloadMetrics, MutationObservation, TrieSnapshot,
-    observe_mutation,
+    MptHydrationMetrics, MptMutationMetrics, MptObservationError, MptWorkloadMetrics,
+    MutationObservation, TrieSnapshot, observe_mutation,
 };
 use crate::trie::StatelessTrie;
 
@@ -39,10 +36,6 @@ struct RlpTrie<T> {
     inner: CachedTrie,
     phantom: PhantomData<T>,
     #[cfg(feature = "mpt-metrics")]
-    cached_paths: BTreeSet<Vec<u8>>,
-    #[cfg(feature = "mpt-metrics")]
-    materialization: MptMaterializationMetrics,
-    #[cfg(feature = "mpt-metrics")]
     snapshot: TrieSnapshot,
     #[cfg(all(feature = "mpt-metrics", test))]
     snapshot_rebuilds: u64,
@@ -58,8 +51,6 @@ impl<T: alloy_rlp::Decodable + alloy_rlp::Encodable> RlpTrie<T> {
         Self {
             inner,
             phantom: PhantomData,
-            cached_paths: BTreeSet::new(),
-            materialization: MptMaterializationMetrics::default(),
             snapshot,
             snapshot_rebuilds: 1,
         }
@@ -70,16 +61,13 @@ impl<T: alloy_rlp::Decodable + alloy_rlp::Encodable> RlpTrie<T> {
         root: B256,
         rlp_by_digest: &B256Map<impl AsRef<[u8]>>,
     ) -> alloy_rlp::Result<Self> {
-        let (snapshot, materialization) = TrieSnapshot::from_prehashed(root, rlp_by_digest)
-            .map_err(|_| {
-                alloy_rlp::Error::Custom("failed to inspect resolved MPT cache topology")
-            })?;
+        let snapshot = TrieSnapshot::from_prehashed(root, rlp_by_digest).map_err(|_| {
+            alloy_rlp::Error::Custom("failed to inspect resolved MPT cache topology")
+        })?;
         let inner = CachedTrie::from_prehashed_nodes(root, rlp_by_digest)?;
         Ok(Self {
             inner,
             phantom: PhantomData,
-            cached_paths: snapshot.cached_paths_on_prehashed_load(),
-            materialization,
             snapshot,
             #[cfg(test)]
             snapshot_rebuilds: 1,
@@ -135,11 +123,6 @@ impl<T: alloy_rlp::Decodable + alloy_rlp::Encodable> RlpTrie<T> {
     }
 
     #[cfg(feature = "mpt-metrics")]
-    const fn materialization_observation(&self) -> MptMaterializationMetrics {
-        self.materialization
-    }
-
-    #[cfg(feature = "mpt-metrics")]
     fn insert_observed(
         &mut self,
         key: impl AsRef<[u8]>,
@@ -150,13 +133,7 @@ impl<T: alloy_rlp::Decodable + alloy_rlp::Encodable> RlpTrie<T> {
         let before = std::mem::take(&mut self.snapshot);
         self.inner.insert(key, alloy_rlp::encode(value));
         self.rebuild_snapshot()?;
-        Ok(observe_mutation(
-            &before,
-            &self.snapshot,
-            path,
-            true,
-            &mut self.cached_paths,
-        ))
+        Ok(observe_mutation(&before, &self.snapshot, path, true))
     }
 
     #[cfg(feature = "mpt-metrics")]
@@ -170,27 +147,17 @@ impl<T: alloy_rlp::Decodable + alloy_rlp::Encodable> RlpTrie<T> {
         let removed = self.inner.remove(key);
         if removed {
             self.rebuild_snapshot()?;
-            Ok(observe_mutation(
-                &before,
-                &self.snapshot,
-                path,
-                true,
-                &mut self.cached_paths,
-            ))
+            Ok(observe_mutation(&before, &self.snapshot, path, true))
         } else {
-            let observation =
-                observe_mutation(&before, &before, path, false, &mut self.cached_paths);
+            let observation = observe_mutation(&before, &before, path, false);
             self.snapshot = before;
             Ok(observation)
         }
     }
 
     #[cfg(feature = "mpt-metrics")]
-    fn hash_observed(&mut self) -> (B256, HashObservation) {
-        let (observation, newly_cached_paths) = self.snapshot.hash_observation(&self.cached_paths);
-        let root = self.inner.hash();
-        self.cached_paths.extend(newly_cached_paths);
-        (root, observation)
+    fn hash(&mut self) -> B256 {
+        self.inner.hash()
     }
 }
 
@@ -386,11 +353,9 @@ impl SparseState {
             let opened = std::mem::take(&mut self.storage_paths.get_mut().opened);
             let metrics = self.metrics.get_mut();
             let mut metrics = WriteMetrics {
-                materializations: &mut metrics.storage_materializations,
                 updates: &mut metrics.storage_updates,
                 inserts: &mut metrics.storage_inserts,
                 deletes: &mut metrics.storage_deletes,
-                hashes: &mut metrics.storage_hashes,
             };
             observe_writes(root, &opened, writes, updated, &mut metrics)?;
         }
@@ -427,14 +392,12 @@ impl SparseState {
         let mut metrics = *self.metrics.borrow();
         let accounts = self.account_paths.borrow();
         metrics.account_reads = accounts.reads;
-        metrics
-            .state_materializations
-            .add_assign(accounts.materialization);
+        metrics.account_hashes = accounts.hashes;
+        metrics.state_materializations = accounts.materialization;
         let paths = self.storage_paths.borrow();
         metrics.storage_reads = paths.reads;
-        metrics
-            .storage_materializations
-            .add_assign(paths.materialization);
+        metrics.storage_hashes = paths.hashes;
+        metrics.storage_materializations = paths.materialization;
         metrics
     }
 
@@ -471,11 +434,9 @@ impl SparseState {
 
 #[cfg(feature = "mpt-metrics")]
 struct WriteMetrics<'a> {
-    materializations: &'a mut MptMaterializationMetrics,
     updates: &'a mut MptMutationMetrics,
     inserts: &'a mut MptMutationMetrics,
     deletes: &'a mut MptMutationMetrics,
-    hashes: &'a mut MptHashMetrics,
 }
 
 /// Measures `writes` on a mutable trie of the `opened` nodes, which are all that they need, and
@@ -489,9 +450,6 @@ fn observe_writes<T: alloy_rlp::Decodable + alloy_rlp::Encodable>(
     metrics: &mut WriteMetrics<'_>,
 ) -> Result<(), StatelessValidationError> {
     let mut trie = RlpTrie::<T>::from_prehashed(root, opened).map_err(storage_error)?;
-    metrics
-        .materializations
-        .add_assign(trie.materialization_observation());
     // Apply inserts before deletes so unresolved orphans cannot be exposed early.
     let mut removed = Vec::new();
     for (key, value) in writes {
@@ -514,9 +472,7 @@ fn observe_writes<T: alloy_rlp::Decodable + alloy_rlp::Encodable>(
             .map_err(observation_validation_error)?;
         metrics.deletes.record(&observation);
     }
-    let (expected, observation) = trie.hash_observed();
-    metrics.hashes.record(observation);
-    assert_eq!(updated, expected, "the reference trie has another root");
+    assert_eq!(updated, trie.hash(), "the reference trie has another root");
     Ok(())
 }
 
@@ -693,11 +649,9 @@ impl StatelessTrie for SparseState {
             let opened = std::mem::take(&mut self.account_paths.get_mut().opened);
             let metrics = self.metrics.get_mut();
             let mut metrics = WriteMetrics {
-                materializations: &mut metrics.state_materializations,
                 updates: &mut metrics.account_updates,
                 inserts: &mut metrics.account_inserts,
                 deletes: &mut metrics.account_deletes,
-                hashes: &mut metrics.account_hashes,
             };
             observe_writes(self.state_root, &opened, accounts, updated, &mut metrics)?;
         }
@@ -711,8 +665,8 @@ impl StatelessTrie for SparseState {
 #[cfg(all(test, feature = "mpt-metrics"))]
 mod mpt_metrics_tests {
     use super::{RlpTrie, SparseState};
-    use crate::trie::StatelessTrie;
-    use alloy_primitives::{Address, B256, Bytes, U256, keccak256, map::B256Map};
+    use crate::{mpt_metrics::MptHashMetrics, trie::StatelessTrie};
+    use alloy_primitives::{Address, B256, Bytes, U256};
     use alloy_trie::EMPTY_ROOT_HASH;
     use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
     use reth_primitives_traits::Account;
@@ -814,173 +768,6 @@ mod mpt_metrics_tests {
         assert_eq!(mutation.delta.removed_nodes.leaf, 2);
         assert_eq!(mutation.delta.created_nodes.leaf, 1);
         assert_eq!(trie.observe_path(first).unwrap().node_visits, 1);
-    }
-
-    #[test]
-    fn hash_observation_deduplicates_dirty_ancestors_across_mutations() {
-        let mut trie = RlpTrie::<U256>::default();
-        let first = B256::repeat_byte(0x10);
-        let second = B256::repeat_byte(0x20);
-        trie.insert_observed(first, U256::from(1)).unwrap();
-        trie.insert_observed(second, U256::from(2)).unwrap();
-
-        let (_, observation) = trie.hash_observed();
-        assert_eq!(observation.dirty_encoded_nodes, 3);
-        assert_eq!(observation.dirty_hashed_nodes, 3);
-        assert!(observation.hash_input_bytes > 0);
-        assert!(observation.hash_input_blocks >= observation.dirty_hashed_nodes);
-
-        let (_, clean) = trie.hash_observed();
-        assert_eq!(clean.dirty_encoded_nodes, 0);
-        assert_eq!(clean.dirty_hashed_nodes, 0);
-    }
-
-    #[test]
-    fn same_value_update_still_records_cache_invalidation_hash_work() {
-        let mut trie = RlpTrie::<U256>::default();
-        let key = B256::repeat_byte(0x10);
-        trie.insert(key, U256::from(1));
-
-        let update = trie.insert_observed(key, U256::from(1)).unwrap();
-        assert!(update.path.found);
-        assert_eq!(update.delta.dirty_encoded_nodes, 0);
-
-        let (_, hash) = trie.hash_observed();
-        assert_eq!(hash.dirty_encoded_nodes, 1);
-        assert_eq!(hash.dirty_hashed_nodes, 1);
-        assert!(hash.hash_input_bytes > 0);
-    }
-
-    #[test]
-    fn hydrated_inline_sibling_is_encoded_after_parent_invalidation() {
-        let mut source = RlpTrie::<U256>::default();
-        source.insert([0x10], U256::from(1));
-        source.insert([0x20], U256::from(2));
-        let root = source.inner.hash();
-        let rlp_by_digest = source
-            .inner
-            .rlp_nodes()
-            .into_iter()
-            .map(|rlp| (keccak256(&rlp), rlp))
-            .collect::<B256Map<_>>();
-        let mut trie = RlpTrie::<U256>::from_prehashed(root, &rlp_by_digest).unwrap();
-
-        trie.insert_observed([0x10], U256::from(3)).unwrap();
-        let (_, hash) = trie.hash_observed();
-
-        // The branch and both inline leaves are encoded. The untouched sibling starts with an
-        // empty cache and is therefore memoized when the invalidated branch is hashed.
-        assert_eq!(hash.dirty_encoded_nodes, 3);
-        assert_eq!(hash.dirty_hashed_nodes, 1);
-    }
-
-    #[test]
-    fn raw_inserted_trie_encodes_all_nodes_at_first_hash_boundary() {
-        let mut trie = RlpTrie::<U256>::default();
-        trie.insert([0x10], U256::from(1));
-        trie.insert([0x20], U256::from(2));
-
-        let (_, hash) = trie.hash_observed();
-
-        assert_eq!(hash.dirty_encoded_nodes, 3);
-        assert_eq!(hash.dirty_hashed_nodes, 1);
-    }
-
-    #[test]
-    fn untouched_cached_digest_barrier_hides_its_uncached_inline_descendants() {
-        let value = U256::from(1) << 80;
-        let mut source = RlpTrie::<U256>::default();
-        for key in [[0x10], [0x11], [0x20], [0x21]] {
-            source.insert(key, value);
-        }
-        let root = source.inner.hash();
-        let rlp_by_digest = source
-            .inner
-            .rlp_nodes()
-            .into_iter()
-            .map(|rlp| (keccak256(&rlp), rlp))
-            .collect::<B256Map<_>>();
-        let mut trie = RlpTrie::<U256>::from_prehashed(root, &rlp_by_digest).unwrap();
-
-        trie.insert_observed([0x10], value + U256::from(1)).unwrap();
-        let (_, hash) = trie.hash_observed();
-
-        // Root, the changed hashed child branch, and its two inline leaves are memoized. The
-        // other hashed child remains a cache barrier, so neither it nor its inline leaves run.
-        assert_eq!(hash.dirty_encoded_nodes, 4);
-        assert_eq!(hash.dirty_hashed_nodes, 2);
-    }
-
-    #[test]
-    fn prehashed_materialization_counts_hashed_and_inline_decode_work() {
-        let mut source = RlpTrie::<U256>::default();
-        source.insert([0x10], U256::from(1));
-        source.insert([0x20], U256::from(2));
-        let root = source.inner.hash();
-        let nodes = source.inner.rlp_nodes();
-        assert_eq!(nodes.len(), 1);
-        let root_rlp_len = nodes[0].len() as u64;
-        let rlp_by_digest = nodes
-            .into_iter()
-            .map(|rlp| (keccak256(&rlp), rlp))
-            .collect::<B256Map<_>>();
-
-        let trie = RlpTrie::<U256>::from_prehashed(root, &rlp_by_digest).unwrap();
-        let materialization = trie.materialization_observation();
-
-        assert_eq!(materialization.resolved_hashed_rlp_nodes, 1);
-        assert_eq!(materialization.resolved_hashed_rlp_bytes, root_rlp_len);
-        assert_eq!(materialization.decoded_nodes.branch, 1);
-        assert_eq!(materialization.decoded_nodes.leaf, 2);
-        assert_eq!(materialization.resolved_digest_lookups, 1);
-        assert_eq!(materialization.unresolved_digest_lookups, 0);
-    }
-
-    #[test]
-    fn prehashed_materialization_counts_unresolved_digest_edges() {
-        let mut source = RlpTrie::<U256>::default();
-        source.insert(B256::repeat_byte(0x10), U256::from(1));
-        source.insert(B256::repeat_byte(0x20), U256::from(2));
-        let root = source.inner.hash();
-        let nodes = source.inner.rlp_nodes();
-        assert_eq!(nodes.len(), 3);
-        let missing_digest = keccak256(nodes.last().unwrap());
-        let mut rlp_by_digest = nodes
-            .into_iter()
-            .map(|rlp| (keccak256(&rlp), rlp))
-            .collect::<B256Map<_>>();
-        rlp_by_digest.remove(&missing_digest);
-
-        let trie = RlpTrie::<U256>::from_prehashed(root, &rlp_by_digest).unwrap();
-        let materialization = trie.materialization_observation();
-
-        assert_eq!(materialization.resolved_hashed_rlp_nodes, 2);
-        assert_eq!(materialization.decoded_nodes.branch, 1);
-        assert_eq!(materialization.decoded_nodes.leaf, 1);
-        assert_eq!(materialization.resolved_digest_lookups, 2);
-        assert_eq!(materialization.unresolved_digest_lookups, 1);
-    }
-
-    #[test]
-    fn dirty_subtree_moved_by_later_split_is_charged_at_its_final_path() {
-        let mut trie = RlpTrie::<U256>::default();
-        let first = B256::with_last_byte(0x10);
-        let second = B256::with_last_byte(0x11);
-        let outside_prefix = B256::repeat_byte(0x20);
-        trie.insert(first, U256::from(1));
-        trie.insert(second, U256::from(2));
-        trie.hash_observed();
-
-        // The update invalidates caches inside the existing subtree. The following split moves
-        // that still-dirty subtree to another structural path before the next hash boundary.
-        trie.insert_observed(first, U256::from(1)).unwrap();
-        let split = trie.insert_observed(outside_prefix, U256::from(3)).unwrap();
-        assert!(split.delta.created_nodes.branch >= 1);
-        assert!(split.delta.created_nodes.extension >= 1);
-
-        let (_, hash) = trie.hash_observed();
-        assert_eq!(hash.dirty_encoded_nodes, 5);
-        assert_eq!(hash.dirty_hashed_nodes, 3);
     }
 
     #[test]
@@ -1112,16 +899,6 @@ mod mpt_metrics_tests {
     }
 
     #[test]
-    fn state_and_storage_materialization_metrics_are_separate() {
-        let state = seeded_state();
-        let metrics = state.mpt_workload_metrics();
-
-        // One for the paths that account reads share, one for the write.
-        assert_eq!(metrics.state_materializations.operations, 2);
-        assert_eq!(metrics.storage_materializations.operations, 1);
-    }
-
-    #[test]
     fn canonical_account_storage_and_delete_order_has_stable_root_and_metrics() {
         let mut forward = seeded_state();
         let mut reverse = seeded_state();
@@ -1174,6 +951,103 @@ mod mpt_metrics_tests {
             metrics.account_deletes.operations - before.account_deletes.operations,
             1
         );
+    }
+
+    #[test]
+    fn write_metrics_count_the_nodes_that_the_writer_opens_and_creates() {
+        let address = B256::repeat_byte(0x10);
+        let (first, second) = (B256::ZERO, B256::with_last_byte(1));
+        let one_node = MptHashMetrics {
+            operations: 1,
+            dirty_encoded_nodes: 1,
+            dirty_encoded_bytes: 36,
+            dirty_hashed_nodes: 1,
+            hash_input_bytes: 36,
+            hash_input_blocks: 1,
+        };
+        for (slots, write, opened, created) in [
+            // The only slot is a leaf of 36 bytes.
+            (vec![first], (first, 2), [0, 0, 1, 1], one_node),
+            // Deleting an absent slot encodes the leaf on its path again.
+            (
+                vec![first],
+                (B256::repeat_byte(0x22), 0),
+                [0, 0, 1, 1],
+                one_node,
+            ),
+            // An extension of 56 bytes embeds a branch of 22 bytes, which embeds two leaves of 3.
+            // The other leaf keeps its encoding.
+            (
+                vec![first, second],
+                (first, 2),
+                [1, 1, 1, 1],
+                MptHashMetrics {
+                    dirty_encoded_nodes: 3,
+                    dirty_encoded_bytes: 56 + 22 + 3,
+                    hash_input_bytes: 56,
+                    ..one_node
+                },
+            ),
+            // A branch of 532 bytes refers to 16 leaves of 35. Only one of them is opened.
+            (
+                (0..16).map(|i| B256::repeat_byte(0x11 * i)).collect(),
+                (first, 2),
+                [1, 0, 1, 2],
+                MptHashMetrics {
+                    dirty_encoded_nodes: 2,
+                    dirty_encoded_bytes: 532 + 35,
+                    dirty_hashed_nodes: 2,
+                    hash_input_bytes: 532 + 35,
+                    hash_input_blocks: 4 + 1,
+                    ..one_node
+                },
+            ),
+        ] {
+            let change = |slots: Vec<(B256, u64)>| {
+                let slots = slots
+                    .into_iter()
+                    .map(|(slot, value)| (slot, U256::from(value)));
+                HashedPostState::default()
+                    .with_accounts([(address, Some(account(1)))])
+                    .with_storages([(address, HashedStorage::from_iter(slots))])
+            };
+            let (mut state, _) =
+                <SparseState as StatelessTrie>::new(&ExecutionWitness::default(), EMPTY_ROOT_HASH)
+                    .unwrap();
+            state
+                .calculate_state_root(change(slots.into_iter().map(|slot| (slot, 1)).collect()))
+                .unwrap();
+            // Start from the same nodes with no metrics.
+            let nodes = state.nodes.get_mut().index().clone();
+            let witness = ExecutionWitness {
+                state: nodes
+                    .into_values()
+                    .map(WitnessStateNode::from_bytes)
+                    .collect(),
+                ..Default::default()
+            };
+            let (mut state, _) =
+                <SparseState as StatelessTrie>::new(&witness, state.state_root).unwrap();
+            state.calculate_state_root(change(vec![write])).unwrap();
+
+            let metrics = state.mpt_workload_metrics();
+            let storage = metrics.storage_materializations;
+            let nodes = storage.decoded_nodes;
+            assert_eq!(
+                [
+                    nodes.branch,
+                    nodes.extension,
+                    nodes.leaf,
+                    storage.resolved_digest_lookups
+                ],
+                opened,
+                "{write:?}"
+            );
+            assert_eq!(metrics.storage_hashes, created, "{write:?}");
+            // The state trie holds one account, which is read and then written.
+            assert_eq!(metrics.state_materializations.decoded_nodes.leaf, 1);
+            assert_eq!(metrics.account_hashes.dirty_hashed_nodes, 1);
+        }
     }
 
     #[test]

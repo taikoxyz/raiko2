@@ -1,0 +1,327 @@
+//! EVM precompiles and transaction signatures on the ZisK accelerator functions.
+
+use std::sync::Arc;
+
+use alloy_consensus::crypto::{install_default_provider, CryptoProvider, RecoveryError};
+use alloy_primitives::{keccak256, Address};
+use revm_precompile::{
+    bls12_381::{G1Point, G1PointScalar, G2Point, G2PointScalar},
+    install_crypto, Crypto, PrecompileHalt,
+};
+use zisk_zkvm_interface::*;
+use ziskos::zisklib::modexp_u64_c;
+
+#[derive(Debug)]
+struct ZiskCrypto;
+
+/// Routes the precompiles and the transaction signatures of this guest to `ZiskCrypto`.
+pub fn install_guest_crypto() {
+    assert!(
+        install_crypto(ZiskCrypto),
+        "precompile crypto is already set"
+    );
+    install_default_provider(Arc::new(ZiskCrypto)).expect("signature crypto is already set");
+}
+
+/// Every accelerator function returns 0 for success. A failure is an invalid EVM input.
+fn check(status: zkvm_status, halt: PrecompileHalt) -> Result<(), PrecompileHalt> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(halt)
+    }
+}
+
+fn recover_public_key(sig: &[u8; 64], recid: u8, msg: &[u8; 32]) -> Option<[u8; 64]> {
+    let mut key = zkvm_secp256k1_pubkey { data: [0; 64] };
+    // SAFETY: the inputs are plain byte arrays of the lengths that the C types declare.
+    let status = unsafe {
+        zkvm_secp256k1_ecrecover(msg.as_ptr().cast(), sig.as_ptr().cast(), recid, &mut key)
+    };
+    (status == 0).then_some(key.data)
+}
+
+/// Little-endian words of a big-endian number, without leading zero words. Zero is one word.
+fn words(bytes: &[u8]) -> Vec<u64> {
+    let mut words: Vec<u64> = bytes
+        .rchunks(8)
+        .map(|chunk| {
+            let mut word = [0; 8];
+            word[8 - chunk.len()..].copy_from_slice(chunk);
+            u64::from_be_bytes(word)
+        })
+        .collect();
+    let len = words
+        .iter()
+        .rposition(|&word| word != 0)
+        .map_or(1, |top| top + 1);
+    words.resize(len, 0);
+    words
+}
+
+fn g1_bytes((x, y): &G1Point) -> [u8; 96] {
+    let mut bytes = [0; 96];
+    bytes[..48].copy_from_slice(x);
+    bytes[48..].copy_from_slice(y);
+    bytes
+}
+
+fn g2_bytes((x0, x1, y0, y1): &G2Point) -> [u8; 192] {
+    let mut bytes = [0; 192];
+    for (to, from) in bytes.chunks_exact_mut(48).zip([x0, x1, y0, y1]) {
+        to.copy_from_slice(from);
+    }
+    bytes
+}
+
+// SAFETY of every `unsafe` block below: the pointers cover the byte lengths that the C types
+// declare, all C types are byte arrays, and the output does not overlap an input.
+impl Crypto for ZiskCrypto {
+    fn sha256(&self, input: &[u8]) -> [u8; 32] {
+        let mut output = zkvm_sha256_hash { data: [0; 32] };
+        unsafe { zkvm_sha256(input.as_ptr(), input.len(), &mut output) };
+        output.data
+    }
+
+    fn ripemd160(&self, input: &[u8]) -> [u8; 32] {
+        let mut output = zkvm_ripemd160_hash { data: [0; 32] };
+        unsafe { zkvm_ripemd160(input.as_ptr(), input.len(), &mut output) };
+        output.data
+    }
+
+    fn blake2_compress(&self, rounds: u32, h: &mut [u64; 8], m: &[u64; 16], t: &[u64; 2], f: bool) {
+        unsafe {
+            zkvm_blake2f(
+                rounds,
+                h.as_mut_ptr().cast(),
+                m.as_ptr().cast(),
+                t.as_ptr().cast(),
+                f.into(),
+            )
+        };
+    }
+
+    fn modexp(&self, base: &[u8], exp: &[u8], modulus: &[u8]) -> Result<Vec<u8>, PrecompileHalt> {
+        let (base, exp, modulus_words) = (words(base), words(exp), words(modulus));
+        if modulus_words == [0] {
+            return Ok(vec![0; modulus.len()]);
+        }
+        let mut result = vec![0; modulus_words.len()];
+        unsafe {
+            modexp_u64_c(
+                base.as_ptr(),
+                base.len(),
+                exp.as_ptr(),
+                exp.len(),
+                modulus_words.as_ptr(),
+                modulus_words.len(),
+                result.as_mut_ptr(),
+            )
+        };
+        let mut bytes = vec![0; modulus.len()];
+        for (to, word) in bytes.rchunks_mut(8).zip(result) {
+            to.copy_from_slice(&word.to_be_bytes()[8 - to.len()..]);
+        }
+        Ok(bytes)
+    }
+
+    fn secp256k1_ecrecover(
+        &self,
+        sig: &[u8; 64],
+        recid: u8,
+        msg: &[u8; 32],
+    ) -> Result<[u8; 32], PrecompileHalt> {
+        let key =
+            recover_public_key(sig, recid, msg).ok_or(PrecompileHalt::Secp256k1RecoverFailed)?;
+        let mut hash = keccak256(key).0;
+        hash[..12].fill(0);
+        Ok(hash)
+    }
+
+    fn secp256r1_verify_signature(&self, msg: &[u8; 32], sig: &[u8; 64], pk: &[u8; 64]) -> bool {
+        let mut verified = false;
+        let status = unsafe {
+            zkvm_secp256r1_verify(
+                msg.as_ptr().cast(),
+                sig.as_ptr().cast(),
+                pk.as_ptr().cast(),
+                &mut verified,
+            )
+        };
+        status == 0 && verified
+    }
+
+    fn bn254_g1_add(&self, p1: &[u8], p2: &[u8]) -> Result<[u8; 64], PrecompileHalt> {
+        assert!(p1.len() == 64 && p2.len() == 64);
+        let mut result = zkvm_bn254_g1_point { data: [0; 64] };
+        let status =
+            unsafe { zkvm_bn254_g1_add(p1.as_ptr().cast(), p2.as_ptr().cast(), &mut result) };
+        check(status, PrecompileHalt::Bn254AffineGFailedToCreate)?;
+        Ok(result.data)
+    }
+
+    fn bn254_g1_mul(&self, point: &[u8], scalar: &[u8]) -> Result<[u8; 64], PrecompileHalt> {
+        assert!(point.len() == 64 && scalar.len() == 32);
+        let mut result = zkvm_bn254_g1_point { data: [0; 64] };
+        let status = unsafe {
+            zkvm_bn254_g1_mul(point.as_ptr().cast(), scalar.as_ptr().cast(), &mut result)
+        };
+        check(status, PrecompileHalt::Bn254AffineGFailedToCreate)?;
+        Ok(result.data)
+    }
+
+    fn bn254_pairing_check(&self, pairs: &[(&[u8], &[u8])]) -> Result<bool, PrecompileHalt> {
+        let mut bytes = Vec::with_capacity(pairs.len() * 192);
+        for (g1, g2) in pairs {
+            assert!(g1.len() == 64 && g2.len() == 128);
+            bytes.extend_from_slice(g1);
+            bytes.extend_from_slice(g2);
+        }
+        let mut verified = false;
+        let status =
+            unsafe { zkvm_bn254_pairing(bytes.as_ptr().cast(), pairs.len(), &mut verified) };
+        check(status, PrecompileHalt::Bn254AffineGFailedToCreate)?;
+        Ok(verified)
+    }
+
+    fn verify_kzg_proof(
+        &self,
+        z: &[u8; 32],
+        y: &[u8; 32],
+        commitment: &[u8; 48],
+        proof: &[u8; 48],
+    ) -> Result<(), PrecompileHalt> {
+        let mut verified = false;
+        let status = unsafe {
+            zkvm_kzg_point_eval(
+                commitment.as_ptr().cast(),
+                z.as_ptr().cast(),
+                y.as_ptr().cast(),
+                proof.as_ptr().cast(),
+                &mut verified,
+            )
+        };
+        if status == 0 && verified {
+            Ok(())
+        } else {
+            Err(PrecompileHalt::BlobVerifyKzgProofFailed)
+        }
+    }
+
+    fn bls12_381_g1_add(&self, a: G1Point, b: G1Point) -> Result<[u8; 96], PrecompileHalt> {
+        let (a, b) = (g1_bytes(&a), g1_bytes(&b));
+        let mut result = zkvm_bls12_381_g1_point { data: [0; 96] };
+        let status =
+            unsafe { zkvm_bls12_g1_add(a.as_ptr().cast(), b.as_ptr().cast(), &mut result) };
+        check(status, PrecompileHalt::Bls12381G1NotOnCurve)?;
+        Ok(result.data)
+    }
+
+    fn bls12_381_g1_msm(
+        &self,
+        pairs: &mut dyn Iterator<Item = Result<G1PointScalar, PrecompileHalt>>,
+    ) -> Result<[u8; 96], PrecompileHalt> {
+        let mut bytes = Vec::new();
+        for pair in pairs {
+            let (point, scalar) = pair?;
+            bytes.extend_from_slice(&g1_bytes(&point));
+            bytes.extend_from_slice(&scalar[..]);
+        }
+        let mut result = zkvm_bls12_381_g1_point { data: [0; 96] };
+        let status =
+            unsafe { zkvm_bls12_g1_msm(bytes.as_ptr().cast(), bytes.len() / 128, &mut result) };
+        check(status, PrecompileHalt::Bls12381G1NotOnCurve)?;
+        Ok(result.data)
+    }
+
+    fn bls12_381_g2_add(&self, a: G2Point, b: G2Point) -> Result<[u8; 192], PrecompileHalt> {
+        let (a, b) = (g2_bytes(&a), g2_bytes(&b));
+        let mut result = zkvm_bls12_381_g2_point { data: [0; 192] };
+        let status =
+            unsafe { zkvm_bls12_g2_add(a.as_ptr().cast(), b.as_ptr().cast(), &mut result) };
+        check(status, PrecompileHalt::Bls12381G2NotOnCurve)?;
+        Ok(result.data)
+    }
+
+    fn bls12_381_g2_msm(
+        &self,
+        pairs: &mut dyn Iterator<Item = Result<G2PointScalar, PrecompileHalt>>,
+    ) -> Result<[u8; 192], PrecompileHalt> {
+        let mut bytes = Vec::new();
+        for pair in pairs {
+            let (point, scalar) = pair?;
+            bytes.extend_from_slice(&g2_bytes(&point));
+            bytes.extend_from_slice(&scalar[..]);
+        }
+        let mut result = zkvm_bls12_381_g2_point { data: [0; 192] };
+        let status =
+            unsafe { zkvm_bls12_g2_msm(bytes.as_ptr().cast(), bytes.len() / 224, &mut result) };
+        check(status, PrecompileHalt::Bls12381G2NotOnCurve)?;
+        Ok(result.data)
+    }
+
+    fn bls12_381_pairing_check(
+        &self,
+        pairs: &[(G1Point, G2Point)],
+    ) -> Result<bool, PrecompileHalt> {
+        let mut bytes = Vec::with_capacity(pairs.len() * 288);
+        for (g1, g2) in pairs {
+            bytes.extend_from_slice(&g1_bytes(g1));
+            bytes.extend_from_slice(&g2_bytes(g2));
+        }
+        let mut verified = false;
+        let status =
+            unsafe { zkvm_bls12_pairing(bytes.as_ptr().cast(), pairs.len(), &mut verified) };
+        check(status, PrecompileHalt::Bls12381G1NotOnCurve)?;
+        Ok(verified)
+    }
+
+    fn bls12_381_fp_to_g1(&self, fp: &[u8; 48]) -> Result<[u8; 96], PrecompileHalt> {
+        let mut result = zkvm_bls12_381_g1_point { data: [0; 96] };
+        let status = unsafe { zkvm_bls12_map_fp_to_g1(fp.as_ptr().cast(), &mut result) };
+        check(status, PrecompileHalt::NonCanonicalFp)?;
+        Ok(result.data)
+    }
+
+    fn bls12_381_fp2_to_g2(&self, fp2: ([u8; 48], [u8; 48])) -> Result<[u8; 192], PrecompileHalt> {
+        let bytes = g1_bytes(&fp2);
+        let mut result = zkvm_bls12_381_g2_point { data: [0; 192] };
+        let status = unsafe { zkvm_bls12_map_fp2_to_g2(bytes.as_ptr().cast(), &mut result) };
+        check(status, PrecompileHalt::NonCanonicalFp)?;
+        Ok(result.data)
+    }
+}
+
+impl CryptoProvider for ZiskCrypto {
+    fn recover_signer_unchecked(
+        &self,
+        sig: &[u8; 65],
+        msg: &[u8; 32],
+    ) -> Result<Address, RecoveryError> {
+        let (rs, recid) = sig.split_first_chunk().expect("65-byte signature");
+        let key = recover_public_key(rs, recid[0], msg).ok_or_else(RecoveryError::new)?;
+        Ok(Address::from_raw_public_key(&key))
+    }
+
+    fn verify_and_compute_signer_unchecked(
+        &self,
+        pubkey: &[u8; 65],
+        sig: &[u8; 64],
+        msg: &[u8; 32],
+    ) -> Result<Address, RecoveryError> {
+        let mut verified = false;
+        let status = unsafe {
+            zkvm_secp256k1_verify(
+                msg.as_ptr().cast(),
+                sig.as_ptr().cast(),
+                pubkey[1..].as_ptr().cast(),
+                &mut verified,
+            )
+        };
+        if status == 0 && verified {
+            Ok(Address::from_raw_public_key(&pubkey[1..]))
+        } else {
+            Err(RecoveryError::new())
+        }
+    }
+}

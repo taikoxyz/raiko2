@@ -9,13 +9,16 @@ mod serde_impl;
 
 use crate::{
     eip7702::{Eip7702DecodeError, EIP7702_MAGIC_BYTES, EIP7702_VERSION},
-    legacy::analyze_legacy,
+    legacy::{analyze_legacy, defer_legacy},
     opcode, BytecodeDecodeError, JumpTable,
 };
 use primitives::{
     alloy_primitives::Sealable, keccak256, Address, Bytes, OnceLock, B256, KECCAK_EMPTY,
 };
 use std::sync::Arc;
+
+/// [`Bytecode::new_legacy`] defers the jump analysis of code from this length on.
+const DEFERRED_LEN: usize = 256;
 
 /// Ethereum EVM bytecode.
 #[derive(Clone, Debug)]
@@ -126,15 +129,27 @@ impl Bytecode {
         })
     }
 
-    /// Creates a new legacy [`Bytecode`] by analyzing raw bytes.
+    /// Creates a new legacy [`Bytecode`] from raw bytes.
+    ///
+    /// CREATE calls this for initcode and for deployed code. That code can be long and never jump,
+    /// so long code finds its jump destinations at the first jump.
     #[inline]
     pub fn new_legacy(raw: Bytes) -> Self {
+        if raw.len() < DEFERRED_LEN {
+            Self::legacy(raw, analyze_legacy)
+        } else {
+            Self::legacy(raw, defer_legacy)
+        }
+    }
+
+    #[inline]
+    fn legacy(raw: Bytes, analyze: impl FnOnce(Bytes) -> (JumpTable, Bytes)) -> Self {
         if raw.is_empty() {
             return Self::new();
         }
 
         let original_len = raw.len();
-        let (jump_table, bytecode) = analyze_legacy(raw);
+        let (jump_table, bytecode) = analyze(raw);
         Self(Arc::new(BytecodeInner {
             kind: BytecodeKind::LegacyAnalyzed,
             original_len,
@@ -177,7 +192,7 @@ impl Bytecode {
         if bytes.starts_with(EIP7702_MAGIC_BYTES) {
             Self::new_eip7702_raw(bytes).map_err(Into::into)
         } else {
-            Ok(Self::new_legacy(bytes))
+            Ok(Self::legacy(bytes, analyze_legacy))
         }
     }
 

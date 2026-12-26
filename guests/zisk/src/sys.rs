@@ -1,4 +1,4 @@
-//! C allocation functions for zlib, on top of the guest's bump allocator.
+//! C allocation functions for zlib, on top of the guest's global allocator.
 use std::{
     alloc::{alloc, alloc_zeroed, Layout},
     ffi::c_void,
@@ -23,6 +23,6 @@ unsafe extern "C" fn calloc(count: usize, size: usize) -> *mut c_void {
     .cast()
 }
 
-/// The bump allocator never reuses memory.
+/// zlib frees too little memory to need its size, so `free` keeps the block.
 #[no_mangle]
 unsafe extern "C" fn free(_: *mut c_void) {}

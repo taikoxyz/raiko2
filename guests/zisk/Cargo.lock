@@ -2178,6 +2178,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedded-alloc"
+version = "0.6.0"
+
+[[package]]
 name = "enum-ordinalize"
 version = "4.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6186,7 +6190,9 @@ dependencies = [
  "blst",
  "bytes",
  "cfg-if",
+ "critical-section",
  "ctor",
+ "embedded-alloc",
  "getrandom 0.2.17",
  "lazy_static",
  "libc",

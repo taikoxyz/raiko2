@@ -138,8 +138,9 @@ scalar or a pair containing infinity. The G2 map handles the zero field element 
 because the pinned library selects a degenerate candidate there.
 
 BLAKE2F keeps the EIP-152 round count, counter and final flag. On RV64 the compression
-function combines disjoint rotation halves with a register ADD. The host tests compare it
-with revm around the ten-round schedule boundary. Run the guest tests with
+function combines disjoint rotation halves with a register ADD. The rotation by 63 needs no
+shift. It adds the word to itself, and SLT gives the bit that moves to the bottom. The host
+tests compare it with revm around the ten-round schedule boundary. Run the guest tests with
 `cargo test --manifest-path guests/sp1/Cargo.toml --locked --lib`.
 Measure the compiled guest separately to exercise the RV64 instructions.
 

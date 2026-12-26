@@ -5,9 +5,8 @@ use revm::{
 
 /// The bitmap of the full software analysis.
 fn reference(code: Bytes) -> JumpTable {
-    let len = code.len();
-    let code = Bytecode::new_legacy(code);
-    JumpTable::from_slice(code.legacy_jump_table().unwrap().as_slice(), len)
+    let code = Bytecode::new_legacy_eager(code);
+    code.legacy_jump_table().unwrap().clone()
 }
 
 fn compare(raw: &[u8]) {

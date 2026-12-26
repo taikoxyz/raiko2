@@ -477,6 +477,23 @@ mod tests {
     }
 
     #[test]
+    fn missing_range_proof_is_never_created_as_zisk_input() {
+        let dir = std::env::temp_dir().join(format!("etna-resume-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut cli = args(&["--mode", "plonk"]);
+        cli.request = dir.join("request");
+        std::fs::write(&cli.request, b"invalid packet").unwrap();
+        cli.load_range = Some(dir.join("range"));
+        cli.zisk_input = Some(dir.join("./range"));
+        cli.output = Some(dir.join("report"));
+
+        let err = run(&cli).unwrap_err().downcast::<std::io::Error>().unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(!dir.join("range").exists() && !dir.join("report").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn zisk_input_holds_the_length_and_whole_words() {
         assert_eq!(frame_zisk_input(&[]), [0; 8]);
         assert_eq!(

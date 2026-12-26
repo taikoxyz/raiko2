@@ -71,11 +71,22 @@ pub(super) fn collect(codes: &[Bytes]) -> Result<Vec<(B256, Bytecode)>, Stateles
                 "invalid SP1 execution padding",
             ));
         }
-        let (hash, code) = super::hash_code(&frame.slice(4..4 + n))?;
-        // The hint can only schedule evm2's own analysis of the authenticated bytes.
-        if word & PREWARM != 0 {
-            let _ = code.legacy_jump_table();
-        }
+        // Only the SP1 engine accepts a guarded view. The hash excludes every guard
+        // byte and the hint only controls when to compute instruction boundaries.
+        #[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]
+        let (hash, code) = {
+            let code = Bytecode::from_sp1_frame(frame.slice(4..4 + n + 33), n, word & PREWARM != 0)
+                .map_err(|_| StatelessValidationError::Custom("invalid witness bytecode"))?;
+            (code.hash_slow(), code)
+        };
+        #[cfg(not(all(target_os = "zkvm", target_arch = "riscv64")))]
+        let (hash, code) = {
+            let entry = super::hash_code(&frame.slice(4..4 + n))?;
+            if word & PREWARM != 0 {
+                let _ = entry.1.legacy_jump_table();
+            }
+            entry
+        };
         entries.push((hash, code));
     }
     Ok(entries)

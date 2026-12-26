@@ -94,6 +94,12 @@ where
     /// The database error type.
     type Error = ProviderError;
 
+    // The SP1 cache can use our checked contiguous window directly.
+    #[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]
+    fn has_block_hash_window(&self) -> bool {
+        true
+    }
+
     /// Get basic account information by hashing the address and looking up the account RLP
     /// in the underlying [`StatelessTrie`] implementation.
     ///

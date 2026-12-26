@@ -1,0 +1,153 @@
+--- a/ale-evm/src/zk_gas/adapter.rs
++++ b/ale-evm/src/zk_gas/adapter.rs
+@@ -86,6 +86,8 @@
+ }
+
+ /// Raises an execution error that cannot be caught by a parent CALL.
++#[cold]
++#[inline(never)]
+ fn abort(interp: &mut Interpreter<'_, '_, TaikoEvmTypes>) {
+     let stop = interp.fail(ExecutionError::Fatal(AnyError::new(ZkGasLimitExceeded)));
+     interp.set_stop(stop);
+@@ -99,10 +101,11 @@
+
+     /// Saves the instruction and its available gas before any execution or inspector changes.
+     fn step(&mut self, interp: &mut Interpreter<'_, '_, TaikoEvmTypes>) {
++        let opcode = interp.opcode();
+         self.pending = Some(PendingStep {
+-            opcode: interp.opcode(),
++            opcode,
+             gas_before: interp.gas().remaining(),
+-            operands: StepOperands::capture(interp),
++            operands: StepOperands::capture(interp, opcode),
+             #[cfg(any(test, feature = "zk-gas-trace"))]
+             depth: usize::from(interp.message().depth) + 1,
+             #[cfg(any(test, feature = "zk-gas-trace"))]
+@@ -118,17 +121,18 @@
+
+     /// Charges the completed step unless a dispatch hook already charged it.
+     fn step_end(&mut self, interp: &mut Interpreter<'_, '_, TaikoEvmTypes>) {
+-        let Some(step) = self.pending.take() else {
+-            self.inner.step_end(interp);
+-            return;
+-        };
++        // Borrow the saved operands only on a halt. Taking the step first would copy them
++        // onto the guest stack even for successful instructions.
+         if let Err(stop) = interp.result() &&
+             stop.is_out_of_gas() &&
+-            stop != InstrStop::OutOfGas
++            stop != InstrStop::OutOfGas &&
++            let Some(step) = &self.pending
+         {
+             step.operands.restore_halt_gas(interp, step.opcode, step.gas_before, stop);
+         }
++        let pending = self.pending.take();
+         self.inner.step_end(interp);
++        let Some(step) = pending else { return };
+         let gas_after = interp.gas().remaining();
+         if let Some(meter) = interp.host().ext_mut().meter.as_mut() &&
+             step.charge(meter, gas_after, false).is_err()
+--- a/ale-evm/src/zk_gas/operands.rs
++++ b/ale-evm/src/zk_gas/operands.rs
+@@ -60,21 +60,40 @@
+ }
+
+ impl StepOperands {
++    /// Stack depth of the length operand. Zero is unused by all length-bearing opcodes.
++    const LENGTH_DEPTH: [u8; 256] = {
++        let mut depths = [0; 256];
++        let mut i = 0;
++        while i < depths.len() {
++            depths[i] = match i as u8 {
++                op::KECCAK256 | op::LOG0..=op::LOG4 => 1,
++                op::CALLDATACOPY |
++                op::CODECOPY |
++                op::MCOPY |
++                op::RETURNDATACOPY |
++                op::CREATE |
++                op::CREATE2 => 2,
++                op::EXTCODECOPY => 3,
++                _ => 0,
++            };
++            i += 1;
++        }
++        depths
++    };
++
+     /// Saves length before it is popped and the memory baseline before either CALL range can grow.
+-    #[inline]
+-    pub(super) fn capture(interp: &Interpreter<'_, '_, TaikoEvmTypes>) -> Self {
+-        let len = match interp.opcode() {
+-            op::KECCAK256 | op::LOG0..=op::LOG4 => interp.stack().peek(1),
+-            op::CALLDATACOPY | op::CODECOPY | op::MCOPY => interp.stack().peek(2),
++    #[inline(always)]
++    pub(super) fn capture(interp: &Interpreter<'_, '_, TaikoEvmTypes>, opcode: u8) -> Self {
++        let depth = Self::LENGTH_DEPTH[usize::from(opcode)];
++        let len = if depth == 0 {
++            None
++        } else {
+             // The return buffer and initcode limits are checked before charging for bytes.
+-            op::RETURNDATACOPY => {
+-                interp.stack().peek(2).filter(|len| *len <= interp.return_data().len())
+-            }
+-            op::CREATE | op::CREATE2 => {
+-                interp.stack().peek(2).filter(|len| *len <= interp.version().max_initcode_size)
+-            }
+-            op::EXTCODECOPY => interp.stack().peek(3),
+-            _ => None,
++            interp.stack().peek(usize::from(depth)).filter(|len| match opcode {
++                op::RETURNDATACOPY => *len <= interp.return_data().len(),
++                op::CREATE | op::CREATE2 => *len <= interp.version().max_initcode_size,
++                _ => true,
++            })
+         };
+         Self {
+             len: len.and_then(|word| u64::try_from(word).ok()),
+--- a/ale-evm/Cargo.toml
++++ b/ale-evm/Cargo.toml
+@@ -1,9 +1,9 @@
+ [package]
+ name = "alethia-reth-evm"
+-version.workspace = true
+-edition.workspace = true
+-rust-version.workspace = true
+-license.workspace = true
++version = "1.5.1"
++edition = "2024"
++rust-version = "1.100"
++license = "MIT"
+
+ [lib]
+ path = "src/lib.rs"
+@@ -22,7 +22,7 @@
+ ]
+
+ [dependencies]
+-alethia-reth-primitives = { path = "../primitives", default-features = false }
++alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "e17efeb0e5aaa35a4a50c2c755a3bf2abaa8aace", default-features = false }
+ alloy-consensus = { workspace = true }
+ alloy-primitives = { workspace = true }
+ corosensei = { workspace = true, optional = true }
+@@ -33,7 +33,19 @@
+ serde = { workspace = true, optional = true }
+ tracing = { workspace = true }
+
++
++[workspace]
++[workspace.dependencies]
++alloy-consensus = {version = "2.7.0", default-features = false}
++alloy-primitives = {version = "1.6.1", default-features = false, features = ["map-foldhash"]}
++corosensei = "0.3.4"
++evm2 = {version = "1.0.0", default-features = false, features = ["block", "portable"]}
++evm2-macros = "1.0.0"
++reth-evm = {git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false}
++reth-evm-ethereum = {git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false}
++serde = {version = "1.0", default-features = false}
++tracing = {version = "0.1.0", default-features = false}
+ [dev-dependencies]
+-alloy-eips = { workspace = true }
+-serde = { workspace = true, features = ["derive"] }
+-serde_json = { workspace = true, features = ["preserve_order", "std"] }
++alloy-eips = { version = "2.7.0", default-features = false }
++serde = { version = "1.0", default-features = false, features = ["derive"] }
++serde_json = { version = "1.0", default-features = false, features = ["alloc", "preserve_order", "std"] }

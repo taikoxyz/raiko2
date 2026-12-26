@@ -246,6 +246,15 @@ message instead of rebuilding. Use `--force` when you intentionally need a rebui
 just build-guest sp1 --force
 ```
 
+For SP1, the build tool copies the locked evm2 and Alethia EVM sources into
+`guests/.sp1-guest` and applies the [SP1 patches](../guests/sp1/patches) there. The patches
+reuse checked witness padding, defer jump analysis, reduce per-step meter work and read
+the validated block hash window directly. The host and RISC0 build use the original crates.
+The build includes the patches in the SP1 fingerprint and rejects a changed engine pin.
+When updating either dependency, review the patches and run
+`cargo test --locked -p xtask-build-guest locked_sp1_guest_resolves_both_engine_overrides`
+before rebuilding. Use the `just` or `xtask` entrypoints above for SP1 guest compilation.
+
 Verify both checked-in guest families without invoking Docker:
 
 ```bash

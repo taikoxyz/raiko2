@@ -1,0 +1,254 @@
+--- a/evm2/src/bytecode/analysis.rs
++++ b/evm2/src/bytecode/analysis.rs
+@@ -159,7 +159,7 @@
+ }
+
+ /// Maximum PUSH immediate length plus a terminating STOP.
+-const PADDING: usize = 33;
++pub(super) const PADDING: usize = 33;
+
+ /// Appends zero padding unless the bytecode already ends with 33 zeros.
+ pub(super) fn pad_legacy(bytecode: Bytes) -> Bytes {
+--- a/evm2/src/bytecode/mod.rs
++++ b/evm2/src/bytecode/mod.rs
+@@ -12,6 +12,7 @@
+ use thiserror::Error;
+
+ mod analysis;
++mod deferred;
+ mod jump_table;
+
+ #[cfg(feature = "serde")]
+@@ -42,6 +43,9 @@
+     /// EIP-7702 decode error.
+     #[error(transparent)]
+     Eip7702(#[from] Eip7702DecodeError),
++    /// The SP1 frame must end in exactly 33 zero bytes after the original code.
++    #[error("Invalid SP1 execution padding")]
++    InvalidSp1Padding,
+ }
+
+ /// Ethereum EVM bytecode.
+@@ -53,7 +57,7 @@
+ /// This struct is flattened to avoid nested allocations. The `kind` field determines
+ /// how the bytecode should be interpreted.
+ #[derive(Debug)]
+-struct BytecodeInner {
++pub(crate) struct BytecodeInner {
+     /// The kind of bytecode.
+     kind: BytecodeKind,
+     /// The bytecode bytes.
+@@ -62,7 +66,9 @@
+     bytecode: Bytes,
+     /// The original length of the bytecode before padding.
+     original_len: usize,
+-    /// Lazily initialized jump table for legacy bytecode.
++    /// Block boundaries and verified targets shared by interpreter frames.
++    deferred: deferred::Deferred,
++    /// Full legacy bitmap, built only on request or supplied by `new_analyzed`.
+     jump_table: OnceLock<JumpTable>,
+     /// Cached hash of the original bytecode.
+     hash: OnceLock<B256>,
+@@ -144,6 +150,7 @@
+             kind: BytecodeKind::Legacy,
+             bytecode: Bytes::from_static(&[op::STOP]),
+             original_len: 0,
++            deferred: deferred::Deferred::new(),
+             jump_table: OnceLock::new(),
+             hash: {
+                 let hash = OnceLock::new();
+@@ -154,7 +161,7 @@
+     }
+
+     #[inline]
+-    fn inner(&self) -> &BytecodeInner {
++    pub(crate) fn inner(&self) -> &BytecodeInner {
+         match &self.0 {
+             Some(inner) => inner,
+             None => Self::empty_inner(),
+@@ -172,14 +179,42 @@
+         }
+
+         let original_len = raw.len();
+-        let bytecode = pad_legacy(raw);
++        Self::from_padded_legacy(pad_legacy(raw), original_len)
++    }
++
++    /// Wraps a legacy program with sufficient zero padding for unchecked opcode reads.
++    fn from_padded_legacy(bytecode: Bytes, original_len: usize) -> Self {
+         Self(Some(Arc::new(BytecodeInner {
+             kind: BytecodeKind::Legacy,
+             original_len,
+             bytecode,
++            deferred: deferred::Deferred::new(),
+             jump_table: OnceLock::new(),
+             hash: OnceLock::new(),
+         })))
++    }
++
++    /// Decodes an SP1 witness program without copying the padded legacy code.
++    ///
++    /// The frame excludes the length word. The prewarm hint only determines when
++    /// to compute instruction boundaries from the original program.
++    pub fn from_sp1_frame(
++        frame: Bytes,
++        original_len: usize,
++        prewarm: bool,
++    ) -> Result<Self, BytecodeDecodeError> {
++        if frame.get(original_len..) != Some(&[0; analysis::PADDING][..]) {
++            return Err(BytecodeDecodeError::InvalidSp1Padding);
++        }
++        if original_len == 0 || frame[..original_len].starts_with(EIP7702_MAGIC_BYTES) {
++            return Self::new_raw_checked(frame.slice(..original_len));
++        }
++
++        let code = Self::from_padded_legacy(frame, original_len);
++        if prewarm {
++            code.inner().starts();
++        }
++        Ok(code)
+     }
+
+     /// Creates a new raw [`Bytecode`].
+@@ -255,6 +290,7 @@
+             kind: BytecodeKind::Eip7702,
+             original_len: bytes.len(),
+             bytecode: bytes,
++            deferred: deferred::Deferred::new(),
+             jump_table: OnceLock::new(),
+             hash: OnceLock::new(),
+         })))
+@@ -295,6 +331,7 @@
+             kind: BytecodeKind::Legacy,
+             bytecode,
+             original_len,
++            deferred: deferred::Deferred::new(),
+             jump_table: {
+                 let cached = OnceLock::new();
+                 let _ = cached.set(jump_table);
+--- a/evm2/src/evm/db/cache.rs
++++ b/evm2/src/evm/db/cache.rs
+@@ -423,6 +423,10 @@
+
+     #[inline]
+     fn get_block_hash(&mut self, number: &Word) -> DbResult<B256> {
++        // Explicitly installed hashes still take precedence over a backing window.
++        if self.cache.block_hashes.is_empty() && self.db.has_block_hash_window() {
++            return self.db.get_block_hash(number);
++        }
+         match self.cache.block_hashes.entry(*number) {
+             Entry::Occupied(entry) => Ok(*entry.get()),
+             Entry::Vacant(entry) => Ok(*entry.insert(self.db.get_block_hash(number)?)),
+@@ -558,6 +562,7 @@
+         code_loads: usize,
+         storage_loads: usize,
+         block_hash_loads: usize,
++        has_window: bool,
+     }
+
+     impl crate::evm::Database for CountingDB {
+@@ -583,10 +588,26 @@
+             Ok(self.storage)
+         }
+
++        fn has_block_hash_window(&self) -> bool {
++            self.has_window
++        }
++
+         fn get_block_hash(&mut self, _number: &Word) -> Result<B256, Self::Error> {
+             self.block_hash_loads += 1;
+             Ok(self.block_hash)
+         }
++    }
++
++    #[test]
++    fn block_hash_window_preserves_explicit_overrides() {
++        let hash = B256::repeat_byte(1);
++        let db = CountingDB { block_hash: hash, has_window: true, ..CountingDB::default() };
++        let mut cache = CacheDB::new(crate::evm::Db::new(db));
++        assert_eq!(cache.get_block_hash(&Word::ONE).unwrap(), hash);
++        assert!(cache.cache.block_hashes.is_empty());
++        cache.insert_block_hash(&Word::ONE, &B256::ZERO);
++        assert_eq!(cache.get_block_hash(&Word::ONE).unwrap(), B256::ZERO);
++        assert_eq!(cache.get_block_hash(&Word::ZERO).unwrap(), hash);
+     }
+
+     #[test]
+--- a/evm2/src/evm/db/mod.rs
++++ b/evm2/src/evm/db/mod.rs
+@@ -39,6 +39,11 @@
+     /// Callers only request numbers inside the `BLOCKHASH` window, so a hash the database cannot
+     /// provide is a database failure reported through the error, never a benign miss.
+     fn get_block_hash(&mut self, number: &Word) -> Result<B256, Self::Error>;
++
++    /// True for a database that already owns the immutable ancestor window.
++    fn has_block_hash_window(&self) -> bool {
++        false
++    }
+ }
+
+ /// Object-safe database adapter for typed database implementations.
+@@ -81,6 +86,11 @@
+ }
+
+ impl<T: Database> DynDatabase for Db<T> {
++    #[inline]
++    fn has_block_hash_window(&self) -> bool {
++        self.db.has_block_hash_window()
++    }
++
+     #[inline]
+     fn get_account(&mut self, address: &Address) -> DbResult<Option<AccountInfo>> {
+         self.db.get_account(address).map_err(|err| {
+@@ -131,6 +141,11 @@
+     /// Callers only request numbers inside the `BLOCKHASH` window, so a hash the database cannot
+     /// provide is a database failure reported through the error, never a benign miss.
+     fn get_block_hash(&mut self, number: &Word) -> DbResult<B256>;
++
++    /// True for a database that already owns the immutable ancestor window.
++    fn has_block_hash_window(&self) -> bool {
++        false
++    }
+ }
+
+ /// Shared backing database implementation with a concrete error type.
+--- a/evm2/src/interpreter/ctrl.rs
++++ b/evm2/src/interpreter/ctrl.rs
+@@ -1,11 +1,12 @@
+-use crate::bytecode::{Bytecode, JumpTableRef};
++use crate::bytecode::{Bytecode, BytecodeInner};
+ use core::ptr::NonNull;
+
+ /// EVM bytecode view.
+ #[derive(Clone, Copy, Debug)]
+ pub struct BytecodeRef<'a> {
+     base: NonNull<u8>,
+-    jump_table: JumpTableRef<'a>,
++    // Borrow the stable Arc allocation. A frame may move between interpreter runs.
++    inner: &'a BytecodeInner,
+ }
+
+ /// Program counter state.
+@@ -16,10 +17,7 @@
+
+ impl<'a> BytecodeRef<'a> {
+     pub(crate) fn new(bytecode: &'a Bytecode) -> Self {
+-        Self {
+-            base: NonNull::from(bytecode.bytes_slice()).cast(),
+-            jump_table: bytecode.jump_table().as_ref(),
+-        }
++        Self { base: NonNull::from(bytecode.bytes_slice()).cast(), inner: bytecode.inner() }
+     }
+
+     /// Returns a pointer to the start of the bytecode.
+@@ -30,8 +28,8 @@
+
+     /// Returns whether `pc` points to a valid jump destination.
+     #[inline]
+-    pub const fn is_valid_jumpdest(&self, pc: usize) -> bool {
+-        self.jump_table.is_valid(pc)
++    pub fn is_valid_jumpdest(&self, pc: usize) -> bool {
++        self.inner.is_valid_jumpdest(pc)
+     }
+
+     /// # Safety

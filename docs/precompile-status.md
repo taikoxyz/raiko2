@@ -61,7 +61,7 @@ Unzen therefore activates nine addresses that the previous `SHANGHAI` mapping ne
 ## Active Precompiles and Guest Hook Coverage
 
 Every address below is active under Unzen. The `Crypto` trait exposes 17 overridable methods;
-`Risc0GuestCrypto` overrides 6 and `Sp1GuestCrypto` overrides 11.
+`Risc0GuestCrypto` overrides 6 and `Sp1GuestCrypto` overrides 12.
 
 | Address | Precompile | Introduced | RISC0 hook | SP1 hook |
 | --- | --- | --- | --- | --- |
@@ -69,7 +69,7 @@ Every address below is active under Unzen. The `Crypto` trait exposes 17 overrid
 | `0x02` | `SHA256` | Frontier | Yes | Yes |
 | `0x03` | `RIPEMD160` | Frontier | No | No |
 | `0x04` | `IDENTITY` | Frontier | No hook exists | No hook exists |
-| `0x05` | `MODEXP` | Byzantium, repriced by Berlin and Osaka | Yes | No |
+| `0x05` | `MODEXP` | Byzantium, repriced by Berlin and Osaka | Yes | Yes |
 | `0x06` | `BN254_ADD` | Byzantium, repriced by Istanbul | Yes | No |
 | `0x07` | `BN254_MUL` | Byzantium, repriced by Istanbul | Yes | No |
 | `0x08` | `BN254_PAIRING` | Byzantium, repriced by Istanbul | No | No |
@@ -95,9 +95,8 @@ SP1 precompiles through patched crates (see Backend Selection).
 
 SP1 alone overrides BLAKE2F compression (`0x09`), KZG verification (`0x0A`) and the
 seven BLS12-381 operations (`0x0B` through `0x11`).
-RISC0 alone overrides `modexp`, `bn254_g1_add`, `bn254_g1_mul`, and `secp256r1_verify_signature`.
-SP1 runs `0x05` in software and accelerates `0x06`, `0x07`, and `0x100` through the patched
-`substrate-bn` and `p256` crates.
+RISC0 alone overrides `bn254_g1_add`, `bn254_g1_mul`, and `secp256r1_verify_signature`. SP1
+accelerates `0x06`, `0x07`, and `0x100` through the patched `substrate-bn` and `p256` crates.
 
 ## Backend Selection
 
@@ -143,6 +142,18 @@ function combines disjoint rotation halves with a register ADD. The host tests c
 with revm around the ten-round schedule boundary. Run the guest tests with
 `cargo test --manifest-path guests/sp1/Cargo.toml --locked --lib`.
 Measure the compiled guest separately to exercise the RV64 instructions.
+
+## SP1 MODEXP
+
+`guests/sp1/src/modexp.rs` runs `0x05` on SP1's 256-bit multiplication and addition syscalls. Each
+step computes `r = x * y mod m`. The prover computes the quotient `q` outside the proof and passes
+it in as a hint. The guest computes `x * y + q * (B - m)` exactly, where `B` is the first power of
+`2^256` that holds the operands, and stops unless the high half equals `q`. That equality gives
+`x * y = q * m + r`, so a wrong hint can only make the proof fail. The final result must also be
+below `m`, so each input has exactly one accepted output.
+
+Operands of at most 32 bytes use one modular multiplication syscall per step and need no hints. The
+host tests compare the result with revm and try dishonest hints.
 
 ## KZG Clarification
 

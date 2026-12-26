@@ -10,6 +10,11 @@ mod bls;
 #[cfg(test)]
 #[path = "bls_tests.rs"]
 mod bls_tests;
+#[path = "modexp.rs"]
+mod modexp;
+#[cfg(test)]
+#[path = "modexp_tests.rs"]
+mod modexp_tests;
 
 use alloy_primitives::keccak256;
 use kzg_rs::{Bytes32, Bytes48, KzgProof, KzgSettings};
@@ -59,6 +64,10 @@ impl Crypto for Sp1GuestCrypto {
 
     fn blake2_compress(&self, rounds: u32, h: &mut [u64; 8], m: &[u64; 16], t: &[u64; 2], f: bool) {
         blake2::compress(rounds, h, m, t, f);
+    }
+
+    fn modexp(&self, base: &[u8], exp: &[u8], modulus: &[u8]) -> Result<Vec<u8>, PrecompileHalt> {
+        Ok(modexp::modexp(base, exp, modulus))
     }
 
     fn sha256(&self, input: &[u8]) -> [u8; 32] {

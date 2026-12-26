@@ -4,13 +4,13 @@
 # commit reproduces the release MRENCLAVE. Changing any pin changes MRENCLAVE. See
 # docs/operations.md#sgx-image-pins.
 
-FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS builder
+FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS builder
 
 ARG DEBIAN_SNAPSHOT=20261201T000000Z
 ARG DEBIAN_SNAPSHOT_BASE_URL=https://snapshot.debian.org
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV RUSTUP_TOOLCHAIN=1.99.0-x86_64-unknown-linux-gnu
+ENV RUSTUP_TOOLCHAIN=1.100.0-x86_64-unknown-linux-gnu
 
 RUN sed -i \
         -e "s#^URIs: http://deb.debian.org/debian-security\$#URIs: ${DEBIAN_SNAPSHOT_BASE_URL}/archive/debian-security/${DEBIAN_SNAPSHOT}#" \
@@ -37,8 +37,8 @@ COPY config ./config
 COPY xtask ./xtask
 
 # Separate invocations keep the relay's feature set out of the measured executable.
-RUN cargo +1.99.0 build --locked --release -p raiko2-sgx-prover
-RUN cargo +1.99.0 build --locked --release -p raiko2-sgx-service
+RUN cargo +1.100.0 build --locked --release -p raiko2-sgx-prover
+RUN cargo +1.100.0 build --locked --release -p raiko2-sgx-service
 
 FROM gramineproject/gramine:1.8-jammy@sha256:6053b8032160b23e1fbeafe15c4c3309eb61a533459028ce34f42de754d285ea AS runtime
 

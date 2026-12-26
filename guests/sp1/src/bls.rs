@@ -3,11 +3,14 @@ use bls12_381::{
     fp::Fp, fp2::Fp2, hash_to_curve::MapToCurve, multi_miller_loop, G1Affine, G1Projective,
     G2Affine, G2Prepared, G2Projective, Gt, MillerLoopResult, Scalar,
 };
-use revm_precompile::{
-    bls12_381::{G1Point, G1PointScalar, G2Point, G2PointScalar},
-    PrecompileHalt,
-};
+use evm2::PrecompileHalt;
 use std::sync::OnceLock;
+
+// evm2's Crypto trait takes unpadded EIP-2537 coordinates. Its tuple aliases are private.
+pub(super) type G1Point = ([u8; 48], [u8; 48]);
+pub(super) type G2Point = ([u8; 48], [u8; 48], [u8; 48], [u8; 48]);
+pub(super) type G1PointScalar = (G1Point, [u8; 32]);
+pub(super) type G2PointScalar = (G2Point, [u8; 32]);
 
 // On the prime-order subgroup, -psi(P) = [|x|]P. Since r = x^4 - x^2 + 1,
 // four base-|x| digits suffice after reduction, including for 256-bit scalars.
@@ -159,7 +162,7 @@ pub(super) fn map_g1(bytes: &[u8; 48]) -> Result<[u8; 96], PrecompileHalt> {
 
 pub(super) fn map_g2((c0, c1): ([u8; 48], [u8; 48])) -> Result<[u8; 192], PrecompileHalt> {
     // At u=0 the patched SWU implementation accepts the zero second candidate.
-    // Use the canonical EIP-2537 image of zero, checked against revm in bls_tests.
+    // Use the canonical EIP-2537 image of zero, checked against evm2 in bls_tests.
     if c0 == [0; 48] && c1 == [0; 48] {
         return Ok(hex!(
         "018320896ec9eef9d5e619848dc29ce266f413d02dd31d9b9d44ec0c79cd61f18b075ddba6d7bd20b7ff27a4b324bfce"

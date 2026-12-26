@@ -46,16 +46,17 @@ raiko2-protocol-shasta = { path = "../../crates/protocol-shasta" }
 sp1-zkvm = { version = "=6.8.1", features = ["verify"] }
 sha2 = { git = "https://github.com/sp1-patches/RustCrypto-hashes", package = "sha2", tag = "patch-sha2-0.10.8-sp1-6.0.0" }
 k256 = { git = "https://github.com/sp1-patches/elliptic-curves", tag = "patch-k256-13.4-sp1-6.0.0" }
+alloy-consensus = { version = "2.9.1", default-features = false }
 alloy-primitives = { version = "=1.6.1", default-features = false }
 bincode = "=1.3.3"
-revm = { version = "=43.0.3", default-features = false }
-revm-precompile = { version = "=43.0.3", default-features = false, features = ["bn"] }
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa"] }
+evm2 = { version = "=1.0.0", default-features = false, features = ["bn", "no-tco"] }
 # Match the workspace pin. raiko2-primitives selects the SP1 backend on the guest and standard on the host.
 kzg-rs = { git = "https://github.com/taikoxyz/kzg-rs", rev = "1958b98f83a2be3eff4ab3e174d4e9a526f60958", default-features = false }
 
 [dev-dependencies]
 embedded-alloc = "=0.6.0"
-reth-trie-common = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false }
+reth-trie-common = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
 serde_json = "1"
 
 # Host builds of this crate keep the software hasher; only the guest links `native_keccak256`.
@@ -67,17 +68,18 @@ default = []
 etna = ["raiko2-guest-common/etna-wire"]
 bench = ["raiko2-guest-common/bench"]
 
-[patch.crates-io]
-revm-bytecode = { path = "revm-bytecode" }
-embedded-alloc = { path = "embedded-alloc" }
-alloy-primitives = { path = "../ordered-primitives/alloy" }
-revm-primitives = { path = "../ordered-primitives" }
-sha2-v0-10-8 = { git = "https://github.com/sp1-patches/RustCrypto-hashes", package = "sha2", tag = "patch-sha2-0.10.8-sp1-6.0.0" }
-sha2-v0-10-9 = { git = "https://github.com/sp1-patches/RustCrypto-hashes", package = "sha2", tag = "patch-sha2-0.10.9-sp1-6.0.0" }
-sha3-v0-11-0 = { git = "https://github.com/sp1-patches/RustCrypto-hashes", package = "sha3", tag = "patch-sha3-0.11.0-sp1-6.0.0" }
-crypto-bigint = { git = "https://github.com/sp1-patches/RustCrypto-bigint", tag = "patch-0.5.5-sp1-6.0.0" }
-k256 = { git = "https://github.com/sp1-patches/elliptic-curves", tag = "patch-k256-13.4-sp1-6.0.0" }
-p256 = { git = "https://github.com/sp1-patches/elliptic-curves", tag = "patch-p256-13.2-sp1-6.0.0" }
-substrate-bn = { git = "https://github.com/sp1-patches/bn", package = "substrate-bn", tag = "patch-0.6.0-sp1-6.0.0-substrate-bn" }
-
 [workspace]
+
+# Use the same execution types for taiko-client-protocol and the prover.
+[replace]
+"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-chainspec:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8587ec1dea6a845017ba87c0894d9a911d91628d" }
+"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-consensus:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8587ec1dea6a845017ba87c0894d9a911d91628d" }
+"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-primitives:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8587ec1dea6a845017ba87c0894d9a911d91628d" }
+"embedded-alloc:0.6.0" = { path = "embedded-alloc" }
+"alloy-primitives:1.6.1" = { path = "../ordered-primitives/alloy" }
+"sha2:0.10.9" = { git = "https://github.com/sp1-patches/RustCrypto-hashes", tag = "patch-sha2-0.10.9-sp1-6.0.0" }
+"sha3:0.11.0" = { git = "https://github.com/sp1-patches/RustCrypto-hashes", tag = "patch-sha3-0.11.0-sp1-6.0.0" }
+"crypto-bigint:0.5.5" = { git = "https://github.com/sp1-patches/RustCrypto-bigint", tag = "patch-0.5.5-sp1-6.0.0" }
+"k256:0.13.4" = { git = "https://github.com/sp1-patches/elliptic-curves", tag = "patch-k256-13.4-sp1-6.0.0" }
+"p256:0.13.2" = { git = "https://github.com/sp1-patches/elliptic-curves", tag = "patch-p256-13.2-sp1-6.0.0" }
+"substrate-bn:0.6.0" = { git = "https://github.com/sp1-patches/bn", tag = "patch-0.6.0-sp1-6.0.0-substrate-bn" }

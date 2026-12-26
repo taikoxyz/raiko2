@@ -94,20 +94,15 @@ async fn main() -> Result<()> {
 
         let current_span = Span::current();
         let evm_config = Arc::clone(&evm_config);
-        let (execution_result, captured_db) = tokio::task::spawn_blocking(move || {
+        let (execution_result, db) = tokio::task::spawn_blocking(move || {
             current_span.in_scope(|| {
-                let executor = evm_config.executor(db);
-                let mut database_capture = None;
-                let outcome = executor.execute_with_state_closure(&recovered_block, |state| {
-                    database_capture = Some(Box::new(state.database.clone()));
-                });
-                (outcome, database_capture)
+                let outcome = evm_config.executor(&mut db).execute(&recovered_block);
+                (outcome, db)
             })
         })
         .await
         .context("join block execution task")?;
         execution_result.context("execute block for preflight access capture")?;
-        let db = *captured_db.context("preflight db capture missing after execution")?;
 
         let mut addresses = db
             .accessed_storage_keys()

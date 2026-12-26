@@ -1,8 +1,8 @@
 use alloy_consensus::TrieAccount;
 use alloy_primitives::{Address, B256, U256};
+use evm2::bytecode::Bytecode;
 use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessStateNode};
 use reth_errors::ProviderError;
-use reth_revm::state::Bytecode;
 use reth_trie_common::HashedPostState;
 use std::collections::BTreeMap;
 

@@ -4,7 +4,7 @@ use super::{verify_blob_range_statement_projection, L1AnchorProof};
 use alethia_reth_block::config::TaikoEvmConfig;
 use alethia_reth_chainspec::hardfork::TaikoHardforks;
 use alloy_consensus::Header;
-use alloy_eips_execution::eip2718::{Decodable2718, Encodable2718};
+use alloy_eips::eip2718::{Decodable2718, Encodable2718};
 use alloy_primitives::{Bytes, B256, U256};
 use anyhow::{ensure, Context, Result};
 use raiko2_primitives::{ExecutionWitness, WitnessHeader, WitnessStateNode};
@@ -32,8 +32,8 @@ pub struct Raiko2EtnaExecutionWitness {
     pub code_indices: Vec<u32>,
 }
 
-/// The SP1 transport may provide space for REVM padding in its input buffer.
-/// In both cases the guest derives the code hash and jump destinations locally.
+/// The guest derives code hashes and jump destinations from the unpadded bytes
+/// in both the raw and aligned SP1 formats.
 #[derive(Clone, Copy, Debug)]
 pub enum EtnaCodeFrames<'a> {
     /// Raw v9 code bytes.

@@ -26,7 +26,7 @@ reth-chainspec = { workspace = true }
 reth-evm = { workspace = true }
 reth-evm-ethereum = { workspace = true }
 reth-primitives-traits = { workspace = true }
-revm = { workspace = true, features = ["c-kzg"] }
+evm2 = { workspace = true, features = ["c-kzg"] }
 risc0-ethereum-trie = { workspace = true, features = ["orphan"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

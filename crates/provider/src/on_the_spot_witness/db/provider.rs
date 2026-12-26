@@ -5,12 +5,7 @@ use alloy::{
     transports::TransportError,
 };
 use alloy_primitives::{Address, B256, BlockHash, StorageKey, U256, map::B256HashMap};
-use revm::{
-    Database as RevmDatabase,
-    database::DBErrorMarker,
-    primitives::KECCAK_EMPTY,
-    state::{AccountInfo, Bytecode},
-};
+use evm2::{AccountInfo, bytecode::Bytecode, evm::Database};
 use std::{future::IntoFuture, marker::PhantomData};
 use tokio::runtime::Handle;
 use tracing::trace;
@@ -26,9 +21,7 @@ pub enum Error {
     InconsistentResponse(&'static str),
 }
 
-impl DBErrorMarker for Error {}
-
-/// A [`RevmDatabase`] backed by an alloy [`Provider`].
+/// A [`Database`] backed by an alloy [`Provider`].
 ///
 /// When accessing the database, it'll use the given provider to fetch the corresponding
 /// account's data. It will block the current thread to execute provider calls, Therefore,
@@ -105,7 +98,8 @@ impl<N: Network, P: Provider<N>> ProviderDb<N, P> {
             return Ok(Bytecode::new());
         }
 
-        let bytecode = Bytecode::new_raw(code.0.into());
+        let bytecode = Bytecode::new_raw_checked(code)
+            .map_err(|_| Error::InconsistentResponse("invalid account bytecode"))?;
         self.contracts
             .insert(bytecode.hash_slow(), bytecode.clone());
 
@@ -168,10 +162,10 @@ impl<N: Network, P: Provider<N>> ProviderDb<N, P> {
     }
 }
 
-impl<N: Network, P: Provider<N>> RevmDatabase for ProviderDb<N, P> {
+impl<N: Network, P: Provider<N>> Database for ProviderDb<N, P> {
     type Error = Error;
 
-    fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
+    fn get_account(&mut self, &address: &Address) -> Result<Option<AccountInfo>, Self::Error> {
         trace!(%address, "getAccountInfo");
         let f = async {
             let get_nonce = self
@@ -192,7 +186,8 @@ impl<N: Network, P: Provider<N>> RevmDatabase for ProviderDb<N, P> {
         let nonce = nonce.map_err(|err| Error::Rpc("eth_getTransactionCount", err))?;
         let balance = balance.map_err(|err| Error::Rpc("eth_getBalance", err))?;
         let code = code.map_err(|err| Error::Rpc("eth_getCode", err))?;
-        let bytecode = Bytecode::new_raw(code.0.into());
+        let bytecode = Bytecode::new_raw_checked(code)
+            .map_err(|_| Error::InconsistentResponse("invalid account bytecode"))?;
 
         // if the account is empty return None
         // in the EVM, emptiness is treated as equivalent to nonexistence
@@ -204,32 +199,26 @@ impl<N: Network, P: Provider<N>> RevmDatabase for ProviderDb<N, P> {
         let code_hash = bytecode.hash_slow();
         self.contracts.insert(code_hash, bytecode);
 
-        Ok(Some(AccountInfo {
-            account_id: None,
-            nonce,
-            balance,
-            code_hash,
-            code: None, // will be queried later using code_by_hash
-        }))
+        Ok(Some(AccountInfo::new(balance, nonce, code_hash, None)))
     }
 
-    fn code_by_hash(&mut self, code_hash: B256) -> Result<Bytecode, Self::Error> {
-        if code_hash == KECCAK_EMPTY {
+    fn get_code_by_hash(&mut self, &code_hash: &B256) -> Result<Bytecode, Self::Error> {
+        if code_hash == alloy_primitives::KECCAK256_EMPTY {
             return Ok(Bytecode::new());
         }
 
-        // this works because `basic` is always called first
+        // this works because `get_account` is always called first
         let code = self
             .contracts
             .get(&code_hash)
             .ok_or(Error::InconsistentResponse(
-                "missing code for hash; account must be loaded before code_by_hash",
+                "missing code for hash; account must be loaded before get_code_by_hash",
             ))?;
 
         Ok(code.clone())
     }
 
-    fn storage(&mut self, address: Address, index: U256) -> Result<U256, Self::Error> {
+    fn get_storage(&mut self, &address: &Address, &index: &U256) -> Result<U256, Self::Error> {
         trace!(%address, %index, "eth_getStorageAt");
         let storage = self
             .handle
@@ -244,7 +233,8 @@ impl<N: Network, P: Provider<N>> RevmDatabase for ProviderDb<N, P> {
         Ok(storage)
     }
 
-    fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
+    fn get_block_hash(&mut self, number: &U256) -> Result<B256, Self::Error> {
+        let number = u64::try_from(*number).map_err(|_| Error::BlockNotFound)?;
         trace!(number, "eth_getBlockByNumber");
         let block_response = self
             .handle

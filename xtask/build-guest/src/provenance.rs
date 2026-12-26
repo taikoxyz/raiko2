@@ -130,6 +130,9 @@ pub(crate) fn build_input_paths(
         root.join(format!("docker/{backend_key}-toolchain/Dockerfile")),
     ]);
     collect_files(&root.join("xtask/build-guest/src"), &mut paths)?;
+    if backend == Backend::Sp1 {
+        collect_files(&root.join("guests/sp1/patches"), &mut paths)?;
+    }
     Ok(paths)
 }
 
@@ -371,7 +374,7 @@ fn hash_source_paths(root: &Path, paths: &BTreeSet<PathBuf>) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn collect_files(path: &Path, paths: &mut BTreeSet<PathBuf>) -> Result<()> {
+pub(super) fn collect_files(path: &Path, paths: &mut BTreeSet<PathBuf>) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
@@ -468,6 +471,9 @@ mod tests {
 
         assert!(paths.contains(&root.join("Cargo.toml")));
         assert!(paths.contains(&root.join("xtask/build-guest/src/provenance.rs")));
+        for patch in ["evm2.patch", "alethia-reth-evm.patch", "deferred.rs"] {
+            assert!(paths.contains(&root.join("guests/sp1/patches").join(patch)));
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@ use super::{
     modexp::{modexp, modexp_with},
     Sp1GuestCrypto,
 };
-use revm_precompile::Crypto;
+use evm2::Crypto;
 
 #[derive(Debug)]
 struct Reference;
@@ -41,7 +41,7 @@ fn check(base: &[u8], exp: &[u8], modulus: &[u8]) {
 }
 
 #[test]
-fn matches_revm_across_operand_lengths() {
+fn matches_evm2_across_operand_lengths() {
     let mut bytes = Bytes(1);
     let lengths = [1, 8, 9, 31, 32, 33, 40, 63, 64, 65, 72, 96, 97, 128, 256];
     for base in lengths {
@@ -55,7 +55,7 @@ fn matches_revm_across_operand_lengths() {
 }
 
 #[test]
-fn matches_revm_on_edge_values() {
+fn matches_evm2_on_edge_values() {
     let mut power = vec![0; 40];
     power[0] = 1;
     let mut above = vec![0; 33];
@@ -87,7 +87,7 @@ fn matches_revm_on_edge_values() {
 }
 
 #[test]
-fn matches_revm_for_every_short_exponent() {
+fn matches_evm2_for_every_short_exponent() {
     let mut bytes = Bytes(2);
     let (base, modulus) = (bytes.take(48), bytes.take(48));
     let (short_base, short_modulus) = (bytes.take(20), bytes.take(20));

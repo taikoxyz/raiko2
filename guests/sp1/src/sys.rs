@@ -28,7 +28,7 @@ pub unsafe extern "C" fn calloc(nobj: usize, size: usize) -> *mut c_void {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn free(_size: *const c_void) {
+pub unsafe extern "C" fn free(_ptr: *mut c_void) {
     // Intentionally a no-op, since the zkvm allocator is a bump allocator
 }
 

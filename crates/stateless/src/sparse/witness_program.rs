@@ -1,7 +1,6 @@
-use alloy_primitives::{B256, Bytes, keccak256};
+use alloy_primitives::{B256, Bytes};
+use evm2::{bytecode::Bytecode, interpreter::op as opcode};
 use raiko2_primitives::StatelessValidationError;
-use reth_revm::bytecode::opcode;
-use reth_revm::state::Bytecode;
 
 const PREWARM: u32 = 1 << 31;
 
@@ -18,7 +17,7 @@ impl super::WitnessCodePool {
     }
 }
 
-/// The first 32 bytes need no index. Follow one direct jump there to check for later jumps.
+/// The SP1 encoder follows one direct jump into the first 32 bytes before setting the hint.
 fn should_prewarm_jumps(code: &[u8]) -> bool {
     let mut remaining = code;
     let mut followed = false;
@@ -72,24 +71,23 @@ pub(super) fn collect(codes: &[Bytes]) -> Result<Vec<(B256, Bytecode)>, Stateles
                 "invalid SP1 execution padding",
             ));
         }
-        let hash = keccak256(&body[..n]);
-        let code = decode(frame, n, word & PREWARM != 0)?;
+        // Only the SP1 engine accepts a guarded view. The hash excludes every guard
+        // byte and the hint only controls when to compute instruction boundaries.
+        #[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]
+        let (hash, code) = {
+            let code = Bytecode::from_sp1_frame(frame.slice(4..4 + n + 33), n, word & PREWARM != 0)
+                .map_err(|_| StatelessValidationError::Custom("invalid witness bytecode"))?;
+            (code.hash_slow(), code)
+        };
+        #[cfg(not(all(target_os = "zkvm", target_arch = "riscv64")))]
+        let (hash, code) = {
+            let entry = super::hash_code(&frame.slice(4..4 + n))?;
+            if word & PREWARM != 0 {
+                let _ = entry.1.legacy_jump_table();
+            }
+            entry
+        };
         entries.push((hash, code));
     }
     Ok(entries)
-}
-
-fn decode(frame: &Bytes, n: usize, _prewarm: bool) -> Result<Bytecode, StatelessValidationError> {
-    let raw = frame.slice(4..4 + n);
-    #[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]
-    if n >= 256 && raw[0] != 0xef {
-        let jumps = reth_revm::bytecode::JumpTable::deferred(raw, _prewarm);
-        // SAFETY: the length and every guard byte have been checked. Even a
-        // truncated PUSH32 has its full immediate followed by STOP. The table
-        // derives targets only from the original n bytes and excludes the guard.
-        #[allow(unsafe_code)]
-        return Ok(unsafe { Bytecode::new_analyzed(frame.slice(4..4 + n + 33), n, jumps) });
-    }
-    Bytecode::new_raw_checked(raw)
-        .map_err(|_| StatelessValidationError::Custom("invalid witness bytecode"))
 }

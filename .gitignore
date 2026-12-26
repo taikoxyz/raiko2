@@ -2,6 +2,7 @@
 .env
 .code
 /guests/**/target
+/guests/.sp1-guest/
 /guests/Cargo.lock
 TODO.md
 .worktrees/

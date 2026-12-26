@@ -14,12 +14,8 @@ use alloy_primitives::{
 };
 use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount as StateAccount};
 use anyhow::{Context, Result, anyhow, ensure};
+use evm2::{AccountInfo, bytecode::Bytecode, evm::Database};
 use itertools::Itertools;
-use revm::{
-    Database as RevmDatabase,
-    context::DBErrorMarker,
-    state::{AccountInfo, Bytecode},
-};
 use risc0_ethereum_trie::{Trie as MerkleTrie, Trie};
 use std::{
     fmt::{self, Debug},
@@ -30,7 +26,7 @@ mod provider;
 
 pub use provider::{ProviderConfig, ProviderDb};
 
-/// A simple `revm` [`RevmDatabase`] wrapper that records all DB queries.
+/// Records the account, storage, code and block reads needed for a witness.
 #[derive(Clone, Default)]
 pub struct PreflightDb<D> {
     accounts: AddressHashMap<B256HashSet>,
@@ -77,10 +73,10 @@ impl<D> Debug for PreflightDb<D> {
 }
 
 impl<D> PreflightDb<D> {
-    /// Creates a new `PreflightDb` instance, with a [`RevmDatabase`].
+    /// Creates a new `PreflightDb` instance, with a [`Database`].
     pub fn new(db: D) -> Self
     where
-        D: RevmDatabase,
+        D: Database,
     {
         Self {
             accounts: AddressHashMap::default(),
@@ -177,7 +173,7 @@ impl<N: Network, P: Provider<N>> PreflightDb<ProviderDb<N, P>> {
     }
 
     /// Returns the Merkle proofs (sparse [`MerkleTrie`]) for the state and all storage queries
-    /// recorded by the [`RevmDatabase`].
+    /// recorded by the [`Database`].
     ///
     /// # Errors
     ///
@@ -257,12 +253,10 @@ pub enum DbError {
     Other(#[from] anyhow::Error),
 }
 
-impl DBErrorMarker for DbError {}
-
-impl<N: Network, P: Provider<N>> RevmDatabase for PreflightDb<ProviderDb<N, P>> {
+impl<N: Network, P: Provider<N>> Database for PreflightDb<ProviderDb<N, P>> {
     type Error = DbError;
 
-    fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
+    fn get_account(&mut self, &address: &Address) -> Result<Option<AccountInfo>, Self::Error> {
         self.accounts.entry(address).or_default();
 
         let account = if let Some(proof) = self.proofs.get(&address) {
@@ -276,26 +270,23 @@ impl<N: Network, P: Provider<N>> RevmDatabase for PreflightDb<ProviderDb<N, P>> 
             self.code_addresses.insert(code_hash, address);
         }
 
-        Ok(account.map(|acc| AccountInfo {
-            account_id: None,
-            balance: acc.balance,
-            nonce: acc.nonce,
-            code_hash: acc.code_hash,
-            code: None, // will be queried later using code_by_hash
-        }))
+        Ok(account.map(|acc| AccountInfo::new(acc.balance, acc.nonce, acc.code_hash, None)))
     }
 
-    fn code_by_hash(&mut self, hash: B256) -> Result<Bytecode, Self::Error> {
-        let code = match self.code_addresses.get(&hash) {
-            None => self.inner.code_by_hash(hash)?,
+    fn get_code_by_hash(&mut self, hash: &B256) -> Result<Bytecode, Self::Error> {
+        let code = match self.code_addresses.get(hash) {
+            None => self.inner.get_code_by_hash(hash)?,
             Some(address) => self.inner.get_code_at(*address)?,
         };
-        self.contracts.insert(hash, code.original_bytes());
+        if code.hash_slow() != *hash {
+            return Err(provider::Error::InconsistentResponse("witness code hash mismatch").into());
+        }
+        self.contracts.insert(*hash, code.original_bytes());
 
         Ok(code)
     }
 
-    fn storage(&mut self, address: Address, index: U256) -> Result<U256, Self::Error> {
+    fn get_storage(&mut self, &address: &Address, &index: &U256) -> Result<U256, Self::Error> {
         let key = StorageKey::from(index);
         self.accounts.entry(address).or_default().insert(key);
 
@@ -306,14 +297,15 @@ impl<N: Network, P: Provider<N>> RevmDatabase for PreflightDb<ProviderDb<N, P>> 
             .and_then(|account| account.storage_proofs.get(&key))
         {
             Some(storage_proof) => Ok(storage_proof.value),
-            None => Ok(self.inner.storage(address, index)?),
+            None => Ok(self.inner.get_storage(&address, &index)?),
         }
     }
 
-    fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
-        self.block_hash_numbers.insert(number);
-
-        Ok(self.inner.block_hash(number)?)
+    fn get_block_hash(&mut self, number: &U256) -> Result<B256, Self::Error> {
+        let hash = self.inner.get_block_hash(number)?;
+        self.block_hash_numbers
+            .insert(u64::try_from(*number).context("block number exceeds u64")?);
+        Ok(hash)
     }
 }
 

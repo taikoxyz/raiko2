@@ -1,0 +1,267 @@
+--- a/ale-evm/Cargo.toml
++++ b/ale-evm/Cargo.toml
+@@ -1,9 +1,9 @@
+ [package]
+ name = "alethia-reth-evm"
+-version.workspace = true
+-edition.workspace = true
+-rust-version.workspace = true
+-license.workspace = true
++version = "1.5.1"
++edition = "2024"
++rust-version = "1.100"
++license = "MIT"
+
+ [lib]
+ path = "src/lib.rs"
+@@ -22,7 +22,7 @@
+ ]
+
+ [dependencies]
+-alethia-reth-primitives = { path = "../primitives", default-features = false }
++alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "8587ec1dea6a845017ba87c0894d9a911d91628d", default-features = false }
+ alloy-consensus = { workspace = true }
+ alloy-primitives = { workspace = true }
+ corosensei = { workspace = true, optional = true }
+@@ -33,7 +33,19 @@
+ serde = { workspace = true, optional = true }
+ tracing = { workspace = true }
+
++
++[workspace]
++[workspace.dependencies]
++alloy-consensus = {version = "2.7.0", default-features = false}
++alloy-primitives = {version = "1.6.1", default-features = false, features = ["map-foldhash"]}
++corosensei = "0.3.4"
++evm2 = {version = "1.0.0", default-features = false, features = ["block", "portable"]}
++evm2-macros = "1.0.0"
++reth-evm = {git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false}
++reth-evm-ethereum = {git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false}
++serde = {version = "1.0", default-features = false}
++tracing = {version = "0.1.0", default-features = false}
+ [dev-dependencies]
+-alloy-eips = { workspace = true }
+-serde = { workspace = true, features = ["derive"] }
+-serde_json = { workspace = true, features = ["preserve_order", "std"] }
++alloy-eips = { version = "2.7.0", default-features = false }
++serde = { version = "1.0", default-features = false, features = ["derive"] }
++serde_json = { version = "1.0", default-features = false, features = ["alloc", "preserve_order", "std"] }
+--- a/ale-evm/src/evm.rs
++++ b/ale-evm/src/evm.rs
+@@ -2,7 +2,10 @@
+ use std::ops::{Deref, DerefMut};
+
+ use alloy_primitives::Address;
+-use evm2::{Evm, EvmTypesHost, Inspector, ethereum::TxEnvelope};
++use evm2::{
++    Evm, EvmTypesHost, Inspector, ethereum::TxEnvelope,
++    interpreter::{Interpreter, op},
++};
+
+ use crate::{factory::TaikoConfigSelector, spec::TaikoSpecId, zk_gas::meter::ZkGasMeter};
+
+@@ -11,6 +14,22 @@
+ pub struct TaikoEvmTypes;
+
+ impl EvmTypesHost for TaikoEvmTypes {
++    // LOG and the CALL/CREATE family keep their normal hooks and pending state.
++    const LOCAL_STEP_LIMIT: u8 = op::LOG0;
++
++    #[inline(always)]
++    fn local_step_needs_cursor(op: u8) -> bool {
++        cfg!(any(test, feature = "zk-gas-trace")) || crate::zk_gas::operands::needs_length(op)
++    }
++
++    #[inline(always)]
++    fn capture_local_step(
++        interp: &Interpreter<'_, '_, Self>,
++        op: u8,
++    ) -> impl FnOnce(&mut Interpreter<'_, '_, Self>, u64) + use<> {
++        crate::zk_gas::adapter::capture_local_step(interp, op)
++    }
++
+     /// Selects the Ethereum instruction table and any Taiko fork overrides.
+     type ConfigSelector = TaikoConfigSelector;
+     /// The Taiko fork remains available even when several forks share a base specification.
+--- a/ale-evm/src/factory.rs
++++ b/ale-evm/src/factory.rs
+@@ -19,6 +19,8 @@
+ pub struct UnzenConfig;
+
+ impl EvmConfig<TaikoEvmTypes> for UnzenConfig {
++    const LOCAL_INSPECTOR: Option<core::any::TypeId> =
++        Some(core::any::TypeId::of::<ZkGasInspector<NoopInspector>>());
+     /// All other instructions and gas costs follow Osaka.
+     const BASE_SPEC_ID: SpecId = SpecId::OSAKA;
+     /// Installs the Unzen overrides on a private copy of the Osaka table.
+--- a/ale-evm/src/zk_gas/adapter.rs
++++ b/ale-evm/src/zk_gas/adapter.rs
+@@ -94,10 +94,7 @@
+         interp: &mut Interpreter<'_, '_, TaikoEvmTypes>,
+         stop: InstrStop,
+     ) {
+-        if stop.is_out_of_gas() &&
+-            stop != InstrStop::OutOfGas &&
+-            let Some(step) = &self.pending
+-        {
++        if let Some(step) = &self.pending {
+             step.operands.restore_halt_gas(interp, step.opcode, step.gas_before, stop);
+         }
+         self.finish_step(interp);
+@@ -112,11 +109,7 @@
+             return;
+         };
+         let gas_after = interp.gas().remaining();
+-        if let Some(meter) = interp.host().ext_mut().meter.as_mut() &&
+-            step.charge(meter, gas_after, false).is_err()
+-        {
+-            abort(interp);
+-        }
++        step.finish(interp, gas_after);
+     }
+ }
+
+@@ -135,16 +128,7 @@
+
+     /// Saves the instruction and its available gas before any execution or inspector changes.
+     fn step(&mut self, interp: &mut Interpreter<'_, '_, TaikoEvmTypes>) {
+-        let step = self.pending.insert(PendingStep {
+-            opcode: interp.opcode(),
+-            gas_before: interp.gas().remaining(),
+-            operands: StepOperands::default(),
+-            #[cfg(any(test, feature = "zk-gas-trace"))]
+-            depth: usize::from(interp.message().depth) + 1,
+-            #[cfg(any(test, feature = "zk-gas-trace"))]
+-            pc: interp.pc(),
+-        });
+-        step.operands.capture(interp);
++        self.pending = Some(PendingStep::capture(interp, interp.opcode()));
+         self.inner.step(interp);
+         // evm2 skips step_end if the inspector stops before dispatch. The next callback may
+         // already belong to the parent frame or another top-level message.
+@@ -280,7 +264,48 @@
+     pc: usize,
+ }
+
++/// The no-op inspector cannot stop or mutate an ordinary step. Keep its snapshot
++/// within this dispatch and settle through the same path as a pending step.
++#[inline(always)]
++pub(crate) fn capture_local_step(
++    interp: &Interpreter<'_, '_, TaikoEvmTypes>,
++    opcode: u8,
++) -> impl FnOnce(&mut Interpreter<'_, '_, TaikoEvmTypes>, u64) + use<> {
++    let step = PendingStep::capture(interp, opcode);
++    move |interp, mut gas_after| {
++        if let Err(stop) = interp.result() {
++            step.operands.restore_halt_gas(interp, opcode, step.gas_before, stop);
++            gas_after = interp.gas().remaining();
++        }
++        step.finish(interp, gas_after);
++    }
++}
++
+ impl PendingStep {
++    #[inline(always)]
++    fn capture(interp: &Interpreter<'_, '_, TaikoEvmTypes>, opcode: u8) -> Self {
++        let mut operands = StepOperands::default();
++        operands.capture(interp, opcode);
++        Self {
++            opcode,
++            gas_before: interp.gas().remaining(),
++            operands,
++            #[cfg(any(test, feature = "zk-gas-trace"))]
++            depth: usize::from(interp.message().depth) + 1,
++            #[cfg(any(test, feature = "zk-gas-trace"))]
++            pc: interp.pc(),
++        }
++    }
++
++    #[inline(always)]
++    fn finish(self, interp: &mut Interpreter<'_, '_, TaikoEvmTypes>, gas_after: u64) {
++        if let Some(meter) = interp.host().ext_mut().meter.as_mut() &&
++            self.charge(meter, gas_after, false).is_err()
++        {
++            abort(interp);
++        }
++    }
++
+     /// Charges the active schedule and reports accepted or rejected work to the trace sink.
+     fn charge(
+         self,
+--- a/ale-evm/src/zk_gas/operands.rs
++++ b/ale-evm/src/zk_gas/operands.rs
+@@ -96,6 +96,12 @@
+     depths
+ };
+
++/// The loop already has the opcode, even when the saved interpreter PC is stale.
++#[inline(always)]
++pub(crate) fn needs_length(opcode: u8) -> bool {
++    LENGTH_DEPTH[usize::from(opcode)].is_some()
++}
++
+ /// Inputs needed if evm2 clears the remaining gas before the step-end hook.
+ #[derive(Default)]
+ pub(super) struct StepOperands {
+@@ -108,8 +114,7 @@
+ impl StepOperands {
+     /// Saves length before it is popped and the memory baseline before either CALL range can grow.
+     #[inline(always)]
+-    pub(super) fn capture(&mut self, interp: &Interpreter<'_, '_, TaikoEvmTypes>) {
+-        let opcode = interp.opcode();
++    pub(super) fn capture(&mut self, interp: &Interpreter<'_, '_, TaikoEvmTypes>, opcode: u8) {
+         self.memory_cost = interp.gas().memory().expansion_cost;
+         let Some(depth) = LENGTH_DEPTH[usize::from(opcode)] else {
+             self.len = None;
+@@ -129,7 +134,7 @@
+     /// evm2 spends all the frame's gas before reporting any out-of-gas error. Unzen does that
+     /// only for basic out-of-gas. Invalid operands, memory failures and the SSTORE sentry pay
+     /// the costs that succeeded before the failure. The frame still forfeits all gas on exit.
+-    #[cold]
++    #[inline(always)]
+     pub(super) fn restore_halt_gas(
+         &self,
+         interp: &mut Interpreter<'_, '_, TaikoEvmTypes>,
+@@ -137,22 +142,38 @@
+         before: u64,
+         stop: InstrStop,
+     ) {
++        if stop.is_out_of_gas() && stop != InstrStop::OutOfGas {
++            Self::restore_operands(interp, opcode, before, stop, self.len, self.memory_cost);
++        }
++    }
++
++    // Pass scalars so the hot loop need not materialize a borrowed struct for rare halts.
++    #[cold]
++    #[inline(never)]
++    fn restore_operands(
++        interp: &mut Interpreter<'_, '_, TaikoEvmTypes>,
++        opcode: u8,
++        before: u64,
++        stop: InstrStop,
++        len: Option<u64>,
++        memory_cost: u64,
++    ) {
+         let static_cost = interp.host().execution_config().opcode_config().static_gas(opcode);
+         let params = &interp.version().gas_params;
+         // A CALL can grow memory for its input before validating its output range. Failed
+         // expansion changes the gas tracker, but only successful expansion grows the buffer.
+         let expanded =
+-            params.memory_cost(interp.memory().len() / 32).saturating_sub(self.memory_cost);
++            params.memory_cost(interp.memory().len() / 32).saturating_sub(memory_cost);
+         let after_static = before.saturating_sub(u64::from(static_cost));
+-        let cost = self.length_charge(opcode, params).saturating_add(expanded);
++        let cost = Self::length_charge(len, opcode, params).saturating_add(expanded);
+         let (stop, remaining) = restore_length_charge(stop, after_static, cost);
+         interp.set_stop(stop);
+         interp.gas_mut().set_remaining(remaining);
+     }
+
+     /// Uses u64 lengths on every target, so a narrow guest charges the same work as a 64-bit node.
+-    fn length_charge(&self, opcode: u8, params: &GasParams) -> u64 {
+-        let Some(len) = self.len else {
++    fn length_charge(len: Option<u64>, opcode: u8, params: &GasParams) -> u64 {
++        let Some(len) = len else {
+             return 0;
+         };
+         let rate = match opcode {

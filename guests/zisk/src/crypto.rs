@@ -9,7 +9,10 @@ use revm_precompile::{
     install_crypto, Crypto, PrecompileHalt,
 };
 use zisk_zkvm_interface::*;
-use ziskos::zisklib::modexp_u64_c;
+use ziskos::{
+    syscalls::{syscall_arith384_mod, SyscallArith384ModParams},
+    zisklib::modexp_u64_c,
+};
 
 #[derive(Debug)]
 struct ZiskCrypto;
@@ -59,6 +62,63 @@ fn words(bytes: &[u8]) -> Vec<u64> {
     words
 }
 
+/// `base ^ exp mod modulus` for a modulus of five or six words, one 384-bit modular circuit call
+/// per step. The ZisK library would take its multi-word path for these sizes.
+fn modexp_384(base: &[u64], exp: &[u8], modulus: &[u64]) -> [u64; 6] {
+    let mut module = [0; 6];
+    module[..modulus.len()].copy_from_slice(modulus);
+    let mul_add = |a: &[u64; 6], b: &[u64; 6], c: &[u64; 6]| {
+        let mut d = [0; 6];
+        syscall_arith384_mod(&mut SyscallArith384ModParams {
+            a,
+            b,
+            c,
+            module: &module,
+            d: &mut d,
+        });
+        d
+    };
+    let zero = [0; 6];
+    let two_pow_64 = [0, 1, 0, 0, 0, 0];
+    let reduced = base.iter().rev().fold(zero, |acc, &word| {
+        mul_add(&acc, &two_pow_64, &[word, 0, 0, 0, 0, 0])
+    });
+    let mut bits = exp
+        .iter()
+        .flat_map(|byte| (0..8).rev().map(move |i| byte >> i & 1 == 1))
+        .skip_while(|&bit| !bit);
+    if bits.next().is_none() {
+        return mul_add(&zero, &zero, &[1, 0, 0, 0, 0, 0]);
+    }
+    bits.fold(reduced, |acc, bit| {
+        let square = mul_add(&acc, &acc, &zero);
+        if bit {
+            mul_add(&square, &reduced, &zero)
+        } else {
+            square
+        }
+    })
+}
+
+/// `base ^ exp mod modulus` on the ZisK library, for words without leading zero words.
+fn modexp_words(base: &[u64], exp: &[u64], modulus: &[u64]) -> Vec<u64> {
+    let mut result = vec![0; modulus.len()];
+    // SAFETY: every pointer covers the length passed with it, and the result does not overlap
+    // an input.
+    unsafe {
+        modexp_u64_c(
+            base.as_ptr(),
+            base.len(),
+            exp.as_ptr(),
+            exp.len(),
+            modulus.as_ptr(),
+            modulus.len(),
+            result.as_mut_ptr(),
+        )
+    };
+    result
+}
+
 fn g1_bytes((x, y): &G1Point) -> [u8; 96] {
     let mut bytes = [0; 96];
     bytes[..48].copy_from_slice(x);
@@ -102,21 +162,11 @@ impl Crypto for ZiskCrypto {
     }
 
     fn modexp(&self, base: &[u8], exp: &[u8], modulus: &[u8]) -> Result<Vec<u8>, PrecompileHalt> {
-        let (base, exp, modulus_words) = (words(base), words(exp), words(modulus));
-        if modulus_words == [0] {
-            return Ok(vec![0; modulus.len()]);
-        }
-        let mut result = vec![0; modulus_words.len()];
-        unsafe {
-            modexp_u64_c(
-                base.as_ptr(),
-                base.len(),
-                exp.as_ptr(),
-                exp.len(),
-                modulus_words.as_ptr(),
-                modulus_words.len(),
-                result.as_mut_ptr(),
-            )
+        let modulus_words = words(modulus);
+        let result = match modulus_words.len() {
+            1 if modulus_words[0] == 0 => return Ok(vec![0; modulus.len()]),
+            5 | 6 => modexp_384(&words(base), exp, &modulus_words).to_vec(),
+            _ => modexp_words(&words(base), &words(exp), &modulus_words),
         };
         let mut bytes = vec![0; modulus.len()];
         for (to, word) in bytes.rchunks_mut(8).zip(result) {

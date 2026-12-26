@@ -185,3 +185,134 @@ impl KzgProof {
         verify_kzg_proof_impl(commitment.clone(), z, y, proof.clone(), settings)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{get_kzg_settings, BYTES_PER_BLOB};
+    use c_kzg::ethereum_kzg_settings;
+
+    const MODULUS_BE: [u8; 32] = [
+        0x73, 0xed, 0xa7, 0x53, 0x29, 0x9d, 0x7d, 0x48, 0x33, 0x39, 0xd8, 0x08, 0x09, 0xa1, 0xd8,
+        0x05, 0x53, 0xbd, 0xa4, 0x02, 0xff, 0xfe, 0x5b, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00,
+        0x00, 0x01,
+    ];
+
+    /// The largest canonical field element, `-1`.
+    fn minus_one() -> [u8; 32] {
+        let mut bytes = MODULUS_BE;
+        bytes[31] = 0;
+        bytes
+    }
+
+    fn one() -> [u8; 32] {
+        let mut bytes = [0; 32];
+        bytes[31] = 1;
+        bytes
+    }
+
+    /// A blob of canonical field elements from a hash chain.
+    fn pseudo_random_blob(seed: u8) -> Vec<u8> {
+        let mut element: [u8; 32] = Sha256::digest([seed]).into();
+        let mut blob = Vec::with_capacity(BYTES_PER_BLOB);
+        while blob.len() < BYTES_PER_BLOB {
+            element = Sha256::digest(element).into();
+            element[0] &= 0x3f;
+            blob.extend_from_slice(&element);
+        }
+        blob
+    }
+
+    fn blobs() -> Vec<Vec<u8>> {
+        vec![
+            vec![0; BYTES_PER_BLOB],
+            minus_one().repeat(NUM_FIELD_ELEMENTS_PER_BLOB),
+            pseudo_random_blob(1),
+            pseudo_random_blob(2),
+        ]
+    }
+
+    fn verify(blob: &[u8], commitment: &[u8], proof: &[u8]) -> Result<bool, KzgError> {
+        KzgProof::verify_blob_kzg_proof(
+            Blob::from_slice(blob)?,
+            &Bytes48::from_slice(commitment)?,
+            &Bytes48::from_slice(proof)?,
+            &get_kzg_settings(),
+        )
+    }
+
+    #[test]
+    fn evaluation_matches_c_kzg_on_and_off_the_domain() {
+        // `1` and `-1` are the first two points of the blob domain.
+        let points = [
+            [0; 32],
+            one(),
+            minus_one(),
+            pseudo_random_blob(3)[..32].try_into().unwrap(),
+        ];
+        for raw in blobs() {
+            let reference = c_kzg::Blob::from_bytes(&raw).unwrap();
+            for point in points {
+                let (_, expected) = ethereum_kzg_settings(0)
+                    .compute_kzg_proof(&reference, &c_kzg::Bytes32::new(point))
+                    .unwrap();
+                let values = Blob::from_slice(&raw).unwrap().as_polynomial().unwrap();
+                let value = evaluate_polynomial_in_evaluation_form(
+                    values,
+                    scalar_from_bytes_unchecked(point),
+                    &get_kzg_settings(),
+                )
+                .unwrap();
+                assert_eq!(value.to_be_bytes(), *expected, "point={point:02x?}");
+            }
+        }
+    }
+
+    #[test]
+    fn accepts_c_kzg_proofs_and_rejects_changed_ones() {
+        for raw in blobs() {
+            let reference = c_kzg::Blob::from_bytes(&raw).unwrap();
+            let settings = ethereum_kzg_settings(0);
+            let commitment = settings
+                .blob_to_kzg_commitment(&reference)
+                .unwrap()
+                .to_bytes();
+            let proof = settings
+                .compute_blob_kzg_proof(&reference, &commitment)
+                .unwrap()
+                .to_bytes();
+            assert_eq!(verify(&raw, &commitment[..], &proof[..]), Ok(true));
+
+            let mut changed = raw.clone();
+            changed[1] ^= 1;
+            assert_eq!(verify(&changed, &commitment[..], &proof[..]), Ok(false));
+
+            // The generator is a valid point, but not the commitment or the proof of any of these blobs.
+            let generator = g1_generator();
+            assert_eq!(verify(&raw, &generator, &proof[..]), Ok(false));
+            assert_eq!(verify(&raw, &commitment[..], &generator), Ok(false));
+
+            // Without the compression flag the bytes are not a point.
+            let mut malformed = commitment.to_vec();
+            malformed[0] &= 0x7f;
+            assert_eq!(verify(&raw, &malformed, &proof[..]), Ok(false));
+        }
+    }
+
+    #[test]
+    fn rejects_a_field_element_that_is_not_canonical() {
+        let mut raw = vec![0; BYTES_PER_BLOB];
+        raw[BYTES_PER_BLOB - 32..].copy_from_slice(&MODULUS_BE);
+        let blob = Blob::from_slice(&raw).unwrap();
+        assert!(blob.as_polynomial().is_err());
+    }
+
+    /// The commitment to the constant polynomial 1 is the G1 generator.
+    fn g1_generator() -> [u8; 48] {
+        let blob = c_kzg::Blob::from_bytes(&one().repeat(NUM_FIELD_ELEMENTS_PER_BLOB)).unwrap();
+        *ethereum_kzg_settings(0)
+            .blob_to_kzg_commitment(&blob)
+            .unwrap()
+            .to_bytes()
+    }
+}

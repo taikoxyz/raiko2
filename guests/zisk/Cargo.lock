@@ -2893,6 +2893,7 @@ checksum = "a4933f3f57a8e9d9da04db23fb153356ecaf00cbd14aee46279c33dc80925c37"
 name = "kzg-rs"
 version = "0.2.8"
 dependencies = [
+ "c-kzg",
  "sha2 0.10.9",
  "zisk-zkvm-interface",
  "ziskos",

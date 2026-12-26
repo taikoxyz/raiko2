@@ -52,6 +52,22 @@ The ELFs are written to `target/elf/riscv64ima-zisk-zkvm-elf/release/`. `cargo-z
 `-C target-feature=+unaligned-scalar-mem,+zba`, `--cfg zisk_guest` and the default linker script, which
 gives the guest 512 MiB of RAM and 1 GiB of input.
 
+## Test
+
+The tests compare MODEXP with revm and the blob KZG checks with c-kzg. They run on a normal host, where
+ziskos replaces its circuits with software. On Linux that needs `nasm` and `libgmp-dev` but no ZisK
+tools:
+
+```bash
+cargo test --locked --workspace --lib
+```
+
+They do not check the circuits or compile the code behind `cfg(zisk_guest)`, such as the `JUMPDEST`
+scan. After a change there, run a packet in `ziskemu` as below.
+
+CI runs the same command. After a dependency change in the shared crates, refresh `Cargo.lock` here too,
+or `--locked` fails.
+
 ## Measure a range
 
 Run these commands from the repository root. The first one exports a synthetic one-block packet. The

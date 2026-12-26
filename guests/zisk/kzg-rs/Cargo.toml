@@ -13,3 +13,6 @@ standard = []
 sha2 = { version = "0.10", default-features = false }
 ziskos = "=1.5.0-alpha"
 zisk-zkvm-interface = "=1.5.0-alpha"
+
+[dev-dependencies]
+c-kzg = { version = "2.1.7", default-features = false, features = ["ethereum_kzg_settings", "portable", "std"] }

@@ -375,3 +375,86 @@ impl CryptoProvider for ZiskCrypto {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ZiskCrypto;
+    use revm_precompile::{utilities::left_pad_vec_be, Crypto, DefaultCrypto};
+
+    /// Deterministic bytes (SplitMix64).
+    struct Bytes(u64);
+
+    impl Bytes {
+        fn take(&mut self, len: usize) -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                    let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                    (z ^ (z >> 27))
+                        .wrapping_mul(0x94d0_49bb_1331_11eb)
+                        .to_le_bytes()[7]
+                })
+                .collect()
+        }
+    }
+
+    /// `len` zero bytes, except for one.
+    fn single(len: usize, index: usize, value: u8) -> Vec<u8> {
+        let mut bytes = vec![0; len];
+        bytes[index] = value;
+        bytes
+    }
+
+    #[test]
+    fn modexp_matches_revm_for_every_modulus_length() {
+        let mut bytes = Bytes(384);
+        // Moduli of 33 to 48 bytes take the 384-bit circuit. The others take the ZisK library.
+        for len in (1..=72).chain([96, 128, 200]) {
+            let mut even = bytes.take(len);
+            even[len - 1] &= 0xfe;
+            let mut padded = bytes.take(len);
+            padded[..len / 2].fill(0);
+            let moduli = [
+                vec![0; len],
+                single(len, len - 1, 1),
+                single(len, 0, 0x80),
+                vec![0xff; len],
+                bytes.take(len),
+                even,
+                padded,
+            ];
+            for modulus in &moduli {
+                let bases = [
+                    vec![],
+                    vec![0; len],
+                    single(len, len - 1, 2),
+                    modulus.clone(),
+                    vec![0xff; len],
+                    bytes.take(2 * len + 1),
+                ];
+                let exps = [
+                    vec![],
+                    vec![0; 9],
+                    vec![1],
+                    vec![0, 0, 2],
+                    vec![1, 0, 1],
+                    bytes.take(9),
+                ];
+                for base in &bases {
+                    for exp in &exps {
+                        // The precompile pads what the crypto provider returns to the modulus length.
+                        let output = |crypto: &dyn Crypto| {
+                            let value = crypto.modexp(base, exp, modulus).unwrap();
+                            left_pad_vec_be(&value, len).into_owned()
+                        };
+                        assert_eq!(
+                            output(&ZiskCrypto),
+                            output(&DefaultCrypto),
+                            "base={base:02x?} exp={exp:02x?} modulus={modulus:02x?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

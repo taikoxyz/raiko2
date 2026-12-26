@@ -5,28 +5,36 @@ use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessState
 use reth_errors::ProviderError;
 use reth_revm::state::Bytecode;
 use reth_trie_common::HashedPostState;
+#[cfg(any(test, feature = "mpt-metrics"))]
 use risc0_ethereum_trie::CachedTrie;
 #[cfg(feature = "mpt-metrics")]
 use std::collections::BTreeSet;
-use std::{cell::RefCell, collections::BTreeMap, marker::PhantomData};
+#[cfg(any(test, feature = "mpt-metrics"))]
+use std::marker::PhantomData;
+use std::{cell::RefCell, collections::BTreeMap};
 
 #[cfg(all(test, feature = "mpt-metrics"))]
 use crate::mpt_metrics::PathObservation;
 #[cfg(feature = "mpt-metrics")]
 use crate::mpt_metrics::{
-    HashObservation, MptHydrationMetrics, MptMaterializationMetrics, MptObservationError,
-    MptWorkloadMetrics, MutationObservation, TrieSnapshot, observe_mutation,
+    HashObservation, MptHashMetrics, MptHydrationMetrics, MptMaterializationMetrics,
+    MptMutationMetrics, MptObservationError, MptWorkloadMetrics, MutationObservation, TrieSnapshot,
+    observe_mutation,
 };
 use crate::trie::StatelessTrie;
 
 #[cfg(test)]
 mod shared_storage_tests;
 mod storage_paths;
+mod update;
+#[cfg(test)]
+mod update_tests;
 use storage_paths::TriePaths;
+use update::{TrieUpdate, Write, leaf_item};
 
-/// Zero-overhead helper for tries that only contain RLP encoded data.
+/// Reference trie for tests and workload metrics.
+#[cfg(any(test, feature = "mpt-metrics"))]
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(not(feature = "mpt-metrics"), repr(transparent))]
 struct RlpTrie<T> {
     inner: CachedTrie,
     phantom: PhantomData<T>,
@@ -40,15 +48,8 @@ struct RlpTrie<T> {
     snapshot_rebuilds: u64,
 }
 
+#[cfg(any(test, feature = "mpt-metrics"))]
 impl<T: alloy_rlp::Decodable + alloy_rlp::Encodable> RlpTrie<T> {
-    #[cfg(not(feature = "mpt-metrics"))]
-    const fn new(inner: CachedTrie) -> Self {
-        Self {
-            inner,
-            phantom: PhantomData,
-        }
-    }
-
     #[cfg(all(feature = "mpt-metrics", test))]
     fn new(inner: CachedTrie) -> Self {
         TrieSnapshot::ensure_node_bound(inner.size()).expect("test trie exceeds snapshot bound");
@@ -64,32 +65,25 @@ impl<T: alloy_rlp::Decodable + alloy_rlp::Encodable> RlpTrie<T> {
         }
     }
 
+    #[cfg(feature = "mpt-metrics")]
     fn from_prehashed(
         root: B256,
         rlp_by_digest: &B256Map<impl AsRef<[u8]>>,
     ) -> alloy_rlp::Result<Self> {
-        #[cfg(feature = "mpt-metrics")]
-        {
-            let (snapshot, materialization) = TrieSnapshot::from_prehashed(root, rlp_by_digest)
-                .map_err(|_| {
-                    alloy_rlp::Error::Custom("failed to inspect resolved MPT cache topology")
-                })?;
-            let inner = CachedTrie::from_prehashed_nodes(root, rlp_by_digest)?;
-            Ok(Self {
-                inner,
-                phantom: PhantomData,
-                cached_paths: snapshot.cached_paths_on_prehashed_load(),
-                materialization,
-                snapshot,
-                #[cfg(test)]
-                snapshot_rebuilds: 1,
-            })
-        }
-        #[cfg(not(feature = "mpt-metrics"))]
-        Ok(Self::new(CachedTrie::from_prehashed_nodes(
-            root,
-            rlp_by_digest,
-        )?))
+        let (snapshot, materialization) = TrieSnapshot::from_prehashed(root, rlp_by_digest)
+            .map_err(|_| {
+                alloy_rlp::Error::Custom("failed to inspect resolved MPT cache topology")
+            })?;
+        let inner = CachedTrie::from_prehashed_nodes(root, rlp_by_digest)?;
+        Ok(Self {
+            inner,
+            phantom: PhantomData,
+            cached_paths: snapshot.cached_paths_on_prehashed_load(),
+            materialization,
+            snapshot,
+            #[cfg(test)]
+            snapshot_rebuilds: 1,
+        })
     }
 
     #[cfg(test)]
@@ -107,16 +101,6 @@ impl<T: alloy_rlp::Decodable + alloy_rlp::Encodable> RlpTrie<T> {
         self.inner.insert(key, alloy_rlp::encode(value));
         self.rebuild_snapshot()
             .expect("test trie must remain within the snapshot bound");
-    }
-
-    #[cfg(not(feature = "mpt-metrics"))]
-    fn remove(&mut self, key: impl AsRef<[u8]>) -> bool {
-        self.inner.remove(key)
-    }
-
-    #[cfg(not(feature = "mpt-metrics"))]
-    fn hash(&mut self) -> B256 {
-        self.inner.hash()
     }
 
     #[cfg(test)]
@@ -227,22 +211,17 @@ pub(super) struct SparseState {
     metrics: RefCell<MptWorkloadMetrics>,
 }
 
-/// Keep the pre-state immutable throughout a transition. Most callers only need
-/// the resulting root and drop the trie immediately. Re-encode the changed paths
-/// only if another operation actually needs the post-state.
+/// The nodes of the witness and of the transitions computed from it. Most callers only need the
+/// root after a transition, so its nodes enter the index when another operation needs them.
 #[derive(Debug, Clone)]
 struct TrieNodes {
     by_digest: B256Map<Bytes>,
-    pending: Vec<CachedTrie>,
+    pending: Vec<(B256, Bytes)>,
 }
 
 impl TrieNodes {
     fn index(&mut self) -> &B256Map<Bytes> {
-        for trie in self.pending.drain(..) {
-            for node in trie.rlp_nodes() {
-                self.by_digest.insert(keccak256(&node), node);
-            }
-        }
+        self.by_digest.extend(self.pending.drain(..));
         &self.by_digest
     }
 }
@@ -383,68 +362,38 @@ impl SparseState {
         &mut self,
         root: B256,
         slots: &[(B256, U256)],
-        writes: &mut Vec<CachedTrie>,
+        created: &mut Vec<(B256, Bytes)>,
     ) -> Result<B256, StatelessValidationError> {
-        let proof = self
-            .storage_paths
-            .get_mut()
-            .collect(
-                root,
-                slots.iter().map(|&(slot, value)| (slot, value.is_zero())),
-                self.nodes.get_mut().index(),
-            )
-            .map_err(storage_error)?;
-        let mut trie = RlpTrie::<U256>::from_prehashed(root, &proof).map_err(storage_error)?;
+        let writes = slots
+            .iter()
+            .map(|&(slot, value)| (slot, (!value.is_zero()).then(|| leaf_item(value))))
+            .collect::<Vec<_>>();
+        let paths = self.storage_paths.get_mut();
         #[cfg(feature = "mpt-metrics")]
-        self.metrics
-            .get_mut()
-            .storage_materializations
-            .add_assign(trie.materialization_observation());
-
-        // Apply inserts before deletes so unresolved orphans cannot be exposed early.
-        for &(key, value) in slots {
-            if value.is_zero() {
-                continue;
-            }
-            #[cfg(feature = "mpt-metrics")]
-            {
-                let observation = trie
-                    .insert_observed(key, value)
-                    .map_err(observation_validation_error)?;
-                let metrics = self.metrics.get_mut();
-                if observation.path.found {
-                    metrics.storage_updates.record(&observation);
-                } else {
-                    metrics.storage_inserts.record(&observation);
-                }
-            }
-            #[cfg(not(feature = "mpt-metrics"))]
-            trie.insert(key, value);
+        paths.opened.clear();
+        let updated = TrieUpdate {
+            paths,
+            source: self.nodes.get_mut().index(),
+            created,
         }
-        for &(key, value) in slots {
-            if !value.is_zero() {
-                continue;
-            }
-            #[cfg(feature = "mpt-metrics")]
-            {
-                let observation = trie
-                    .remove_observed(key)
-                    .map_err(observation_validation_error)?;
-                self.metrics.get_mut().storage_deletes.record(&observation);
-            }
-            #[cfg(not(feature = "mpt-metrics"))]
-            trie.remove(key);
-        }
+        .apply(root, &writes)
+        .map_err(storage_error)?;
         #[cfg(feature = "mpt-metrics")]
-        let updated = {
-            let (hash, observation) = trie.hash_observed();
-            self.metrics.get_mut().storage_hashes.record(observation);
-            hash
-        };
-        #[cfg(not(feature = "mpt-metrics"))]
-        let updated = trie.hash();
-
-        writes.push(trie.inner);
+        {
+            let writes = slots
+                .iter()
+                .map(|&(slot, value)| (slot, (!value.is_zero()).then_some(value)));
+            let opened = std::mem::take(&mut self.storage_paths.get_mut().opened);
+            let metrics = self.metrics.get_mut();
+            let mut metrics = WriteMetrics {
+                materializations: &mut metrics.storage_materializations,
+                updates: &mut metrics.storage_updates,
+                inserts: &mut metrics.storage_inserts,
+                deletes: &mut metrics.storage_deletes,
+                hashes: &mut metrics.storage_hashes,
+            };
+            observe_writes(root, &opened, writes, updated, &mut metrics)?;
+        }
         Ok(updated)
     }
 
@@ -518,6 +467,57 @@ impl SparseState {
     ) -> Result<U256, StatelessValidationError> {
         self.storage(address, slot).map_err(storage_error)
     }
+}
+
+#[cfg(feature = "mpt-metrics")]
+struct WriteMetrics<'a> {
+    materializations: &'a mut MptMaterializationMetrics,
+    updates: &'a mut MptMutationMetrics,
+    inserts: &'a mut MptMutationMetrics,
+    deletes: &'a mut MptMutationMetrics,
+    hashes: &'a mut MptHashMetrics,
+}
+
+/// Measures `writes` on a mutable trie of the `opened` nodes, which are all that they need, and
+/// checks that it reaches the same root.
+#[cfg(feature = "mpt-metrics")]
+fn observe_writes<T: alloy_rlp::Decodable + alloy_rlp::Encodable>(
+    root: B256,
+    opened: &B256Map<Bytes>,
+    writes: impl IntoIterator<Item = (B256, Option<T>)>,
+    updated: B256,
+    metrics: &mut WriteMetrics<'_>,
+) -> Result<(), StatelessValidationError> {
+    let mut trie = RlpTrie::<T>::from_prehashed(root, opened).map_err(storage_error)?;
+    metrics
+        .materializations
+        .add_assign(trie.materialization_observation());
+    // Apply inserts before deletes so unresolved orphans cannot be exposed early.
+    let mut removed = Vec::new();
+    for (key, value) in writes {
+        let Some(value) = value else {
+            removed.push(key);
+            continue;
+        };
+        let observation = trie
+            .insert_observed(key, value)
+            .map_err(observation_validation_error)?;
+        if observation.path.found {
+            metrics.updates.record(&observation);
+        } else {
+            metrics.inserts.record(&observation);
+        }
+    }
+    for key in removed {
+        let observation = trie
+            .remove_observed(key)
+            .map_err(observation_validation_error)?;
+        metrics.deletes.record(&observation);
+    }
+    let (expected, observation) = trie.hash_observed();
+    metrics.hashes.record(observation);
+    assert_eq!(updated, expected, "the reference trie has another root");
+    Ok(())
 }
 
 #[cfg(feature = "mpt-metrics")]
@@ -638,7 +638,7 @@ impl StatelessTrie for SparseState {
         // their hashing work deterministic on both sides.
         let state = state.into_sorted();
         let mut accounts = Vec::with_capacity(state.accounts.len());
-        let mut writes = Vec::new();
+        let mut created = Vec::new();
         for (hashed_address, account) in state.accounts {
             // nonexisting accounts must be removed from the state
             let Some(account) = account else {
@@ -650,7 +650,7 @@ impl StatelessTrie for SparseState {
             let storage_root = if let Some(changes) = state.storages.get(&hashed_address)
                 && !changes.storage_slots.is_empty()
             {
-                self.apply_storage(parent_root, &changes.storage_slots, &mut writes)?
+                self.apply_storage(parent_root, &changes.storage_slots, &mut created)?
             } else {
                 // A balance or nonce update needs no storage nodes.
                 parent_root
@@ -668,75 +668,43 @@ impl StatelessTrie for SparseState {
             accounts.push((hashed_address, Some(account)));
         }
 
-        // Materialize only the paths that change. Reads never expand a branch.
-        let proof = self
-            .account_paths
-            .get_mut()
-            .collect(
-                self.state_root,
-                accounts
-                    .iter()
-                    .map(|(address, account)| (*address, account.is_none())),
-                self.nodes.get_mut().index(),
-            )
-            .map_err(storage_error)?;
-        let mut trie = RlpTrie::<TrieAccount>::from_prehashed(self.state_root, &proof)
-            .map_err(storage_error)?;
+        let writes = accounts
+            .iter()
+            .map(|(address, account)| (*address, account.as_ref().map(leaf_item)))
+            .collect::<Vec<Write>>();
+        let paths = self.account_paths.get_mut();
         #[cfg(feature = "mpt-metrics")]
-        self.metrics
-            .get_mut()
-            .state_materializations
-            .add_assign(trie.materialization_observation());
-
-        // Apply inserts before deletes so unresolved orphans cannot be exposed early.
-        let mut removed = Vec::new();
-        for (address, account) in accounts {
-            let Some(account) = account else {
-                removed.push(address);
-                continue;
+        paths.opened.clear();
+        let updated = TrieUpdate {
+            paths,
+            source: self.nodes.get_mut().index(),
+            created: &mut created,
+        }
+        .apply(self.state_root, &writes)
+        .map_err(storage_error)?;
+        for (address, account) in &accounts {
+            if account.is_none() {
+                // Another account can still refer to the same root.
+                self.storage_roots.get_mut().remove(address);
+            }
+        }
+        #[cfg(feature = "mpt-metrics")]
+        {
+            let opened = std::mem::take(&mut self.account_paths.get_mut().opened);
+            let metrics = self.metrics.get_mut();
+            let mut metrics = WriteMetrics {
+                materializations: &mut metrics.state_materializations,
+                updates: &mut metrics.account_updates,
+                inserts: &mut metrics.account_inserts,
+                deletes: &mut metrics.account_deletes,
+                hashes: &mut metrics.account_hashes,
             };
-            #[cfg(feature = "mpt-metrics")]
-            {
-                let observation = trie
-                    .insert_observed(address, account)
-                    .map_err(observation_validation_error)?;
-                let metrics = self.metrics.get_mut();
-                if observation.path.found {
-                    metrics.account_updates.record(&observation);
-                } else {
-                    metrics.account_inserts.record(&observation);
-                }
-            }
-            #[cfg(not(feature = "mpt-metrics"))]
-            trie.insert(address, account);
-        }
-        for address in removed {
-            #[cfg(feature = "mpt-metrics")]
-            {
-                let observation = trie
-                    .remove_observed(address)
-                    .map_err(observation_validation_error)?;
-                self.metrics.get_mut().account_deletes.record(&observation);
-            }
-            #[cfg(not(feature = "mpt-metrics"))]
-            trie.remove(address);
-            // Another account can still refer to the same root.
-            self.storage_roots.get_mut().remove(&address);
+            observe_writes(self.state_root, &opened, accounts, updated, &mut metrics)?;
         }
 
-        #[cfg(feature = "mpt-metrics")]
-        {
-            let (root, observation) = trie.hash_observed();
-            self.metrics.get_mut().account_hashes.record(observation);
-            self.state_root = root;
-        }
-        #[cfg(not(feature = "mpt-metrics"))]
-        {
-            self.state_root = trie.hash();
-        }
-        writes.push(trie.inner);
-        self.nodes.get_mut().pending.extend(writes);
-        Ok(self.state_root)
+        self.state_root = updated;
+        self.nodes.get_mut().pending.extend(created);
+        Ok(updated)
     }
 }
 

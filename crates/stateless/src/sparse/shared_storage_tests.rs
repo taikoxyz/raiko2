@@ -1,10 +1,11 @@
-use super::{RlpTrie, SparseState, TriePaths};
+use super::{RlpTrie, SparseState, TriePaths, TrieUpdate, leaf_item};
 use crate::trie::StatelessTrie;
 use alloy_consensus::TrieAccount;
-use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_primitives::{Address, B256, Bytes, U256, keccak256, map::B256Map};
 use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
 use reth_primitives_traits::Account;
 use reth_trie_common::{HashedPostState, HashedStorage};
+use std::collections::BTreeMap;
 
 fn key(slot: u64) -> B256 {
     keccak256(B256::from(U256::from(slot)))
@@ -148,27 +149,44 @@ fn independent_writers_match_full_tries_and_preserve_unchanged_slots() {
 }
 
 #[test]
-fn shared_writer_only_reveals_required_paths_and_deletion_siblings() {
+fn a_writer_needs_only_the_nodes_it_opens() {
     let (sparse, mut storage, _) = fixture(2, 96);
     let root = storage.inner.hash();
-    let updates = [(key(8), false), (key(64), true)];
-    let proof = TriePaths::default()
-        .collect(root, updates, &sparse.nodes.borrow().by_digest)
-        .unwrap();
-    assert!(proof.len() < storage.size());
-    let mut view = RlpTrie::<U256>::from_prehashed(root, &proof).unwrap();
-    for t in [&mut view, &mut storage] {
-        t.inner.insert(key(8), alloy_rlp::encode(U256::from(99)));
-        t.inner.remove(key(64));
+    let writes = [
+        (key(8), Some(leaf_item(U256::from(99)))),
+        (key(64), None),
+        (key(500), Some(leaf_item(U256::from(7)))),
+    ]
+    .into_iter()
+    .collect::<BTreeMap<_, _>>()
+    .into_iter()
+    .collect::<Vec<_>>();
+    let apply = |source: &B256Map<Bytes>| {
+        let mut paths = TriePaths::default();
+        let mut created = Vec::new();
+        let update = TrieUpdate {
+            paths: &mut paths,
+            source,
+            created: &mut created,
+        };
+        update.apply(root, &writes).map(|root| (root, paths.nodes))
+    };
+
+    let mut source = sparse.nodes.borrow().by_digest.clone();
+    let (updated, opened) = apply(&source).unwrap();
+    assert!(opened.len() < storage.size());
+    storage.insert(key(8), U256::from(99));
+    storage.insert(key(500), U256::from(7));
+    storage.inner.remove(key(64));
+    assert_eq!(updated, storage.inner.hash());
+
+    source.retain(|hash, _| opened.contains(hash));
+    assert_eq!(apply(&source).unwrap(), (updated, opened.clone()));
+    for hash in opened {
+        let mut missing = source.clone();
+        missing.remove(&hash);
+        assert!(apply(&missing).is_err());
     }
-    assert_eq!(view.inner.hash(), storage.inner.hash());
-    let mut missing = proof;
-    missing.remove(&root);
-    assert!(
-        TriePaths::default()
-            .collect(root, updates, &missing)
-            .is_err()
-    );
 }
 
 #[test]
@@ -214,7 +232,6 @@ fn computed_roots_can_be_shared_across_successive_transitions() {
 #[test]
 fn writer_order_and_cache_warmth_do_not_change_the_state_root() {
     use alloy_trie::root::{state_root_unhashed, storage_root_unsorted};
-    use std::collections::BTreeMap;
 
     for n in [1_u64, 2, 8, 32, 96] {
         let (sparse, _, accounts) = fixture(8, n);
@@ -434,12 +451,6 @@ fn inline_branch_and_leaves_match_full_trie_before_and_after_collapse() {
         paths.read::<U256>(EMPTY_ROOT_HASH, a, &source).unwrap(),
         None
     );
-    let proof = paths.collect(root, [(a, true)], &source).unwrap();
-    let mut projected = RlpTrie::<U256>::from_prehashed(root, &proof).unwrap();
-    projected.inner.remove(a);
-    full.inner.remove(a);
-    assert_eq!(projected.inner.hash(), full.inner.hash());
-    assert_eq!(projected.get(b).unwrap(), Some(U256::from(2)));
 }
 
 /// Two keys that split at each nibble give every compact path length, odd and even.

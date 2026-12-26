@@ -1,6 +1,6 @@
 --- a/crates/stateless/src/sparse.rs
 +++ b/crates/stateless/src/sparse.rs
-@@ -267,6 +267,7 @@
+@@ -246,6 +246,7 @@
          let (rlp_by_digest, witness_hydration) = Self::rlp_by_digest(witness, shared_state_nodes)?;
          #[cfg(not(feature = "mpt-metrics"))]
          let rlp_by_digest = Self::rlp_by_digest(witness, shared_state_nodes)?;
@@ -8,7 +8,7 @@
  
          Ok(Self {
              state_root: pre_state_root,
-@@ -372,6 +373,7 @@
+@@ -351,6 +352,7 @@
                  ))
              })?;
          if let Some(account) = &account {
@@ -23,7 +23,7 @@
 +        eprintln!("BEFORE-WRITES");
          let state = state.into_sorted();
          let mut accounts = Vec::with_capacity(state.accounts.len());
-         let mut writes = Vec::new();
+         let mut created = Vec::new();
 @@ -655,6 +658,7 @@
                  // A balance or nonce update needs no storage nodes.
                  parent_root
@@ -37,12 +37,12 @@
          }
  
 +        eprintln!("AFTER-WRITES");
-         // Materialize only the paths that change. Reads never expand a branch.
-         let proof = self
-             .account_paths
+         let writes = accounts
+             .iter()
+             .map(|(address, account)| (*address, account.as_ref().map(leaf_item)))
 --- a/crates/stateless/src/sparse/storage_paths.rs
 +++ b/crates/stateless/src/sparse/storage_paths.rs
-@@ -72,6 +72,10 @@
+@@ -70,6 +70,10 @@
          key: B256,
          source: &B256Map<Bytes>,
      ) -> alloy_rlp::Result<Option<T>> {
@@ -53,7 +53,7 @@
          if !cfg!(target_os = "zkvm") {
              self.read_roots.insert(root);
          }
-@@ -90,6 +94,7 @@
+@@ -88,6 +92,7 @@
          slots: impl Iterator<Item = B256>,
          source: &B256Map<Bytes>,
      ) -> Result<Vec<U256>, (B256, Error)> {
@@ -61,21 +61,21 @@
          let mut top = (slots.size_hint().0 > 1).then(TopBranches::default);
          if !cfg!(target_os = "zkvm") {
              self.read_roots.insert(root);
-@@ -149,7 +154,12 @@
+@@ -128,7 +133,12 @@
          let path = Nibbles::unpack(key);
          let (mut depth, start) = match top.as_ref().and_then(|top| top.resume(&key)) {
-             Some((depth, child)) => (depth, self.follow(child, source, update.as_mut())?),
--            None => (0, Some(self.open(&root, source, update.as_mut())?)),
+             Some((depth, child)) => (depth, self.follow(child, source)?),
+-            None => (0, Some(self.open(&root, source)?)),
 +            None => {
 +                if !std::any::type_name::<T>().ends_with("TrieAccount") {
 +                    eprintln!("TRACE storage_nodes {root}");
 +                }
-+                (0, Some(self.open(&root, source, update.as_mut())?))
++                (0, Some(self.open(&root, source)?))
 +            }
          };
          let Some(mut node) = start else {
              return Ok(None);
-@@ -218,6 +228,11 @@
+@@ -193,6 +203,11 @@
                      }
                  }
              };
@@ -84,6 +84,36 @@
 +            {
 +                eprintln!("TRACE storage_nodes {hash}");
 +            }
-             node = match self.follow(child, source, update.as_mut())? {
+             node = match self.follow(child, source)? {
                  Some(node) => node,
                  None => return Ok(None),
+--- a/crates/stateless/src/sparse/update.rs
++++ b/crates/stateless/src/sparse/update.rs
+@@ -107,6 +107,7 @@
+         } else if root == EMPTY_ROOT_HASH {
+             self.graft(Short::Empty, 0, writes)?
+         } else {
++            eprintln!("TRACE storage_nodes {root}");
+             let node = self.paths.open(&root, self.source)?;
+             self.write_node(node, 0, writes)?
+         };
+@@ -138,6 +139,9 @@
+         depth: usize,
+         writes: &'a [Write],
+     ) -> alloy_rlp::Result<Subtree<'a>> {
++        if let Some(hash) = child_hash(child) {
++            eprintln!("TRACE storage_nodes {hash}");
++        }
+         match self.paths.follow(child, self.source)? {
+             Some(node) => self.write_node(node, depth, writes),
+             None => self.graft(Short::Empty, depth, writes),
+@@ -289,6 +293,9 @@
+         depth: usize,
+         key: B256,
+     ) -> alloy_rlp::Result<Subtree<'a>> {
++        if let Some(hash) = child_hash(child) {
++            eprintln!("TRACE storage_nodes {hash}");
++        }
+         let node = self
+             .paths
+             .follow(child, self.source)?

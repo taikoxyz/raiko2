@@ -267,6 +267,15 @@ fn verify(
 
 fn run(cli: &Cli) -> Result<()> {
     cli.validate()?;
+    let resumed = cli
+        .load_range
+        .as_ref()
+        .map(|path| {
+            let bytes = read_bounded(path, 64 * 1024 * 1024)
+                .with_context(|| format!("cannot read --load-range {}", path.display()))?;
+            decode_range_proof(&bytes)
+        })
+        .transpose()?;
     let outputs = cli.reserve_outputs()?;
     let (input, statement_hash, range_pi) = preflight(cli)?;
     if let Some(zisk) = outputs.zisk {
@@ -274,11 +283,6 @@ fn run(cli: &Cli) -> Result<()> {
     }
     let mut stdin = SP1Stdin::new();
     stdin.write_vec(input);
-    let resumed = cli
-        .load_range
-        .as_ref()
-        .map(|path| decode_range_proof(&read_bounded(path, 64 * 1024 * 1024)?))
-        .transpose()?;
     let elves = load_sp1_etna_guest_elves()?;
     let client = LightProver::new();
     let range = setup(&client, &elves.range, &elves.range_vk).context("range setup")?;

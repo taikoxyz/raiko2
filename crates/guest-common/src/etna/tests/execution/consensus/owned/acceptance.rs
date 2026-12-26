@@ -185,7 +185,7 @@ fn sgx_checks_embedded_qcs_even_when_required_commits_verify() {
         ) {
             std::fs::write(path, &packet).unwrap();
         }
-        crate::etna::verify_sp1_range(packet).unwrap();
+        crate::etna::verify_sp1_range(packet.into()).unwrap();
         let error = sgx_digest(&request).unwrap_err();
         let reason = format!("{error:#}");
         assert!(
@@ -213,7 +213,7 @@ fn sgx_requires_strictly_more_than_two_thirds_in_an_embedded_qc() {
         }),
     );
     let request = qc_request(&fixture, 0);
-    crate::etna::verify_sp1_range(request.encode().unwrap()).unwrap();
+    crate::etna::verify_sp1_range(request.encode().unwrap().into()).unwrap();
     let error = sgx_digest(&request).unwrap_err();
     assert!(
         format!("{error:#}").contains("insufficient commit power"),
@@ -579,7 +579,7 @@ fn pooled_code_is_available_only_to_blocks_that_reference_it() {
     let (input, source, _) = owned(&fixture, 1);
     let digest = input.range.statement.as_statement().try_digest().unwrap();
     let request = range_request(&fixture, input, source, digest, Address::repeat_byte(0x37));
-    let run = |r: &Raiko2EtnaRequest| verify_sp1_range(r.encode()?);
+    let run = |r: &Raiko2EtnaRequest| verify_sp1_range(r.encode()?.into());
     run(&request).unwrap();
     let pool = &request.payload.shared_codes;
     assert!(!pool.is_empty());
@@ -698,8 +698,8 @@ fn aligned_sp1_frames_preserve_the_statement_and_reject_malformed_data() {
     let encode = |limit| request.clone().encode_sp1_with_limit(limit);
     assert_eq!(encode(aligned.len()).unwrap(), aligned);
     assert!(encode(aligned.len() - 1).is_err());
-    let expected = verify_sp1_range(packet).unwrap();
-    assert_eq!(verify_sp1_range(aligned.clone()).unwrap(), expected);
+    let expected = verify_sp1_range(packet.into()).unwrap();
+    assert_eq!(verify_sp1_range(aligned.clone().into()).unwrap(), expected);
 
     let start = 8 + u32::from_le_bytes(aligned[4..8].try_into().unwrap()) as usize;
     let metadata: Raiko2EtnaRequest = serde_json::from_slice(&aligned[8..start]).unwrap();
@@ -719,37 +719,37 @@ fn aligned_sp1_frames_preserve_the_statement_and_reject_malformed_data() {
         let next = end.next_multiple_of(8);
         assert!(aligned[end..next].iter().all(|&b| b == 0));
         for cut in [offset + 3, end - 1, next - 1] {
-            assert!(Raiko2EtnaRequest::decode_sp1(aligned[..cut].to_vec()).is_err());
+            assert!(Raiko2EtnaRequest::decode_sp1(aligned[..cut].to_vec().into()).is_err());
         }
         let missing = [&aligned[..offset], &aligned[next..]].concat();
         let extra = [&aligned[..next], &aligned[offset..]].concat();
-        assert!(Raiko2EtnaRequest::decode_sp1(missing).is_err());
-        assert!(Raiko2EtnaRequest::decode_sp1(extra).is_err());
+        assert!(Raiko2EtnaRequest::decode_sp1(missing.into()).is_err());
+        assert!(Raiko2EtnaRequest::decode_sp1(extra.into()).is_err());
         let mut bad = aligned.clone();
         bad[offset..offset + 4].fill(0xff);
-        assert!(Raiko2EtnaRequest::decode_sp1(bad).is_err());
+        assert!(Raiko2EtnaRequest::decode_sp1(bad.into()).is_err());
         if end < next {
             let mut bad = aligned.clone();
             bad[end] = 1;
-            assert!(Raiko2EtnaRequest::decode_sp1(bad).is_err());
+            assert!(Raiko2EtnaRequest::decode_sp1(bad.into()).is_err());
         }
         let mut tampered = aligned.clone();
         tampered[offset + 4 + 31] ^= 1;
-        assert!(verify_sp1_range(tampered).is_err());
+        assert!(verify_sp1_range(tampered.into()).is_err());
         offset = next;
     }
     let mut reordered = aligned.clone();
     let first_len = (4 + blocks[0].len()).next_multiple_of(8);
     let second_len = (4 + blocks[1].len()).next_multiple_of(8);
     reordered[start..start + first_len + second_len].rotate_left(first_len);
-    assert!(verify_sp1_range(reordered).is_err());
+    assert!(verify_sp1_range(reordered.into()).is_err());
 
     // Recreate the retired format with inline JSON and only the aligned code/node frames.
     let legacy = sp1_packet(b"ETP9", &request, &aligned[offset..]);
-    assert!(verify_sp1_range(legacy).is_err());
+    assert!(verify_sp1_range(legacy.into()).is_err());
 
     let first = offset;
-    assert!(verify_sp1_range(aligned[..first].to_vec()).is_err());
+    assert!(verify_sp1_range(aligned[..first].to_vec().into()).is_err());
     for _ in &request.payload.shared_codes {
         let len = u32::from_le_bytes(aligned[offset..offset + 4].try_into().unwrap());
         aligned[offset + 7] ^= 0x80;
@@ -761,14 +761,14 @@ fn aligned_sp1_frames_preserve_the_statement_and_reject_malformed_data() {
         offset += 8 + node.bytes().len().next_multiple_of(8);
     }
     assert_eq!(offset, aligned.len());
-    assert_eq!(verify_sp1_range(aligned.clone()).unwrap(), expected);
+    assert_eq!(verify_sp1_range(aligned.clone().into()).unwrap(), expected);
     for word in [first, first + 4] {
         let mut bad = aligned.clone();
         bad[word..word + 4].fill(0xff);
-        assert!(verify_sp1_range(bad).is_err());
+        assert!(verify_sp1_range(bad.into()).is_err());
     }
     aligned[nodes - 1] = 1;
-    let error = verify_sp1_range(aligned).unwrap_err();
+    let error = verify_sp1_range(aligned.into()).unwrap_err();
     assert!(format!("{error:#}").contains("invalid SP1 execution padding"));
 }
 
@@ -794,7 +794,7 @@ fn sp1_raw_frames_require_exact_counts_and_empty_inline_fields() {
         inline.push(frames.pop().unwrap());
         assert!(bad.encode_sp1().is_err());
         let bad = sp1_packet(b"EP10", &metadata, &aligned[start..]);
-        assert!(Raiko2EtnaRequest::decode_sp1(bad).is_err());
+        assert!(Raiko2EtnaRequest::decode_sp1(bad.into()).is_err());
     }
 }
 
@@ -836,7 +836,7 @@ fn compact_packet_has_one_transaction_source_and_rejects_malformed_metadata() {
     let rejects = |bad: Vec<u8>| {
         assert!(Raiko2EtnaRequest::decode(&bad).is_err());
         assert!(Raiko2EtnaRequest::decode_owned(bad.clone()).is_err());
-        assert!(crate::etna::verify_sp1_range(bad).is_err());
+        assert!(crate::etna::verify_sp1_range(bad.into()).is_err());
     };
     for magic in [b"ETN8", b"ETP8"] {
         let mut bad = packet.clone();
@@ -935,9 +935,9 @@ fn single_block_packet_uses_raw_code_and_nodes_and_rejects_bad_framing() {
         block.code_indices
     );
     // Reference-state nodes are unordered. Compare the verified public input.
-    let public = crate::etna::verify_sp1_range(packet.clone()).unwrap();
+    let public = crate::etna::verify_sp1_range(packet.clone().into()).unwrap();
     assert_eq!(
-        crate::etna::verify_sp1_range(decoded.encode().unwrap()).unwrap(),
+        crate::etna::verify_sp1_range(decoded.encode().unwrap().into()).unwrap(),
         public
     );
 
@@ -1023,7 +1023,10 @@ fn sp1_range_accepts_the_hoodi_devnet() {
         Address::ZERO,
     );
     let packet = request.encode().unwrap();
-    assert_eq!(crate::etna::verify_sp1_range(packet).unwrap(), expected);
+    assert_eq!(
+        crate::etna::verify_sp1_range(packet.into()).unwrap(),
+        expected
+    );
 }
 
 #[test]
@@ -1034,7 +1037,7 @@ fn sp1_range_binds_verified_statement_to_child_and_rejects_incomplete_context() 
     let digest = input.range.statement.as_statement().try_digest().unwrap();
     let child = Address::repeat_byte(0x37);
     let request = range_request(&fixture, input, data_source, digest, child);
-    let run = |r: &Raiko2EtnaRequest| verify_sp1_range(r.encode()?);
+    let run = |r: &Raiko2EtnaRequest| verify_sp1_range(r.encode()?.into());
     // Independently encode Solidity's five ABI words, including the zero signer.
     let mut words = [0u8; 160];
     words[..12].copy_from_slice(b"VERIFY_PROOF");

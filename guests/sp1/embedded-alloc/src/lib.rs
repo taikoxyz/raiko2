@@ -1,9 +1,9 @@
-//! Replaces the TLSF heap that `sp1-zkvm` links, through `[patch.crates-io]`.
+//! Replaces the TLSF heap that `sp1-zkvm` and `ziskos` link, through `[patch.crates-io]`.
 //!
 //! A freed block goes to the free list of its size class and is never split or merged. An
-//! allocation takes the head of that list, or fresh memory when the list is empty. The guest is
-//! single threaded and has more than 100 GiB of address space, so it needs neither locking nor
-//! compaction.
+//! allocation takes the head of that list, or fresh memory when the list is empty. The guests are
+//! single threaded, so it needs no locking. It never compacts: SP1 has more than 100 GiB of address
+//! space, and every Etna range measured on ZisK fits in its 512 MiB.
 #![no_std]
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;

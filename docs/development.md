@@ -197,7 +197,7 @@ codecs. The host uses the published crates.
 
 When upgrading either crate, match the adapter version and Git revision to
 the published crate's `.cargo_vcs_info.json`. Refresh the lockfiles for
-`sp1`, `risc0` and the test-only `risc0-zk-gas-width` guest together.
+`sp1`, `risc0`, `zisk` and the test-only `risc0-zk-gas-width` guest together.
 Check the concrete state types before rebuilding the ELFs.
 
 ```bash

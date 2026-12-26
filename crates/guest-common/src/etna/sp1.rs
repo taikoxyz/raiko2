@@ -4,7 +4,7 @@ use super::{
     etna_devnet_config, verify_range_input_acceptance, wire::Raiko2EtnaRequest,
     EtnaAcceptancePolicy, EtnaCodeFrames,
 };
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, Bytes, B256};
 use anyhow::{ensure, Context, Result};
 use raiko2_protocol_shasta::libhash::hash_public_input;
 
@@ -20,8 +20,8 @@ pub const SP1_ETNA_MAX_BLOCKS: usize = 120;
 /// # Errors
 /// Rejects malformed requests, unsupported profiles, invalid ranges and
 /// statement mismatches before any guest public input is committed.
-pub fn verify_sp1_range(bytes: Vec<u8>) -> Result<B256> {
-    let (request, aligned) = Raiko2EtnaRequest::decode_sp1(bytes)?;
+pub fn verify_sp1_range(packet: Bytes) -> Result<B256> {
+    let (request, aligned) = Raiko2EtnaRequest::decode_sp1(packet)?;
     let payload = request.payload;
     let mut witnesses = payload.execution_witnesses();
     if aligned {

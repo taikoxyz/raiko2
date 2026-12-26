@@ -114,6 +114,7 @@ default-features = false
 missing_const_for_fn = "warn"
 
 [lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(zisk_guest)"] }
 missing_debug_implementations = "warn"
 missing_docs = "warn"
 unreachable_pub = "warn"

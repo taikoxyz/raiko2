@@ -119,9 +119,9 @@ a multiple of 8. `zisk-shasta-proposal` reads its bincode `GuestInput` from the 
   use `modexp_u64_c`.
 - Blob KZG. `kzg-rs/` replaces the parts of `kzg-rs` that `raiko2-primitives` uses. It evaluates the
   blob polynomial with the 256-bit modular circuit and checks the opening with the ZisK KZG routine.
-- Jump destinations of cold code, through the ZisK `JUMPDEST` circuit
-  (`../sp1/revm-bytecode/src/legacy/jump_map/deferred_zisk.rs`). CREATE initcode still uses the
-  software analysis of `Bytecode::new_legacy`.
+- The [ZisK `JUMPDEST` circuit](../sp1/revm-bytecode/src/legacy/jump_map/deferred_zisk.rs) builds
+  jump tables on demand for cold code and for CREATE initcode and deployed code of at least 256 bytes.
+  Unaligned buffers use the software decoder. `Bytecode::new_legacy` analyzes shorter code up front.
 
 ## Memory
 

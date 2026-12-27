@@ -1,0 +1,12 @@
+[package]
+name = "embedded-alloc"
+version = "0.6.0"
+edition = "2021"
+publish = false
+description = "Size-class allocator with the embedded-alloc API that sp1-zkvm uses"
+
+[features]
+default = ["llff", "tlsf"]
+llff = []
+tlsf = []
+allocator_api = []

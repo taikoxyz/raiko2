@@ -2,10 +2,7 @@ use alloy_primitives::{B256, Bytes, keccak256, map::B256Map};
 use alloy_rlp::Decodable;
 use alloy_trie::{EMPTY_ROOT_HASH, Nibbles, nodes::TrieNode};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-};
+use std::{collections::BTreeMap, fmt};
 
 const MAX_KEY_NIBBLES: usize = 64;
 const MAX_SNAPSHOT_NODES: usize = 1_000_000;
@@ -70,7 +67,7 @@ pub struct MptMutationMetrics {
     pub mutation_dirty_encoded_bytes: u64,
 }
 
-/// Actual dirty encoding and Keccak work observed when a trie hash is requested.
+/// Encoding and Keccak work of the trie writer. One operation is one batch of writes to one trie.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MptHashMetrics {
     pub operations: u64,
@@ -90,7 +87,8 @@ pub struct MptHydrationMetrics {
     pub hash_input_blocks: u64,
 }
 
-/// Decode and digest-resolution work performed while materializing a sparse trie.
+/// Decode and digest-resolution work of reads and writes. A node behind a hash counts on its first
+/// visit, an embedded node on every visit. `operations` counts the distinct roots that reads used.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MptMaterializationMetrics {
     pub operations: u64,
@@ -98,17 +96,17 @@ pub struct MptMaterializationMetrics {
     pub resolved_hashed_rlp_bytes: u64,
     pub decoded_nodes: MptNodeKindCounts,
     pub resolved_digest_lookups: u64,
+    /// Always 0. The walkers look up only the children that they open.
     pub unresolved_digest_lookups: u64,
 }
 
 /// Host-side MPT workload counters used by the zkGas calibration path.
 ///
-/// This calibration implementation retains one decoded snapshot per materialized trie. Reads walk
-/// that snapshot in `O(path depth)`; each successful mutation exports and rebuilds it once, so the
+/// The trie walker and the trie writer count reads, materializations and hashes where they do that
+/// work. The insert, update and delete counters describe how each write changes the trie. They come
+/// from a reference trie that repeats every write and rebuilds a decoded snapshot after it, so the
 /// observer overhead is `O(mutations * materialized_nodes)`. The node bound is checked before a
-/// mutation exports the trie, initial materialization clones only reachable witness RLPs, and path
-/// walks fail closed above the 64-nibble Ethereum key bound. This is still host calibration code;
-/// later proposer integration should collect the same counters directly from trie cursors.
+/// mutation exports that trie, and path walks fail closed above the 64-nibble Ethereum key bound.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MptWorkloadMetrics {
     pub witness_hydration: MptHydrationMetrics,
@@ -139,15 +137,6 @@ impl MptHydrationMetrics {
 }
 
 impl MptMaterializationMetrics {
-    pub(crate) const fn add_assign(&mut self, other: Self) {
-        self.operations += other.operations;
-        self.resolved_hashed_rlp_nodes += other.resolved_hashed_rlp_nodes;
-        self.resolved_hashed_rlp_bytes += other.resolved_hashed_rlp_bytes;
-        self.decoded_nodes.add_assign(other.decoded_nodes);
-        self.resolved_digest_lookups += other.resolved_digest_lookups;
-        self.unresolved_digest_lookups += other.unresolved_digest_lookups;
-    }
-
     pub(crate) const fn record_resolved_rlp(&mut self, len: usize) {
         self.resolved_hashed_rlp_nodes += 1;
         self.resolved_hashed_rlp_bytes += len as u64;
@@ -174,13 +163,16 @@ impl MptMutationMetrics {
 }
 
 impl MptHashMetrics {
-    pub(crate) const fn record(&mut self, observation: HashObservation) {
-        self.operations += 1;
-        self.dirty_encoded_nodes += observation.dirty_encoded_nodes;
-        self.dirty_encoded_bytes += observation.dirty_encoded_bytes;
-        self.dirty_hashed_nodes += observation.dirty_hashed_nodes;
-        self.hash_input_bytes += observation.hash_input_bytes;
-        self.hash_input_blocks += observation.hash_input_blocks;
+    /// Counts a node that a write encodes. A parent embeds a node below 32 bytes without a hash.
+    pub(crate) const fn record_node(&mut self, len: usize) {
+        let len = len as u64;
+        self.dirty_encoded_nodes += 1;
+        self.dirty_encoded_bytes += len;
+        if len >= 32 {
+            self.dirty_hashed_nodes += 1;
+            self.hash_input_bytes += len;
+            self.hash_input_blocks += len / KECCAK_RATE_BYTES + 1;
+        }
     }
 }
 
@@ -213,7 +205,6 @@ pub(crate) struct PathObservation {
     pub(crate) node_visits: u64,
     pub(crate) visited_nodes: MptNodeKindCounts,
     pub(crate) found: bool,
-    visited_paths: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -233,21 +224,10 @@ pub(crate) struct MutationObservation {
     pub(crate) delta: StructuralDelta,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct HashObservation {
-    pub(crate) dirty_encoded_nodes: u64,
-    pub(crate) dirty_encoded_bytes: u64,
-    pub(crate) dirty_hashed_nodes: u64,
-    pub(crate) hash_input_bytes: u64,
-    pub(crate) hash_input_blocks: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SnapshotNode {
     kind: MptNodeKind,
     rlp: Bytes,
-    child_paths: Vec<Vec<u8>>,
-    cached_on_prehashed_load: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -290,39 +270,21 @@ impl TrieSnapshot {
             .map(|rlp| (keccak256(rlp), rlp.clone()))
             .collect::<BTreeMap<_, _>>();
         let mut snapshot = Self::default();
-        let mut materialization = MptMaterializationMetrics::default();
-        materialization.record_resolved_rlp(root.len());
-        snapshot.walk_resolved(
-            root.clone(),
-            &[],
-            &rlp_by_digest,
-            true,
-            &mut materialization,
-        )?;
+        snapshot.walk_resolved(root.clone(), &[], &rlp_by_digest)?;
         Ok(snapshot)
     }
 
     pub(crate) fn from_prehashed<T: AsRef<[u8]>>(
         root: B256,
         source: &B256Map<T>,
-    ) -> Result<(Self, MptMaterializationMetrics), MptObservationError> {
-        let mut materialization = MptMaterializationMetrics {
-            operations: 1,
-            ..Default::default()
-        };
-        if root == EMPTY_ROOT_HASH {
-            return Ok((Self::default(), materialization));
-        }
-
-        let Some(root_rlp) = source.rlp(&root) else {
-            materialization.unresolved_digest_lookups += 1;
-            return Ok((Self::default(), materialization));
-        };
-        materialization.record_resolved_rlp(root_rlp.len());
-
+    ) -> Result<Self, MptObservationError> {
         let mut snapshot = Self::default();
-        snapshot.walk_resolved(root_rlp, &[], source, true, &mut materialization)?;
-        Ok((snapshot, materialization))
+        if root != EMPTY_ROOT_HASH
+            && let Some(rlp) = source.rlp(&root)
+        {
+            snapshot.walk_resolved(rlp, &[], source)?;
+        }
+        Ok(snapshot)
     }
 
     fn walk_resolved<L: RlpLookup>(
@@ -330,8 +292,6 @@ impl TrieSnapshot {
         rlp: Bytes,
         path: &[u8],
         rlp_by_digest: &L,
-        cached_on_prehashed_load: bool,
-        materialization: &mut MptMaterializationMetrics,
     ) -> Result<(), MptObservationError> {
         if path.len() > MAX_KEY_NIBBLES {
             return Err(MptObservationError::new(
@@ -346,38 +306,15 @@ impl TrieSnapshot {
         let kind = node_kind(&node).ok_or_else(|| {
             MptObservationError::new("unexpected empty node inside non-empty MPT snapshot")
         })?;
-        materialization.decoded_nodes.increment(kind);
-        self.nodes.insert(
-            path.to_vec(),
-            SnapshotNode {
-                kind,
-                rlp,
-                child_paths: Vec::new(),
-                cached_on_prehashed_load,
-            },
-        );
-
-        let mut child_paths = Vec::new();
+        self.nodes.insert(path.to_vec(), SnapshotNode { kind, rlp });
 
         match node {
             TrieNode::EmptyRoot | TrieNode::Leaf(_) => {}
             TrieNode::Extension(extension) => {
                 let mut child_path = path.to_vec();
                 child_path.extend(extension.key.to_vec());
-                if let Some(child) = resolve_child_for_materialization(
-                    &extension.child,
-                    rlp_by_digest,
-                    materialization,
-                ) {
-                    let child_is_hashed = extension.child.as_hash().is_some();
-                    child_paths.push(child_path.clone());
-                    self.walk_resolved(
-                        child,
-                        &child_path,
-                        rlp_by_digest,
-                        child_is_hashed,
-                        materialization,
-                    )?;
+                if let Some(child) = resolve_child(&extension.child, rlp_by_digest) {
+                    self.walk_resolved(child, &child_path, rlp_by_digest)?;
                 }
             }
             TrieNode::Branch(branch) => {
@@ -385,35 +322,13 @@ impl TrieSnapshot {
                     let Some(child) = child else { continue };
                     let mut child_path = path.to_vec();
                     child_path.push(nibble);
-                    let child_is_hashed = child.as_hash().is_some();
-                    if let Some(resolved_child) =
-                        resolve_child_for_materialization(child, rlp_by_digest, materialization)
-                    {
-                        child_paths.push(child_path.clone());
-                        self.walk_resolved(
-                            resolved_child,
-                            &child_path,
-                            rlp_by_digest,
-                            child_is_hashed,
-                            materialization,
-                        )?;
+                    if let Some(child) = resolve_child(child, rlp_by_digest) {
+                        self.walk_resolved(child, &child_path, rlp_by_digest)?;
                     }
                 }
             }
         }
-        self.nodes
-            .get_mut(path)
-            .expect("snapshot node was inserted before walking its children")
-            .child_paths = child_paths;
         Ok(())
-    }
-
-    pub(crate) fn cached_paths_on_prehashed_load(&self) -> BTreeSet<Vec<u8>> {
-        self.nodes
-            .iter()
-            .filter(|(_, node)| node.cached_on_prehashed_load)
-            .map(|(path, _)| path.clone())
-            .collect()
     }
 
     pub(crate) fn observe_path(
@@ -431,7 +346,6 @@ impl TrieSnapshot {
                 node_visits: 1,
                 visited_nodes,
                 found: false,
-                visited_paths: vec![Vec::new()],
             });
         }
 
@@ -451,7 +365,6 @@ impl TrieSnapshot {
             })?;
             observation.node_visits += 1;
             observation.visited_nodes.increment(kind);
-            observation.visited_paths.push(current_path.clone());
 
             match node {
                 TrieNode::EmptyRoot => unreachable!("handled by node_kind"),
@@ -547,55 +460,6 @@ impl TrieSnapshot {
         }
         delta
     }
-
-    pub(crate) fn hash_observation(
-        &self,
-        cached_paths: &BTreeSet<Vec<u8>>,
-    ) -> (HashObservation, BTreeSet<Vec<u8>>) {
-        let mut observation = HashObservation::default();
-        let mut newly_cached_paths = BTreeSet::new();
-        self.observe_uncached_subtree(
-            &Vec::new(),
-            cached_paths,
-            &mut newly_cached_paths,
-            &mut observation,
-        );
-        (observation, newly_cached_paths)
-    }
-
-    fn observe_uncached_subtree(
-        &self,
-        path: &Vec<u8>,
-        cached_paths: &BTreeSet<Vec<u8>>,
-        newly_cached_paths: &mut BTreeSet<Vec<u8>>,
-        observation: &mut HashObservation,
-    ) {
-        if cached_paths.contains(path) {
-            return;
-        }
-        let Some(node) = self.nodes.get(path) else {
-            return;
-        };
-
-        for child_path in &node.child_paths {
-            self.observe_uncached_subtree(
-                child_path,
-                cached_paths,
-                newly_cached_paths,
-                observation,
-            );
-        }
-
-        newly_cached_paths.insert(path.clone());
-        observation.dirty_encoded_nodes += 1;
-        observation.dirty_encoded_bytes += node.rlp.len() as u64;
-        if path.is_empty() || node.rlp.len() >= 32 {
-            let bytes = node.rlp.len() as u64;
-            observation.dirty_hashed_nodes += 1;
-            observation.hash_input_bytes += bytes;
-            observation.hash_input_blocks += bytes / KECCAK_RATE_BYTES + 1;
-        }
-    }
 }
 
 pub(crate) fn observe_mutation(
@@ -603,25 +467,11 @@ pub(crate) fn observe_mutation(
     after: &TrieSnapshot,
     path: PathObservation,
     succeeded: bool,
-    cached_paths: &mut BTreeSet<Vec<u8>>,
 ) -> MutationObservation {
-    let delta = before.diff(after);
-    if succeeded {
-        cached_paths.retain(|node_path| {
-            !path.visited_paths.contains(node_path)
-                && before
-                    .nodes
-                    .get(node_path)
-                    .zip(after.nodes.get(node_path))
-                    .is_some_and(|(before, after)| {
-                        before.kind == after.kind && before.rlp == after.rlp
-                    })
-        });
-    }
     MutationObservation {
         path,
         succeeded,
-        delta,
+        delta: before.diff(after),
     }
 }
 
@@ -639,21 +489,12 @@ const fn node_kind(node: &TrieNode) -> Option<MptNodeKind> {
     }
 }
 
-fn resolve_child_for_materialization<L: RlpLookup>(
+fn resolve_child<L: RlpLookup>(
     child: &alloy_trie::nodes::RlpNode,
     rlp_by_digest: &L,
-    materialization: &mut MptMaterializationMetrics,
 ) -> Option<Bytes> {
     match child.as_hash() {
-        Some(hash) => {
-            if let Some(rlp) = rlp_by_digest.rlp(&hash) {
-                materialization.record_resolved_rlp(rlp.len());
-                Some(rlp)
-            } else {
-                materialization.unresolved_digest_lookups += 1;
-                None
-            }
-        }
+        Some(hash) => rlp_by_digest.rlp(&hash),
         None => Some(Bytes::copy_from_slice(child.as_slice())),
     }
 }

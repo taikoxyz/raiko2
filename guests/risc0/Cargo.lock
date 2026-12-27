@@ -213,7 +213,7 @@ dependencies = [
  "alloy-eips 1.8.3",
  "alloy-genesis 1.8.3",
  "alloy-serde 1.8.3",
- "alloy-trie 0.9.8",
+ "alloy-trie",
 ]
 
 [[package]]
@@ -239,7 +239,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 1.8.3",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "alloy-tx-macros 1.8.3",
  "auto_impl",
  "borsh",
@@ -266,7 +266,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-serde 2.5.0",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "alloy-tx-macros 2.5.0",
  "auto_impl",
  "c-kzg",
@@ -532,7 +532,7 @@ dependencies = [
  "alloy-eips 1.8.3",
  "alloy-primitives 1.6.1",
  "alloy-serde 1.8.3",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "borsh",
  "serde",
  "serde_with",
@@ -547,7 +547,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives 1.6.1",
  "alloy-serde 2.5.0",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "serde",
 ]
 
@@ -845,7 +845,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-serde 2.5.0",
  "alloy-sol-types",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "itertools 0.14.0",
  "serde",
  "serde_json",
@@ -984,22 +984,6 @@ dependencies = [
 
 [[package]]
 name = "alloy-trie"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "983d99aa81f586cef9dae38443245e585840fcf0fc58b09aee0b1f27aed1d500"
-dependencies = [
- "alloy-primitives 1.6.1",
- "alloy-rlp",
- "arrayvec",
- "derive_more",
- "nybbles 0.3.4",
- "serde",
- "smallvec",
- "tracing",
-]
-
-[[package]]
-name = "alloy-trie"
 version = "0.9.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b94e3e0a88f8db47250ac8a95fb825d020719f833eb1dc661bd3609c3bbece7d"
@@ -1007,7 +991,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "derive_more",
- "nybbles 0.4.8",
+ "nybbles",
  "serde",
  "smallvec",
  "thiserror 2.0.18",
@@ -3461,19 +3445,6 @@ dependencies = [
 
 [[package]]
 name = "nybbles"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8983bb634df7248924ee0c4c3a749609b5abcb082c28fffe3254b3eb3602b307"
-dependencies = [
- "alloy-rlp",
- "const-hex",
- "proptest",
- "serde",
- "smallvec",
-]
-
-[[package]]
-name = "nybbles"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d49ff0c0d00d4a502b39df9af3a525e1efeb14b9dabb5bb83335284c1309210"
@@ -4135,7 +4106,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-sol-types",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "anyhow",
  "raiko2-primitives",
  "raiko2-protocol",
@@ -4164,7 +4135,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-sol-types",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "etna-core",
  "serde",
  "sha2 0.10.9",
@@ -4199,7 +4170,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "raiko2-primitives",
  "reth-consensus",
  "reth-consensus-common",
@@ -4211,7 +4182,6 @@ dependencies = [
  "reth-primitives-traits 0.8.2",
  "reth-revm 2.8.1",
  "reth-trie-common 2.8.1",
- "risc0-ethereum-trie",
 ]
 
 [[package]]
@@ -4340,7 +4310,7 @@ dependencies = [
  "alloy-evm 0.37.1",
  "alloy-genesis 2.5.0",
  "alloy-primitives 1.6.1",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "auto_impl",
  "derive_more",
  "reth-ethereum-forks 2.4.0",
@@ -4360,7 +4330,7 @@ dependencies = [
  "alloy-evm 0.39.0",
  "alloy-genesis 2.5.0",
  "alloy-primitives 1.6.1",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "auto_impl",
  "derive_more",
  "reth-ethereum-forks 2.8.1",
@@ -4392,7 +4362,7 @@ dependencies = [
  "alloy-eips 2.5.0",
  "alloy-genesis 2.5.0",
  "alloy-primitives 1.6.1",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "bytes",
  "modular-bitfield",
  "reth-codecs-derive 0.8.2",
@@ -4617,7 +4587,7 @@ dependencies = [
  "alloy-evm 0.37.1",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "nybbles 0.4.8",
+ "nybbles",
  "reth-storage-errors 2.4.0",
  "thiserror 2.0.18",
 ]
@@ -4630,7 +4600,7 @@ dependencies = [
  "alloy-evm 0.39.0",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "nybbles 0.4.8",
+ "nybbles",
  "reth-storage-errors 2.8.1",
  "thiserror 2.0.18",
 ]
@@ -4703,7 +4673,7 @@ dependencies = [
  "alloy-genesis 2.5.0",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "bytes",
  "derive_more",
  "once_cell",
@@ -4726,7 +4696,7 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "alloy-rlp",
  "alloy-rpc-types-eth 2.5.0",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "bytes",
  "dashmap",
  "derive_more",
@@ -4921,10 +4891,10 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "derive_more",
  "itertools 0.14.0",
- "nybbles 0.4.8",
+ "nybbles",
  "reth-primitives-traits 0.5.2",
  "revm 41.0.0",
 ]
@@ -4937,10 +4907,10 @@ dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives 1.6.1",
  "alloy-rlp",
- "alloy-trie 0.9.8",
+ "alloy-trie",
  "derive_more",
  "itertools 0.14.0",
- "nybbles 0.4.8",
+ "nybbles",
  "reth-primitives-traits 0.8.2",
  "revm 43.0.3",
  "thiserror 2.0.18",
@@ -5468,19 +5438,6 @@ dependencies = [
  "alloy-primitives 1.6.1",
  "risc0-crypto",
  "risc0-zkp",
-]
-
-[[package]]
-name = "risc0-ethereum-trie"
-version = "0.2.0"
-source = "git+https://github.com/risc0/risc0-ethereum.git?tag=v3.0.1#365e7b2db4f620fa256580c27558d2623362b9ae"
-dependencies = [
- "alloy-primitives 1.6.1",
- "alloy-rlp",
- "alloy-trie 0.8.1",
- "arrayvec",
- "itertools 0.14.0",
- "thiserror 2.0.18",
 ]
 
 [[package]]

@@ -190,7 +190,7 @@ headers to recover the contiguous `l2_block_numbers` range for that proposal.
 
 SP1 and RISC0 patch two crates in their standalone Cargo manifests. The
 [Alloy adapter](../guests/ordered-primitives/alloy/src/map.rs) backs revm state,
-witness nodes, storage multiproofs and Reth's hashed post-state with B-trees.
+witness nodes and Reth's hashed post-state with B-trees.
 The [revm adapter](../guests/ordered-primitives/src/lib.rs) covers sets such as
 warm storage keys. Explicit hasher parameters still select hash maps for generic
 codecs. The host uses the published crates.

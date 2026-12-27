@@ -39,12 +39,32 @@ fn add(x: u64, y: u64) -> u64 {
     x.wrapping_add(y)
 }
 
+/// The top bit of `x`. SP1 charges less for SLT than for SRL.
+#[inline(always)]
+fn sign(x: u64) -> u64 {
+    #[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]
+    {
+        let value;
+        // SAFETY: a single register comparison, with no memory effects.
+        unsafe {
+            core::arch::asm!("slt {value}, {x}, zero", value = lateout(reg) value,
+                x = in(reg) x, options(pure, nomem, nostack));
+        }
+        value
+    }
+    #[cfg(not(all(target_os = "zkvm", target_arch = "riscv64")))]
+    x.wrapping_shr(63)
+}
+
 #[inline(always)]
 fn rotate<const N: u32>(x: u64) -> u64 {
     // The halves do not overlap. SP1 charges less for ADD than OR; spelling
     // this as a Rust sum lets LLVM fold it back into a shift/shift/OR rotate.
-    let high = if N == 63 { add(x, x) } else { x << (64 - N) };
-    add(high, x >> N)
+    if N == 63 {
+        add(add(x, x), sign(x))
+    } else {
+        add(x << (64 - N), x >> N)
+    }
 }
 
 #[inline(always)]

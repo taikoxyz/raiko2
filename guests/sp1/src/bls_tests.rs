@@ -1,5 +1,6 @@
 use super::Sp1GuestCrypto;
 use alloy_primitives::hex;
+use bls12_381::{G1Affine, G1Projective, Scalar};
 use revm_precompile::{
     bls12_381::{G1Point, G2Point},
     Crypto, PrecompileHalt,
@@ -177,4 +178,105 @@ fn pairing_combines_multiple_chunks_before_testing_the_identity() {
     assert!(Sp1GuestCrypto.bls12_381_pairing_check(&pairs).unwrap());
     pairs.pop();
     assert!(!Sp1GuestCrypto.bls12_381_pairing_check(&pairs).unwrap());
+}
+
+#[test]
+fn kzg_matches_revm_on_valid_and_broken_openings() {
+    const ORDER: [u8; 32] =
+        hex!("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
+    let g1 = G1Affine::generator();
+    let bytes = |s: Scalar| {
+        let mut out = s.to_bytes();
+        out.reverse();
+        out
+    };
+    let compress = |p: G1Projective| G1Affine::from(p).to_compressed();
+    // p(X) = 1 has the identity as its proof at every z.
+    let one = bytes(Scalar::one());
+    // A c-kzg-4844 test vector, scaled and shifted below.
+    let z = hex!("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000000");
+    let mut y = hex!("1522a4a7f34e1ea350ae07c29c96c7e79655aa926122e95fe69fcbd932ca49e9");
+    y.reverse();
+    let y = Scalar::from_bytes(&y).unwrap();
+    let c = G1Affine::from_compressed(&hex!("8f59a8d2a1a625a17f3fea0fe5eb8c896db3764f3185481bc22f91b4aaffcca25f26936857bc3a7c2539ea8ec3a952b7")).unwrap();
+    let pi = G1Affine::from_compressed(&hex!("a62ad71d14c5719385c0686f1871430475bf3a00f0aa3f7b8dd99a9abc2160744faf0070725e00b60ad9a026a15b1a8c")).unwrap();
+
+    let mut valid = vec![
+        (
+            z,
+            [0; 32],
+            compress(G1Projective::identity()),
+            compress(G1Projective::identity()),
+        ),
+        (
+            [0; 32],
+            one,
+            compress(g1.into()),
+            compress(G1Projective::identity()),
+        ),
+        (
+            z,
+            one,
+            compress(g1.into()),
+            compress(G1Projective::identity()),
+        ),
+    ];
+    for (scale, shift) in
+        [(1, 0), (1, 5), (7, 0), (3, 11)].map(|(a, b)| (Scalar::from(a), Scalar::from(b)))
+    {
+        valid.push((
+            z,
+            bytes(y * scale + shift),
+            compress(c * scale + g1 * shift),
+            compress(pi * scale),
+        ));
+    }
+    valid.push((z, [0; 32], compress(c - g1 * y), compress(pi.into())));
+
+    let check = |z: &_, y: &_, c: &_, pi: &_| {
+        let got = Sp1GuestCrypto.verify_kzg_proof(z, y, c, pi);
+        assert_eq!(
+            got,
+            Reference.verify_kzg_proof(z, y, c, pi),
+            "{z:02x?} {y:02x?} {c:02x?} {pi:02x?}"
+        );
+        got.is_ok()
+    };
+    let negate = |mut p: [u8; 48]| {
+        p[0] ^= 0x20;
+        p
+    };
+    // x = 0 is on the curve and outside the subgroup, x = 1 is not on the curve. Then come three bad
+    // encodings and two valid points.
+    let compressed = |x| {
+        let mut p = field(x);
+        p[0] = 0x80;
+        p
+    };
+    let points = [
+        compressed(0),
+        compressed(1),
+        field(1),
+        ZERO,
+        [0xff; 48],
+        negate(compress(g1.into())),
+        compress(g1.into()),
+    ];
+    for (z, y, c, pi) in &valid {
+        assert!(check(z, y, c, pi));
+        let mut next = *y;
+        next[31] ^= 1;
+        assert!(!check(z, &next, c, pi));
+        for scalar in [ORDER, [0xff; 32]] {
+            assert!(!check(&scalar, y, c, pi));
+            assert!(!check(z, &scalar, c, pi));
+        }
+        check(&next, y, c, pi);
+        check(z, y, &negate(*c), pi);
+        check(z, y, c, &negate(*pi));
+        for point in &points {
+            check(z, y, point, pi);
+            check(z, y, c, point);
+        }
+    }
 }

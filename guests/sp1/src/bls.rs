@@ -1,3 +1,4 @@
+use alloy_primitives::hex;
 use bls12_381::{
     fp::Fp, fp2::Fp2, hash_to_curve::MapToCurve, multi_miller_loop, G1Affine, G1Projective,
     G2Affine, G2Prepared, G2Projective, Gt, MillerLoopResult, Scalar,
@@ -6,6 +7,7 @@ use revm_precompile::{
     bls12_381::{G1Point, G1PointScalar, G2Point, G2PointScalar},
     PrecompileHalt,
 };
+use std::sync::OnceLock;
 
 // On the prime-order subgroup, -psi(P) = [|x|]P. Since r = x^4 - x^2 + 1,
 // four base-|x| digits suffice after reduction, including for 256-bit scalars.
@@ -159,7 +161,7 @@ pub(super) fn map_g2((c0, c1): ([u8; 48], [u8; 48])) -> Result<[u8; 192], Precom
     // At u=0 the patched SWU implementation accepts the zero second candidate.
     // Use the canonical EIP-2537 image of zero, checked against revm in bls_tests.
     if c0 == [0; 48] && c1 == [0; 48] {
-        return Ok(alloy_primitives::hex!(
+        return Ok(hex!(
         "018320896ec9eef9d5e619848dc29ce266f413d02dd31d9b9d44ec0c79cd61f18b075ddba6d7bd20b7ff27a4b324bfce"
         "0a67d12118b5a35bb02d2e86b3ebfa7e23410db93de39fb06d7025fa95e96ffa428a7a27c3ae4dd4b40bd251ac658892"
         "0260e03644d1a2c321256b3246bad2b895cad13890cbe6f85df55106a0d334604fb143c7a042d878006271865bc35941"
@@ -189,6 +191,72 @@ pub(super) fn g2_msm(
     Ok(encode_g2(sum.into()))
 }
 
+type G1Table = [G1Affine; 16];
+
+fn g1_table(p: &G1Affine) -> G1Table {
+    let mut table = [G1Affine::identity(); 16];
+    for i in 1..16 {
+        table[i] = table[i - 1].add_affine(p);
+    }
+    table
+}
+
+/// Sum of `scalar * table[1]`, with the doublings shared between the terms.
+fn multiply_g1(terms: &[(&G1Table, &[u8; 32])]) -> G1Affine {
+    let mut sum = G1Affine::identity();
+    for i in 0..32 {
+        for shift in [4, 0] {
+            for _ in 0..4 {
+                sum = sum.double();
+            }
+            for (table, scalar) in terms {
+                let digit = scalar[i] >> shift & 15;
+                if digit != 0 {
+                    sum = sum.add_affine(&table[digit as usize]);
+                }
+            }
+        }
+    }
+    sum
+}
+
+/// Checks `e(C - y G1 + z proof, G2) = e(proof, tau G2)`, the usual KZG equation with the `z` term
+/// moved to G1. Both G2 points are then constants, so their line coefficients are computed once.
+pub(super) fn verify_kzg(
+    z: &[u8; 32],
+    y: &[u8; 32],
+    commitment: &[u8; 48],
+    proof: &[u8; 48],
+) -> Result<(), PrecompileHalt> {
+    const ORDER: [u8; 32] =
+        hex!("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
+    static SETUP: OnceLock<([G2Prepared; 2], G1Table)> = OnceLock::new();
+
+    let decode = |bytes| Option::<G1Affine>::from(G1Affine::from_compressed(bytes));
+    let (Some(commitment), Some(proof)) = (decode(commitment), decode(proof)) else {
+        return Err(PrecompileHalt::BlobVerifyKzgProofFailed);
+    };
+    if *z >= ORDER || *y >= ORDER {
+        return Err(PrecompileHalt::BlobVerifyKzgProofFailed);
+    }
+
+    let ([g2, tau_g2], minus_g1) = SETUP.get_or_init(|| {
+        let prepare = |point: usize| {
+            // On the host, kzg-rs links another copy of bls12_381, so the point moves as bytes.
+            let bytes = kzg_rs::get_g2_verification_points()[point].to_uncompressed();
+            G2Prepared::from(G2Affine::from_uncompressed_unchecked(&bytes).unwrap())
+        };
+        ([prepare(0), prepare(1)], g1_table(&-G1Affine::generator()))
+    });
+    let left = commitment.add_affine(&multiply_g1(&[(minus_g1, y), (&g1_table(&proof), z)]));
+    let product = multi_miller_loop(&[(&left, g2), (&-proof, tau_g2)]);
+    if product.final_exponentiation() == Gt::identity() {
+        Ok(())
+    } else {
+        Err(PrecompileHalt::BlobVerifyKzgProofFailed)
+    }
+}
+
 pub(super) fn g1_msm(
     it: &mut dyn Iterator<Item = Result<G1PointScalar, PrecompileHalt>>,
 ) -> Result<[u8; 96], PrecompileHalt> {
@@ -199,21 +267,7 @@ pub(super) fn g1_msm(
         if bool::from(p.is_identity()) || s == [0; 32] {
             continue;
         }
-        let mut table = [G1Affine::identity(); 16];
-        for i in 1..16 {
-            table[i] = table[i - 1].add_affine(&p);
-        }
-        let mut term = G1Affine::identity();
-        for byte in s {
-            for v in [byte >> 4, byte & 15] {
-                for _ in 0..4 {
-                    term = term.double();
-                }
-                if v != 0 {
-                    term = term.add_affine(&table[v as usize]);
-                }
-            }
-        }
+        let term = multiply_g1(&[(&g1_table(&p), &s)]);
         sum = sum.add_affine(&term);
     }
     Ok(encode_g1(sum))

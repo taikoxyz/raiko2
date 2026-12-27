@@ -16,18 +16,76 @@ const fn step(op: u8) -> usize {
     }
 }
 
-// Skip both instructions unless the second byte is immediate data.
-static PAIR: [u8; 65536] = {
-    let mut table = [0; 65536];
-    let mut i = 0;
-    while i < table.len() {
-        let [a, b] = (i as u16).to_le_bytes();
-        let n = step(a);
-        table[i] = if n == 1 { 1 + step(b) } else { n } as u8;
-        i += 1;
+// The bytes to skip after the two bytes `[a, b]`. Entry `2 * word` holds them when `a` starts an
+// instruction, entry `2 * word + 1` when `a` is the last immediate byte of a PUSH.
+static SKIP: [u8; 1 << 17] = {
+    let mut table = [0; 1 << 17];
+    let mut word = 0;
+    while word < 1 << 16 {
+        let [a, b] = (word as u16).to_le_bytes();
+        let after_b = (step(b) - 1) as u8;
+        table[2 * word] = match step(a) {
+            1 => after_b,
+            n => (n - 2) as u8,
+        };
+        table[2 * word + 1] = after_b;
+        word += 1;
     }
     table
 };
+
+/// Addition that LLVM cannot turn into a shift. SP1 charges less for ADD than for SLL.
+#[inline(always)]
+fn add(x: usize, y: usize) -> usize {
+    #[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]
+    {
+        let value;
+        // SAFETY: a single wrapping register addition, with no memory effects.
+        unsafe {
+            core::arch::asm!("add {value}, {x}, {y}", value = lateout(reg) value,
+                x = in(reg) x, y = in(reg) y, options(pure, nomem, nostack));
+        }
+        value
+    }
+    #[cfg(not(all(target_os = "zkvm", target_arch = "riscv64")))]
+    x.wrapping_add(y)
+}
+
+/// For each full block, the distance from its end to the next instruction start.
+fn scan(raw: &[u8]) -> Vec<u8> {
+    if raw.as_ptr().cast::<u16>().is_aligned() {
+        scan_pairs::<true>(raw)
+    } else {
+        scan_pairs::<false>(raw)
+    }
+}
+
+/// `ALIGNED` says that `raw` starts at an even address, so that one load reads two bytes.
+fn scan_pairs<const ALIGNED: bool>(raw: &[u8]) -> Vec<u8> {
+    let mut skip = 0;
+    let boundaries = raw.as_chunks::<BLOCK>().0.iter().map(|block| {
+        macro_rules! pair {
+            ($($at:literal)*) => {$(
+                if skip < 2 {
+                    let word = if ALIGNED {
+                        // SAFETY: `block` holds both bytes, and their address is even.
+                        unsafe { *block.as_ptr().add($at).cast::<u16>() }
+                    } else {
+                        u16::from_ne_bytes([block[$at], block[$at + 1]])
+                    };
+                    let word = usize::from(u16::from_le(word));
+                    // SAFETY: `word` has 16 bits and `skip` is 0 or 1.
+                    skip = usize::from(unsafe { *SKIP.get_unchecked(add(add(word, word), skip)) });
+                } else {
+                    skip -= 2;
+                }
+            )*};
+        }
+        pair!(0 2 4 6 8 10 12 14 16 18 20 22 24 26 28 30);
+        skip as u8
+    });
+    boundaries.collect()
+}
 
 pub(super) struct Deferred {
     raw: Bytes,
@@ -57,24 +115,7 @@ impl Deferred {
     }
 
     fn starts(&self) -> &[u8] {
-        self.starts.get_or_init(|| {
-            let raw = &self.raw[..];
-            let mut starts = Vec::with_capacity(raw.len() / BLOCK);
-            let mut pc = 0;
-            // Stop at boundary - 1 or later. A pair consumed any earlier
-            // cannot skip an opcode in the new block. A pair advances at most
-            // 34 bytes, so the saved position is in [boundary-1, boundary+32].
-            let mut base = BLOCK - 1;
-            while base < raw.len().saturating_sub(1) {
-                while pc < base {
-                    let word = u16::from_le_bytes([raw[pc], raw[pc + 1]]);
-                    pc += PAIR[word as usize] as usize;
-                }
-                starts.push((pc - base) as u8);
-                base += BLOCK;
-            }
-            starts
-        })
+        self.starts.get_or_init(|| scan(&self.raw))
     }
 
     #[inline]
@@ -90,7 +131,7 @@ impl Deferred {
         let mut at = if block == 0 {
             0
         } else {
-            block * BLOCK - 1 + self.starts()[block - 1] as usize
+            block * BLOCK + self.starts()[block - 1] as usize
         };
         while at < pc {
             at += step(self.raw[at]);

@@ -63,6 +63,20 @@ pub(crate) fn analyze_legacy(bytecode: Bytes) -> (JumpTable, Bytes) {
     (JumpTable::new(jumps), bytecode)
 }
 
+/// Pads the bytecode and leaves the jump table to the first jump.
+///
+/// The interpreter needs the most padding after a trailing PUSH32, which reads 32 bytes and then a
+/// STOP. This pads every bytecode for that case, so it does not have to find the last instruction.
+pub(crate) fn defer_legacy(bytecode: Bytes) -> (JumpTable, Bytes) {
+    const PADDING: usize = 33;
+    let len = bytecode.len();
+    let mut padded = Vec::with_capacity(len + PADDING);
+    padded.extend_from_slice(&bytecode);
+    padded.resize(len + PADDING, opcode::STOP);
+    let padded = Bytes::from(padded);
+    (JumpTable::deferred(padded.slice(..len), false), padded)
+}
+
 /// Returns true if the opcode is DUPN, SWAPN, or EXCHANGE.
 const fn is_dupn_swapn_exchange(opcode: u8) -> bool {
     opcode.wrapping_sub(opcode::DUPN) < 3

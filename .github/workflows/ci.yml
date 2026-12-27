@@ -73,6 +73,7 @@ jobs:
               - 'crates/guest-common/src/etna/tests/**'
               - 'crates/stateless/src/sparse.rs'
               - 'crates/stateless/src/sparse/storage_paths.rs'
+              - 'crates/stateless/src/sparse/update.rs'
               - 'experiments/opcode-gas/**'
               - 'experiments/risc0-zkgas/**'
               - 'xtask/src/export_unzen_zk_gas_schedule.rs'

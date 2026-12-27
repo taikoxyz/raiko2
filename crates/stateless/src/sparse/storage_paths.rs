@@ -1,6 +1,6 @@
 //! A witness is a graph, even when all storage roots are distinct. Follow only the
-//! requested key through the encoded nodes. A writer gets a private multiproof so
-//! `CachedTrie` can mutate it without changing any other account.
+//! requested key through the encoded nodes. A writer opens nodes the same way and never
+//! changes them, so accounts can share them.
 //!
 //! The source maps `keccak256(node)` to the node, for the nodes of this witness and of
 //! completed local state transitions. The root therefore authenticates every node on a
@@ -15,9 +15,9 @@ use alloy_trie::{
 use std::collections::BTreeSet;
 
 #[cfg(feature = "mpt-metrics")]
-use crate::mpt_metrics::{MptMaterializationMetrics, MptReadMetrics};
+use crate::mpt_metrics::{MptHashMetrics, MptMaterializationMetrics, MptReadMetrics};
 
-const HASH_CODE: u8 = EMPTY_STRING_CODE + 32;
+pub(super) const HASH_CODE: u8 = EMPTY_STRING_CODE + 32;
 
 /// Records the visited nodes for host-side analysis. A zkVM guest leaves both sets empty.
 #[derive(Debug, Clone, Default)]
@@ -28,16 +28,16 @@ pub(super) struct TriePaths {
     pub(super) materialization: MptMaterializationMetrics,
     #[cfg(feature = "mpt-metrics")]
     pub(super) reads: MptReadMetrics,
-}
-
-struct Update<'a> {
-    proof: &'a mut B256Map<Bytes>,
-    delete: bool,
+    #[cfg(feature = "mpt-metrics")]
+    pub(super) hashes: MptHashMetrics,
+    /// Every node opened since a caller last took them.
+    #[cfg(feature = "mpt-metrics")]
+    pub(super) opened: B256Map<Bytes>,
 }
 
 /// The encoded children of the top two branch levels, for one batch of reads from one root.
 /// A read fills a row when it walks through that branch, so the root authenticates every
-/// child in it. Updates must not use it, because their proof needs every node on the path.
+/// child in it.
 #[derive(Default)]
 struct TopBranches<'a> {
     root: Option<[&'a [u8]; 16]>,
@@ -80,7 +80,7 @@ impl TriePaths {
             self.materialization.operations = self.read_roots.len() as u64;
             self.reads.operations += 1;
         }
-        self.walk(root, key, source, None, None)
+        self.walk(root, key, source, None)
     }
 
     /// Read `slots` in order and share the top branches between them. An error names its slot.
@@ -104,29 +104,11 @@ impl TriePaths {
                 {
                     self.reads.operations += 1;
                 }
-                self.walk(root, slot, source, None, top.as_mut())
+                self.walk(root, slot, source, top.as_mut())
                     .map(Option::unwrap_or_default)
                     .map_err(|err| (slot, err))
             })
             .collect()
-    }
-
-    /// Collect the nodes that updating each `(key, delete)` needs.
-    pub(super) fn collect(
-        &mut self,
-        root: B256,
-        keys: impl IntoIterator<Item = (B256, bool)>,
-        source: &B256Map<Bytes>,
-    ) -> alloy_rlp::Result<B256Map<Bytes>> {
-        let mut proof = B256Map::default();
-        for (key, delete) in keys {
-            let update = Update {
-                proof: &mut proof,
-                delete,
-            };
-            self.walk::<Bytes>(root, key, source, Some(update), None)?;
-        }
-        Ok(proof)
     }
 
     fn walk<'a, T: Decodable>(
@@ -134,12 +116,11 @@ impl TriePaths {
         root: B256,
         key: B256,
         source: &'a B256Map<Bytes>,
-        mut update: Option<Update<'_>>,
         mut top: Option<&mut TopBranches<'a>>,
     ) -> alloy_rlp::Result<Option<T>> {
         if root == EMPTY_ROOT_HASH {
             #[cfg(feature = "mpt-metrics")]
-            if update.is_none() {
+            {
                 self.reads.node_visits += 1;
                 self.reads.visited_nodes.null += 1;
             }
@@ -148,22 +129,21 @@ impl TriePaths {
 
         let path = Nibbles::unpack(key);
         let (mut depth, start) = match top.as_ref().and_then(|top| top.resume(&key)) {
-            Some((depth, child)) => (depth, self.follow(child, source, update.as_mut())?),
-            None => (0, Some(self.open(&root, source, update.as_mut())?)),
+            Some((depth, child)) => (depth, self.follow(child, source)?),
+            None => (0, Some(self.open(&root, source)?)),
         };
         let Some(mut node) = start else {
             return Ok(None);
         };
         loop {
             #[cfg(feature = "mpt-metrics")]
-            if update.is_none() {
+            {
                 self.reads.node_visits += 1;
                 self.reads
                     .visited_nodes
                     .record_node(&alloy_rlp::decode_exact(node)?);
             }
-            let children = Header::decode_bytes(&mut &*node, true)?;
-            let mut rest = children;
+            let mut rest = Header::decode_bytes(&mut &*node, true)?;
             let first = split_item(&mut rest)?;
             let second = split_item(&mut rest)?;
             let child = if rest.is_empty() {
@@ -184,7 +164,7 @@ impl TriePaths {
                 }
                 depth += tail.len();
                 if flags & LeafNode::EVEN_FLAG != 0 {
-                    if depth != path.len() || update.is_some() {
+                    if depth != path.len() {
                         return Ok(None);
                     }
                     let value = Header::decode_bytes(&mut &*second, false)?;
@@ -195,9 +175,6 @@ impl TriePaths {
                 let digit = path.get(depth).ok_or(Error::Custom("trie path too long"))?;
                 let row = top.as_mut().and_then(|top| top.row(&key, depth));
                 depth += 1;
-                if let Some(write) = update.as_mut().filter(|write| write.delete) {
-                    insert_children(write.proof, children, source)?;
-                }
                 if let Some(row) = row {
                     let mut all = [first; 16];
                     all[1] = second;
@@ -218,7 +195,7 @@ impl TriePaths {
                     }
                 }
             };
-            node = match self.follow(child, source, update.as_mut())? {
+            node = match self.follow(child, source)? {
                 Some(node) => node,
                 None => return Ok(None),
             };
@@ -226,14 +203,13 @@ impl TriePaths {
     }
 
     /// Resolve a child reference to its node. An empty child has none.
-    fn follow<'a>(
+    pub(super) fn follow<'a>(
         &mut self,
         child: &'a [u8],
         source: &'a B256Map<Bytes>,
-        update: Option<&mut Update<'_>>,
     ) -> alloy_rlp::Result<Option<&'a [u8]>> {
         if let Some(hash) = child_hash(child) {
-            return self.open(hash, source, update).map(Some);
+            return self.open(hash, source).map(Some);
         }
         if child == [EMPTY_STRING_CODE] {
             return Ok(None);
@@ -249,18 +225,16 @@ impl TriePaths {
         Ok(Some(child))
     }
 
-    fn open<'a>(
+    pub(super) fn open<'a>(
         &mut self,
         hash: &B256,
         source: &'a B256Map<Bytes>,
-        update: Option<&mut Update<'_>>,
     ) -> alloy_rlp::Result<&'a [u8]> {
         let node = source
             .get(hash)
             .ok_or(Error::Custom("missing trie path in witness"))?;
-        if let Some(write) = update {
-            write.proof.insert(*hash, node.clone());
-        }
+        #[cfg(feature = "mpt-metrics")]
+        self.opened.insert(*hash, node.clone());
         if !cfg!(target_os = "zkvm") && self.nodes.insert(*hash) {
             #[cfg(feature = "mpt-metrics")]
             {
@@ -276,7 +250,7 @@ impl TriePaths {
 
 /// Split the next RLP item off the list payload, with its header.
 #[inline]
-fn split_item<'a>(items: &mut &'a [u8]) -> alloy_rlp::Result<&'a [u8]> {
+pub(super) fn split_item<'a>(items: &mut &'a [u8]) -> alloy_rlp::Result<&'a [u8]> {
     let len = match items.first() {
         // Almost every branch child is a hash or empty.
         Some(&HASH_CODE) => 33,
@@ -292,24 +266,7 @@ fn split_item<'a>(items: &mut &'a [u8]) -> alloy_rlp::Result<&'a [u8]> {
     Ok(item)
 }
 
-fn child_hash(child: &[u8]) -> Option<&B256> {
+pub(super) fn child_hash(child: &[u8]) -> Option<&B256> {
     let hash = child.strip_prefix(&[HASH_CODE])?;
     hash.try_into().ok()
-}
-
-/// A deletion can collapse a branch. Include its available children without
-/// following them.
-fn insert_children(
-    proof: &mut B256Map<Bytes>,
-    mut children: &[u8],
-    source: &B256Map<Bytes>,
-) -> alloy_rlp::Result<()> {
-    for _ in 0..16 {
-        if let Some(hash) = child_hash(split_item(&mut children)?)
-            && let Some(node) = source.get(hash)
-        {
-            proof.insert(*hash, node.clone());
-        }
-    }
-    Ok(())
 }

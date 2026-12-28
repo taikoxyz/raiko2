@@ -231,6 +231,7 @@ async fn check_accelerator_health(config: &Config) -> Result<()> {
         let gaiko_config = Gaiko2Config {
             base_url: remote.base_url.clone(),
             timeout_ms: remote.timeout_ms,
+            tls: remote.tls.clone(),
         };
         let prover = Gaiko2Prover::new_for_proof_type(&gaiko_config, proof_type)
             .map_err(|err| anyhow!("failed to build {proof_type} health client: {err}"))?;
@@ -244,6 +245,7 @@ async fn check_accelerator_health(config: &Config) -> Result<()> {
             &Gaiko2Config {
                 base_url: etna.sgx_url.to_string(),
                 timeout_ms: etna.sgx_timeout_ms,
+                tls: etna.sgx_tls.clone(),
             },
             ProofType::Sgx,
         )?;

@@ -502,6 +502,7 @@ mod tests {
             &Gaiko2Config {
                 base_url: server.url("/configured/nested/path?unused=1#fragment"),
                 timeout_ms: 5_000,
+                tls: Default::default(),
             },
             proof_type,
         )
@@ -996,6 +997,7 @@ mod tests {
             &Gaiko2Config {
                 base_url: profile.to_string(),
                 timeout_ms: 1_000,
+                tls: Default::default(),
             },
             ProofType::Sgx,
         )
@@ -1045,6 +1047,7 @@ mod tests {
             &Gaiko2Config {
                 base_url,
                 timeout_ms: 1_000,
+                tls: Default::default(),
             },
             ProofType::Sgx,
         )
@@ -1096,6 +1099,7 @@ mod tests {
             &Gaiko2Config {
                 base_url: server.url(""),
                 timeout_ms: 700,
+                tls: Default::default(),
             },
             ProofType::Sgx,
         )
@@ -1172,6 +1176,7 @@ mod tests {
             &Gaiko2Config {
                 base_url: server.url(""),
                 timeout_ms: 120,
+                tls: Default::default(),
             },
             ProofType::Sgx,
         )
@@ -1206,6 +1211,7 @@ mod tests {
             &Gaiko2Config {
                 base_url: server.url(""),
                 timeout_ms: 700,
+                tls: Default::default(),
             },
             ProofType::Sgx,
         )

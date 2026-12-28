@@ -1,13 +1,14 @@
 mod etna;
 pub use etna::EncodedEtnaRequest;
 
-use std::{str::FromStr, sync::Arc, time::Duration};
+use std::{path::PathBuf, str::FromStr, sync::Arc, time::Duration};
 
 use alloy_primitives::{Address, B256, Bytes};
 use reqwest::{
     Client, Url,
     header::{CONTENT_TYPE, HeaderValue},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use raiko2_pipeline::ProverBackend;
@@ -42,10 +43,47 @@ const SGXGETH_LABEL: &str = "sgxgeth";
 /// Upper bound on a readiness health probe, independent of the (much larger) proving timeout.
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Gaiko2TlsConfig {
+    pub client_certificate_path: Option<PathBuf>,
+    pub client_private_key_path: Option<PathBuf>,
+    pub server_ca_certificate_path: Option<PathBuf>,
+}
+
+impl Gaiko2TlsConfig {
+    #[must_use]
+    pub const fn is_configured(&self) -> bool {
+        self.client_certificate_path.is_some()
+            || self.client_private_key_path.is_some()
+            || self.server_ca_certificate_path.is_some()
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when TLS files are configured for a non-HTTPS endpoint or when the
+    /// client certificate and private key are not configured together.
+    pub fn validate_for_url(&self, base_url: &Url, field: &str) -> Result<(), String> {
+        if !self.is_configured() {
+            return Ok(());
+        }
+        if base_url.scheme() != "https" {
+            return Err(format!("{field} requires an https base_url"));
+        }
+        if self.client_certificate_path.is_none() || self.client_private_key_path.is_none() {
+            return Err(format!(
+                "{field} requires a client certificate and private key together"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Gaiko2Config {
     pub base_url: String,
     pub timeout_ms: u64,
+    pub tls: Gaiko2TlsConfig,
 }
 
 impl Gaiko2Config {
@@ -109,6 +147,10 @@ impl Gaiko2Prover {
         let base_url = Url::parse(&config.base_url).map_err(|err| {
             RaikoError::InvalidRequestConfig(format!("invalid gaiko2.base_url: {err}"))
         })?;
+        config
+            .tls
+            .validate_for_url(&base_url, "gaiko2.tls")
+            .map_err(RaikoError::InvalidRequestConfig)?;
         let prove_url = base_url.join(SHASTA_PROPOSAL_PATH).map_err(|err| {
             RaikoError::InvalidRequestConfig(format!("invalid gaiko2 prove URL: {err}"))
         })?;
@@ -480,6 +522,7 @@ mod tests {
             &Gaiko2Config {
                 base_url,
                 timeout_ms: 300_000,
+                tls: Default::default(),
             },
             proof_type,
         )

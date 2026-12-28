@@ -53,6 +53,7 @@ async fn independent_chunked_busy_body_accepts_exact_limit_and_rejects_one_byte_
             &super::super::Gaiko2Config {
                 base_url,
                 timeout_ms: 60_000,
+                tls: Default::default(),
             },
             raiko2_primitives::ProofType::Sgx,
         )
@@ -69,6 +70,7 @@ async fn independent_busy_response_stream_cannot_outlive_the_capability_deadline
         &super::super::Gaiko2Config {
             base_url,
             timeout_ms: 60_000,
+            tls: Default::default(),
         },
         raiko2_primitives::ProofType::Sgx,
     )

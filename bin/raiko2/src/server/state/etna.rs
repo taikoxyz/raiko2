@@ -51,6 +51,7 @@ fn build_spec(
                 &Gaiko2Config {
                     base_url: config.sgx_url.to_string(),
                     timeout_ms: config.sgx_timeout_ms,
+                    tls: config.sgx_tls.clone(),
                 },
                 ProofType::Sgx,
             )?,

@@ -113,6 +113,7 @@ async fn gaiko2_prover_posts_shasta_aggregate_packet_and_maps_success_response()
     let prover = Gaiko2Prover::new(&Gaiko2Config {
         base_url: server.base_url(),
         timeout_ms: 5_000,
+        tls: Default::default(),
     })
     .expect("build gaiko2 prover");
 
@@ -166,6 +167,7 @@ async fn gaiko2_prover_uses_sgx_namespace_for_sgx_aggregate_lane() {
         &Gaiko2Config {
             base_url: server.base_url(),
             timeout_ms: 5_000,
+            tls: Default::default(),
         },
         ProofType::Sgx,
     )
@@ -217,6 +219,7 @@ async fn gaiko2_prover_rejects_aggregate_response_input_mismatch() {
     let prover = Gaiko2Prover::new(&Gaiko2Config {
         base_url: server.base_url(),
         timeout_ms: 5_000,
+        tls: Default::default(),
     })
     .expect("build gaiko2 prover");
 

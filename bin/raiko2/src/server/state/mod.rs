@@ -751,14 +751,15 @@ fn build_remote_sgx_engine(
     lane: RemoteSgxLane,
     preflight_coordinator: Option<Arc<PreflightCoordinator>>,
 ) -> Result<Engine<Gaiko2Spec>> {
-    let timeout_ms = match lane.proof_type {
-        ProofType::Sgx => config.prover.sgx.timeout_ms,
-        ProofType::SgxGeth => config.prover.sgxgeth.timeout_ms,
+    let remote = match lane.proof_type {
+        ProofType::Sgx => &config.prover.sgx,
+        ProofType::SgxGeth => &config.prover.sgxgeth,
         ProofType::Risc0 | ProofType::Sp1 | ProofType::Native => {
             unreachable!("remote SGX engine requires an SGX proof type")
         }
     };
-    let gaiko2_config = setup::remote_sgx_prover_config(lane.base_url, timeout_ms);
+    let gaiko2_config =
+        setup::remote_sgx_prover_config(lane.base_url, remote.timeout_ms, remote.tls.clone());
     let gaiko2_prover = Gaiko2Prover::new_for_proof_type(&gaiko2_config, lane.proof_type)?;
 
     let provider = setup::build_provider(config, pair)?;

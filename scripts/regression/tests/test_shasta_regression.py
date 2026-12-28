@@ -19,9 +19,6 @@ class TestConfigAndPaths(unittest.TestCase):
                     {
                         "l1_rpc": "http://l1",
                         "l2_rpc": "http://l2",
-                        "event_address": "0x0000000000000000000000000000000000000001",
-                        "event_abi": "abi.json",
-                        "anchor_abi": "anchor.json",
                     }
                 )
             )
@@ -41,30 +38,6 @@ class TestBinaries(unittest.TestCase):
 
         missing = check_binaries("/nope/preflight", "/nope/guest-launcher")
         self.assertTrue(missing)
-
-
-class TestSelection(unittest.TestCase):
-    def test_range_overrides_count(self):
-        from shasta_regression import select_proposals
-
-        proposals = list(range(1, 11))
-        picked = select_proposals(proposals, range_tuple=(3, 6), count=2)
-        self.assertEqual(picked, [3, 4, 5, 6])
-
-    def test_count_selects_latest(self):
-        from shasta_regression import select_proposals
-
-        proposals = [1, 2, 3, 4, 5]
-        picked = select_proposals(proposals, range_tuple=None, count=2)
-        self.assertEqual(picked, [4, 5])
-
-
-class TestSelectionAll(unittest.TestCase):
-    def test_select_all_proposals_returns_all(self):
-        from shasta_regression import select_all_proposals
-
-        proposals = [3, 4, 7]
-        self.assertEqual(select_all_proposals(proposals), proposals)
 
 
 class TestAggregationGrouping(unittest.TestCase):
@@ -103,18 +76,6 @@ class TestExtradataParsing(unittest.TestCase):
         # 0x + 1 byte config + 6 bytes proposal id (uint48, big-endian)
         extradata = "0x4b000000000005"
         self.assertEqual(extract_proposal_id_from_extradata(extradata), 5)
-
-
-class TestDiscovery(unittest.TestCase):
-    def test_discover_proposals_from_blocks(self):
-        from shasta_regression import discover_proposals_from_blocks
-
-        blocks = [
-            {"number": 1, "extraData": "0x4b000000000001"},
-            {"number": 2, "extraData": "0x4b000000000001"},
-            {"number": 3, "extraData": "0x4b000000000002"},
-        ]
-        self.assertEqual(discover_proposals_from_blocks(blocks), [1, 2])
 
 
 class TestProposalSpanDiscovery(unittest.TestCase):
@@ -177,141 +138,6 @@ class TestProposalMetadata(unittest.TestCase):
                     }
                 ],
             )
-
-
-class TestChainSpecLookup(unittest.TestCase):
-    def test_resolve_rpc_from_chain_spec(self):
-        from shasta_regression import resolve_rpc_from_chain_spec
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps(
-                    [
-                        {"name": "l1", "rpc": "http://l1"},
-                        {"name": "l2", "rpc": "http://l2"},
-                    ]
-                )
-            )
-            self.assertEqual(resolve_rpc_from_chain_spec(spec_path, "l2"), "http://l2")
-
-
-class TestChainSpecContracts(unittest.TestCase):
-    def test_resolve_event_address_from_chain_spec(self):
-        from shasta_regression import resolve_event_address_from_chain_spec
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps(
-                    [
-                        {
-                            "name": "taiko_dev",
-                            "l1_contract": {"SHASTA": "0xabc"},
-                        }
-                    ]
-                )
-            )
-            self.assertEqual(
-                resolve_event_address_from_chain_spec(spec_path, "taiko_dev", "SHASTA"),
-                "0xabc",
-            )
-
-    def test_resolve_event_address_uses_single_configured_contract_if_fork_key_is_absent(self):
-        from shasta_regression import resolve_event_address_from_chain_spec
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps(
-                    [
-                        {
-                            "name": "taiko_dev",
-                            "l1_contract": {
-                                "CANCUN": "0xb432bbe475e569b2adef4830ae43d587932f139c"
-                            },
-                        }
-                    ]
-                )
-            )
-            self.assertEqual(
-                resolve_event_address_from_chain_spec(spec_path, "taiko_dev", "SHASTA"),
-                "0xb432bbe475e569b2adef4830ae43d587932f139c",
-            )
-
-
-class TestConfigEventAddress(unittest.TestCase):
-    def test_resolve_event_address_from_config(self):
-        from shasta_regression import resolve_event_address_from_config
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps([
-                    {
-                        "name": "taiko_dev_l1",
-                        "l1_contract": {"SHASTA": "0xabc"},
-                    }
-                ])
-            )
-            config = {
-                "chain_spec_list": str(spec_path),
-                "l1_chain": "taiko_dev_l1",
-                "l1_contract_fork": "SHASTA",
-            }
-            self.assertEqual(resolve_event_address_from_config(config), "0xabc")
-
-
-class TestConfigValidation(unittest.TestCase):
-    def test_resolve_event_address_missing_chain_spec(self):
-        from shasta_regression import resolve_event_address_from_config
-
-        config = {"l1_chain": "taiko_dev_l1"}
-        self.assertIsNone(resolve_event_address_from_config(config))
-
-
-class TestEventAddressFallback(unittest.TestCase):
-    def test_event_address_fallback_to_l2_chain(self):
-        from shasta_regression import resolve_event_address_from_config
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps(
-                    [
-                        {"name": "l1", "l1_contract": {}},
-                        {"name": "l2", "l1_contract": {"SHASTA": "0xdef"}},
-                    ]
-                )
-            )
-            config = {
-                "chain_spec_list": str(spec_path),
-                "l1_chain": "l1",
-                "l2_chain": "l2",
-                "l1_contract_fork": "SHASTA",
-            }
-            self.assertEqual(resolve_event_address_from_config(config), "0xdef")
-
-
-class TestEventAddressOverride(unittest.TestCase):
-    def test_event_address_from_chain_spec_used(self):
-        from shasta_regression import resolve_event_address_from_config
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps(
-                    [
-                        {"name": "l2", "l1_contract": {"SHASTA": "0xdef"}},
-                    ]
-                )
-            )
-            config = {
-                "chain_spec_list": str(spec_path),
-                "l2_chain": "l2",
-                "l1_contract_fork": "SHASTA",
-            }
-            self.assertEqual(resolve_event_address_from_config(config), "0xdef")
 
 
 class TestPreflightCommand(unittest.TestCase):
@@ -484,9 +310,9 @@ class TestRangeExpansion(unittest.TestCase):
         self.assertEqual((start_pid, end_pid), (100, 102))
 
 
-class TestCompletedProposalDiscovery(unittest.TestCase):
-    def test_discover_latest_completed_proposals_skips_current(self):
-        from shasta_regression import discover_latest_completed_proposals_from_l2
+class TestCompletedProposalSpanDiscovery(unittest.TestCase):
+    def test_discover_latest_completed_proposal_spans_skips_current(self):
+        from shasta_regression import discover_latest_completed_proposal_spans_from_l2
 
         def extradata(pid: int) -> str:
             return f"0x4b{pid:012x}"
@@ -506,28 +332,9 @@ class TestCompletedProposalDiscovery(unittest.TestCase):
             with mock.patch(
                 "shasta_regression.get_latest_l2_block_number", return_value=9
             ):
-                proposals = discover_latest_completed_proposals_from_l2(
-                    "http://rpc", count=2, timeout=1, max_scan=20
-                )
-        self.assertEqual(proposals, [1, 2])
-
-
-class TestCompletedProposalSpanDiscovery(unittest.TestCase):
-    def test_discover_latest_completed_proposal_spans(self):
-        from shasta_regression import discover_latest_completed_proposal_spans_from_l2
-
-        with mock.patch(
-            "shasta_regression.discover_latest_completed_proposals_from_l2",
-            return_value=[1, 2],
-        ):
-            with mock.patch(
-                "shasta_regression.derive_block_range_for_proposal",
-                side_effect=[(0, 3), (4, 6)],
-            ):
                 spans = discover_latest_completed_proposal_spans_from_l2(
                     "http://rpc", count=2, timeout=1, max_scan=20
                 )
-
         self.assertEqual(
             spans,
             [

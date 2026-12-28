@@ -2,8 +2,6 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fmt};
 
-use super::validation;
-
 /// Server configuration.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,10 +68,10 @@ impl ServerConfig {
     /// Validate server configuration.
     pub fn validate(&self) -> Result<()> {
         if self.host.is_empty() {
-            bail!("{}", validation::INVALID_HOST);
+            bail!("Invalid host address");
         }
         if self.port == 0 {
-            bail!("{}", validation::INVALID_PORT);
+            bail!("Port must be between 1 and 65535");
         }
         self.acl.validate()?;
         Ok(())

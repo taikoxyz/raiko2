@@ -30,7 +30,7 @@ const fn default_rpc_retry_cu_per_second() -> u64 {
     1_000
 }
 
-use super::validation;
+const INVALID_RPC_URL: &str = "Invalid RPC URL format";
 
 fn default_rpc_pairs() -> Vec<NetworkPairConfig> {
     vec![NetworkPairConfig {
@@ -198,35 +198,22 @@ impl RpcConfig {
                 bail!("duplicate rpc pair configuration: {}", pair.key);
             }
             if !is_valid_url(&pair.l1_rpc) {
-                bail!(
-                    "{}: l1_rpc = '{}'",
-                    validation::INVALID_RPC_URL,
-                    pair.l1_rpc
-                );
+                bail!("{INVALID_RPC_URL}: l1_rpc = '{}'", pair.l1_rpc);
             }
             if let Some(beacon_rpc) = &pair.l1_spec.beacon_rpc
                 && !is_valid_url(beacon_rpc)
             {
-                bail!(
-                    "{}: beacon_rpc = '{}'",
-                    validation::INVALID_RPC_URL,
-                    beacon_rpc
-                );
+                bail!("{INVALID_RPC_URL}: beacon_rpc = '{beacon_rpc}'");
             }
             if pair.l1_spec.seconds_per_slot == 0 {
                 bail!("{}: L1 chain spec seconds_per_slot must be > 0", pair.key);
             }
             if !is_valid_url(&pair.l2_rpc) {
-                bail!(
-                    "{}: l2_rpc = '{}'",
-                    validation::INVALID_RPC_URL,
-                    pair.l2_rpc
-                );
+                bail!("{INVALID_RPC_URL}: l2_rpc = '{}'", pair.l2_rpc);
             }
             if !is_valid_url(&pair.l2_witness_rpc) {
                 bail!(
-                    "{}: l2_witness_rpc = '{}'",
-                    validation::INVALID_RPC_URL,
+                    "{INVALID_RPC_URL}: l2_witness_rpc = '{}'",
                     pair.l2_witness_rpc
                 );
             }
@@ -284,11 +271,7 @@ pub(super) fn validate_sp1_verifier_pairs(pairs: &[ResolvedNetworkPair]) -> Resu
         match (&pair.sp1_verifier_rpc_url, &pair.sp1_verifier_address) {
             (Some(rpc_url), Some(address)) => {
                 if !is_valid_url(rpc_url) {
-                    bail!(
-                        "{}: sp1_verifier_rpc_url for {}",
-                        validation::INVALID_RPC_URL,
-                        pair.key
-                    );
+                    bail!("{INVALID_RPC_URL}: sp1_verifier_rpc_url for {}", pair.key);
                 }
                 let verifier_address = Address::from_str(address).map_err(|_| {
                     anyhow::anyhow!("{}: invalid sp1_verifier_address = '{address}'", pair.key)

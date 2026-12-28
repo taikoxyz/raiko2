@@ -12,7 +12,6 @@ mod queue;
 mod rpc;
 mod runtime;
 mod server;
-mod validation;
 
 pub use preflight::PreflightConfig;
 #[cfg(all(test, feature = "etna-host"))]

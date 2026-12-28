@@ -81,19 +81,10 @@ impl ProverConfig {
         self.native.enabled = false;
         self.sgx.enabled = false;
         self.sgxgeth.enabled = false;
-        self.etna_disabled_by_override = routes.runner(ProofType::Sgx).is_none();
 
-        for (proof_type, runner) in routes.iter() {
+        for (proof_type, runner) in &routes.0 {
             match proof_type {
-                ProofType::Risc0 => {
-                    self.risc0.enabled = true;
-                    self.risc0.runner = match runner {
-                        RunnerKind::Local => Risc0Runner::Local,
-                        RunnerKind::Network | RunnerKind::Remote => {
-                            unreachable!("route override is validated")
-                        }
-                    };
-                }
+                ProofType::Risc0 => self.risc0.enabled = true,
                 ProofType::Sp1 => {
                     self.sp1.enabled = true;
                     self.sp1.config.prover = match runner {
@@ -110,6 +101,7 @@ impl ProverConfig {
                 ProofType::SgxGeth => self.sgxgeth.enabled = true,
             }
         }
+        self.etna_disabled_by_override = !self.sgx.enabled;
     }
 
     /// # Errors
@@ -120,12 +112,8 @@ impl ProverConfig {
             bail!("at least one prover must be enabled");
         }
 
-        match self.runner(ProofType::Risc0) {
-            Some(RunnerKind::Local) => self.validate_risc0()?,
-            None => {}
-            Some(RunnerKind::Network | RunnerKind::Remote) => {
-                unreachable!("RISC0 runner is restricted by its type")
-            }
+        if self.risc0.enabled && self.risc0.execution_po2 == 0 {
+            bail!("prover.risc0.execution_po2 must be greater than zero");
         }
 
         if self.sp1.enabled {
@@ -147,13 +135,6 @@ impl ProverConfig {
             etna.validate()?;
         }
 
-        Ok(())
-    }
-
-    fn validate_risc0(&self) -> Result<()> {
-        if self.risc0.execution_po2 == 0 {
-            bail!("prover.risc0.execution_po2 must be greater than zero");
-        }
         Ok(())
     }
 }
@@ -312,85 +293,7 @@ fn validate_sp1_config(config: &Sp1Config) -> Result<()> {
 
 /// Atomic operational override for proof-type enablement and runner selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProverRoutesOverride {
-    risc0: Option<RunnerKind>,
-    sp1: Option<RunnerKind>,
-    native: Option<RunnerKind>,
-    sgx: Option<RunnerKind>,
-    sgxgeth: Option<RunnerKind>,
-}
-
-impl ProverRoutesOverride {
-    const STABLE_ORDER: [ProofType; 5] = [
-        ProofType::Risc0,
-        ProofType::Sp1,
-        ProofType::Native,
-        ProofType::Sgx,
-        ProofType::SgxGeth,
-    ];
-
-    const fn empty() -> Self {
-        Self {
-            risc0: None,
-            sp1: None,
-            native: None,
-            sgx: None,
-            sgxgeth: None,
-        }
-    }
-
-    /// Returns the configured runner for a concrete proof type.
-    #[must_use]
-    pub const fn runner(&self, proof_type: ProofType) -> Option<RunnerKind> {
-        match proof_type {
-            ProofType::Risc0 => self.risc0,
-            ProofType::Sp1 => self.sp1,
-            ProofType::Native => self.native,
-            ProofType::Sgx => self.sgx,
-            ProofType::SgxGeth => self.sgxgeth,
-        }
-    }
-
-    /// Iterates enabled routes in stable proof-type order.
-    pub fn iter(&self) -> impl Iterator<Item = (ProofType, RunnerKind)> + '_ {
-        Self::STABLE_ORDER
-            .into_iter()
-            .filter_map(|proof_type| self.runner(proof_type).map(|runner| (proof_type, runner)))
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error if no route is enabled or a runner is unsupported for its proof type.
-    pub fn validate(&self) -> Result<()> {
-        let mut routes = self.iter().peekable();
-        if routes.peek().is_none() {
-            bail!("at least one prover route must be enabled");
-        }
-        for (proof_type, runner) in routes {
-            validate_route(proof_type, runner).map_err(anyhow::Error::msg)?;
-        }
-        Ok(())
-    }
-
-    fn insert(
-        &mut self,
-        proof_type: ProofType,
-        runner: RunnerKind,
-    ) -> std::result::Result<(), String> {
-        let entry = match proof_type {
-            ProofType::Risc0 => &mut self.risc0,
-            ProofType::Sp1 => &mut self.sp1,
-            ProofType::Native => &mut self.native,
-            ProofType::Sgx => &mut self.sgx,
-            ProofType::SgxGeth => &mut self.sgxgeth,
-        };
-        if entry.is_some() {
-            return Err(format!("duplicate prover route for {proof_type}"));
-        }
-        *entry = Some(runner);
-        Ok(())
-    }
-}
+pub(crate) struct ProverRoutesOverride(Vec<(ProofType, RunnerKind)>);
 
 impl std::str::FromStr for ProverRoutesOverride {
     type Err = String;
@@ -400,16 +303,20 @@ impl std::str::FromStr for ProverRoutesOverride {
             return Err("prover routes override must not be empty".to_string());
         }
 
-        let mut routes = Self::empty();
+        let mut routes = Vec::new();
         for raw_route in value.split(',') {
             let route = raw_route.trim();
             let (proof_type, runner) = route.split_once('/').ok_or_else(|| {
                 format!("invalid prover route '{route}', expected <proof_type>/<runner>")
             })?;
-            routes.insert(proof_type.trim().parse()?, runner.trim().parse()?)?;
+            let (proof_type, runner) = (proof_type.trim().parse()?, runner.trim().parse()?);
+            if routes.iter().any(|(existing, _)| *existing == proof_type) {
+                return Err(format!("duplicate prover route for {proof_type}"));
+            }
+            validate_route(proof_type, runner)?;
+            routes.push((proof_type, runner));
         }
-        routes.validate().map_err(|error| error.to_string())?;
-        Ok(routes)
+        Ok(Self(routes))
     }
 }
 

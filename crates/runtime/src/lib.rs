@@ -636,11 +636,6 @@ impl RuntimeManager {
     )]
     #[cfg(any(test, feature = "test-utils"))]
     pub fn with_store(store: Arc<dyn RuntimeStore>) -> Self {
-        Self::from_store(store)
-    }
-
-    #[cfg(any(test, feature = "test-utils"))]
-    fn from_store(store: Arc<dyn RuntimeStore>) -> Self {
         Self::from_stores(store, Arc::new(DisabledCanonicalPreflightStore))
     }
 
@@ -1829,8 +1824,23 @@ impl RuntimeManager {
                 &registration.proof_ref,
             )
             .await;
-        self.upsert_proof_artifact_with_lifecycle(registration, ProofArtifactLifecycle::Active)
-            .await
+        ensure_canonical_artifact_registration(&registration)?;
+        let (key, record) =
+            self.proof_artifact_record(registration, ProofArtifactLifecycle::Active);
+        self.mutate(move |state| {
+            if let Some(existing) = state.artifacts.get(&key) {
+                anyhow::ensure!(
+                    existing.descriptor() == record.descriptor(),
+                    "proof artifact lifecycle descriptor conflict"
+                );
+                if existing.lifecycle == ProofArtifactLifecycle::Invalidated {
+                    return Ok(());
+                }
+            }
+            state.artifacts.insert(key.clone(), record.clone());
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn register_pending_proof_artifact(
@@ -1895,30 +1905,6 @@ impl RuntimeManager {
                     state.artifacts.insert(key.clone(), record.clone());
                 }
             }
-            Ok(())
-        })
-        .await
-    }
-
-    #[cfg(any(test, feature = "test-utils"))]
-    async fn upsert_proof_artifact_with_lifecycle(
-        &self,
-        registration: ProofArtifactRegistration,
-        lifecycle: ProofArtifactLifecycle,
-    ) -> Result<()> {
-        ensure_canonical_artifact_registration(&registration)?;
-        let (key, record) = self.proof_artifact_record(registration, lifecycle);
-        self.mutate(move |state| {
-            if let Some(existing) = state.artifacts.get(&key) {
-                anyhow::ensure!(
-                    existing.descriptor() == record.descriptor(),
-                    "proof artifact lifecycle descriptor conflict"
-                );
-                if existing.lifecycle == ProofArtifactLifecycle::Invalidated {
-                    return Ok(());
-                }
-            }
-            state.artifacts.insert(key.clone(), record.clone());
             Ok(())
         })
         .await

@@ -472,21 +472,19 @@ impl PreflightObserver for PreflightCacheMetricsObserver {
 }
 
 pub(crate) fn record_startup_cleanup_report(report: &StartupCleanupReport) {
-    for entry in &report.scopes {
-        let scope = entry.scope.as_str();
-        for (outcome, value) in [
-            ("matched", entry.matched),
-            ("removed", entry.removed),
-            ("failed", entry.failed),
-        ] {
-            STARTUP_CLEANUP_OBJECTS_TOTAL
-                .with_label_values(&[scope, outcome])
-                .inc_by(u64::try_from(value).unwrap_or(u64::MAX));
-        }
-        STARTUP_CLEANUP_DURATION_SECONDS
-            .with_label_values(&[scope])
-            .observe(entry.duration.as_secs_f64());
+    let scope = report.scope.as_str();
+    for (outcome, value) in [
+        ("matched", report.matched),
+        ("removed", report.removed),
+        ("failed", report.failed),
+    ] {
+        STARTUP_CLEANUP_OBJECTS_TOTAL
+            .with_label_values(&[scope, outcome])
+            .inc_by(u64::try_from(value).unwrap_or(u64::MAX));
     }
+    STARTUP_CLEANUP_DURATION_SECONDS
+        .with_label_values(&[scope])
+        .observe(report.duration.as_secs_f64());
 }
 
 pub(crate) fn record_startup_cleanup_failure(scope: StartupCleanupScope) {
@@ -923,13 +921,11 @@ mod tests {
     #[test]
     fn startup_cleanup_metrics_use_scope_and_outcome_only() {
         let report = StartupCleanupReport {
-            scopes: vec![raiko2_runtime::StartupCleanupScopeReport {
-                scope: StartupCleanupScope::Proof,
-                matched: 3,
-                removed: 2,
-                failed: 1,
-                duration: Duration::from_millis(25),
-            }],
+            scope: StartupCleanupScope::Proof,
+            matched: 3,
+            removed: 2,
+            failed: 1,
+            duration: Duration::from_millis(25),
         };
         record_startup_cleanup_report(&report);
         record_startup_cleanup_failure(StartupCleanupScope::Preflight);

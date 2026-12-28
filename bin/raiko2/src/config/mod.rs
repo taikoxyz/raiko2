@@ -23,8 +23,6 @@ pub use prover::ProverConfig;
 pub use queue::QueueConfig;
 pub use raiko2_pipeline::{GuestSystem, RunnerKind};
 pub use rpc::{NetworkPairConfig, ResolvedNetworkPair, RpcConfig};
-#[cfg(test)]
-pub use runtime::StartupCleanupScope;
 pub use runtime::{PreflightCacheMode, RuntimeConfig, RuntimeStoreBackend};
 #[cfg(test)]
 pub use server::{ServerAclConfig, ServerAclKey};

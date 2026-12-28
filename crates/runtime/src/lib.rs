@@ -11,8 +11,8 @@ mod publication;
 
 pub use artifact_store::{
     ExactDeleteResult, ProofArtifactConflict, ProofArtifactDeleteResult, ProofArtifactDescriptor,
-    ProofArtifactKey, ProofArtifactObject, ProofArtifactPutResult, StartupCleanupMask,
-    StartupCleanupReport, StartupCleanupScope, StartupCleanupScopeReport, validate_scope_component,
+    ProofArtifactKey, ProofArtifactObject, ProofArtifactPutResult, StartupCleanupReport,
+    StartupCleanupScope, validate_scope_component,
 };
 pub use publication::ProofArtifactCleanupPending;
 
@@ -21,8 +21,8 @@ pub use publication::ProofArtifactCleanupPending;
 pub mod test_support {
     pub use crate::artifact_store::{
         MemoryProofArtifactStore, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
-        RuntimeStateWriteResult, RuntimeStore, RuntimeStoreScope, StartupCleanupMask,
-        StartupCleanupReport, StartupCleanupScope, StartupCleanupScopeReport,
+        RuntimeStateWriteResult, RuntimeStore, RuntimeStoreScope, StartupCleanupReport,
+        StartupCleanupScope,
     };
     pub use crate::{
         ExactDeleteResult, ProofArtifactDeleteResult, ProofArtifactDescriptor, ProofArtifactKey,
@@ -876,33 +876,11 @@ impl RuntimeManager {
         Ok(())
     }
 
-    /// Clears the complete persistent namespace before the runtime is initialized.
-    ///
-    /// This is an explicit startup operation. Callers must uphold the deployment
-    /// invariant that no other process is active in this namespace.
-    pub async fn reset_namespace(&self) -> Result<usize> {
-        self.ensure_active()?;
-        let _commit = self.namespace_commit_fence.write().await;
-        self.ensure_active()?;
-        let _mutation = self.mutation.lock().await;
-        self.ensure_active()?;
-        anyhow::ensure!(
-            !self.initialized.load(Ordering::Acquire),
-            "runtime namespace reset is only valid before initialization"
-        );
-        let cleared = self.store.reset_namespace().await?;
-        let state = RuntimeState::default();
-        let serialized_bytes = encoded_runtime_state_len(&state);
-        self.install_runtime_state(state, None, serialized_bytes)
-            .await?;
-        Ok(cleared)
-    }
-
-    /// Invalidates selected proof manifests or canonical preflight cache objects
+    /// Invalidates the proof manifests or the canonical preflight cache objects
     /// before runtime initialization.
     pub async fn cleanup_before_start(
         &self,
-        scopes: StartupCleanupMask,
+        scope: StartupCleanupScope,
     ) -> Result<StartupCleanupReport> {
         self.ensure_active()?;
         let _commit = self.namespace_commit_fence.write().await;
@@ -913,8 +891,8 @@ impl RuntimeManager {
             !self.initialized.load(Ordering::Acquire),
             "startup cleanup is only valid before initialization"
         );
-        let report = self.store.cleanup_before_start(scopes).await?;
-        if scopes.contains(StartupCleanupMask::PROOF) {
+        let report = self.store.cleanup_before_start(scope).await?;
+        if scope == StartupCleanupScope::Proof {
             let state = RuntimeState::default();
             let serialized_bytes = encoded_runtime_state_len(&state);
             self.install_runtime_state(state, None, serialized_bytes)
@@ -3938,7 +3916,7 @@ fn artifact_record_key(
     key
 }
 
-fn proof_artifact_key(record: &ProofArtifactRecord) -> ProofArtifactKey {
+pub fn proof_artifact_key(record: &ProofArtifactRecord) -> ProofArtifactKey {
     ProofArtifactKey {
         network_pair: record.network_pair.clone(),
         pipeline_key: record.pipeline_key,
@@ -4457,7 +4435,8 @@ fn encoded_runtime_state_len(state: &RuntimeState) -> usize {
         .len()
 }
 
-fn now_ts() -> i64 {
+/// Current Unix time in seconds, as runtime records store it.
+pub fn now_ts() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -4591,19 +4570,6 @@ mod tests {
             serde_json::from_value::<RuntimeTaskRecord>(encoded)?.retention_state,
             TaskRetentionState::Removing
         );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn namespace_reset_is_rejected_after_initialization() -> Result<()> {
-        let runtime = RuntimeManager::new_memory("test".into(), "reset-live-runtime".into())?;
-        runtime.initialize().await?;
-
-        let error = runtime
-            .reset_namespace()
-            .await
-            .expect_err("initialized runtime must reject namespace reset");
-        assert!(error.to_string().contains("before initialization"));
         Ok(())
     }
 

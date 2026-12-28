@@ -26,7 +26,7 @@ use raiko2_primitives::ProofType;
 use raiko2_prover::{gaiko2::Gaiko2Prover, native::NativeProver};
 use raiko2_provider::NetworkProvider;
 use raiko2_queue::{MemoryStore, SchedulerConfig};
-use raiko2_runtime::{RuntimeManager, StartupCleanupMask};
+use raiko2_runtime::RuntimeManager;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -183,9 +183,9 @@ async fn build_runtime(config: &Config) -> Result<RuntimeManager> {
 }
 
 async fn initialize_runtime(config: &Config, runtime: &RuntimeManager) -> Result<()> {
-    let cleanup = config.runtime.startup_cleanup_mask()?;
-    for scope in cleanup.ordered_scopes() {
-        let scope_mask = StartupCleanupMask::from(scope);
+    let mut scopes = config.runtime.startup_cleanup.clone();
+    scopes.sort_unstable();
+    for scope in scopes {
         warn!(
             backend = runtime.backend_name(),
             environment = runtime.environment(),
@@ -194,7 +194,7 @@ async fn initialize_runtime(config: &Config, runtime: &RuntimeManager) -> Result
             scope = scope.as_str(),
             "about to run scoped startup cleanup"
         );
-        let report = match runtime.cleanup_before_start(scope_mask).await {
+        let report = match runtime.cleanup_before_start(scope).await {
             Ok(report) => report,
             Err(error) => {
                 record_startup_cleanup_failure(scope);
@@ -204,20 +204,18 @@ async fn initialize_runtime(config: &Config, runtime: &RuntimeManager) -> Result
             }
         };
         record_startup_cleanup_report(&report);
-        for entry in &report.scopes {
-            tracing::info!(
-                backend = runtime.backend_name(),
-                environment = runtime.environment(),
-                namespace = runtime.namespace(),
-                store_prefix = %config.runtime.store.prefix,
-                scope = entry.scope.as_str(),
-                matched = entry.matched,
-                removed = entry.removed,
-                failed = entry.failed,
-                elapsed_ms = entry.duration.as_millis(),
-                "completed scoped startup cleanup"
-            );
-        }
+        tracing::info!(
+            backend = runtime.backend_name(),
+            environment = runtime.environment(),
+            namespace = runtime.namespace(),
+            store_prefix = %config.runtime.store.prefix,
+            scope = report.scope.as_str(),
+            matched = report.matched,
+            removed = report.removed,
+            failed = report.failed,
+            elapsed_ms = report.duration.as_millis(),
+            "completed scoped startup cleanup"
+        );
     }
     runtime.initialize().await?;
     let reconciliation_started = Instant::now();
@@ -778,7 +776,8 @@ mod tests {
     use raiko2_primitives::ChainSpec;
     use raiko2_provider::L2ProviderKind;
     use raiko2_runtime::{
-        ExactDeleteResult, ProofArtifactKey, ProofArtifactRegistration, TaskRegistration,
+        ExactDeleteResult, ProofArtifactKey, ProofArtifactRegistration, StartupCleanupScope,
+        TaskRegistration,
         test_support::{MemoryProofArtifactStore, ProofObjectStore, RuntimeStore},
     };
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -898,7 +897,7 @@ mod tests {
         let mut config = Config::default();
         config.runtime.environment = "test".into();
         config.runtime.namespace = "startup-proof-cleanup".into();
-        config.runtime.startup_cleanup = vec![crate::config::StartupCleanupScope::Proof];
+        config.runtime.startup_cleanup = vec![StartupCleanupScope::Proof];
         let store: Arc<dyn RuntimeStore> = Arc::new(MemoryProofArtifactStore::new(
             config.runtime.environment.clone(),
             config.runtime.namespace.clone(),
@@ -923,6 +922,23 @@ mod tests {
         initialize_runtime(&config, &runtime).await?;
 
         assert!(runtime.list_tasks().await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_cleanup_runs_proof_before_preflight_in_any_config_order() -> Result<()> {
+        let mut config = Config::default();
+        config.runtime.startup_cleanup =
+            vec![StartupCleanupScope::Preflight, StartupCleanupScope::Proof];
+        let runtime = RuntimeManager::new("startup-cleanup-order")?;
+        // Cleanup refuses an initialized runtime, so the error names the scope that ran first.
+        runtime.initialize().await?;
+
+        let error = initialize_runtime(&config, &runtime)
+            .await
+            .expect_err("cleanup must refuse an initialized runtime");
+
+        assert!(error.to_string().contains("failed Proof startup cleanup"));
         Ok(())
     }
 

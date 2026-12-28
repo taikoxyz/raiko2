@@ -10,7 +10,7 @@ use raiko2_primitives_shasta::GuestInput;
 use raiko2_protocol_shasta::libhash::hash_shasta_subproof_input;
 use raiko2_prover::{
     Prover,
-    gaiko2::{Gaiko2Config, Gaiko2Prover},
+    gaiko2::{Gaiko2Config, Gaiko2Prover, Gaiko2TlsConfig},
     remote_prover::protocol::{
         RAIKO2_PROOF_RESPONSE_SCHEMA, RAIKO2_SHASTA_REQUEST_SCHEMA, Raiko2ProofError,
     },
@@ -70,7 +70,7 @@ async fn gaiko2_prover_posts_shasta_packet_and_maps_success_response() {
     let prover = Gaiko2Prover::new(&Gaiko2Config {
         base_url: server.base_url(),
         timeout_ms: 5_000,
-        tls: Default::default(),
+        tls: Gaiko2TlsConfig::default(),
     })
     .expect("build gaiko2 prover");
 
@@ -123,7 +123,7 @@ async fn gaiko2_prover_uses_sgx_namespace_for_sgx_lane() {
         &Gaiko2Config {
             base_url: server.base_url(),
             timeout_ms: 5_000,
-            tls: Default::default(),
+            tls: Gaiko2TlsConfig::default(),
         },
         ProofType::Sgx,
     )
@@ -170,7 +170,7 @@ async fn gaiko2_prover_can_post_full_guest_input_for_raiko2_sgx_runtime() {
     let prover = Gaiko2Prover::new(&Gaiko2Config {
         base_url: server.base_url(),
         timeout_ms: 5_000,
-        tls: Default::default(),
+        tls: Gaiko2TlsConfig::default(),
     })
     .expect("build gaiko2 prover");
 
@@ -206,7 +206,7 @@ async fn gaiko2_prover_rejects_response_input_mismatch() {
     let prover = Gaiko2Prover::new(&Gaiko2Config {
         base_url: server.base_url(),
         timeout_ms: 5_000,
-        tls: Default::default(),
+        tls: Gaiko2TlsConfig::default(),
     })
     .expect("build gaiko2 prover");
 
@@ -243,7 +243,7 @@ async fn gaiko2_prover_surfaces_remote_error_envelope() {
     let prover = Gaiko2Prover::new(&Gaiko2Config {
         base_url: server.base_url(),
         timeout_ms: 5_000,
-        tls: Default::default(),
+        tls: Gaiko2TlsConfig::default(),
     })
     .expect("build gaiko2 prover");
 

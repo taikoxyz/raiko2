@@ -1,12 +1,19 @@
 mod etna;
 pub use etna::EncodedEtnaRequest;
 
-use std::{path::PathBuf, str::FromStr, sync::Arc, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    str::FromStr,
+    sync::Arc,
+    time::Duration,
+};
 
 use alloy_primitives::{Address, B256, Bytes};
 use reqwest::{
-    Client, Url,
+    Certificate, Client, Identity, Url,
     header::{CONTENT_TYPE, HeaderValue},
+    redirect::Policy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -93,6 +100,70 @@ impl Gaiko2Config {
     }
 }
 
+fn read_tls_file(path: &Path, field: &str) -> RaikoResult<Vec<u8>> {
+    fs::read(path).map_err(|error| {
+        RaikoError::InvalidRequestConfig(format!(
+            "failed to read {field} at {}: {error}",
+            path.display()
+        ))
+    })
+}
+
+fn build_client(config: &Gaiko2Config) -> RaikoResult<Client> {
+    let mut builder = Client::builder().timeout(config.timeout());
+
+    if config.tls.is_configured() {
+        let certificate_path = config.tls.client_certificate_path.as_ref().ok_or_else(|| {
+            RaikoError::InvalidRequestConfig(
+                "gaiko2.tls requires a client certificate and private key together".to_string(),
+            )
+        })?;
+        let private_key_path = config.tls.client_private_key_path.as_ref().ok_or_else(|| {
+            RaikoError::InvalidRequestConfig(
+                "gaiko2.tls requires a client certificate and private key together".to_string(),
+            )
+        })?;
+        let certificate = read_tls_file(certificate_path, "gaiko2.tls.client_certificate_path")?;
+        let private_key = read_tls_file(private_key_path, "gaiko2.tls.client_private_key_path")?;
+        let mut identity_pem = Vec::with_capacity(certificate.len() + private_key.len() + 1);
+        identity_pem.extend_from_slice(&certificate);
+        identity_pem.push(b'\n');
+        identity_pem.extend_from_slice(&private_key);
+        let identity = Identity::from_pem(&identity_pem).map_err(|error| {
+            RaikoError::InvalidRequestConfig(format!(
+                "failed to parse gaiko2 mTLS client certificate or private key: {error}"
+            ))
+        })?;
+
+        builder = builder
+            .use_rustls_tls()
+            .redirect(Policy::none())
+            .identity(identity);
+
+        if let Some(server_ca_path) = &config.tls.server_ca_certificate_path {
+            let server_ca = read_tls_file(server_ca_path, "gaiko2.tls.server_ca_certificate_path")?;
+            let certificates = Certificate::from_pem_bundle(&server_ca).map_err(|error| {
+                RaikoError::InvalidRequestConfig(format!(
+                    "failed to parse gaiko2 server CA certificate bundle: {error}"
+                ))
+            })?;
+            if certificates.is_empty() {
+                return Err(RaikoError::InvalidRequestConfig(
+                    "gaiko2 server CA certificate bundle is empty".to_string(),
+                ));
+            }
+            builder = builder.tls_built_in_root_certs(false);
+            for certificate in certificates {
+                builder = builder.add_root_certificate(certificate);
+            }
+        }
+    }
+
+    builder.build().map_err(|error| {
+        RaikoError::InvalidRequestConfig(format!("failed to build gaiko2 client: {error}"))
+    })
+}
+
 #[derive(Clone, Copy)]
 enum RequestTransport {
     Shasta,
@@ -165,12 +236,7 @@ impl Gaiko2Prover {
         let health_url = base_url.join(health_path).map_err(|err| {
             RaikoError::InvalidRequestConfig(format!("invalid gaiko2 health URL: {err}"))
         })?;
-        let client = Client::builder()
-            .timeout(config.timeout())
-            .build()
-            .map_err(|err| {
-                RaikoError::InvalidRequestConfig(format!("failed to build gaiko2 client: {err}"))
-            })?;
+        let client = build_client(config)?;
 
         Ok(Self {
             client,
@@ -485,10 +551,175 @@ fn gaiko2_metadata(
 
 #[cfg(test)]
 mod tests {
-    use super::{Gaiko2Config, Gaiko2Prover};
+    use std::{fs, path::Path, sync::Arc};
+
     use raiko2_primitives::ProofType;
+    use rcgen::{
+        BasicConstraints, Certificate, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+        KeyUsagePurpose,
+    };
+    use rustls::{
+        RootCertStore, ServerConfig, pki_types::PrivatePkcs8KeyDer, server::WebPkiClientVerifier,
+    };
+    use tempfile::TempDir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    use super::{Gaiko2Config, Gaiko2Prover, Gaiko2TlsConfig};
+
+    struct TestIdentity {
+        certificate: Certificate,
+        key: KeyPair,
+    }
+
+    struct MtlsServer {
+        base_url: String,
+        server_ca_pem: String,
+        client_ca: Certificate,
+        client_ca_key: KeyPair,
+    }
+
+    fn certificate_authority() -> (Certificate, KeyPair) {
+        let mut params = CertificateParams::new(Vec::new()).expect("valid empty CA SAN list");
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+        ];
+        let key = KeyPair::generate().expect("generate CA key");
+        let certificate = params.self_signed(&key).expect("self-sign CA");
+        (certificate, key)
+    }
+
+    fn signed_identity(
+        common_name: &str,
+        san_names: Vec<String>,
+        usage: ExtendedKeyUsagePurpose,
+        ca: &Certificate,
+        ca_key: &KeyPair,
+    ) -> TestIdentity {
+        let mut params = CertificateParams::new(san_names).expect("valid identity SAN list");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, common_name);
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![usage];
+        let key = KeyPair::generate().expect("generate identity key");
+        let certificate = params.signed_by(&key, ca, ca_key).expect("sign identity");
+        TestIdentity { certificate, key }
+    }
+
+    async fn spawn_mtls_server(status_line: &'static str) -> MtlsServer {
+        let (server_ca, server_ca_key) = certificate_authority();
+        let (client_ca, client_ca_key) = certificate_authority();
+        let server_identity = signed_identity(
+            "localhost",
+            vec!["localhost".to_string()],
+            ExtendedKeyUsagePurpose::ServerAuth,
+            &server_ca,
+            &server_ca_key,
+        );
+
+        let mut client_roots = RootCertStore::empty();
+        client_roots
+            .add(client_ca.der().clone())
+            .expect("trust client CA");
+        let client_verifier = WebPkiClientVerifier::builder(Arc::new(client_roots))
+            .build()
+            .expect("build client verifier");
+        let server_config = ServerConfig::builder()
+            .with_client_cert_verifier(client_verifier)
+            .with_single_cert(
+                vec![server_identity.certificate.der().clone()],
+                PrivatePkcs8KeyDer::from(server_identity.key.serialize_der()).into(),
+            )
+            .expect("build mTLS server config");
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mTLS mock");
+        let addr = listener.local_addr().expect("mTLS local addr");
+        tokio::spawn(async move {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(mut socket) = acceptor.accept(socket).await else {
+                return;
+            };
+            let mut buf = [0u8; 2048];
+            let read = socket.read(&mut buf).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..read]);
+            let response_status = if request.starts_with("GET /health ") {
+                status_line
+            } else {
+                "404 Not Found"
+            };
+            let location = if response_status.starts_with("302") {
+                "Location: http://127.0.0.1:9/credential-leak\r\n"
+            } else {
+                ""
+            };
+            let response = format!(
+                "HTTP/1.1 {response_status}\r\n{location}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.flush().await;
+        });
+
+        MtlsServer {
+            base_url: format!("https://localhost:{}", addr.port()),
+            server_ca_pem: server_ca.pem(),
+            client_ca,
+            client_ca_key,
+        }
+    }
+
+    fn write_identity(
+        directory: &Path,
+        prefix: &str,
+        ca: &Certificate,
+        ca_key: &KeyPair,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        let identity = signed_identity(
+            prefix,
+            Vec::new(),
+            ExtendedKeyUsagePurpose::ClientAuth,
+            ca,
+            ca_key,
+        );
+        let certificate_path = directory.join(format!("{prefix}.crt"));
+        let private_key_path = directory.join(format!("{prefix}.key"));
+        fs::write(&certificate_path, identity.certificate.pem()).expect("write client cert");
+        fs::write(&private_key_path, identity.key.serialize_pem()).expect("write client key");
+        (certificate_path, private_key_path)
+    }
+
+    fn write_server_ca(directory: &Path, pem: &str) -> std::path::PathBuf {
+        let path = directory.join("server-ca.crt");
+        fs::write(&path, pem).expect("write server CA");
+        path
+    }
+
+    fn mtls_config(
+        server: &MtlsServer,
+        directory: &Path,
+        client_ca: &Certificate,
+        client_ca_key: &KeyPair,
+    ) -> Gaiko2Config {
+        let (certificate_path, private_key_path) =
+            write_identity(directory, "client", client_ca, client_ca_key);
+        Gaiko2Config {
+            base_url: server.base_url.clone(),
+            timeout_ms: 5_000,
+            tls: Gaiko2TlsConfig {
+                client_certificate_path: Some(certificate_path),
+                client_private_key_path: Some(private_key_path),
+                server_ca_certificate_path: Some(write_server_ca(directory, &server.server_ca_pem)),
+            },
+        }
+    }
 
     /// Spawn a one-shot HTTP server that answers `200 OK` only when the request targets
     /// `expected_path` (otherwise `404`), or `status_line` when the path matches.
@@ -522,7 +753,7 @@ mod tests {
             &Gaiko2Config {
                 base_url,
                 timeout_ms: 300_000,
-                tls: Default::default(),
+                tls: Gaiko2TlsConfig::default(),
             },
             proof_type,
         )
@@ -567,6 +798,193 @@ mod tests {
         assert!(
             err.to_string().contains("503"),
             "error should surface the backend status: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn health_check_authenticates_with_configured_client_identity() {
+        let server = spawn_mtls_server("200 OK").await;
+        let directory = TempDir::new().expect("create certificate directory");
+        let config = mtls_config(
+            &server,
+            directory.path(),
+            &server.client_ca,
+            &server.client_ca_key,
+        );
+
+        let prover =
+            Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx).expect("load mTLS client");
+        fs::remove_file(
+            config
+                .tls
+                .client_certificate_path
+                .as_ref()
+                .expect("client certificate path"),
+        )
+        .expect("remove source certificate after startup");
+        fs::remove_file(
+            config
+                .tls
+                .client_private_key_path
+                .as_ref()
+                .expect("client key path"),
+        )
+        .expect("remove source key after startup");
+        fs::remove_file(
+            config
+                .tls
+                .server_ca_certificate_path
+                .as_ref()
+                .expect("server CA path"),
+        )
+        .expect("remove source CA after startup");
+
+        prover
+            .health_check()
+            .await
+            .expect("trusted client identity must pass the mTLS health check");
+    }
+
+    #[tokio::test]
+    async fn health_check_rejects_client_signed_by_an_untrusted_ca() {
+        let server = spawn_mtls_server("200 OK").await;
+        let directory = TempDir::new().expect("create certificate directory");
+        let (untrusted_ca, untrusted_ca_key) = certificate_authority();
+        let config = mtls_config(&server, directory.path(), &untrusted_ca, &untrusted_ca_key);
+
+        let error = Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx)
+            .expect("load syntactically valid client identity")
+            .health_check()
+            .await
+            .expect_err("server must reject an untrusted client identity");
+        assert!(error.to_string().contains("health probe failed"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn health_check_rejects_untrusted_server_ca_and_hostname_mismatch() {
+        let server = spawn_mtls_server("200 OK").await;
+        let directory = TempDir::new().expect("create certificate directory");
+        let mut config = mtls_config(
+            &server,
+            directory.path(),
+            &server.client_ca,
+            &server.client_ca_key,
+        );
+        let (wrong_ca, _) = certificate_authority();
+        let wrong_ca_path = directory.path().join("wrong-server-ca.crt");
+        fs::write(&wrong_ca_path, wrong_ca.pem()).expect("write wrong server CA");
+        config.tls.server_ca_certificate_path = Some(wrong_ca_path);
+
+        let error = Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx)
+            .expect("load syntactically valid wrong CA")
+            .health_check()
+            .await
+            .expect_err("client must reject a server outside the configured CA");
+        assert!(error.to_string().contains("health probe failed"), "{error}");
+
+        let server = spawn_mtls_server("200 OK").await;
+        let directory = TempDir::new().expect("create certificate directory");
+        let mut config = mtls_config(
+            &server,
+            directory.path(),
+            &server.client_ca,
+            &server.client_ca_key,
+        );
+        config.base_url = config.base_url.replace("localhost", "127.0.0.1");
+        let error = Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx)
+            .expect("load mTLS client for mismatched hostname")
+            .health_check()
+            .await
+            .expect_err("client must enforce the server certificate hostname");
+        assert!(error.to_string().contains("health probe failed"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn mtls_client_does_not_follow_redirects() {
+        let server = spawn_mtls_server("302 Found").await;
+        let directory = TempDir::new().expect("create certificate directory");
+        let config = mtls_config(
+            &server,
+            directory.path(),
+            &server.client_ca,
+            &server.client_ca_key,
+        );
+
+        let error = Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx)
+            .expect("load mTLS client")
+            .health_check()
+            .await
+            .expect_err("mTLS client must reject instead of following a redirect");
+        assert!(
+            error.to_string().contains("302 Found"),
+            "redirect should be surfaced rather than followed: {error}"
+        );
+    }
+
+    #[test]
+    fn constructor_fails_closed_for_missing_or_malformed_tls_files() {
+        let directory = TempDir::new().expect("create certificate directory");
+        let missing = directory.path().join("missing.crt");
+        let malformed_key = directory.path().join("client.key");
+        let malformed_ca = directory.path().join("server-ca.crt");
+        fs::write(&malformed_key, "not a private key").expect("write malformed key");
+        fs::write(&malformed_ca, "not a certificate").expect("write malformed CA");
+        let config = Gaiko2Config {
+            base_url: "https://localhost:443".to_string(),
+            timeout_ms: 5_000,
+            tls: Gaiko2TlsConfig {
+                client_certificate_path: Some(missing),
+                client_private_key_path: Some(malformed_key),
+                server_ca_certificate_path: Some(malformed_ca),
+            },
+        };
+
+        let Err(error) = Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx) else {
+            panic!("constructor must load TLS files before serving requests");
+        };
+        assert!(
+            error.to_string().contains("client_certificate_path"),
+            "{error}"
+        );
+
+        let malformed_certificate = directory.path().join("client.crt");
+        fs::write(&malformed_certificate, "not a certificate").expect("write malformed cert");
+        let config = Gaiko2Config {
+            tls: Gaiko2TlsConfig {
+                client_certificate_path: Some(malformed_certificate),
+                ..config.tls.clone()
+            },
+            ..config.clone()
+        };
+        let Err(error) = Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx) else {
+            panic!("constructor must reject malformed client identity");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("failed to parse gaiko2 mTLS client"),
+            "{error}"
+        );
+
+        let (client_ca, client_ca_key) = certificate_authority();
+        let (certificate_path, private_key_path) =
+            write_identity(directory.path(), "valid-client", &client_ca, &client_ca_key);
+        let config = Gaiko2Config {
+            tls: Gaiko2TlsConfig {
+                client_certificate_path: Some(certificate_path),
+                client_private_key_path: Some(private_key_path),
+                server_ca_certificate_path: config.tls.server_ca_certificate_path,
+            },
+            ..config
+        };
+        let Err(error) = Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx) else {
+            panic!("constructor must reject malformed server CA");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("gaiko2 server CA certificate bundle"),
+            "{error}"
         );
     }
 }

@@ -13,7 +13,7 @@ use raiko2_protocol_shasta::libhash::hash_shasta_subproof_input;
 use raiko2_protocol_shasta::shasta::ProofCarryData;
 use raiko2_prover::{
     Prover,
-    gaiko2::{Gaiko2Config, Gaiko2Prover},
+    gaiko2::{Gaiko2Config, Gaiko2Prover, Gaiko2TlsConfig},
     remote_prover::{
         adapter::build_shasta_aggregate_request,
         protocol::{RAIKO2_PROOF_RESPONSE_SCHEMA, RAIKO2_SHASTA_AGGREGATE_REQUEST_SCHEMA},
@@ -113,7 +113,7 @@ async fn gaiko2_prover_posts_shasta_aggregate_packet_and_maps_success_response()
     let prover = Gaiko2Prover::new(&Gaiko2Config {
         base_url: server.base_url(),
         timeout_ms: 5_000,
-        tls: Default::default(),
+        tls: Gaiko2TlsConfig::default(),
     })
     .expect("build gaiko2 prover");
 
@@ -167,7 +167,7 @@ async fn gaiko2_prover_uses_sgx_namespace_for_sgx_aggregate_lane() {
         &Gaiko2Config {
             base_url: server.base_url(),
             timeout_ms: 5_000,
-            tls: Default::default(),
+            tls: Gaiko2TlsConfig::default(),
         },
         ProofType::Sgx,
     )
@@ -219,7 +219,7 @@ async fn gaiko2_prover_rejects_aggregate_response_input_mismatch() {
     let prover = Gaiko2Prover::new(&Gaiko2Config {
         base_url: server.base_url(),
         timeout_ms: 5_000,
-        tls: Default::default(),
+        tls: Gaiko2TlsConfig::default(),
     })
     .expect("build gaiko2 prover");
 

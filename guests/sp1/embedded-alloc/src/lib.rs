@@ -1,4 +1,4 @@
-//! Replaces the TLSF heap that `sp1-zkvm` and `ziskos` link, through `[patch.crates-io]`.
+//! Replaces the TLSF heap that `sp1-zkvm` and `ziskos` link, through Cargo replacements.
 //!
 //! A freed block goes to the free list of its size class and is never split or merged. An
 //! allocation takes the head of that list, or fresh memory when the list is empty. The guests are

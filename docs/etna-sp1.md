@@ -53,42 +53,22 @@ length as a little-endian u32 followed by the exact bytes and enough zeroes
 to round the whole frame up to eight bytes. The guest checks the lengths
 and padding, then applies the same consensus, DA and execution checks.
 
-Aligned code frames and trie nodes follow. REVM executes directly from the
-input buffer. The guest checks code lengths and padding, hashes only the
-original bytes and computes jump destinations locally. If the aligned packet
-exceeds the metadata or packet limit, the CLI falls back to the ordinary
-v9 encoding under its original limits.
+Aligned code frames and trie nodes follow. The guest checks each length and
+the zero padding, hashes only the original bytes and decodes them with evm2.
+If the aligned packet exceeds the metadata or packet limit, the CLI falls back
+to the ordinary v9 encoding under its original limits.
 
-In an aligned code frame, bit 31 of the inner length word asks the guest to
-index jumps immediately after hashing. The other 31 bits give the original
-code length. The host scans from the entry point and sets the hint at the
-first `JUMP` or `JUMPI`, with one exception. If a `PUSH` immediately before
-an unconditional `JUMP` names a `JUMPDEST` in the first 32 bytes, the host
-continues scanning at that destination once. It sets the hint only if it
-encounters another jump before execution stops. This skips the index for a
-direct near jump followed by `STOP` and still covers a later far jump.
-Neither the hint nor the padding contributes to the code hash.
+Bit 31 of the inner length word requests early initialization of evm2's legacy
+jump table. The other 31 bits give the original code length. Without the hint,
+evm2 initializes the table on demand. The hint never supplies jump destinations.
+Both paths derive them from the authenticated code. Neither the hint nor the
+padding contributes to the code hash.
 
-For a legacy program of at least 256 bytes outside the reserved 0xef prefix,
-the SP1 guest derives instruction boundaries from the code. It records one
-offset per 32-byte span. A jump checks for JUMPDEST and walks forward from
-the saved boundary to exclude PUSH data. Without a hint the index stays
-empty until a jump needs a later span. The first span starts at byte zero.
-Changing the hint can change the work but cannot make an invalid jump valid.
-
-The SP1 and [ZisK](../guests/zisk/README.md) workspaces patch revm-bytecode
-43.0.0. The local copy under `guests/sp1/revm-bytecode` carries the crate's MIT
-license. Each VM implements its own deferred jump table in a submodule of
-`src/legacy/jump_map.rs`. For CREATE initcode and deployed code of at least
-256 bytes, `Bytecode::new_legacy` in `src/bytecode/mod.rs` calls `defer_legacy`
-in `src/legacy/analysis.rs` to pad the code and defer jump analysis until needed.
-When updating REVM, rerun the SP1 differential tests against the new decoder.
-
-Both workspaces also patch embedded-alloc 0.6.0, the heap that `sp1-zkvm` and
-`ziskos` link. The replacement in `guests/sp1/embedded-alloc` keeps one free
-list for each block size and never splits or merges a block. When updating
-either SDK, check that it still depends on this version, or Cargo ignores the
-patch.
+The [ZisK guests](../guests/zisk/README.md) use the same evm2 patches
+with a ZisK jump table for aligned code. Both workspaces replace
+`embedded-alloc` 0.6.0 with `guests/sp1/embedded-alloc`. The allocator
+keeps one free list per block size and never splits or merges blocks.
+When updating `sp1-zkvm` or `ziskos`, check that each still links this version.
 
 ```bash
 cargo test --locked --manifest-path guests/sp1/Cargo.toml --lib jump_tests

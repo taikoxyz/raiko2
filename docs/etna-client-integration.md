@@ -887,9 +887,9 @@ though Etna ZK integration is deferred. This batch rebuilt RISC0 artifacts but
 did not execute or prove them; its targeted compatibility/proof checks remain
 part of that backend's release validation.
 
-The existing registered internal-devnet SGX service was not rebuilt or replaced
-by this repair. The pinned #319 Dockerfile is retained with the reviewed
-Rust 1.99 digest; its next SGX build needs a newly recorded image measurement.
+The repair left the registered internal-devnet SGX service unchanged and retained
+the Rust 1.99 digest from #319. The current [SGX build recipe](../Dockerfile.sgx)
+pins Rust 1.100.0. Record a new measurement for the next SGX build.
 No new MRENCLAVE, attestation policy update or registration is claimed here.
 
 Before rollout of a new release:

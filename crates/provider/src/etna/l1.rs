@@ -25,10 +25,6 @@ const FALLBACK_LOG_PAGE_BLOCKS: u64 = 10_000;
 
 /// Direct raw headers, historical account/storage openings and fallback preimages.
 #[async_trait::async_trait]
-#[expect(
-    clippy::double_must_use,
-    reason = "async-trait adds must_use to already must-use boxed futures"
-)]
 pub trait EtnaL1Source: Send + Sync {
     async fn raw_header(&self, number: u64) -> RaikoResult<Vec<u8>>;
 

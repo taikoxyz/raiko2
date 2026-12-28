@@ -15,26 +15,20 @@ raiko2-protocol-etna.workspace = true
 raiko2-protocol-shasta = { path = "../protocol-shasta" }
 raiko2-stateless = { path = "../stateless" }
 taiko-client-protocol.workspace = true
-alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev = "1abca87928a2bea261767493cc667afe49e107e5", default-features = false }
-alethia-reth-block = { git = "https://github.com/taikoxyz/alethia-reth", rev = "1abca87928a2bea261767493cc667afe49e107e5", default-features = false, features = [
-    "prover",
-    "serde",
-] }
+alethia-reth-chainspec.workspace = true
+alethia-reth-block.workspace = true
 alethia-reth-consensus.workspace = true
-alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "1abca87928a2bea261767493cc667afe49e107e5", default-features = false }
+alethia-reth-primitives.workspace = true
 alloy-primitives = { version = "=1.6.1", default-features = false }
-alloy-consensus = { version = "=2.5.0", default-features = false, features = ["serde"] }
-alloy-eips = { version = "=1.8.3", default-features = false }
-alloy-eips-execution = { package = "alloy-eips", version = "=2.5.0", default-features = false }
+alloy-consensus = { version = "=2.9.1", default-features = false, features = ["serde"] }
+alloy-eips = { version = "=2.9.1", default-features = false }
 alloy-sol-types = { version = "=1.6.1", default-features = false }
 alloy-rlp = { version = "=0.3.16", default-features = false }
-alloy-hardforks = "=0.4.11"
+alloy-hardforks = "=0.4.13"
 tendermint = { version = "0.40", default-features = false }
 anyhow = "=1.0.102"
 flate2 = { workspace = true, features = ["zlib"] }
-reth-ethereum-primitives = { git = "https://github.com/ethereum-optimism/reth", tag = "op-v2.8.1-1", default-features = false, features = [
-    "serde",
-] }
+reth-ethereum-primitives.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
@@ -46,7 +40,7 @@ sha2.workspace = true
 tendermint-proto = { version = "0.40", default-features = false }
 alloy-trie.workspace = true
 reth-evm.workspace = true
-reth-revm.workspace = true
+evm2.workspace = true
 reth-primitives-traits.workspace = true
 reth-trie-common.workspace = true
 raiko2-primitives = { path = "../primitives", features = ["chain-spec-json", "kzg-host"] }

@@ -1,0 +1,587 @@
+--- a/evm2/src/bytecode/analysis.rs
++++ b/evm2/src/bytecode/analysis.rs
+@@ -159,7 +159,7 @@
+ }
+
+ /// Maximum PUSH immediate length plus a terminating STOP.
+-const PADDING: usize = 33;
++pub(super) const PADDING: usize = 33;
+
+ /// Appends zero padding unless the bytecode already ends with 33 zeros.
+ pub(super) fn pad_legacy(bytecode: Bytes) -> Bytes {
+--- a/evm2/src/bytecode/mod.rs
++++ b/evm2/src/bytecode/mod.rs
+@@ -12,6 +12,7 @@
+ use thiserror::Error;
+
+ mod analysis;
++mod deferred;
+ mod jump_table;
+
+ #[cfg(feature = "serde")]
+@@ -42,6 +43,9 @@
+     /// EIP-7702 decode error.
+     #[error(transparent)]
+     Eip7702(#[from] Eip7702DecodeError),
++    /// The SP1 frame must end in exactly 33 zero bytes after the original code.
++    #[error("Invalid SP1 execution padding")]
++    InvalidSp1Padding,
+ }
+
+ /// Ethereum EVM bytecode.
+@@ -53,7 +57,7 @@
+ /// This struct is flattened to avoid nested allocations. The `kind` field determines
+ /// how the bytecode should be interpreted.
+ #[derive(Debug)]
+-struct BytecodeInner {
++pub(crate) struct BytecodeInner {
+     /// The kind of bytecode.
+     kind: BytecodeKind,
+     /// The bytecode bytes.
+@@ -62,7 +66,9 @@
+     bytecode: Bytes,
+     /// The original length of the bytecode before padding.
+     original_len: usize,
+-    /// Lazily initialized jump table for legacy bytecode.
++    /// Block boundaries and verified targets shared by interpreter frames.
++    deferred: deferred::Deferred,
++    /// Full legacy bitmap, built only on request or supplied by `new_analyzed`.
+     jump_table: OnceLock<JumpTable>,
+     /// Cached hash of the original bytecode.
+     hash: OnceLock<B256>,
+@@ -144,6 +150,7 @@
+             kind: BytecodeKind::Legacy,
+             bytecode: Bytes::from_static(&[op::STOP]),
+             original_len: 0,
++            deferred: deferred::Deferred::new(),
+             jump_table: OnceLock::new(),
+             hash: {
+                 let hash = OnceLock::new();
+@@ -154,7 +161,7 @@
+     }
+
+     #[inline]
+-    fn inner(&self) -> &BytecodeInner {
++    pub(crate) fn inner(&self) -> &BytecodeInner {
+         match &self.0 {
+             Some(inner) => inner,
+             None => Self::empty_inner(),
+@@ -172,14 +179,42 @@
+         }
+
+         let original_len = raw.len();
+-        let bytecode = pad_legacy(raw);
++        Self::from_padded_legacy(pad_legacy(raw), original_len)
++    }
++
++    /// Wraps a legacy program with sufficient zero padding for unchecked opcode reads.
++    fn from_padded_legacy(bytecode: Bytes, original_len: usize) -> Self {
+         Self(Some(Arc::new(BytecodeInner {
+             kind: BytecodeKind::Legacy,
+             original_len,
+             bytecode,
++            deferred: deferred::Deferred::new(),
+             jump_table: OnceLock::new(),
+             hash: OnceLock::new(),
+         })))
++    }
++
++    /// Decodes an SP1 witness program without copying the padded legacy code.
++    ///
++    /// The frame excludes the length word. The prewarm hint only determines when
++    /// to compute instruction boundaries from the original program.
++    pub fn from_sp1_frame(
++        frame: Bytes,
++        original_len: usize,
++        prewarm: bool,
++    ) -> Result<Self, BytecodeDecodeError> {
++        if frame.get(original_len..) != Some(&[0; analysis::PADDING][..]) {
++            return Err(BytecodeDecodeError::InvalidSp1Padding);
++        }
++        if original_len == 0 || frame[..original_len].starts_with(EIP7702_MAGIC_BYTES) {
++            return Self::new_raw_checked(frame.slice(..original_len));
++        }
++
++        let code = Self::from_padded_legacy(frame, original_len);
++        if prewarm {
++            code.inner().starts();
++        }
++        Ok(code)
+     }
+
+     /// Creates a new raw [`Bytecode`].
+@@ -255,6 +290,7 @@
+             kind: BytecodeKind::Eip7702,
+             original_len: bytes.len(),
+             bytecode: bytes,
++            deferred: deferred::Deferred::new(),
+             jump_table: OnceLock::new(),
+             hash: OnceLock::new(),
+         })))
+@@ -295,6 +331,7 @@
+             kind: BytecodeKind::Legacy,
+             bytecode,
+             original_len,
++            deferred: deferred::Deferred::new(),
+             jump_table: {
+                 let cached = OnceLock::new();
+                 let _ = cached.set(jump_table);
+--- a/evm2/src/evm/db/cache.rs
++++ b/evm2/src/evm/db/cache.rs
+@@ -404,7 +404,10 @@
+                             return Ok(Word::ZERO);
+                         }
+                         let value = self.db.get_storage(address, key)?;
+-                        Ok(*slot.insert(value))
++                        if !self.db.storage_reads_cached_by_caller() {
++                            slot.insert(value);
++                        }
++                        Ok(value)
+                     }
+                 }
+             }
+@@ -413,9 +416,11 @@
+                     return Ok(Word::ZERO);
+                 }
+                 let value = self.db.get_storage(address, key)?;
+-                let mut storage = AccountStorageCache::default();
+-                storage.slots.insert(*key, value);
+-                entry.insert(storage);
++                if !self.db.storage_reads_cached_by_caller() {
++                    let mut storage = AccountStorageCache::default();
++                    storage.slots.insert(*key, value);
++                    entry.insert(storage);
++                }
+                 Ok(value)
+             }
+         }
+@@ -423,6 +428,10 @@
+
+     #[inline]
+     fn get_block_hash(&mut self, number: &Word) -> DbResult<B256> {
++        // Explicitly installed hashes still take precedence over a backing window.
++        if self.cache.block_hashes.is_empty() && self.db.has_block_hash_window() {
++            return self.db.get_block_hash(number);
++        }
+         match self.cache.block_hashes.entry(*number) {
+             Entry::Occupied(entry) => Ok(*entry.get()),
+             Entry::Vacant(entry) => Ok(*entry.insert(self.db.get_block_hash(number)?)),
+@@ -558,6 +567,8 @@
+         code_loads: usize,
+         storage_loads: usize,
+         block_hash_loads: usize,
++        has_window: bool,
++        cached_by_caller: bool,
+     }
+
+     impl crate::evm::Database for CountingDB {
+@@ -583,10 +594,30 @@
+             Ok(self.storage)
+         }
+
++        fn storage_reads_cached_by_caller(&self) -> bool {
++            self.cached_by_caller
++        }
++
++        fn has_block_hash_window(&self) -> bool {
++            self.has_window
++        }
++
+         fn get_block_hash(&mut self, _number: &Word) -> Result<B256, Self::Error> {
+             self.block_hash_loads += 1;
+             Ok(self.block_hash)
+         }
++    }
++
++    #[test]
++    fn block_hash_window_preserves_explicit_overrides() {
++        let hash = B256::repeat_byte(1);
++        let db = CountingDB { block_hash: hash, has_window: true, ..CountingDB::default() };
++        let mut cache = CacheDB::new(crate::evm::Db::new(db));
++        assert_eq!(cache.get_block_hash(&Word::ONE).unwrap(), hash);
++        assert!(cache.cache.block_hashes.is_empty());
++        cache.insert_block_hash(&Word::ONE, &B256::ZERO);
++        assert_eq!(cache.get_block_hash(&Word::ONE).unwrap(), B256::ZERO);
++        assert_eq!(cache.get_block_hash(&Word::ZERO).unwrap(), hash);
+     }
+
+     #[test]
+@@ -783,6 +814,38 @@
+             ..CountingDB::default()
+         };
+         CacheDB::new(crate::evm::Db::new(db))
++    }
++
++    #[test]
++    fn caller_cached_reads_preserve_overrides_and_wipes() {
++        let address = Address::with_last_byte(1);
++        let key = Word::from(7);
++        let mut cache = counting_cache();
++        cache.db.inner_mut().cached_by_caller = true;
++
++        assert_eq!(cache.get_storage(&address, &key).unwrap(), Word::from(9));
++        assert!(cache.cache.storage.is_empty());
++        cache.insert_account_storage(&address, &key, &Word::from(5));
++        assert_eq!(cache.get_storage(&address, &key).unwrap(), Word::from(5));
++        assert_eq!(cache.get_storage(&address, &Word::ONE).unwrap(), Word::from(9));
++        assert_eq!(cache.cache.storage[&address].slots.len(), 1);
++
++        cache.cache.storage.get_mut(&address).unwrap().wipe();
++        assert_eq!(cache.get_storage(&address, &key).unwrap(), Word::ZERO);
++        assert_eq!(cache.db.inner().storage_loads, 2);
++    }
++
++    #[test]
++    fn caller_cached_reads_still_require_bal_coverage() {
++        let address = Address::with_last_byte(1);
++        let mut cache = cache_with_read_bal(address, false);
++        cache.db.inner_mut().cached_by_caller = true;
++        cache.insert_account_storage(&address, &Word::from(7), &Word::ONE);
++        cache.insert_account_storage(&address, &Word::from(8), &Word::ONE);
++        assert_eq!(cache.get_storage(&address, &Word::from(7)).unwrap(), Word::from(42));
++        let err = cache.get_storage(&address, &Word::from(8)).unwrap_err();
++        assert!(err.downcast_ref::<crate::evm::bal::BalError>().is_some());
++        assert_eq!(cache.db.inner().storage_loads, 0);
+     }
+
+     #[test]
+--- a/evm2/src/evm/db/mod.rs
++++ b/evm2/src/evm/db/mod.rs
+@@ -39,6 +39,16 @@
+     /// Callers only request numbers inside the `BLOCKHASH` window, so a hash the database cannot
+     /// provide is a database failure reported through the error, never a benign miss.
+     fn get_block_hash(&mut self, number: &Word) -> Result<B256, Self::Error>;
++
++    /// The caller caches clean slots for this immutable snapshot. Local writes still win.
++    fn storage_reads_cached_by_caller(&self) -> bool {
++        false
++    }
++
++    /// True for a database that already owns the immutable ancestor window.
++    fn has_block_hash_window(&self) -> bool {
++        false
++    }
+ }
+
+ /// Object-safe database adapter for typed database implementations.
+@@ -81,6 +91,16 @@
+ }
+
+ impl<T: Database> DynDatabase for Db<T> {
++    #[inline]
++    fn storage_reads_cached_by_caller(&self) -> bool {
++        self.db.storage_reads_cached_by_caller()
++    }
++
++    #[inline]
++    fn has_block_hash_window(&self) -> bool {
++        self.db.has_block_hash_window()
++    }
++
+     #[inline]
+     fn get_account(&mut self, address: &Address) -> DbResult<Option<AccountInfo>> {
+         self.db.get_account(address).map_err(|err| {
+@@ -131,6 +151,16 @@
+     /// Callers only request numbers inside the `BLOCKHASH` window, so a hash the database cannot
+     /// provide is a database failure reported through the error, never a benign miss.
+     fn get_block_hash(&mut self, number: &Word) -> DbResult<B256>;
++
++    /// The caller caches clean slots for this immutable snapshot. Local writes still win.
++    fn storage_reads_cached_by_caller(&self) -> bool {
++        false
++    }
++
++    /// True for a database that already owns the immutable ancestor window.
++    fn has_block_hash_window(&self) -> bool {
++        false
++    }
+ }
+
+ /// Shared backing database implementation with a concrete error type.
+--- a/evm2/src/interpreter/ctrl.rs
++++ b/evm2/src/interpreter/ctrl.rs
+@@ -1,11 +1,12 @@
+-use crate::bytecode::{Bytecode, JumpTableRef};
++use crate::bytecode::{Bytecode, BytecodeInner};
+ use core::ptr::NonNull;
+
+ /// EVM bytecode view.
+ #[derive(Clone, Copy, Debug)]
+ pub struct BytecodeRef<'a> {
+     base: NonNull<u8>,
+-    jump_table: JumpTableRef<'a>,
++    // Borrow the stable Arc allocation. A frame may move between interpreter runs.
++    inner: &'a BytecodeInner,
+ }
+
+ /// Program counter state.
+@@ -16,10 +17,7 @@
+
+ impl<'a> BytecodeRef<'a> {
+     pub(crate) fn new(bytecode: &'a Bytecode) -> Self {
+-        Self {
+-            base: NonNull::from(bytecode.bytes_slice()).cast(),
+-            jump_table: bytecode.jump_table().as_ref(),
+-        }
++        Self { base: NonNull::from(bytecode.bytes_slice()).cast(), inner: bytecode.inner() }
+     }
+
+     /// Returns a pointer to the start of the bytecode.
+@@ -30,8 +28,8 @@
+
+     /// Returns whether `pc` points to a valid jump destination.
+     #[inline]
+-    pub const fn is_valid_jumpdest(&self, pc: usize) -> bool {
+-        self.jump_table.is_valid(pc)
++    pub fn is_valid_jumpdest(&self, pc: usize) -> bool {
++        self.inner.is_valid_jumpdest(pc)
+     }
+
+     /// # Safety
+--- a/evm2/src/evm/config.rs
++++ b/evm2/src/evm/config.rs
+@@ -4,12 +4,12 @@
+     Evm, OpcodeConfig, OpcodeView, SpecId,
+     ethereum::TxEnvelope,
+     interpreter::{
+-        Host,
++        Host, Interpreter,
+         dispatch::{ConfigInstrTables, InstrTable, SelectorInstrTables},
+     },
+     version::Version,
+ };
+-use core::fmt::Debug;
++use core::{any::TypeId, fmt::Debug};
+ use derive_where::derive_where;
+
+ #[cfg(dispatch_match)]
+@@ -23,6 +23,23 @@
+ // TODO: Custom hosts aren't that well supported yet.
+ #[doc(hidden)]
+ pub trait EvmTypesHost: Sized + 'static {
++    /// Only instructions below this bound can finish inspection within one dispatch.
++    const LOCAL_STEP_LIMIT: u8 = 0;
++
++    /// Whether local inspection observes the saved PC or stack length.
++    fn local_step_needs_cursor(_op: u8) -> bool {
++        true
++    }
++
++    /// Capture owned operands before the stack borrow. The returned callback must settle
++    /// exactly one step after dispatch, without retaining any interpreter references.
++    fn capture_local_step(
++        _interp: &Interpreter<'_, '_, Self>,
++        _op: u8,
++    ) -> impl FnOnce(&mut Interpreter<'_, '_, Self>, u64) + use<Self> {
++        |_, _| unreachable!("local steps disabled")
++    }
++
+     /// Configuration selector used by this EVM.
+     type ConfigSelector: EvmConfigSelector<Self>;
+
+@@ -74,6 +91,9 @@
+ /// Names the inherited base `SpecId` and the type-specific `OpcodeConfig` needed to build a
+ /// dispatch table. Custom configs are modeled as overlays on a base spec, not as new base specs.
+ pub trait EvmConfig<T: EvmTypesHost> {
++    /// Exact inspector whose ordinary step hooks can be combined on this specific table.
++    const LOCAL_INSPECTOR: Option<TypeId> = None;
++
+     /// Inherited base specification ID.
+     const BASE_SPEC_ID: SpecId;
+
+@@ -140,6 +160,7 @@
+ /// an EVM instance. The interpreter reads it from the host when it runs.
+ #[derive_where(Clone, Debug)]
+ pub struct ExecutionConfig<T: EvmTypesHost> {
++    pub(crate) local_inspector: Option<TypeId>,
+     base_spec_id: SpecId,
+     pub(crate) version: Version,
+     #[derive_where(skip)]
+@@ -196,6 +217,7 @@
+     ) -> Self {
+         let i = base_spec_id as usize;
+         Self {
++            local_inspector: None,
+             base_spec_id,
+             version: Version::new(base_spec_id),
+             opcode_config: SelectorOpcodeConfig::<T, F, CUSTOM_SPEC_ID>::OPCODE_CONFIG[i],
+@@ -214,6 +236,21 @@
+         Self {
+             base_spec_id,
+             version: Version::new(base_spec_id),
++            // A new hook in the prefix must fall back to the normal inspector. In particular,
++            // child dispatch needs access to the parent's pending step before entering the child.
++            local_inspector: const {
++                let mut inspector = C::LOCAL_INSPECTOR;
++                let mut op = 0;
++                while op < T::LOCAL_STEP_LIMIT {
++                    let flags = C::OPCODE_CONFIG.instruction(op).flags;
++                    if flags.contains(crate::interpreter::private::InstructionFlags::HOOKED) {
++                        inspector = None;
++                        break;
++                    }
++                    op += 1;
++                }
++                inspector
++            },
+             opcode_config: C::OPCODE_CONFIG,
+             instructions: ConfigInstrTables::<T, C>::INSTRUCTIONS,
+             inspect_instructions: ConfigInstrTables::<T, C>::INSPECT_INSTRUCTIONS,
+--- a/evm2/src/interpreter/dispatch/table/mod.rs
++++ b/evm2/src/interpreter/dispatch/table/mod.rs
+@@ -163,15 +163,18 @@
+     // An inspector that steps nothing runs the plain loop.
+     if state.is_inspecting() && state.steps() != OpcodeSet::EMPTY {
+         if state.steps() == OpcodeSet::ALL {
+-            return run_inner::<T, DynInspector<true>>(state, pc, stack, instructions);
+-        }
+-        return run_inner::<T, DynInspector<false>>(state, pc, stack, instructions);
+-    }
+-    run_inner::<T, NoInspector>(state, pc, stack, instructions)
++            if state.can_step_locally() {
++                return run_inner::<T, DynInspector<true>, true>(state, pc, stack, instructions);
++            }
++            return run_inner::<T, DynInspector<true>, false>(state, pc, stack, instructions);
++        }
++        return run_inner::<T, DynInspector<false>, false>(state, pc, stack, instructions);
++    }
++    run_inner::<T, NoInspector, false>(state, pc, stack, instructions)
+ }
+
+ #[allow(clippy::let_unit_value)]
+-fn run_inner<T: EvmTypesHost, M: InspectMode<T>>(
++fn run_inner<T: EvmTypesHost, M: InspectMode<T>, const LOCAL: bool>(
+     state: &mut InterpreterState<'_, '_, T>,
+     pc: Pc,
+     mut stack: RawStack<'_>,
+@@ -193,7 +196,15 @@
+         // elsewhere, so each path calls the handlers it matches.
+         if M::INSPECT && (M::ALL_STEPS || steps.contains(op)) {
+             let stepped = if M::ALL_STEPS {
+-                run_stepped::<T, M>(state, cursor, stack, instructions[op as usize], loop_state)
++                let local_op = (LOCAL && op < T::LOCAL_STEP_LIMIT).then_some(op);
++                run_stepped::<T, M>(
++                    state,
++                    cursor,
++                    stack,
++                    instructions[op as usize],
++                    loop_state,
++                    local_op,
++                )
+             } else {
+                 run_stepped_out_of_line::<T, M>(
+                     state,
+@@ -237,13 +248,22 @@
+     mut stack: RawStack<'_>,
+     instr: imp::RawInstrFn<T>,
+     mut loop_state: imp::LoopState,
++    local_op: Option<u8>,
+ ) -> core::result::Result<(imp::Cursor, imp::LoopState), InstrStop> {
+     imp::sync_loop_state(state, loop_state);
+-    M::step(state, cursor.pc(), cursor.stack_len());
+-    loop_state = imp::loop_state(state.gas_mut());
+-    if state.result().is_err() {
+-        return Err(finish_run(state, cursor, loop_state));
+-    }
++    let finish = if let Some(op) = local_op {
++        if T::local_step_needs_cursor(op) {
++            state.set_pc_stack_len(cursor.pc().as_ptr(), cursor.stack_len());
++        }
++        Some(T::capture_local_step(&state.0, op))
++    } else {
++        M::step(state, cursor.pc(), cursor.stack_len());
++        loop_state = imp::loop_state(state.gas_mut());
++        if state.result().is_err() {
++            return Err(finish_run(state, cursor, loop_state));
++        }
++        None
++    };
+
+     cursor = {
+         // SAFETY: This is the only stack borrow outside inspector callbacks.
+@@ -252,7 +272,18 @@
+     };
+
+     imp::sync_loop_state(state, loop_state);
+-    M::step_end(state, cursor.pc(), cursor.stack_len());
++    if let Some(finish) = finish {
++        // Successful local steps read only gas and the captured operands. Publish the
++        // cursor on all stops, including exceptional halts with special gas accounting.
++        if state.result().is_err() {
++            state.prepare_step_end(cursor.pc(), cursor.stack_len());
++        }
++        let gas_after = state.gas_mut().remaining();
++        finish(&mut state.0, gas_after);
++        state.check_step_reload();
++    } else {
++        M::step_end(state, cursor.pc(), cursor.stack_len());
++    }
+     loop_state = imp::loop_state(state.gas_mut());
+     if state.result().is_err() {
+         return Err(finish_run(state, cursor, loop_state));
+@@ -270,7 +301,7 @@
+     instr: imp::RawInstrFn<T>,
+     loop_state: imp::LoopState,
+ ) -> core::result::Result<(imp::Cursor, imp::LoopState), InstrStop> {
+-    run_stepped::<T, M>(state, cursor, stack, instr, loop_state)
++    run_stepped::<T, M>(state, cursor, stack, instr, loop_state, None)
+ }
+
+ #[inline(always)]
+--- a/evm2/src/interpreter/runtime.rs
++++ b/evm2/src/interpreter/runtime.rs
+@@ -765,6 +765,22 @@
+         self.0.steps
+     }
+
++    /// Called on full inspection only. Recheck the concrete inspector and table on reload.
++    #[cfg(not(tco))]
++    #[inline]
++    pub(crate) fn can_step_locally(&mut self) -> bool {
++        if !cfg!(dispatch_packed) || T::LOCAL_STEP_LIMIT == 0 {
++            return false;
++        }
++        let Some(expected) = self.host().execution_config().local_inspector else {
++            return false;
++        };
++        self.0.inspector.is_some_and(|inspector| {
++            // SAFETY: The frame owns the inspector borrow until the dispatch loop returns.
++            crate::evm::NonStaticAny::type_id(unsafe { inspector.as_ref() }) == expected
++        })
++    }
++
+     /// Requests a reload if the inspector's config no longer matches the table this frame runs on.
+     /// The dispatch calls it after each `hooked` instruction returns, and leaves for the reload.
+     #[inline(always)]
+@@ -925,6 +941,16 @@
+
+     #[inline]
+     pub(crate) fn inspect_step_end(&mut self, pc: Pc, stack_len: usize) {
++        self.prepare_step_end(pc, stack_len);
++        unsafe {
++            let mut inspector = self.0.inspector.unwrap_unchecked();
++            inspector.as_mut().step_end(&mut self.0);
++        }
++        self.check_step_reload();
++    }
++
++    #[inline(always)]
++    pub(crate) fn prepare_step_end(&mut self, pc: Pc, stack_len: usize) {
+         self.set_pc_stack_len(pc.as_ptr(), stack_len);
+         if self.0.result.is_err() {
+             cold_path();
+@@ -933,10 +959,10 @@
+                 self.0.gas.set_remaining(0);
+             }
+         }
+-        unsafe {
+-            let mut inspector = self.0.inspector.unwrap_unchecked();
+-            inspector.as_mut().step_end(&mut self.0);
+-        }
++    }
++
++    #[inline(always)]
++    pub(crate) fn check_step_reload(&mut self) {
+         // A stop the hook set wins over the reload.
+         if self.0.reload && self.0.result.is_ok() {
+             cold_path();

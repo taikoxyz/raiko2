@@ -1,21 +1,20 @@
 use crate::crypto::install_guest_crypto;
-use raiko2_primitives::PrecompileLabInput;
-use revm_precompile::{
-    blake2, bls12_381,
-    bls12_381_const::{
-        G1_ADD_ADDRESS, G1_MSM_ADDRESS, G2_ADD_ADDRESS, G2_MSM_ADDRESS, MAP_FP2_TO_G2_ADDRESS,
-        MAP_FP_TO_G1_ADDRESS, PAIRING_ADDRESS,
+use evm2::{
+    interpreter::GasTracker,
+    precompiles::{
+        blake2, bls12_381, bn254, hash, identity, kzg_point_evaluation, modexp, secp256k1,
+        PrecompileResult,
     },
-    bn254, hash, identity, kzg_point_evaluation, modexp, secp256k1,
 };
+use raiko2_primitives::PrecompileLabInput;
 
-const BLS12_G1ADD: u8 = G1_ADD_ADDRESS.into_array()[19];
-const BLS12_G1MSM: u8 = G1_MSM_ADDRESS.into_array()[19];
-const BLS12_G2ADD: u8 = G2_ADD_ADDRESS.into_array()[19];
-const BLS12_G2MSM: u8 = G2_MSM_ADDRESS.into_array()[19];
-const BLS12_PAIRING: u8 = PAIRING_ADDRESS.into_array()[19];
-const BLS12_MAP_FP_TO_G1: u8 = MAP_FP_TO_G1_ADDRESS.into_array()[19];
-const BLS12_MAP_FP2_TO_G2: u8 = MAP_FP2_TO_G2_ADDRESS.into_array()[19];
+const BLS12_G1ADD: u8 = 0x0b;
+const BLS12_G1MSM: u8 = 0x0c;
+const BLS12_G2ADD: u8 = 0x0d;
+const BLS12_G2MSM: u8 = 0x0e;
+const BLS12_PAIRING: u8 = 0x0f;
+const BLS12_MAP_FP_TO_G1: u8 = 0x10;
+const BLS12_MAP_FP2_TO_G2: u8 = 0x11;
 
 pub fn execute_precompile(input: &PrecompileLabInput) -> u64 {
     install_guest_crypto();
@@ -25,97 +24,35 @@ pub fn execute_precompile(input: &PrecompileLabInput) -> u64 {
         "precompile input length does not match input_size"
     );
 
+    // Measure the precompile body without charging transaction or CALL overhead.
+    let run: fn(&[u8], &mut GasTracker) -> PrecompileResult = match input.address {
+        0x01 => secp256k1::run,
+        0x02 => hash::run_sha256,
+        0x03 => hash::run_ripemd160,
+        0x04 => identity::run,
+        0x05 => modexp::run_osaka,
+        0x06 => bn254::add::run_istanbul,
+        0x07 => bn254::mul::run_istanbul,
+        0x08 => bn254::pair::run_istanbul,
+        0x09 => blake2::run,
+        0x0a => kzg_point_evaluation::run,
+        BLS12_G1ADD => bls12_381::g1_add::run,
+        BLS12_G1MSM => bls12_381::g1_msm::run,
+        BLS12_G2ADD => bls12_381::g2_add::run,
+        BLS12_G2MSM => bls12_381::g2_msm::run,
+        BLS12_PAIRING => bls12_381::pairing::run,
+        BLS12_MAP_FP_TO_G1 => bls12_381::map_fp_to_g1::run,
+        BLS12_MAP_FP2_TO_G2 => bls12_381::map_fp2_to_g2::run,
+        address => panic!("unsupported precompile address 0x{address:02x}"),
+    };
     let mut accumulator = 0u64;
     for _ in 0..input.target_count {
-        let gas_limit = input.target_raw_gas;
-        match input.address {
-            0x01 => fold_precompile_output(
-                &mut accumulator,
-                secp256k1::ec_recover_run(&input.input, gas_limit).expect("ecrecover failed"),
-            ),
-            0x02 => fold_precompile_output(
-                &mut accumulator,
-                hash::sha256_run(&input.input, gas_limit).expect("sha256 failed"),
-            ),
-            0x03 => fold_precompile_output(
-                &mut accumulator,
-                hash::ripemd160_run(&input.input, gas_limit).expect("ripemd160 failed"),
-            ),
-            0x04 => fold_precompile_output(
-                &mut accumulator,
-                identity::identity_run(&input.input, gas_limit).expect("identity failed"),
-            ),
-            0x05 => fold_precompile_output(
-                &mut accumulator,
-                modexp::osaka_run(&input.input, gas_limit).expect("modexp failed"),
-            ),
-            0x06 => fold_precompile_output(
-                &mut accumulator,
-                bn254::run_add(&input.input, bn254::add::ISTANBUL_ADD_GAS_COST, gas_limit)
-                    .expect("bn254 add failed"),
-            ),
-            0x07 => fold_precompile_output(
-                &mut accumulator,
-                bn254::run_mul(&input.input, bn254::mul::ISTANBUL_MUL_GAS_COST, gas_limit)
-                    .expect("bn254 mul failed"),
-            ),
-            0x08 => fold_precompile_output(
-                &mut accumulator,
-                bn254::run_pair(
-                    &input.input,
-                    bn254::pair::ISTANBUL_PAIR_PER_POINT,
-                    bn254::pair::ISTANBUL_PAIR_BASE,
-                    gas_limit,
-                )
-                .expect("bn254 pairing failed"),
-            ),
-            0x09 => fold_precompile_output(
-                &mut accumulator,
-                blake2::run(&input.input, gas_limit).expect("blake2f failed"),
-            ),
-            0x0A => fold_precompile_output(
-                &mut accumulator,
-                kzg_point_evaluation::run(&input.input, gas_limit).expect("kzg point eval failed"),
-            ),
-            BLS12_G1ADD => fold_precompile_output(
-                &mut accumulator,
-                bls12_381::g1_add::g1_add(&input.input, gas_limit).expect("bls12 g1add failed"),
-            ),
-            BLS12_G1MSM => fold_precompile_output(
-                &mut accumulator,
-                bls12_381::g1_msm::g1_msm(&input.input, gas_limit).expect("bls12 g1msm failed"),
-            ),
-            BLS12_G2ADD => fold_precompile_output(
-                &mut accumulator,
-                bls12_381::g2_add::g2_add(&input.input, gas_limit).expect("bls12 g2add failed"),
-            ),
-            BLS12_G2MSM => fold_precompile_output(
-                &mut accumulator,
-                bls12_381::g2_msm::g2_msm(&input.input, gas_limit).expect("bls12 g2msm failed"),
-            ),
-            BLS12_PAIRING => fold_precompile_output(
-                &mut accumulator,
-                bls12_381::pairing::pairing(&input.input, gas_limit).expect("bls12 pairing failed"),
-            ),
-            BLS12_MAP_FP_TO_G1 => fold_precompile_output(
-                &mut accumulator,
-                bls12_381::map_fp_to_g1::map_fp_to_g1(&input.input, gas_limit)
-                    .expect("bls12 map fp to g1 failed"),
-            ),
-            BLS12_MAP_FP2_TO_G2 => fold_precompile_output(
-                &mut accumulator,
-                bls12_381::map_fp2_to_g2::map_fp2_to_g2(&input.input, gas_limit)
-                    .expect("bls12 map fp2 to g2 failed"),
-            ),
-            address => panic!("unsupported precompile address 0x{address:02x}"),
-        }
+        let mut gas = GasTracker::new(input.target_raw_gas);
+        let output = run(&input.input, &mut gas).expect("precompile lab execution");
+        fold_bytes(&mut accumulator, &gas.spent().to_be_bytes());
+        fold_bytes(&mut accumulator, output.bytes());
     }
     accumulator
-}
-
-fn fold_precompile_output(accumulator: &mut u64, output: revm_precompile::EthPrecompileOutput) {
-    fold_bytes(accumulator, &output.gas_used.to_be_bytes());
-    fold_bytes(accumulator, &output.bytes);
 }
 
 fn fold_bytes(accumulator: &mut u64, bytes: &[u8]) {
@@ -132,33 +69,56 @@ mod tests {
         execute_precompile, BLS12_G1ADD, BLS12_G1MSM, BLS12_G2ADD, BLS12_G2MSM,
         BLS12_MAP_FP2_TO_G2, BLS12_MAP_FP_TO_G1, BLS12_PAIRING,
     };
+    use alloy_primitives::{hex, Address};
+    use evm2::{
+        interpreter::GasTracker,
+        precompiles::{self, kzg_point_evaluation as kzg},
+        PrecompileHalt,
+    };
     use raiko2_primitives::PrecompileLabInput;
-    use revm_precompile::{kzg_point_evaluation as kzg, PrecompileHalt};
+
+    const GAS_COST: u64 = 50_000;
+    const RETURN_VALUE: [u8; 64] = hex!(
+        "0000000000000000000000000000000000000000000000000000000000001000"
+        "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001"
+    );
+
+    fn kzg_to_versioned_hash(commitment: &[u8]) -> [u8; 32] {
+        let mut hash = evm2::crypto().sha256(commitment);
+        hash[0] = 1;
+        hash
+    }
+
+    fn kzg_halt(input: &[u8], limit: u64) -> PrecompileHalt {
+        kzg::run(input, &mut GasTracker::new(limit))
+            .unwrap_err()
+            .as_halt()
+            .unwrap()
+            .clone()
+    }
 
     #[test]
     fn point_evaluation_preserves_evm_output_and_halts() {
         super::install_guest_crypto();
         let mut input = kzg_input();
-        let result = kzg::run(&input, kzg::GAS_COST).unwrap();
-        assert_eq!(result.gas_used, kzg::GAS_COST);
-        assert_eq!(result.bytes.as_ref(), kzg::RETURN_VALUE);
+        let mut gas = GasTracker::new(GAS_COST);
+        let result = kzg::run(&input, &mut gas).unwrap();
+        assert_eq!(gas.spent(), GAS_COST);
+        assert_eq!(result.bytes(), RETURN_VALUE);
+        assert_eq!(kzg_halt(&input, GAS_COST - 1), PrecompileHalt::OutOfGas);
         assert_eq!(
-            kzg::run(&input, kzg::GAS_COST - 1).unwrap_err(),
-            PrecompileHalt::OutOfGas
-        );
-        assert_eq!(
-            kzg::run(&input[1..], kzg::GAS_COST).unwrap_err(),
+            kzg_halt(&input[1..], GAS_COST),
             PrecompileHalt::BlobInvalidInputLength
         );
         input[0] ^= 1;
         assert_eq!(
-            kzg::run(&input, kzg::GAS_COST).unwrap_err(),
+            kzg_halt(&input, GAS_COST),
             PrecompileHalt::BlobMismatchedVersion
         );
         input[0] ^= 1;
         input[95] ^= 1; // Change y, leaving the commitment and proof well formed.
         assert_eq!(
-            kzg::run(&input, kzg::GAS_COST).unwrap_err(),
+            kzg_halt(&input, GAS_COST),
             PrecompileHalt::BlobVerifyKzgProofFailed
         );
     }
@@ -170,26 +130,26 @@ mod tests {
         // The zero polynomial has both commitment and proof at infinity.
         input[96] = 0xc0;
         input[144] = 0xc0;
-        let hash = kzg::kzg_to_versioned_hash(&input[96..144]);
+        let hash = kzg_to_versioned_hash(&input[96..144]);
         input[..32].copy_from_slice(&hash);
-        kzg::run(&input, kzg::GAS_COST).unwrap();
+        kzg::run(&input, &mut GasTracker::new(GAS_COST)).unwrap();
 
         // Reducing either field element modulo r would incorrectly accept these cases.
         for offset in [32, 64] {
             let mut invalid = input;
-            invalid[offset..offset + 32].copy_from_slice(&kzg::RETURN_VALUE[32..]);
+            invalid[offset..offset + 32].copy_from_slice(&RETURN_VALUE[32..]);
             assert_eq!(
-                kzg::run(&invalid, kzg::GAS_COST).unwrap_err(),
+                kzg_halt(&invalid, GAS_COST),
                 PrecompileHalt::BlobVerifyKzgProofFailed
             );
         }
         for offset in [96, 144] {
             let mut invalid = input;
             invalid[offset + 47] = 1; // Nonzero payload on the infinity encoding.
-            let hash = kzg::kzg_to_versioned_hash(&invalid[96..144]);
+            let hash = kzg_to_versioned_hash(&invalid[96..144]);
             invalid[..32].copy_from_slice(&hash);
             assert_eq!(
-                kzg::run(&invalid, kzg::GAS_COST).unwrap_err(),
+                kzg_halt(&invalid, GAS_COST),
                 PrecompileHalt::BlobVerifyKzgProofFailed
             );
         }
@@ -207,7 +167,7 @@ mod tests {
             input: vec![1, 2, 3, 4],
         };
 
-        assert_ne!(execute_precompile(&input), 0);
+        assert_eq!(execute_precompile(&input), 17_038_852_816_345_152_088);
     }
 
     #[test]
@@ -222,19 +182,23 @@ mod tests {
             input: vec![1, 2, 3, 4],
         };
 
-        assert_ne!(execute_precompile(&input), 0);
+        assert_eq!(execute_precompile(&input), 9_642_285_179_492_196_210);
     }
 
     #[test]
     fn bls12_lab_addresses_match_eip2537() {
-        // Contiguous Prague / revm mapping — reject the legacy gapped lab table.
-        assert_eq!(BLS12_G1ADD, 0x0b);
-        assert_eq!(BLS12_G1MSM, 0x0c);
-        assert_eq!(BLS12_G2ADD, 0x0d);
-        assert_eq!(BLS12_G2MSM, 0x0e);
-        assert_eq!(BLS12_PAIRING, 0x0f);
-        assert_eq!(BLS12_MAP_FP_TO_G1, 0x10);
-        assert_eq!(BLS12_MAP_FP2_TO_G2, 0x11);
+        let entries: [(u8, precompiles::Precompile); 7] = [
+            (BLS12_G1ADD, precompiles::BLS12_381_G1_ADD()),
+            (BLS12_G1MSM, precompiles::BLS12_381_G1_MSM()),
+            (BLS12_G2ADD, precompiles::BLS12_381_G2_ADD()),
+            (BLS12_G2MSM, precompiles::BLS12_381_G2_MSM()),
+            (BLS12_PAIRING, precompiles::BLS12_381_PAIRING()),
+            (BLS12_MAP_FP_TO_G1, precompiles::BLS12_381_MAP_FP_TO_G1()),
+            (BLS12_MAP_FP2_TO_G2, precompiles::BLS12_381_MAP_FP2_TO_G2()),
+        ];
+        for (address, precompile) in entries {
+            assert_eq!(precompile.address(), Address::with_last_byte(address));
+        }
     }
 
     #[test]

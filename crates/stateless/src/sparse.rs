@@ -1,9 +1,9 @@
 use alloy_consensus::TrieAccount;
 use alloy_primitives::{Address, B256, Bytes, KECCAK256_EMPTY, U256, keccak256, map::B256Map};
 use alloy_trie::EMPTY_ROOT_HASH;
+use evm2::bytecode::Bytecode;
 use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessStateNode};
 use reth_errors::ProviderError;
-use reth_revm::state::Bytecode;
 use reth_trie_common::HashedPostState;
 #[cfg(any(test, feature = "mpt-metrics"))]
 use risc0_ethereum_trie::CachedTrie;
@@ -491,7 +491,7 @@ mod witness_program_tests;
 fn hash_code(code: &Bytes) -> Result<(B256, Bytecode), StatelessValidationError> {
     let bytecode = Bytecode::new_raw_checked(code.clone())
         .map_err(|_| StatelessValidationError::Custom("invalid witness bytecode"))?;
-    Ok((keccak256(code), bytecode))
+    Ok((bytecode.hash_slow(), bytecode))
 }
 
 /// Bytecode hashes and decoded programs computed locally once for a range.

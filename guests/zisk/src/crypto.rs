@@ -4,15 +4,18 @@ use std::sync::Arc;
 
 use alloy_consensus::crypto::{install_default_provider, CryptoProvider, RecoveryError};
 use alloy_primitives::{keccak256, Address};
-use revm_precompile::{
-    bls12_381::{G1Point, G1PointScalar, G2Point, G2PointScalar},
-    install_crypto, Crypto, PrecompileHalt,
-};
+use evm2::{install_crypto, Crypto, PrecompileHalt};
 use zisk_zkvm_interface::*;
 use ziskos::{
     syscalls::{syscall_arith384_mod, SyscallArith384ModParams},
     zisklib::modexp_u64_c,
 };
+
+// evm2's Crypto trait takes unpadded EIP-2537 coordinates. Its tuple aliases are private.
+type G1Point = ([u8; 48], [u8; 48]);
+type G2Point = ([u8; 48], [u8; 48], [u8; 48], [u8; 48]);
+type G1PointScalar = (G1Point, [u8; 32]);
+type G2PointScalar = (G2Point, [u8; 32]);
 
 #[derive(Debug)]
 struct ZiskCrypto;
@@ -379,7 +382,7 @@ impl CryptoProvider for ZiskCrypto {
 #[cfg(test)]
 mod tests {
     use super::ZiskCrypto;
-    use revm_precompile::{utilities::left_pad_vec_be, Crypto, DefaultCrypto};
+    use evm2::{precompiles::DefaultCrypto, utils::left_pad_vec_be, Crypto};
 
     /// Deterministic bytes (SplitMix64).
     struct Bytes(u64);
@@ -406,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn modexp_matches_revm_for_every_modulus_length() {
+    fn modexp_matches_evm2_for_every_modulus_length() {
         let mut bytes = Bytes(384);
         // Moduli of 33 to 48 bytes take the 384-bit circuit. The others take the ZisK library.
         for len in (1..=72).chain([96, 128, 200]) {
@@ -449,7 +452,7 @@ mod tests {
                         };
                         assert_eq!(
                             output(&ZiskCrypto),
-                            output(&DefaultCrypto),
+                            output(&DefaultCrypto::new()),
                             "base={base:02x?} exp={exp:02x?} modulus={modulus:02x?}"
                         );
                     }

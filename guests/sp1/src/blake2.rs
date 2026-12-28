@@ -121,15 +121,16 @@ pub(super) fn compress(mut rounds: u32, h: &mut [u64; 8], m: &[u64; 16], t: &[u6
 #[cfg(test)]
 mod tests {
     use super::*;
+    use evm2::{precompiles::DefaultCrypto, Crypto};
     #[test]
-    fn matches_revm_across_schedule_boundaries() {
+    fn matches_evm2_across_schedule_boundaries() {
         let m = core::array::from_fn(|i| u64::MAX.wrapping_sub((i as u64).pow(7)));
         let t = [u64::MAX, 0x1234_5678_9abc_def0];
         for rounds in [0, 1, 2, 9, 10, 11, 12, 19, 20, 21, 127, 4096] {
             for f in [false, true] {
                 let mut expected = IV;
                 let mut actual = expected;
-                revm_precompile::blake2::compress(rounds, &mut expected, &m, &t, f);
+                DefaultCrypto::new().blake2_compress(rounds, &mut expected, &m, &t, f);
                 compress(rounds, &mut actual, &m, &t, f);
                 assert_eq!(actual, expected, "rounds={rounds}, f={f}");
             }

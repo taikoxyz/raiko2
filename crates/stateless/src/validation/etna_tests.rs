@@ -3,7 +3,7 @@
 //! Assembly below is fixture preparation only. Every assertion calls the supplied-block
 //! stateless verifier, which must execute all original transactions without filtering.
 use super::*;
-use alethia_reth_chainspec::{TAIKO_DEVNET, spec::TaikoDevnetConfigExt};
+use alethia_reth_chainspec::TAIKO_DEVNET;
 use alloy_consensus::{SignableTransaction, TrieAccount, TxEip1559, constants::KECCAK_EMPTY};
 use alloy_eips::{
     eip2935::{HISTORY_STORAGE_ADDRESS, HISTORY_STORAGE_CODE},

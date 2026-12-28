@@ -1,6 +1,6 @@
 //! Guest-specific crypto hooks for RISC Zero proofs.
 
-use revm_precompile::{install_crypto, Crypto, PrecompileHalt};
+use evm2::{install_crypto, Crypto, PrecompileHalt};
 
 #[derive(Debug)]
 pub struct Risc0GuestCrypto;
@@ -72,7 +72,7 @@ pub fn install_guest_crypto() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revm_precompile::crypto;
+    use evm2::crypto;
 
     #[test]
     fn install_guest_crypto_registers_risc0_provider() {

@@ -8,11 +8,11 @@ and commit the same public output.
 | `zisk-etna-range` | the private aligned range packet of `verify_sp1_range` | the SP1 child public input |
 | `zisk-shasta-proposal` | bincode `GuestInput` | the proposal hash |
 
-The host does not drive them yet. Nothing here is a production prover.
+The ZisK guests are experimental. The production prover does not use them.
 
 ## Build
 
-These steps ran in a clean Ubuntu 24.04 container. Install the
+On Ubuntu 24.04, install the
 [ZisK dependencies](https://github.com/0xPolygonHermez/zisk/blob/v1.5.0-alpha/book/getting_started/installation.md#installing-dependencies)
 first. They include the RISC-V GCC but no C library for it, and the guests compile zlib from C:
 
@@ -38,23 +38,31 @@ git clone --depth 1 -b v1.5.0-alpha https://github.com/0xPolygonHermez/zisk.git
 export PATH="$PWD/zisk/target/release:$PATH"
 ```
 
-Build from this directory, because Cargo reads the C compiler and archiver from `.cargo/config.toml`
-here:
+Run the build from `guests/zisk` with Python 3 and Git. Fetch the default
+linker script once. The build checks its SHA-256 before linking.
 
 ```bash
-cargo-zisk build --release
+mkdir -p target
+curl -fsSL https://raw.githubusercontent.com/0xPolygonHermez/zisk/v1.5.0-alpha/ziskbuild/zisk_linker_script.ld \
+  -o target/zisk_linker_script.ld
+python3 build.py
 ```
 
-To use another RISC-V GCC, for example one with newlib on macOS, export
-`CC_riscv64ima_zisk_zkvm_elf` and `AR_riscv64ima_zisk_zkvm_elf`. macOS is not tested.
+The ZisK toolchain uses Rust 1.99. The locked evm2 and Reth crates declare Rust 1.100.
+`build.py` invokes `cargo +zisk` with `--ignore-rust-version` and enables `drop_guard`
+as the SP1 build does. It applies the SP1 engine patches to temporary copies of
+the locked crates and substitutes the ZisK jump table. The ZisK patch for
+`ruint` 1.19.1 conflicts with evm2's 1.21.1 requirement, so the guest uses
+upstream `ruint`.
 
-The ELFs are written to `target/elf/riscv64ima-zisk-zkvm-elf/release/`. `cargo-zisk` passes
-`-C target-feature=+unaligned-scalar-mem,+zba`, `--cfg zisk_guest` and the default linker script, which
-gives the guest 512 MiB of RAM and 1 GiB of input.
+To use another RISC-V GCC or Clang, export `CC_riscv64ima_zisk_zkvm_elf` and
+`AR_riscv64ima_zisk_zkvm_elf`. The defaults in `.cargo/config.toml` use GCC and picolibc.
+The ELFs go to `target/elf/riscv64ima-zisk-zkvm-elf/release/` with the default
+512 MiB of RAM and 1 GiB of input.
 
 ## Test
 
-The tests compare MODEXP with revm and the blob KZG checks with c-kzg. They run on a normal host, where
+The tests compare MODEXP with evm2 and the blob KZG checks with c-kzg. They run on a normal host, where
 ziskos replaces its circuits with software. On Linux that needs `nasm` and `libgmp-dev` but no ZisK
 tools:
 
@@ -100,8 +108,8 @@ od -An -tx1 -v -N32 "$work/public.bin" | tr -d ' \n'
 
 The last command must print the `range_pi` of `sp1.json`. The `gas` there is the SP1 cost in PGU.
 `ziskemu -X` prints the steps and the trace cost. Its default input limit is 128 MiB. `zisk-estimate`
-predicts the STARK proof time, without the final SNARK, on workers of one RTX 5090 each. This packet
-costs about 34.5M PGU on SP1. On ZisK it takes about 9.4M steps and 4.6 s on one worker.
+predicts the STARK proof time, without the final SNARK, on workers of one RTX 5090 each.
+Rerun both guests after an engine change before comparing costs.
 
 [A packet from the preparation CLI](../../docs/etna-sp1.md) works the same way, with its own chain ID,
 Inbox and block limit. Do not pass a v9 packet to the guest directly. The guest accepts it, but JSON
@@ -119,9 +127,8 @@ a multiple of 8. `zisk-shasta-proposal` reads its bincode `GuestInput` from the 
   use `modexp_u64_c`.
 - Blob KZG. `kzg-rs/` replaces the parts of `kzg-rs` that `raiko2-primitives` uses. It evaluates the
   blob polynomial with the 256-bit modular circuit and checks the opening with the ZisK KZG routine.
-- The [ZisK `JUMPDEST` circuit](../sp1/revm-bytecode/src/legacy/jump_map/deferred_zisk.rs) builds
-  jump tables on demand for cold code and for CREATE initcode and deployed code of at least 256 bytes.
-  Unaligned buffers use the software decoder. `Bytecode::new_legacy` analyzes shorter code up front.
+- The [ZisK `JUMPDEST` circuit](patches/deferred.rs) fills the evm2 jump table for aligned
+  legacy code on the first jump or prewarm request. Unaligned buffers use the software decoder.
 
 ## Memory
 

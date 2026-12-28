@@ -94,6 +94,23 @@ Supported pairs are `risc0/local`, `sp1/local`, `sp1/network`, `native/local`,
 `sgx/remote`, and `sgxgeth/remote`. Without an override, each proof-type table owns its own
 `enabled` state and execution selector. One host may explicitly enable any supported combination.
 
+For a remote SGX gateway protected by mutual TLS, use an HTTPS `base_url` and configure a client
+identity in the corresponding lane. The SGX and SGXGETH lanes are independent and may use distinct
+identities:
+
+```toml
+[prover.sgx.tls]
+client_certificate_path = "/run/secrets/remote-sgx/client.crt"
+client_private_key_path = "/run/secrets/remote-sgx/client.key"
+server_ca_certificate_path = "/run/secrets/remote-sgx/server-ca.crt"
+```
+
+The client certificate and private key must be supplied together. The server CA is optional for a
+gateway whose certificate chains to a system root; when supplied, it becomes the exclusive root
+set for that lane. Raiko2 rejects mTLS on plain HTTP, does not expose an insecure-skip-verify option,
+and does not follow redirects while using a client identity. Certificate files are read once at
+startup, so rotate the mounted Secret first and then restart the Raiko2 pod deliberately.
+
 The queue is always in-process. Durable task state and remote-provider checkpoints use the
 configured namespaced GCS runtime store.
 

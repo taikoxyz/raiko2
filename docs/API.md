@@ -857,7 +857,11 @@ Content-Type: application/json
 
 Registers a batch root task. The server expands it into proposal prove tasks and, when
 `aggregate=true`, an aggregation task. Configure remote lanes independently through `[prover.sgx]`
-and `[prover.sgxgeth]`; each table owns its `enabled`, `base_url`, and `timeout_ms` values.
+and `[prover.sgxgeth]`; each table owns its `enabled`, `base_url`, `timeout_ms`, and optional nested
+`tls` values. When `tls` is present, `base_url` must use HTTPS and both
+`client_certificate_path` and `client_private_key_path` are required. An optional
+`server_ca_certificate_path` PEM bundle replaces the system root set for that client. Redirects
+are not followed and certificate files are loaded once when the prover client is constructed.
 
 ### Request
 

@@ -34,7 +34,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-block"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
 dependencies = [
  "alethia-reth-chainspec",
  "alethia-reth-evm",
@@ -63,7 +63,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-chainspec"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
 dependencies = [
  "alethia-reth-primitives",
  "alloy-chains",
@@ -84,7 +84,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-consensus"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
 dependencies = [
  "alethia-reth-chainspec",
  "alethia-reth-primitives",
@@ -103,7 +103,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-evm"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
 dependencies = [
  "alethia-reth-primitives",
  "alloy-consensus",
@@ -119,7 +119,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-primitives"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -2305,7 +2305,7 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 [[package]]
 name = "etna-core"
 version = "2.4.0"
-source = "git+https://github.com/taikoxyz/taiko-mono?rev=7de6b358ee250178aa9e867efa6304ca6768b9a6#7de6b358ee250178aa9e867efa6304ca6768b9a6"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=af50798bf4661840697f19ea0acd9d71c33a6197#af50798bf4661840697f19ea0acd9d71c33a6197"
 dependencies = [
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "alloy-rlp",
@@ -4012,7 +4012,7 @@ checksum = "106dd99e98437432fed6519dedecfade6a06a73bb7b2a1e019fdd2bee5778d94"
 [[package]]
 name = "protocol"
 version = "2.4.0"
-source = "git+https://github.com/taikoxyz/taiko-mono?rev=7de6b358ee250178aa9e867efa6304ca6768b9a6#7de6b358ee250178aa9e867efa6304ca6768b9a6"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=af50798bf4661840697f19ea0acd9d71c33a6197#af50798bf4661840697f19ea0acd9d71c33a6197"
 dependencies = [
  "alethia-reth-chainspec",
  "alethia-reth-consensus",

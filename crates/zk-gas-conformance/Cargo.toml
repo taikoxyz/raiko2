@@ -33,7 +33,7 @@ risc0 = ["trace", "dep:risc0-binfmt", "dep:risc0-zkos-v1compat", "dep:risc0-zkvm
 
 # Specs copied from the root [workspace.dependencies].
 [dependencies]
-alethia-reth-evm = { git = "https://github.com/taikoxyz/alethia-reth", rev = "c2c27508a3ca0f124047d5727694d0247ab44bbd", default-features = false }
+alethia-reth-evm = { git = "https://github.com/taikoxyz/alethia-reth", rev = "f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b", default-features = false }
 alloy-consensus = { version = "2.0", default-features = false }
 alloy-primitives = { version = "1.5.0", default-features = false, features = ["serde"] }
 evm2 = { version = "1.0.0", default-features = false, features = ["block", "portable"] }

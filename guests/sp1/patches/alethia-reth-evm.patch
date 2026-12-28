@@ -19,7 +19,7 @@
 
  [dependencies]
 -alethia-reth-primitives = { path = "../primitives", default-features = false }
-+alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "c2c27508a3ca0f124047d5727694d0247ab44bbd", default-features = false }
++alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b", default-features = false }
  alloy-consensus = { workspace = true }
  alloy-eips = { workspace = true }
  alloy-primitives = { workspace = true }

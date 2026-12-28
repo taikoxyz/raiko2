@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgMatches, parser::ValueSource};
 use risc0_binfmt::ProgramBinary;
 use risc0_zkvm::{ExecutorEnv, ExitCode, local_executor};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sp1_sdk::{
     SP1Stdin,
     blocking::{LightProver, Prover},
@@ -14,7 +14,6 @@ use sp1_sdk::{
 use std::fs;
 
 const SP1_INPUT: &str = include_str!("../../../tests/fixtures/cuda-sdk-smoke/sp1-add.json");
-const RISC0_INPUT: &str = include_str!("../../../tests/fixtures/cuda-sdk-smoke/risc0-loop.json");
 const SP1_ELF: &[u8] = include_bytes!("../../../crates/guests/elf/sp1_opcode_lab.elf");
 const RISC0_ELF: &[u8] = include_bytes!("../../../tests/fixtures/cuda-sdk-smoke/risc0-loop.bin");
 const SP1_JOURNAL: &str = "5122fb7425a8c48308cb691e90bf72c00d68db638f065ef886d5909adb3205df";
@@ -41,12 +40,15 @@ pub(super) fn validate(args: &Args, matches: &ArgMatches) -> Result<()> {
         "sdk-smoke requires --proof-type sp1 or risc0"
     );
     ensure!(
-        args.aggregate.is_empty() && args.proof_mode.is_none(),
-        "sdk-smoke has fixed compressed/succinct proofs; --aggregate and --proof-mode are unsupported"
+        args.aggregate.is_empty(),
+        "sdk-smoke has fixed compressed/succinct proofs; --aggregate is unsupported"
     );
     ensure!(
-        args.elf.is_none() && args.input_list.is_none() && args.jsonl_out.is_none(),
-        "sdk-smoke uses one fixed embedded ELF/input; --elf, --input-list and --jsonl-out are unsupported"
+        args.elf.is_none()
+            && args.input.is_none()
+            && args.input_list.is_none()
+            && args.jsonl_out.is_none(),
+        "sdk-smoke uses one fixed embedded ELF/input; --elf, --input, --input-list and --jsonl-out are unsupported"
     );
     ensure!(
         args.sp1_prover.is_none() || args.sp1_prover == Some(CliSp1ProverMode::Local),
@@ -55,7 +57,6 @@ pub(super) fn validate(args: &Args, matches: &ArgMatches) -> Result<()> {
     for id in [
         "sp1_network_mode",
         "sp1_fulfillment_strategy",
-        "sp1_skip_simulation",
         "sp1_cycle_limit",
         "sp1_timeout_secs",
         "risc0_execution_po2",
@@ -75,30 +76,6 @@ pub(super) fn validate(args: &Args, matches: &ArgMatches) -> Result<()> {
         "sdk-smoke prove requires a CUDA build: cargo build -p guest-launcher --features cuda; no CPU/network fallback is allowed"
     );
     Ok(())
-}
-
-fn parse_sp1_input(json: &str) -> Result<OpcodeLabInput> {
-    let input: OpcodeLabInput = serde_json::from_str(json).context("parse SP1 smoke input")?;
-    let expected: OpcodeLabInput = serde_json::from_str(SP1_INPUT)?;
-    ensure!(
-        input == expected,
-        "sdk-smoke requires the fixed sp1-add.json workload"
-    );
-    Ok(input)
-}
-
-fn parse_risc0_input(json: &str) -> Result<u32> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Input {
-        iterations: u32,
-    }
-    let input: Input = serde_json::from_str(json).context("parse RISC0 smoke input")?;
-    ensure!(
-        input.iterations == 0,
-        "sdk-smoke requires the fixed zero-iteration RISC0 input"
-    );
-    Ok(input.iterations)
 }
 
 fn check_journal(actual: &[u8], expected: &[u8]) -> Result<()> {
@@ -132,16 +109,17 @@ fn report(
     })
 }
 
-fn sp1_stdin(input: OpcodeLabInput) -> SP1Stdin {
+fn sp1_stdin() -> Result<SP1Stdin> {
+    let input: OpcodeLabInput = serde_json::from_str(SP1_INPUT)?;
     let mut stdin = SP1Stdin::new();
     stdin.write(&input);
-    stdin
+    Ok(stdin)
 }
 
-fn execute_sp1(input: OpcodeLabInput) -> Result<SmokeReport> {
+fn execute_sp1() -> Result<SmokeReport> {
     let prover = LightProver::new();
     let (values, _) = prover
-        .execute(SP1_ELF.into(), sp1_stdin(input))
+        .execute(SP1_ELF.into(), sp1_stdin()?)
         .run()
         .map_err(|error| anyhow::anyhow!("SP1 smoke execute failed: {error:?}"))?;
     report(
@@ -156,15 +134,16 @@ fn risc0_binary() -> Vec<u8> {
     ProgramBinary::new(RISC0_ELF, risc0_zkos_v1compat::V1COMPAT_ELF).encode()
 }
 
-fn risc0_env(iterations: u32) -> Result<ExecutorEnv<'static>> {
+fn risc0_env() -> Result<ExecutorEnv<'static>> {
+    // The guest reads its loop count, which is zero here.
     ExecutorEnv::builder()
-        .write_slice(&iterations.to_le_bytes())
+        .write_slice(&0u32.to_le_bytes())
         .build()
 }
 
-fn execute_risc0(iterations: u32) -> Result<SmokeReport> {
+fn execute_risc0() -> Result<SmokeReport> {
     let binary = risc0_binary();
-    let session = local_executor().execute(risc0_env(iterations)?, &binary)?;
+    let session = local_executor().execute(risc0_env()?, &binary)?;
     ensure!(
         session.exit_code == ExitCode::Halted(0),
         "unexpected RISC0 smoke exit: {:?}",
@@ -179,7 +158,7 @@ fn execute_risc0(iterations: u32) -> Result<SmokeReport> {
 }
 
 #[cfg(feature = "cuda")]
-fn prove_sp1(input: OpcodeLabInput) -> Result<SmokeReport> {
+fn prove_sp1() -> Result<SmokeReport> {
     use sp1_sdk::{
         ProvingKey, SP1Proof,
         blocking::{ProveRequest, ProverClient},
@@ -191,7 +170,7 @@ fn prove_sp1(input: OpcodeLabInput) -> Result<SmokeReport> {
         .setup(SP1_ELF.into())
         .map_err(|error| anyhow::anyhow!("SP1 CUDA setup failed: {error}"))?;
     let proof = prover
-        .prove(&key, sp1_stdin(input))
+        .prove(&key, sp1_stdin()?)
         .compressed()
         .run()
         .map_err(|error| anyhow::anyhow!("SP1 CUDA proof failed: {error}"))?;
@@ -236,7 +215,7 @@ fn verify_risc0(receipt: &risc0_zkvm::Receipt, image_id: risc0_zkvm::Digest) -> 
 }
 
 #[cfg(feature = "cuda")]
-fn prove_risc0(iterations: u32) -> Result<SmokeReport> {
+fn prove_risc0() -> Result<SmokeReport> {
     let binary = risc0_binary();
     let image_id = risc0_zkvm::compute_image_id(&binary)?;
     let opts = risc0_zkvm::ProverOpts::succinct().with_dev_mode(false);
@@ -244,7 +223,7 @@ fn prove_risc0(iterations: u32) -> Result<SmokeReport> {
     // In this exact SDK, CUDA features select CUDA segment and recursion HALs at compile time.
     // Calling the local server directly bypasses RISC0_PROVER and Bonsai selection.
     let receipt = risc0_zkvm::get_prover_server(&opts)?
-        .prove_with_ctx(risc0_env(iterations)?, &context, &binary)?
+        .prove_with_ctx(risc0_env()?, &context, &binary)?
         .receipt;
     verify_risc0(&receipt, image_id)?;
     let mut result = report(
@@ -262,32 +241,13 @@ fn prove_risc0(iterations: u32) -> Result<SmokeReport> {
 }
 
 pub(super) fn run(args: Args) -> Result<()> {
-    // This guard also protects future callers that bypass the CLI validation.
-    ensure!(
-        args.mode != Mode::Prove || cfg!(feature = "cuda"),
-        "sdk-smoke prove requires --features cuda; no CPU/network fallback is allowed"
-    );
-    let json = args
-        .input
-        .as_ref()
-        .map(fs::read_to_string)
-        .transpose()
-        .context("read smoke input")?;
     let result = match (args.proof_type, args.mode) {
-        (ProofType::Sp1, Mode::Execute) => {
-            execute_sp1(parse_sp1_input(json.as_deref().unwrap_or(SP1_INPUT))?)?
-        }
-        (ProofType::Risc0, Mode::Execute) => {
-            execute_risc0(parse_risc0_input(json.as_deref().unwrap_or(RISC0_INPUT))?)?
-        }
+        (ProofType::Sp1, Mode::Execute) => execute_sp1()?,
+        (ProofType::Risc0, Mode::Execute) => execute_risc0()?,
         #[cfg(feature = "cuda")]
-        (ProofType::Sp1, Mode::Prove) => {
-            prove_sp1(parse_sp1_input(json.as_deref().unwrap_or(SP1_INPUT))?)?
-        }
+        (ProofType::Sp1, Mode::Prove) => prove_sp1()?,
         #[cfg(feature = "cuda")]
-        (ProofType::Risc0, Mode::Prove) => {
-            prove_risc0(parse_risc0_input(json.as_deref().unwrap_or(RISC0_INPUT))?)?
-        }
+        (ProofType::Risc0, Mode::Prove) => prove_risc0()?,
         _ => bail!("unsupported SDK smoke backend/mode"),
     };
     if let Some(path) = args.output {
@@ -328,8 +288,8 @@ mod tests {
             vec!["--sp1-prover", "network"],
             vec!["--sp1-prover", "mock"],
             vec!["--aggregate", "missing.json"],
-            vec!["--proof-mode", "compressed"],
             vec!["--elf", "missing.elf"],
+            vec!["--input", "missing.json"],
             vec!["--sp1-network-mode", "reserved"],
         ] {
             let (args, matches) = args(&extra);
@@ -341,19 +301,6 @@ mod tests {
     }
 
     #[test]
-    fn accepts_fixed_inputs_and_rejects_changed_workload() {
-        let input = parse_sp1_input(SP1_INPUT).unwrap();
-        assert_eq!(input.bytecode, [0x60, 1, 0x60, 2, 1, 0]);
-        assert!(
-            parse_sp1_input(&SP1_INPUT.replace("\"target_count\":1", "\"target_count\":2"))
-                .is_err()
-        );
-        assert_eq!(parse_risc0_input(RISC0_INPUT).unwrap(), 0);
-        assert!(parse_risc0_input("{\"iterations\":1}").is_err());
-        assert!(parse_risc0_input("{}").is_err());
-    }
-
-    #[test]
     fn exact_journal_check_rejects_wrong_bytes_and_length() {
         assert!(check_journal(&[1, 2], &[1, 2]).is_ok());
         assert!(check_journal(&[1, 3], &[1, 2]).is_err());
@@ -362,8 +309,8 @@ mod tests {
 
     #[cfg(not(feature = "cuda"))]
     #[test]
-    fn prove_without_cuda_fails_before_reading_input_or_selecting_cpu() {
-        let (args, matches) = args(&["--mode", "prove", "--input", "missing.json"]);
+    fn prove_without_cuda_is_rejected() {
+        let (args, matches) = args(&["--mode", "prove"]);
         let error = validate(&args, &matches).unwrap_err().to_string();
         assert!(error.contains("--features cuda"), "{error}");
     }
@@ -381,7 +328,7 @@ mod tests {
 
     #[test]
     fn cpu_executes_sp1_fixture_with_expected_public_values() {
-        let report = execute_sp1(parse_sp1_input(SP1_INPUT).unwrap()).unwrap();
+        let report = execute_sp1().unwrap();
         assert_eq!(
             report.actual_journal,
             "0x5122fb7425a8c48308cb691e90bf72c00d68db638f065ef886d5909adb3205df"
@@ -392,7 +339,7 @@ mod tests {
 
     #[test]
     fn cpu_executes_risc0_fixture_with_empty_journal() {
-        let report = execute_risc0(0).unwrap();
+        let report = execute_risc0().unwrap();
         assert_eq!(report.actual_journal, "0x");
         assert_eq!(report.accelerator, "cpu");
         assert!(!report.verified);

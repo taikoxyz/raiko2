@@ -151,10 +151,9 @@ Succinct receipt against the program identity and exact expected journal. Networ
 proving are not alternatives in this stage; a CPU-only build rejects `--mode prove`. RISC0 development
 receipts are rejected even when `RISC0_DEV_MODE` is set.
 
-The default inputs are embedded; optionally select their checked-in copies with
-`--input tests/fixtures/cuda-sdk-smoke/sp1-add.json` or `--input tests/fixtures/cuda-sdk-smoke/risc0-loop.json`.
-This stage accepts only these fixed tiny cases. Use the normal launcher stages for other inputs.
-Add `--json-out <report.json>` for the result and `--output <proof.json>` to retain a generated proof.
+The inputs are embedded, so this stage takes no `--input`. Use the normal launcher stages for other
+inputs. Add `--json-out <report.json>` for the result and `--output <proof.json>` to retain a
+generated proof.
 
 A successful image build checks CUDA compilation, not GPU execution. This manual smoke check must
 finish with successful proof verification and the expected journal before recording a GPU pass.

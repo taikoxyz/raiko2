@@ -46,7 +46,7 @@ locally verifies a compressed proof using the image's production guest pair:
 ```bash
 docker compose -f docker/gpu-benchmark/compose.yml run --rm benchmark \
   guest-launcher --stage proposal --mode prove --proof-type sp1 --sp1-prover local \
-  --proof-mode compressed --input /fixtures/proposal-1.json \
+  --input /fixtures/proposal-1.json \
   --output /results/proposal-1.proof.json --json-out /results/proposal-1.report.json
 ```
 
@@ -77,7 +77,7 @@ done
 docker compose -f docker/gpu-benchmark/compose.yml run --rm \
   --volume "${GPU_BENCHMARK_FIXTURES}/sp1-circuits:/root/.sp1/circuits:ro" \
   benchmark guest-launcher --stage proposal --mode prove --proof-type sp1 --sp1-prover local \
-  --proof-mode plonk --aggregate "${proofs[@]}" \
+  --aggregate "${proofs[@]}" \
   --output /results/aggregate.proof.json --json-out /results/aggregate.report.json
 ```
 

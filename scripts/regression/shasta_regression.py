@@ -301,7 +301,6 @@ def build_guest_launcher_cmd(
     guest_bin: str,
     input_path: Path,
     mode: str,
-    proof_mode: str,
     output_path: Optional[Path],
     proof_type: str,
 ) -> List[str]:
@@ -311,8 +310,6 @@ def build_guest_launcher_cmd(
         str(input_path),
         "--mode",
         mode,
-        "--proof-mode",
-        proof_mode,
         "--proof-type",
         proof_type,
     ]
@@ -325,7 +322,6 @@ def run_guest_launcher(
     guest_bin: str,
     input_path: Path,
     mode: str,
-    proof_mode: str,
     output_path: Optional[Path],
     proof_type: str,
 ) -> subprocess.CompletedProcess:
@@ -333,7 +329,6 @@ def run_guest_launcher(
         guest_bin=guest_bin,
         input_path=input_path,
         mode=mode,
-        proof_mode=proof_mode,
         output_path=output_path,
         proof_type=proof_type,
     )
@@ -694,7 +689,6 @@ def main() -> int:
         return 2
 
     guest_mode = "prove" if proof_type == "native" else "execute"
-    proof_mode = "plonk"
     if args.aggregate and args.aggregate > 0:
         if proof_type != "sp1":
             logger.error("Aggregation requires proof_type=sp1.")
@@ -704,7 +698,6 @@ def main() -> int:
                 "Aggregation requested; switching guest-launcher to prove mode."
             )
         guest_mode = "prove"
-        proof_mode = "compressed"
 
     for idx, span in enumerate(selected, start=1):
         proposal_id = span["proposal_id"]
@@ -738,7 +731,6 @@ def main() -> int:
             args.guest_launcher_bin,
             paths["input"],
             guest_mode,
-            proof_mode,
             paths["proof"] if guest_mode == "prove" else None,
             proof_type,
         )

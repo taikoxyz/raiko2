@@ -188,14 +188,11 @@ class TestGuestLauncherCommand(unittest.TestCase):
             guest_bin="/bin/guest-launcher",
             input_path=Path("/tmp/input.json"),
             mode="prove",
-            proof_mode="compressed",
             output_path=Path("/tmp/proof.json"),
             proof_type="sp1",
         )
         self.assertIn("--mode", cmd)
         self.assertIn("prove", cmd)
-        self.assertIn("--proof-mode", cmd)
-        self.assertIn("compressed", cmd)
         self.assertIn("--output", cmd)
         self.assertIn("/tmp/proof.json", cmd)
         self.assertIn("--proof-type", cmd)

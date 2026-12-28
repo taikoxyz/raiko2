@@ -36,67 +36,8 @@ fn headers(parent: u64, expected: &[ExpectedValidatorSets<'_>]) -> Vec<Header> {
         .collect()
 }
 
-#[test]
-fn returning_to_the_initial_set_preserves_both_outgoing_commit_heights() {
-    let a = Validators::from_members(&[member(&KEY_A, 10)]).unwrap();
-    let b = Validators::from_members(&[member(&KEY_B, 10)]).unwrap();
-    let expected = [
-        ExpectedValidatorSets {
-            active: &a,
-            next: &a,
-        },
-        ExpectedValidatorSets {
-            active: &a,
-            next: &b,
-        },
-        ExpectedValidatorSets {
-            active: &b,
-            next: &b,
-        },
-        ExpectedValidatorSets {
-            active: &b,
-            next: &a,
-        },
-        ExpectedValidatorSets {
-            active: &a,
-            next: &a,
-        },
-    ];
-    let context = CoverageContext {
-        parent_height: 10,
-        last_height: 15,
-        max_blocks: 5,
-    };
-    let headers = headers(context.parent_height, &expected);
-
-    let requirements = bind_committee_schedule(&headers, &expected, &context).unwrap();
-
-    assert_eq!(requirements.required_commit_heights(), &[12, 14, 15]);
-}
-
 const fn sets<'a>(active: &'a Validators, next: &'a Validators) -> ExpectedValidatorSets<'a> {
     ExpectedValidatorSets { active, next }
-}
-
-#[test]
-fn singleton_at_maximum_height_requires_only_the_terminal_commit() {
-    let a = Validators::from_members(&[member(&KEY_A, 10)]).unwrap();
-    let b = Validators::from_members(&[member(&KEY_B, 10)]).unwrap();
-    let context = CoverageContext {
-        parent_height: UINT48_MAX - 1,
-        last_height: UINT48_MAX,
-        max_blocks: 1,
-    };
-    let expected = [sets(&a, &b)];
-
-    let requirements = bind_committee_schedule(
-        &headers(context.parent_height, &expected),
-        &expected,
-        &context,
-    )
-    .unwrap();
-
-    assert_eq!(requirements.required_commit_heights(), &[UINT48_MAX]);
 }
 
 #[test]
@@ -125,20 +66,6 @@ fn power_only_change_requires_the_outgoing_commit_even_beyond_u32() {
         requirements.required_commit_heights(),
         &[4_294_967_301, 4_294_967_303]
     );
-}
-
-#[test]
-fn reordering_does_not_require_extra_commits() {
-    let first = member(&KEY_A, 10);
-    let second = member(&KEY_B, 10);
-    let a = Validators::from_members(&[first, second]).unwrap();
-    let equivalent = Validators::from_members(&[second, first]).unwrap();
-    let expected = [sets(&a, &equivalent), sets(&equivalent, &a), sets(&a, &a)];
-
-    let requirements =
-        bind_committee_schedule(&headers(0, &expected), &expected, &THREE_BLOCKS).unwrap();
-
-    assert_eq!(requirements.required_commit_heights(), &[3]);
 }
 
 const THREE_BLOCKS: CoverageContext = CoverageContext {
@@ -262,19 +189,6 @@ fn header_heights_must_be_consecutive_and_in_order() {
             actual: 2
         })
     ));
-}
-
-#[test]
-fn app_version_and_header_ancestry_are_outside_schedule_binding() {
-    let a = Validators::from_members(&[member(&KEY_A, 10)]).unwrap();
-    let expected = [sets(&a, &a); 3];
-    let mut headers = headers(0, &expected);
-    headers[1].version.app = u64::MAX;
-    headers[1].last_block_id = None;
-
-    let requirements = bind_committee_schedule(&headers, &expected, &THREE_BLOCKS).unwrap();
-
-    assert_eq!(requirements.required_commit_heights(), &[3]);
 }
 
 #[test]

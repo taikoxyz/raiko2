@@ -969,17 +969,14 @@ This key storage policy belongs to the standalone `raiko2-sgx-prover`, rather th
 - `rpc.pairs[*].l2_witness_rpc` is optional. When set, witness/debug traffic uses that endpoint
   while the rest of the provider keeps using `l2_rpc`.
 - `prover.sp1.cycle_limit` is the default SP1 network request cycle limit. Optional
-  `prover.sp1.proposal_cycle_limit` and `prover.sp1.aggregation_cycle_limit` override it per
-  stage; request-scoped `prover_args.sp1.cycle_limit` still takes precedence for compatibility.
+  `prover.sp1.proposal_cycle_limit` and `prover.sp1.aggregation_cycle_limit` override it per stage.
 - `prover.sp1.cuda_device_id` selects the CUDA device for `sp1.prover=local` in binaries built with
   the `cuda` feature (default `0`, at most `255`). `prover.sp1.cuda_timeout_secs` (default `7200`, `1`–`604800`)
   bounds one SP1 GPU setup or proof; past it the hung `sp1-gpu-server` is killed and restarted.
-  When SP1 is enabled, other builds reject both keys at startup. Both are operator configuration
-  only and are not accepted as request overrides.
+  When SP1 is enabled, other builds reject both keys at startup.
 - `prover.sp1.network_request_max_attempts` bounds the full SP1 network lifecycle, including a
   request resumed after restart. Exhausting the budget fails the task instead of submitting
-  requests indefinitely. A request-scoped `prover_args.sp1.network_request_max_attempts` may lower
-  this operator-owned cap but cannot raise it.
+  requests indefinitely.
 - `rpc.client.timeout_ms` defaults to `600000` to tolerate slow preflight witness and
   `eth_getProof` RPC calls. It controls provider RPC calls, not remote prover request deadlines.
 - `preflight.verify_checkpoint_l2_rpcs` is an optional map from `rpc.pairs[*].network` to a

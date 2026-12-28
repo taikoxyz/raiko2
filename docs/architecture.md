@@ -26,7 +26,6 @@ The architecture is organized around these invariants:
    exact descriptor until conditional deletion and state finalization complete; only then may a
    later lifecycle publish identical or different bytes under a new manifest generation.
 6. Remote request identifiers are resumable only after their submission checkpoint is durably stored.
-   Request-level SP1 retry configuration may lower, but never raise, the operator limit.
 7. One running instance owns one namespace, and old and replacement instances never overlap.
    Namespaces are isolated persistence domains and never share tasks, artifacts, or checkpoints.
    Multiple roots inside the same namespace may reference the same canonical proof artifact.
@@ -657,13 +656,7 @@ Checkpoint fields are strict: zero deadlines and zero attempts fail closed. SP1 
 and verifies the network mode, fulfillment strategy, timeout, simulation policy, cycle limit, and
 price target before polling a stored request ID. An expired SP1 checkpoint performs a status read against the
 recorded request before any replacement can be submitted, allowing an already-paid fulfillment to be
-recovered. The effective SP1 request attempt limit is:
-
-```text
-min(operator network_request_max_attempts, non-zero request override)
-```
-
-Without an override, the operator value is used. A request cannot raise the configured cost ceiling.
+recovered. `prover.sp1.network_request_max_attempts` limits the SP1 request attempts.
 
 ## Deployment And Migration
 

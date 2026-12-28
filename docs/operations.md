@@ -230,9 +230,8 @@ config; unlike the snippet alone, it also disables `[prover.native]` (enabled by
 other lane the mounted config enables.
 
 Readiness treats any enabled SP1 local runner as using a GPU, even with `prover = "mock"` or
-`mode = "execute"`, because request overrides can switch both to GPU proving. A single-GPU host
-therefore cannot run non-mock `risc0/local` together with `sp1/local`: `/ready` reports both on
-the same GPU. Use `sp1/network`, mock RISC0, or a second GPU.
+`mode = "execute"`. A single-GPU host therefore cannot run non-mock `risc0/local` together with
+`sp1/local`: `/ready` reports both on the same GPU. Use `sp1/network`, mock RISC0, or a second GPU.
 
 - **Runtime store:** production must use `runtime.store.backend = "gcs"`. The memory store is
   process-local, loses every task on restart, and is rejected outside `development`, `local`, and

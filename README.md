@@ -128,7 +128,6 @@ The runtime is governed by these invariants:
 6. Proof manifests are create-only and first-valid-wins. Content is immutable and addressed by
    SHA-256; invalidation binds to one manifest generation and content hash.
 7. Remote proving resumes a request identifier only after its submission checkpoint is durable.
-   Request-level retry settings may lower, but never raise, operator-owned limits.
 8. Durable deployments use separate state and proof-object repository semantics over one configured
    GCS namespace; memory mode is explicitly ephemeral and requires an opt-in outside local
    environments. The service does not dual-write or automatically fail over between backends.

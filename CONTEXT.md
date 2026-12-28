@@ -7,13 +7,10 @@ task and artifact identity, publication, runtime storage, and proof URIs live in
 [CONCEPTS.md](CONCEPTS.md). This file records only request-domain terminology and contextual usage
 rules.
 
-- **Proposal proof**: A proof for one Taiko proposal. Public prover interfaces should use this term
-  instead of the v3 `batch` wording. The covered L2 blocks are contiguous; the HTTP prover
-  v4 request carries an inclusive `l2_block_number_start`/`l2_block_number_end` range instead of
-  the legacy `l2_block_numbers` list.
+- **Proposal proof**: A proof for one Taiko proposal. The covered L2 blocks are contiguous; the v4
+  request carries an inclusive `l2_block_number_start`/`l2_block_number_end` range.
 - **Aggregation proof**: A proof that aggregates multiple proposal proofs for submission.
-- **Concrete proof type**: A caller-selected prover backend such as `risc0` or `sp1`. It excludes
-  policy names such as `zk_any`.
+- **Concrete proof type**: A caller-selected prover backend such as `risc0` or `sp1`.
 - **Prover backlog**: Non-terminal prover work for one concrete proof type. `clean=true` means the
   selected proof type has no backlog; it does not mean every prover backend is clean.
 - **Proposal fork**: The Taiko proposal rules active for a network and proposal, such as Shasta or

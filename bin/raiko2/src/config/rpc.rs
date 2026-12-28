@@ -337,36 +337,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rpc_config_default_timeout_matches_provider_default() {
-        let config = RpcConfig::default();
-
-        assert_eq!(config.client.timeout_ms, DEFAULT_RPC_TIMEOUT_MS);
-        assert_eq!(
-            config.provider_client_config().timeout_ms,
-            DEFAULT_RPC_TIMEOUT_MS
-        );
-    }
-
-    #[test]
     fn rpc_pair_beacon_rpc_overrides_l1_chain_spec() {
         let beacon_rpc = "https://beacon.example.test/".to_string();
-        let config = RpcConfig {
-            pairs: vec![NetworkPairConfig {
-                network: "taiko_dev".to_string(),
-                l1_network: "taiko_dev_l1".to_string(),
-                l1_rpc: Some("https://l1.example.test/".to_string()),
-                beacon_rpc: Some(beacon_rpc.clone()),
-                l2_rpc: Some("https://l2.example.test/".to_string()),
-                l2_provider: L2ProviderKind::Reth,
-                l2_witness_rpc: None,
-                sp1_verifier_rpc_url: None,
-                sp1_verifier_address: None,
-            }],
-            ..Default::default()
-        };
+        let mut config = RpcConfig::default();
+        config.pairs[0].beacon_rpc = Some(beacon_rpc.clone());
 
         let pair = config
-            .resolve_pair("taiko_dev", "taiko_dev_l1")
+            .resolve_pair("taiko_hoodi", "hoodi")
             .expect("pair should resolve");
 
         assert_eq!(
@@ -377,20 +354,8 @@ mod tests {
 
     #[test]
     fn rpc_config_rejects_invalid_beacon_rpc_url() {
-        let config = RpcConfig {
-            pairs: vec![NetworkPairConfig {
-                network: "taiko_dev".to_string(),
-                l1_network: "taiko_dev_l1".to_string(),
-                l1_rpc: Some("https://l1.example.test/".to_string()),
-                beacon_rpc: Some("not-a-valid-url".to_string()),
-                l2_rpc: Some("https://l2.example.test/".to_string()),
-                l2_provider: L2ProviderKind::Reth,
-                l2_witness_rpc: None,
-                sp1_verifier_rpc_url: None,
-                sp1_verifier_address: None,
-            }],
-            ..Default::default()
-        };
+        let mut config = RpcConfig::default();
+        config.pairs[0].beacon_rpc = Some("not-a-valid-url".to_string());
 
         let err = config
             .validate_base()

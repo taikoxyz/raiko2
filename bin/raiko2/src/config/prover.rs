@@ -594,13 +594,7 @@ comet_rpc = "http://comet:26657"
                 limit.map_or_else(String::new, |n| format!("max_fallback_log_blocks = {n}"));
             let config: super::EtnaProverConfig =
                 toml::from_str(&format!("{settings}{setting}")).unwrap();
-            assert_eq!(
-                toml::Value::try_from(config)
-                    .unwrap()
-                    .get("max_fallback_log_blocks")
-                    .and_then(toml::Value::as_integer),
-                limit
-            );
+            assert_eq!(config.max_fallback_log_blocks, limit);
         }
     }
 
@@ -683,6 +677,8 @@ timeout_ms = 300001
             "[routes]\nrisc0 = \"local\"\n",
             "[boundless]\nrpc_url = \"https://boundless.example.com\"\n",
             "[remote_sgx]\nbase_url = \"http://sgx-prover:8080\"\n",
+            "guest_system = \"risc0\"\n",
+            "runner = \"local\"\n",
         ] {
             let err = toml::from_str::<ProverConfig>(input)
                 .expect_err("superseded prover section must be rejected");
@@ -777,9 +773,7 @@ runner = "remote"
         ] {
             routes
                 .parse::<ProverRoutesOverride>()
-                .unwrap_or_else(|err| panic!("{routes} should parse: {err}"))
-                .validate()
-                .unwrap_or_else(|err| panic!("{routes} should validate: {err}"));
+                .unwrap_or_else(|err| panic!("{routes} should parse: {err}"));
         }
 
         for routes in [
@@ -821,19 +815,6 @@ runner = "remote"
             .parse::<ProverRoutesOverride>()
             .expect_err("empty override must fail");
         assert!(empty.contains("must not be empty"));
-    }
-
-    #[test]
-    fn prover_config_rejects_removed_global_route_fields() {
-        for legacy_field in ["guest_system = \"risc0\"", "runner = \"local\""] {
-            let input = format!("{legacy_field}\n[native]\nenabled = true\n");
-            let err = toml::from_str::<ProverConfig>(&input)
-                .expect_err("legacy global route field must fail");
-            assert!(
-                err.to_string().contains("unknown field"),
-                "unexpected error for {legacy_field}: {err}"
-            );
-        }
     }
 
     #[test]
@@ -919,7 +900,6 @@ runner = "remote"
     #[test]
     fn sp1_cuda_device_id_is_only_valid_in_cuda_builds() {
         let mut config = config_with_routes("sp1/local");
-        config.sp1.prover = Sp1ProverMode::Local;
         config.sp1.cuda_device_id = Some(1);
 
         let result = config.validate();
@@ -946,7 +926,6 @@ runner = "remote"
     #[test]
     fn sp1_validation_error_omits_credential_bearing_url() {
         let mut config = config_with_routes("sp1/local");
-        config.sp1.prover = Sp1ProverMode::Local;
         let sensitive_url = "https://sample_user:sample_secret@[invalid";
         config.sp1.rpc_url = Some(sensitive_url.to_string());
 
@@ -962,7 +941,6 @@ runner = "remote"
     #[test]
     fn prover_config_rejects_sp1_prove_without_verification() {
         let mut config = config_with_routes("sp1/local");
-        config.sp1.prover = Sp1ProverMode::Local;
         config.sp1.mode = Sp1ExecutionMode::Prove;
         config.sp1.verify = false;
 

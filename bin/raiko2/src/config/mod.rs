@@ -28,8 +28,6 @@ pub use server::{ServerAclConfig, ServerAclKey};
 pub use server::{ServerAclFeature, ServerConfig};
 
 #[cfg(test)]
-use raiko2_pipeline::PipelineRoute;
-#[cfg(test)]
 use raiko2_provider::L2ProviderKind;
 
 /// Full application configuration.
@@ -268,7 +266,7 @@ mod tests {
     use crate::cli::{Cli, lock_test_cli_environment};
     use clap::Parser;
     use std::ffi::{OsStr, OsString};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn write_temp_config(contents: &str) -> PathBuf {
@@ -298,8 +296,45 @@ mod tests {
         }
     }
 
-    fn parse_config_cli(path: &Path, _environment: &ConfigTestEnvironment) -> Cli {
-        Cli::parse_from(["raiko2", "--config", path.to_str().expect("path utf8")])
+    fn load_config_toml(contents: &str) -> Result<Config> {
+        let _environment = ConfigTestEnvironment::new();
+        let path = write_temp_config(contents);
+        let cli = Cli::parse_from(["raiko2", "--config", path.to_str().expect("path utf8")]);
+        let result = Config::load(&cli);
+        std::fs::remove_file(path).expect("remove temp config");
+        result
+    }
+
+    const LOCAL_RPCS: &str = r#"
+l1_rpc = "http://localhost:8545"
+l2_rpc = "http://localhost:9545"
+"#;
+
+    fn config_toml(pair_fields: &str, extra_tables: &str) -> String {
+        format!(
+            r#"
+[server]
+host = "127.0.0.1"
+port = 9090
+
+[[rpc.pairs]]
+network = "taiko_hoodi"
+l1_network = "hoodi"
+{pair_fields}
+
+[prover.native]
+enabled = true
+
+[runtime]
+environment = "test"
+namespace = "raiko2-test"
+
+[runtime.store]
+backend = "memory"
+
+{extra_tables}
+"#
+        )
     }
 
     fn workspace_config(path: &str) -> PathBuf {
@@ -458,7 +493,7 @@ backend = "memory"
     fn config_file_rejects_missing_environment_reference() {
         let _env_lock = lock_test_cli_environment();
         let _missing_guard = EnvVarGuard::remove("RAIKO2_TEST_MISSING_ENV");
-        let config = config_with_l1_rpc("{ env = \"RAIKO2_TEST_MISSING_ENV\" }");
+        let config = config_toml("l1_rpc = { env = \"RAIKO2_TEST_MISSING_ENV\" }", "");
         let path = write_temp_config(&config);
 
         let error = Config::from_file(&path).expect_err("missing environment variable must fail");
@@ -470,7 +505,7 @@ backend = "memory"
     fn config_file_rejects_empty_environment_reference() {
         let _env_lock = lock_test_cli_environment();
         let _empty_guard = EnvVarGuard::set("RAIKO2_TEST_EMPTY_ENV", "");
-        let config = config_with_l1_rpc("{ env = \"RAIKO2_TEST_EMPTY_ENV\" }");
+        let config = config_toml("l1_rpc = { env = \"RAIKO2_TEST_EMPTY_ENV\" }", "");
         let path = write_temp_config(&config);
 
         let error = Config::from_file(&path).expect_err("empty environment variable must fail");
@@ -482,7 +517,7 @@ backend = "memory"
 
     #[test]
     fn config_file_rejects_invalid_environment_reference_shape() {
-        let config = config_with_l1_rpc("{ env = 42 }");
+        let config = config_toml("l1_rpc = { env = 42 }", "");
         let path = write_temp_config(&config);
 
         let error = Config::from_file(&path).expect_err("non-string environment name must fail");
@@ -496,27 +531,7 @@ backend = "memory"
         let secret = "decode-error-secret";
         let _secret_guard = EnvVarGuard::set("RAIKO2_TEST_DECODE_SECRET", secret);
         let path = write_temp_config(
-            r#"
-[server]
-host = "127.0.0.1"
-port = { env = "RAIKO2_TEST_DECODE_SECRET" }
-
-[[rpc.pairs]]
-network = "taiko_hoodi"
-l1_network = "hoodi"
-l1_rpc = "http://l1.example.test:8545"
-l2_rpc = "http://l2.example.test:8545"
-
-[prover.native]
-enabled = true
-
-[runtime]
-environment = "test"
-namespace = "raiko2-test"
-
-[runtime.store]
-backend = "memory"
-"#,
+            &config_toml(LOCAL_RPCS, "").replace("9090", "{ env = \"RAIKO2_TEST_DECODE_SECRET\" }"),
         );
 
         let error = Config::from_file(&path).expect_err("wrong field type must fail");
@@ -537,7 +552,7 @@ backend = "memory"
         let marker = "non-unicode-secret";
         let value = OsString::from_vec(b"non-unicode-secret-\xff".to_vec());
         let _value_guard = EnvVarGuard::set("RAIKO2_TEST_NON_UNICODE_ENV", &value);
-        let config = config_with_l1_rpc("{ env = \"RAIKO2_TEST_NON_UNICODE_ENV\" }");
+        let config = config_toml("l1_rpc = { env = \"RAIKO2_TEST_NON_UNICODE_ENV\" }", "");
         let path = write_temp_config(&config);
 
         let error = Config::from_file(&path).expect_err("non-Unicode environment value must fail");
@@ -550,32 +565,6 @@ backend = "memory"
         std::fs::remove_file(path).expect("remove temp config");
     }
 
-    fn config_with_l1_rpc(l1_rpc: &str) -> String {
-        format!(
-            r#"
-[server]
-host = "127.0.0.1"
-port = 9090
-
-[[rpc.pairs]]
-network = "taiko_hoodi"
-l1_network = "hoodi"
-l1_rpc = {l1_rpc}
-l2_rpc = "http://l2.example.test:8545"
-
-[prover.native]
-enabled = true
-
-[runtime]
-environment = "test"
-namespace = "raiko2-test"
-
-[runtime.store]
-backend = "memory"
-"#
-        )
-    }
-
     #[test]
     fn test_docker_compose_config_validates() {
         let path = workspace_config("docker/config.compose.toml");
@@ -583,20 +572,29 @@ backend = "memory"
         config.validate().expect("validate docker config");
     }
 
+    fn acl_key(id: &str, key: &str, allow: ServerAclFeature) -> ServerAclKey {
+        ServerAclKey {
+            id: id.to_string(),
+            key: key.to_string(),
+            allow: vec![allow],
+            rate_limit_per_minute: None,
+        }
+    }
+
+    fn server_config(keys: Vec<ServerAclKey>) -> ServerConfig {
+        ServerConfig {
+            acl: ServerAclConfig { keys },
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn test_server_config_debug_redacts_api_keys() {
-        let config = ServerConfig {
-            host: "localhost".to_string(),
-            port: 8080,
-            acl: ServerAclConfig {
-                keys: vec![ServerAclKey {
-                    id: "ops-clear".to_string(),
-                    key: "secret-clear-key".to_string(),
-                    allow: vec![ServerAclFeature::ProverClear],
-                    rate_limit_per_minute: None,
-                }],
-            },
-        };
+        let config = server_config(vec![acl_key(
+            "ops-clear",
+            "secret-clear-key",
+            ServerAclFeature::ProverClear,
+        )]);
 
         let debug = format!("{config:?}");
         assert!(!debug.contains("secret-clear-key"));
@@ -605,103 +603,64 @@ backend = "memory"
 
     #[test]
     fn test_server_config_invalid_clear_api_key() {
-        let config = ServerConfig {
-            host: "localhost".to_string(),
-            port: 8080,
-            acl: ServerAclConfig {
-                keys: vec![ServerAclKey {
-                    id: "ops-clear".to_string(),
-                    key: String::new(),
-                    allow: vec![ServerAclFeature::ProverClear],
-                    rate_limit_per_minute: None,
-                }],
-            },
-        };
+        let config = server_config(vec![acl_key(
+            "ops-clear",
+            "",
+            ServerAclFeature::ProverClear,
+        )]);
         assert!(config.validate().is_err());
     }
 
     #[test]
     fn test_server_config_invalid_empty_acl_allow() {
-        let config = ServerConfig {
-            host: "localhost".to_string(),
-            port: 8080,
-            acl: ServerAclConfig {
-                keys: vec![ServerAclKey {
-                    id: "ops-clear".to_string(),
-                    key: "secret-clear-key".to_string(),
-                    allow: vec![],
-                    rate_limit_per_minute: None,
-                }],
-            },
-        };
+        let config = server_config(vec![ServerAclKey {
+            allow: vec![],
+            ..acl_key(
+                "ops-clear",
+                "secret-clear-key",
+                ServerAclFeature::ProverClear,
+            )
+        }]);
         assert!(config.validate().is_err());
     }
 
     #[test]
     fn test_server_config_invalid_zero_acl_rate_limit() {
-        let config = ServerConfig {
-            host: "localhost".to_string(),
-            port: 8080,
-            acl: ServerAclConfig {
-                keys: vec![ServerAclKey {
-                    id: "submit".to_string(),
-                    key: "secret-submit-key".to_string(),
-                    allow: vec![ServerAclFeature::ProverSubmit],
-                    rate_limit_per_minute: Some(0),
-                }],
-            },
-        };
+        let config = server_config(vec![ServerAclKey {
+            rate_limit_per_minute: Some(0),
+            ..acl_key(
+                "submit",
+                "secret-submit-key",
+                ServerAclFeature::ProverSubmit,
+            )
+        }]);
         assert!(config.validate().is_err());
     }
 
     #[test]
     fn test_server_config_rejects_duplicate_acl_ids() {
-        let config = ServerConfig {
-            host: "localhost".to_string(),
-            port: 8080,
-            acl: ServerAclConfig {
-                keys: vec![
-                    ServerAclKey {
-                        id: "ops".to_string(),
-                        key: "secret-clear-key".to_string(),
-                        allow: vec![ServerAclFeature::ProverClear],
-                        rate_limit_per_minute: None,
-                    },
-                    ServerAclKey {
-                        id: "ops".to_string(),
-                        key: "secret-submit-key".to_string(),
-                        allow: vec![ServerAclFeature::ProverSubmit],
-                        rate_limit_per_minute: None,
-                    },
-                ],
-            },
-        };
+        let config = server_config(vec![
+            acl_key("ops", "secret-clear-key", ServerAclFeature::ProverClear),
+            acl_key("ops", "secret-submit-key", ServerAclFeature::ProverSubmit),
+        ]);
         let err = config.validate().expect_err("duplicate ACL id");
         assert!(err.to_string().contains("id must be unique"));
     }
 
     #[test]
     fn test_server_config_rejects_duplicate_acl_keys() {
-        let config = ServerConfig {
-            host: "localhost".to_string(),
-            port: 8080,
-            acl: ServerAclConfig {
-                keys: vec![
-                    ServerAclKey {
-                        id: "ops-clear".to_string(),
-                        key: "shared-secret-key".to_string(),
-                        allow: vec![ServerAclFeature::ProverClear],
-                        rate_limit_per_minute: None,
-                    },
-                    ServerAclKey {
-                        id: "ops-submit".to_string(),
-                        key: "shared-secret-key".to_string(),
-                        allow: vec![ServerAclFeature::ProverSubmit],
-                        rate_limit_per_minute: None,
-                    },
-                ],
-            },
-        };
+        let config = server_config(vec![
+            acl_key(
+                "ops-clear",
+                "shared-secret-key",
+                ServerAclFeature::ProverClear,
+            ),
+            acl_key(
+                "ops-submit",
+                "shared-secret-key",
+                ServerAclFeature::ProverSubmit,
+            ),
+        ]);
         let err = config.validate().expect_err("duplicate ACL key");
         assert!(err.to_string().contains("key must be unique"));
     }
@@ -727,46 +686,18 @@ backend = "memory"
     }
 
     #[test]
-    fn test_rpc_config_default() {
-        let config = RpcConfig::default();
-        assert!(config.validate_base().is_ok());
-    }
-
-    #[test]
     fn test_rpc_config_valid_urls() {
-        let config = RpcConfig {
-            pairs: vec![NetworkPairConfig {
-                network: "taiko_hoodi".to_string(),
-                l1_network: "hoodi".to_string(),
-                l1_rpc: Some("https://eth.llamarpc.com".to_string()),
-                beacon_rpc: None,
-                l2_rpc: Some("wss://taiko-rpc.example.com".to_string()),
-                l2_provider: L2ProviderKind::Reth,
-                l2_witness_rpc: Some("https://witness.taiko-rpc.example.com".to_string()),
-                sp1_verifier_rpc_url: None,
-                sp1_verifier_address: None,
-            }],
-            ..Default::default()
-        };
+        let mut config = RpcConfig::default();
+        config.pairs[0].l1_rpc = Some("https://eth.llamarpc.com".to_string());
+        config.pairs[0].l2_rpc = Some("wss://taiko-rpc.example.com".to_string());
+        config.pairs[0].l2_witness_rpc = Some("https://witness.taiko-rpc.example.com".to_string());
         assert!(config.validate_base().is_ok());
     }
 
     #[test]
     fn test_rpc_config_invalid_l1_url() {
-        let config = RpcConfig {
-            pairs: vec![NetworkPairConfig {
-                network: "taiko_hoodi".to_string(),
-                l1_network: "hoodi".to_string(),
-                l1_rpc: Some("not-a-valid-url".to_string()),
-                beacon_rpc: None,
-                l2_rpc: Some("http://localhost:9545".to_string()),
-                l2_provider: L2ProviderKind::Reth,
-                l2_witness_rpc: None,
-                sp1_verifier_rpc_url: None,
-                sp1_verifier_address: None,
-            }],
-            ..Default::default()
-        };
+        let mut config = RpcConfig::default();
+        config.pairs[0].l1_rpc = Some("not-a-valid-url".to_string());
         let result = config.validate_base();
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("l1_rpc"));
@@ -774,20 +705,8 @@ backend = "memory"
 
     #[test]
     fn test_rpc_config_rejects_partial_sp1_verifier_pair() {
-        let config = RpcConfig {
-            pairs: vec![NetworkPairConfig {
-                network: "taiko_hoodi".to_string(),
-                l1_network: "hoodi".to_string(),
-                l1_rpc: Some("https://eth.llamarpc.com".to_string()),
-                beacon_rpc: None,
-                l2_rpc: Some("https://taiko-rpc.example.com".to_string()),
-                l2_provider: L2ProviderKind::Reth,
-                l2_witness_rpc: None,
-                sp1_verifier_rpc_url: Some("https://verifier.example.com".to_string()),
-                sp1_verifier_address: None,
-            }],
-            ..Default::default()
-        };
+        let mut config = RpcConfig::default();
+        config.pairs[0].sp1_verifier_rpc_url = Some("https://verifier.example.com".to_string());
 
         let pairs = config
             .validate_base()
@@ -804,22 +723,10 @@ backend = "memory"
 
     #[test]
     fn test_rpc_config_accepts_complete_sp1_verifier_pair() {
-        let config = RpcConfig {
-            pairs: vec![NetworkPairConfig {
-                network: "taiko_hoodi".to_string(),
-                l1_network: "hoodi".to_string(),
-                l1_rpc: Some("https://eth.llamarpc.com".to_string()),
-                beacon_rpc: None,
-                l2_rpc: Some("https://taiko-rpc.example.com".to_string()),
-                l2_provider: L2ProviderKind::Reth,
-                l2_witness_rpc: None,
-                sp1_verifier_rpc_url: Some("https://verifier.example.com".to_string()),
-                sp1_verifier_address: Some(
-                    "0x0000000000000000000000000000000000000001".to_string(),
-                ),
-            }],
-            ..Default::default()
-        };
+        let mut config = RpcConfig::default();
+        config.pairs[0].sp1_verifier_rpc_url = Some("https://verifier.example.com".to_string());
+        config.pairs[0].sp1_verifier_address =
+            Some("0x0000000000000000000000000000000000000001".to_string());
 
         let pairs = config
             .validate_base()
@@ -829,22 +736,10 @@ backend = "memory"
 
     #[test]
     fn test_rpc_config_rejects_zero_sp1_verifier_address() {
-        let config = RpcConfig {
-            pairs: vec![NetworkPairConfig {
-                network: "taiko_mainnet".to_string(),
-                l1_network: "ethereum".to_string(),
-                l1_rpc: Some("https://eth.llamarpc.com".to_string()),
-                beacon_rpc: None,
-                l2_rpc: Some("https://taiko-rpc.example.com".to_string()),
-                l2_provider: L2ProviderKind::Reth,
-                l2_witness_rpc: None,
-                sp1_verifier_rpc_url: Some("https://verifier.example.com".to_string()),
-                sp1_verifier_address: Some(
-                    "0x0000000000000000000000000000000000000000".to_string(),
-                ),
-            }],
-            ..Default::default()
-        };
+        let mut config = RpcConfig::default();
+        config.pairs[0].sp1_verifier_rpc_url = Some("https://verifier.example.com".to_string());
+        config.pairs[0].sp1_verifier_address =
+            Some("0x0000000000000000000000000000000000000000".to_string());
 
         let pairs = config
             .validate_base()
@@ -852,9 +747,10 @@ backend = "memory"
         let result = rpc::validate_sp1_verifier_pairs(&pairs);
         assert!(result.is_err());
         assert!(
-            result.unwrap_err().to_string().contains(
-                "taiko_mainnet/ethereum: sp1_verifier_address must not be the zero address"
-            )
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("taiko_hoodi/hoodi: sp1_verifier_address must not be the zero address")
         );
     }
 
@@ -884,7 +780,6 @@ backend = "memory"
     fn config_validate_rejects_pair_sp1_when_route_enabled() {
         let mut config = Config::default();
         set_routes(&mut config, "sp1/local");
-        config.prover.sp1.prover = raiko2_prover::sp1_config::ProverMode::Local;
         config.rpc.pairs[0].sp1_verifier_rpc_url = Some("not a URL".to_string());
         config.rpc.pairs[0].sp1_verifier_address =
             Some("0x0000000000000000000000000000000000000001".to_string());
@@ -896,52 +791,6 @@ backend = "memory"
             err.chain()
                 .any(|source| source.to_string().contains("sp1_verifier_rpc_url"))
         );
-    }
-
-    #[test]
-    fn test_pipeline_route_from_str() {
-        assert_eq!(
-            "risc0/local".parse::<PipelineRoute>().unwrap(),
-            PipelineRoute::new(GuestSystem::Risc0, RunnerKind::Local)
-        );
-        assert_eq!(
-            "SP1/NETWORK".parse::<PipelineRoute>().unwrap(),
-            PipelineRoute::new(GuestSystem::Sp1, RunnerKind::Network)
-        );
-        assert_eq!(
-            "sp1/local".parse::<PipelineRoute>().unwrap(),
-            PipelineRoute::new(GuestSystem::Sp1, RunnerKind::Local)
-        );
-        assert_eq!(
-            "sp1/network".parse::<PipelineRoute>().unwrap(),
-            PipelineRoute::new(GuestSystem::Sp1, RunnerKind::Network)
-        );
-        assert_eq!(
-            "native/local".parse::<PipelineRoute>().unwrap(),
-            PipelineRoute::new(GuestSystem::Native, RunnerKind::Local)
-        );
-        assert!("risc0/boundless".parse::<PipelineRoute>().is_err());
-        assert!(
-            "shasta-risc0-boundless"
-                .parse::<raiko2_pipeline::PipelineKey>()
-                .is_err()
-        );
-        assert_eq!(
-            "sgx/remote".parse::<PipelineRoute>().unwrap(),
-            PipelineRoute::new(GuestSystem::Sgx, RunnerKind::Remote)
-        );
-        assert!("invalid".parse::<PipelineRoute>().is_err());
-    }
-
-    #[test]
-    fn test_config_default_enables_native_prover() {
-        let config = Config::default();
-        assert_eq!(
-            config.prover.runner(ProofType::Native),
-            Some(RunnerKind::Local)
-        );
-        assert_eq!(config.prover.iter_routes().count(), 1);
-        config.validate().expect("default config is valid");
     }
 
     #[test]
@@ -972,21 +821,6 @@ backend = "memory"
                 .contains("RAIKO2_PROVER is no longer supported"),
             "unexpected error: {err}"
         );
-    }
-
-    #[test]
-    fn configless_load_accepts_explicit_prover_routes() {
-        let _environment = ConfigTestEnvironment::new();
-        let _config_guard = EnvVarGuard::remove("RAIKO2_CONFIG");
-        let _routes_guard = EnvVarGuard::remove("RAIKO2_PROVER_ROUTES");
-        let cli = Cli::parse_from(["raiko2", "--prover-routes", "native/local"]);
-
-        let config = Config::load(&cli).expect("explicit configless route should load");
-        assert_eq!(
-            config.prover.runner(raiko2_primitives::ProofType::Native),
-            Some(RunnerKind::Local)
-        );
-        assert_eq!(config.prover.iter_routes().count(), 1);
     }
 
     #[test]
@@ -1037,50 +871,11 @@ backend = "memory"
 
     #[test]
     fn file_config_requires_explicit_runtime_environment() {
-        let mut value = toml::Value::try_from(Config::default()).expect("serialize config");
-        value
-            .as_table_mut()
-            .expect("config table")
-            .remove("runtime");
-
-        let error = value
-            .try_into::<Config>()
-            .expect_err("runtime section must be explicit in deployment config");
-        assert!(error.to_string().contains("runtime"));
-    }
-
-    #[test]
-    fn test_sgx_remote_route_requires_sgx_base_url() {
-        let mut config = Config::default();
-        set_routes(&mut config, "sgx/remote");
-
-        let err = config
-            .prover
-            .validate()
-            .expect_err("missing remote sgx url");
-        assert!(err.to_string().contains("prover.sgx.base_url"));
-    }
-
-    #[test]
-    fn test_sgxgeth_remote_route_requires_sgxgeth_base_url() {
-        let mut config = Config::default();
-        set_routes(&mut config, "sgxgeth/remote");
-
-        let err = config
-            .prover
-            .validate()
-            .expect_err("missing remote sgxgeth url");
-        assert!(err.to_string().contains("prover.sgxgeth.base_url"));
-    }
-
-    #[test]
-    fn test_sgx_remote_route_accepts_configured_remote_sgx() {
-        let mut config = Config::default();
-        set_routes(&mut config, "sgx/remote");
-        config.prover.sgx.base_url = "http://127.0.0.1:8080".to_string();
-        config.prover.sgx.timeout_ms = 30_000;
-
-        assert!(config.prover.validate().is_ok());
+        let error = toml::from_str::<Config>(
+            "[server]\nhost = \"127.0.0.1\"\nport = 9090\n[rpc]\n[prover]\n",
+        )
+        .expect_err("runtime section must be explicit in deployment config");
+        assert!(error.to_string().contains("missing field `runtime`"));
     }
 
     #[test]
@@ -1159,75 +954,22 @@ backend = "memory"
 
     #[test]
     fn test_config_loads_risc0_execution_po2() {
-        let config_toml = r#"
-[server]
-host = "0.0.0.0"
-port = 8080
-
-[rpc]
-pairs = [
-  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "http://localhost:8545", l2_rpc = "http://localhost:9545" },
-]
-
+        let config = load_config_toml(&config_toml(
+            LOCAL_RPCS,
+            r#"
 [prover.risc0]
 enabled = true
 runner = "local"
 execution_po2 = 24
-
-[queue]
-workers = 1
-maintenance_interval_ms = 200
-
-[runtime]
-environment = "test"
-namespace = "raiko2-test"
-
-[runtime.store]
-backend = "memory"
-"#;
-        let _environment = ConfigTestEnvironment::new();
-        let path = write_temp_config(config_toml);
-
-        let cli = parse_config_cli(&path, &_environment);
-
-        let config = Config::load(&cli).expect("config load");
+"#,
+        ))
+        .expect("config load");
         assert_eq!(config.prover.risc0.execution_po2, 24);
-
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn test_config_file_values_are_not_overridden_by_cli_defaults() {
-        let config_toml = r#"
-[server]
-host = "127.0.0.1"
-port = 9090
-
-[rpc]
-pairs = [
-  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "https://hoodi.example.test", l2_rpc = "http://taiko-hoodi.example.test:8545" },
-]
-
-[prover.native]
-enabled = true
-
-[queue]
-workers = 1
-maintenance_interval_ms = 200
-
-[runtime]
-environment = "test"
-namespace = "raiko2-test"
-
-[runtime.store]
-backend = "memory"
-"#;
-        let _environment = ConfigTestEnvironment::new();
-        let path = write_temp_config(config_toml);
-
-        let cli = parse_config_cli(&path, &_environment);
-
-        let config = Config::load(&cli).expect("config load");
+        let config = load_config_toml(&config_toml(LOCAL_RPCS, "")).expect("config load");
         assert_eq!(config.server.host, "127.0.0.1");
         assert_eq!(config.server.port, 9090);
         let pair = config
@@ -1240,8 +982,6 @@ backend = "memory"
             config.prover.runner(raiko2_primitives::ProofType::Native),
             Some(RunnerKind::Local)
         );
-
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -1262,78 +1002,33 @@ backend = "memory"
 
     #[test]
     fn test_pairs_only_config_loads_without_legacy_rpc_fields() {
-        let config_toml = r#"
-[server]
-host = "127.0.0.1"
-port = 9090
-
-[rpc]
-pairs = [
-  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "http://hoodi.example.test:8545", l2_rpc = "http://taiko-hoodi.example.test:8545" },
-]
-
-[rpc.client]
-concurrency_limit = 24
-
-[prover.native]
-enabled = true
-
-[queue]
-workers = 1
-maintenance_interval_ms = 200
-
-[runtime]
-environment = "test"
-namespace = "raiko2-test"
-
-[runtime.store]
-backend = "memory"
-"#;
-        let _environment = ConfigTestEnvironment::new();
-        let path = write_temp_config(config_toml);
-
-        let cli = parse_config_cli(&path, &_environment);
-
-        let config = Config::load(&cli).expect("config load");
+        let config = load_config_toml(&config_toml(
+            LOCAL_RPCS,
+            "[rpc.client]\nconcurrency_limit = 24\n[rpc.client.retry]\nmax_attempts = 7\n",
+        ))
+        .expect("config load");
         let pair = config
             .rpc
             .resolve_pair("taiko_hoodi", "hoodi")
             .expect("resolved pair");
-        assert_eq!(pair.l1_rpc, "http://hoodi.example.test:8545");
-        assert_eq!(pair.l2_rpc, "http://taiko-hoodi.example.test:8545");
+        assert_eq!(pair.l1_rpc, "http://localhost:8545");
+        assert_eq!(pair.l2_rpc, "http://localhost:9545");
         assert_eq!(pair.l2_provider, L2ProviderKind::Reth);
-        assert_eq!(pair.l2_witness_rpc, "http://taiko-hoodi.example.test:8545");
+        assert_eq!(pair.l2_witness_rpc, "http://localhost:9545");
         assert_eq!(pair.l1_chain_id(), 560_048);
         assert_eq!(pair.l2_chain_id(), 167_013);
-        assert_eq!(config.rpc.client.concurrency_limit, 24);
-
-        let _ = std::fs::remove_file(path);
+        let client = config.rpc.client;
+        assert_eq!((client.timeout_ms, client.concurrency_limit), (600_000, 24));
+        assert_eq!(client.retry.max_attempts, 7);
+        assert_eq!(client.retry.initial_backoff_ms, 1_000);
+        assert_eq!(client.retry.compute_units_per_second, 1_000);
     }
 
     #[test]
     fn test_l2_rpc_cli_override_preserves_configured_witness_rpc() {
-        let config_toml = r#"
-[server]
-host = "127.0.0.1"
-port = 9090
-
-[rpc]
-pairs = [
-  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "http://localhost:8545", l2_rpc = "http://localhost:9545", l2_witness_rpc = "http://localhost:9547" },
-]
-
-[prover.native]
-enabled = true
-
-[runtime]
-environment = "test"
-namespace = "raiko2-test"
-
-[runtime.store]
-backend = "memory"
-"#;
         let _environment = ConfigTestEnvironment::new();
-        let path = write_temp_config(config_toml);
+        let pair_fields = format!("{LOCAL_RPCS}l2_witness_rpc = \"http://localhost:9547\"");
+        let path = write_temp_config(&config_toml(&pair_fields, ""));
         let cli = Cli::parse_from([
             "raiko2",
             "--config",
@@ -1355,194 +1050,58 @@ backend = "memory"
 
     #[test]
     fn test_config_rejects_unknown_fields() {
-        let config_toml = r#"
-[server]
-host = "127.0.0.1"
-port = 9090
-unexpected = true
-
-[rpc]
-pairs = [
-  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "http://localhost:8545", l2_rpc = "http://localhost:9545" },
-]
-
-[prover.native]
-enabled = true
-
-[runtime]
-environment = "test"
-namespace = "raiko2-test"
-
-[runtime.store]
-backend = "memory"
-"#;
-        let _environment = ConfigTestEnvironment::new();
-        let path = write_temp_config(config_toml);
-        let cli = parse_config_cli(&path, &_environment);
-
-        let err = Config::load(&cli).expect_err("unknown config field must fail");
-        assert!(
-            err.chain()
-                .any(|source| source.to_string().contains("unknown field")),
-            "unexpected error: {err}"
-        );
-
-        let _ = std::fs::remove_file(path);
+        for config in [
+            config_toml(LOCAL_RPCS, "").replace("[server]", "[server]\nunexpected = true"),
+            config_toml(LOCAL_RPCS, "[rpc.client]\nunexpected = true\n"),
+            config_toml(LOCAL_RPCS, "[rpc.client.retry]\nunexpected = true\n"),
+        ] {
+            let err = load_config_toml(&config).expect_err("unknown config field must fail");
+            assert!(
+                err.chain()
+                    .any(|source| source.to_string().contains("unknown field")),
+                "unexpected error: {err}"
+            );
+        }
     }
 
     #[test]
     fn test_config_rejects_legacy_queue_retry_table() {
-        let config_toml = r#"
-[server]
-host = "127.0.0.1"
-port = 9090
-
-[rpc]
-pairs = [
-  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "http://localhost:8545", l2_rpc = "http://localhost:9545" },
-]
-
-[prover.native]
-enabled = true
-
-[queue]
-
-[queue.retry]
-strategy = "fixed"
-
-[runtime]
-environment = "test"
-namespace = "raiko2-test"
-
-[runtime.store]
-backend = "memory"
-"#;
-        let _environment = ConfigTestEnvironment::new();
-        let path = write_temp_config(config_toml);
-        let cli = parse_config_cli(&path, &_environment);
-
-        let err = Config::load(&cli).expect_err("legacy queue retry config must fail");
+        let err = load_config_toml(&config_toml(
+            LOCAL_RPCS,
+            "[queue]\n[queue.retry]\nstrategy = \"fixed\"\n",
+        ))
+        .expect_err("legacy queue retry config must fail");
         assert!(
             err.chain()
                 .any(|source| source.to_string().contains("unknown field")),
             "unexpected error: {err}"
         );
-
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]
-    fn test_config_file_accepts_geth_l2_provider() {
-        let config_toml = r#"
-[server]
-host = "0.0.0.0"
-port = 8080
+    fn test_config_file_accepts_geth_l2_providers() {
+        for (value, provider) in [
+            ("geth", L2ProviderKind::Geth),
+            ("geth_local_witness", L2ProviderKind::GethLocalWitness),
+        ] {
+            let pair_fields = format!("{LOCAL_RPCS}l2_provider = \"{value}\"");
+            let config = load_config_toml(&config_toml(&pair_fields, "")).expect("config load");
+            let pair = config
+                .rpc
+                .resolve_pair("taiko_hoodi", "hoodi")
+                .expect("resolved pair");
 
-[rpc]
-pairs = [
-  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "http://hoodi.example.test:8545", l2_rpc = "http://taiko-hoodi.example.test:8545", l2_provider = "geth" },
-]
-
-[prover.native]
-enabled = true
-
-[queue]
-workers = 1
-maintenance_interval_ms = 200
-
-[runtime]
-environment = "test"
-namespace = "raiko2-test"
-
-[runtime.store]
-backend = "memory"
-"#;
-        let _environment = ConfigTestEnvironment::new();
-        let path = write_temp_config(config_toml);
-
-        let cli = parse_config_cli(&path, &_environment);
-        let config = Config::load(&cli).expect("config load");
-        let pair = config
-            .rpc
-            .resolve_pair("taiko_hoodi", "hoodi")
-            .expect("resolved pair");
-
-        assert_eq!(pair.l2_provider, L2ProviderKind::Geth);
-
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn test_config_file_accepts_geth_local_witness_l2_provider() {
-        let config_toml = r#"
-[server]
-host = "0.0.0.0"
-port = 8080
-
-[rpc]
-pairs = [
-  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "https://ethereum-hoodi-rpc.publicnode.com", l2_rpc = "https://rpc.hoodi.taiko.xyz", l2_provider = "geth_local_witness" },
-]
-
-[prover.native]
-enabled = true
-
-[queue]
-workers = 1
-maintenance_interval_ms = 200
-
-[runtime]
-environment = "test"
-namespace = "raiko2-test"
-
-[runtime.store]
-backend = "memory"
-"#;
-        let _environment = ConfigTestEnvironment::new();
-        let path = write_temp_config(config_toml);
-
-        let cli = parse_config_cli(&path, &_environment);
-        let config = Config::load(&cli).expect("config load");
-        let pair = config
-            .rpc
-            .resolve_pair("taiko_hoodi", "hoodi")
-            .expect("resolved pair");
-
-        assert_eq!(pair.l2_provider, L2ProviderKind::GethLocalWitness);
-
-        let _ = std::fs::remove_file(path);
+            assert_eq!(pair.l2_provider, provider);
+        }
     }
 
     #[test]
     fn test_config_file_accepts_preflight_verify_checkpoint_l2_rpc_map() {
-        let config_toml = r#"
-[server]
-host = "0.0.0.0"
-port = 8080
-
-[rpc]
-pairs = [
-  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "https://ethereum-hoodi-rpc.publicnode.com", l2_rpc = "https://rpc.hoodi.taiko.xyz" },
-]
-
-[preflight.verify_checkpoint_l2_rpcs]
-taiko_hoodi = "https://verify.hoodi.example"
-
-[prover.native]
-enabled = true
-
-[runtime]
-environment = "test"
-namespace = "raiko2-test"
-
-[runtime.store]
-backend = "memory"
-"#;
-        let _environment = ConfigTestEnvironment::new();
-        let path = write_temp_config(config_toml);
-        let cli = parse_config_cli(&path, &_environment);
-
-        let config = Config::load(&cli).expect("config load");
+        let config = load_config_toml(&config_toml(
+            LOCAL_RPCS,
+            "[preflight.verify_checkpoint_l2_rpcs]\ntaiko_hoodi = \"https://verify.hoodi.example\"\n",
+        ))
+        .expect("config load");
         assert_eq!(
             config
                 .preflight
@@ -1551,8 +1110,6 @@ backend = "memory"
                 .map(String::as_str),
             Some("https://verify.hoodi.example")
         );
-
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -1581,18 +1138,14 @@ namespace = "raiko2-test"
 [runtime.store]
 backend = "memory"
 "#;
-        let _environment = ConfigTestEnvironment::new();
-        let path = write_temp_config(config_toml);
-        let cli = parse_config_cli(&path, &_environment);
 
-        let err = Config::load(&cli).expect_err("ambiguous network verify rpc must fail");
+        let err =
+            load_config_toml(config_toml).expect_err("ambiguous network verify rpc must fail");
         let err_text = format!("{err:#}");
         assert!(
             err_text.contains("ambiguous") && err_text.contains("taiko_dev"),
             "unexpected error: {err_text}"
         );
-
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]

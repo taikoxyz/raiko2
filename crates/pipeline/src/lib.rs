@@ -327,6 +327,15 @@ mod route_tests {
     }
 
     #[test]
+    fn pipeline_route_parsing_ignores_case_and_requires_a_runner() {
+        assert_eq!(
+            "SP1/NETWORK".parse::<PipelineRoute>(),
+            Ok(PipelineRoute::new(GuestSystem::Sp1, RunnerKind::Network))
+        );
+        assert!("invalid".parse::<PipelineRoute>().is_err());
+    }
+
+    #[test]
     fn pipeline_route_rejects_unsupported_combo() {
         let route = PipelineRoute::new(GuestSystem::Native, RunnerKind::Network);
         assert!(

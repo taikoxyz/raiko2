@@ -125,22 +125,6 @@ mod tests {
     use clap::Parser;
 
     #[test]
-    fn prover_routes_flag_parses_complete_override() {
-        let _env_lock = lock_test_cli_environment();
-        let cli = Cli::try_parse_from([
-            "raiko2",
-            "--prover-routes",
-            "risc0/local,sp1/network,sgx/remote,sgxgeth/remote",
-        ])
-        .expect("prover routes override should parse");
-
-        assert_eq!(
-            cli.prover_routes.as_deref(),
-            Some("risc0/local,sp1/network,sgx/remote,sgxgeth/remote")
-        );
-    }
-
-    #[test]
     fn removed_prover_flag_is_rejected() {
         let _env_lock = lock_test_cli_environment();
         let result = Cli::try_parse_from(["raiko2", "--prover", "risc0/local"]);

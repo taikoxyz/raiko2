@@ -277,6 +277,47 @@
     }
 
     #[tokio::test]
+    async fn publication_sync_accepts_concurrently_reconciled_completed_root() -> Result<()> {
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
+        add_root(&observer, &task_id, "root", RunnerStatus::Allocated).await?;
+        let execution_permit =
+            engine_execution_permit(&observer, &task_id, &prove_task(&task_id)).await?;
+        let completion_permit =
+            checkpoint_proposal(&observer, &task_id, &proof_fixture(), &execution_permit).await?;
+        let mut root = runtime.get_task("root").await?.context("active root")?;
+        root.runner_status = RunnerStatus::Completed;
+        runtime.upsert_task(&root).await?;
+
+        complete_proposal(
+            &observer,
+            &task_id,
+            proof_fixture(),
+            &completion_permit,
+            &execution_permit,
+        )
+        .await?;
+
+        let root = runtime.get_task("root").await?.context("completed root")?;
+        assert_eq!(root.runner_status, RunnerStatus::Completed);
+        assert!(root.proof_uri.is_some());
+        let proof_ref = RuntimeObserver::root_task_ref(&task_id);
+        let (pipeline, route) = (PipelineKey::ShastaNative, observer.route);
+        assert!(
+            runtime
+                .read_proof_artifact_bytes(&observer.network_pair, pipeline, route, &proof_ref)
+                .await?
+                .is_some()
+        );
+        assert!(
+            runtime
+                .get_pending_proof_publication(&observer.network_pair, pipeline, route, &proof_ref)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn stale_completion_failure_cannot_cancel_replacement_incarnation() -> Result<()> {
         let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
         let pipeline = PipelineKey::ShastaNative;

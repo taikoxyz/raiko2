@@ -48,7 +48,6 @@ jobs:
               - 'xtask/**'
               - 'config/**'
               - 'tests/fixtures/**'
-              - 'test.json'
               - 'derivation-vectors.ref'
               - 'justfile'
               - '!{bin,crates}/*/README.md'

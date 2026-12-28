@@ -506,6 +506,7 @@ const fn effective_parent_gas_limit(parent_block_number: u64, parent_gas_limit: 
 mod tests {
     use super::*;
     use crate::shasta::manifest::BlockManifest;
+    use alloy_eips::eip4844::builder::SidecarBuilder;
 
     fn block_manifest(anchor_block_number: u64) -> BlockManifest {
         BlockManifest {
@@ -535,96 +536,11 @@ mod tests {
         }
     }
 
-    /// Encode a payload into a single Kona-compatible blob, mirroring taiko-mono-rs
-    /// `BlobCoder::code`. Test fixture only: raiko2 never encodes blobs in production and the
-    /// vendored coder exposes decoding exclusively, so the helper round-trips its output through
-    /// [`BlobCoder::decode_blob`] to stay faithful to the real codec.
+    /// Encode a payload into a single Kona-compatible blob.
     fn encode_kona_blob(payload: &[u8]) -> Vec<u8> {
-        const ROUNDS: usize = 1024;
-        const MAX_PAYLOAD: usize = (4 * 31 + 3) * ROUNDS - 4;
-
-        fn read1(payload: &[u8], offset: &mut usize) -> u8 {
-            let Some(&value) = payload.get(*offset) else {
-                return 0;
-            };
-            *offset += 1;
-            value
-        }
-
-        fn read31(buf: &mut [u8; 31], payload: &[u8], offset: &mut usize) {
-            buf.fill(0);
-            if *offset < payload.len() {
-                let to_copy = (payload.len() - *offset).min(31);
-                buf[..to_copy].copy_from_slice(&payload[*offset..*offset + to_copy]);
-                *offset += to_copy;
-            }
-        }
-
-        fn write_fe(blob: &mut [u8], fe_index: usize, header: u8, body: &[u8; 31]) {
-            let start = fe_index * 32;
-            blob[start] = header;
-            blob[start + 1..start + 32].copy_from_slice(body);
-        }
-
-        assert!(
-            !payload.is_empty() && payload.len() <= MAX_PAYLOAD,
-            "test payload must be non-empty and fit into a single blob"
-        );
-
-        let mut blob = vec![0u8; BYTES_PER_BLOB];
-        let mut offset = 0usize;
-        let mut buf31 = [0u8; 31];
-
-        for round in 0..ROUNDS {
-            if offset >= payload.len() {
-                break;
-            }
-
-            if round == 0 {
-                // Round zero packs version 0 plus the 24-bit payload length before the first
-                // 27 payload bytes.
-                buf31.fill(0);
-                let length = u32::try_from(payload.len()).expect("payload length fits in u32");
-                buf31[1] = ((length >> 16) & 0xff) as u8;
-                buf31[2] = ((length >> 8) & 0xff) as u8;
-                buf31[3] = (length & 0xff) as u8;
-                let to_copy = payload.len().min(27);
-                buf31[4..4 + to_copy].copy_from_slice(&payload[..to_copy]);
-                offset += to_copy;
-            } else {
-                read31(&mut buf31, payload, &mut offset);
-            }
-            let x = read1(payload, &mut offset);
-            write_fe(&mut blob, 4 * round, x & 0b0011_1111, &buf31);
-
-            read31(&mut buf31, payload, &mut offset);
-            let y = read1(payload, &mut offset);
-            write_fe(
-                &mut blob,
-                4 * round + 1,
-                (y & 0b0000_1111) | ((x & 0b1100_0000) >> 2),
-                &buf31,
-            );
-
-            read31(&mut buf31, payload, &mut offset);
-            let z = read1(payload, &mut offset);
-            write_fe(&mut blob, 4 * round + 2, z & 0b0011_1111, &buf31);
-
-            read31(&mut buf31, payload, &mut offset);
-            write_fe(
-                &mut blob,
-                4 * round + 3,
-                ((z & 0b1100_0000) >> 2) | ((y & 0b1111_0000) >> 4),
-                &buf31,
-            );
-        }
-
-        let decoded =
-            BlobCoder::decode_blob(&Blob::try_from(blob.as_slice()).expect("blob length"))
-                .expect("test blob encoding must decode");
-        assert_eq!(decoded, payload, "test blob encoding must round-trip");
-
-        blob
+        let blobs = SidecarBuilder::<BlobCoder>::from_slice(payload).take();
+        assert_eq!(blobs.len(), 1, "test payload must fit into a single blob");
+        blobs[0].to_vec()
     }
 
     fn blob_backed_source() -> DerivationSource {

@@ -2423,7 +2423,7 @@ source = "git+https://github.com/taikoxyz/taiko-mono?rev={rev}{fragment}"
             .unwrap_or_else(|err| panic!("deserialize {}: {err}", path.display()))
     }
 
-    fn temp_test_dir() -> PathBuf {
+    pub(super) fn temp_test_dir() -> PathBuf {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()

@@ -18,6 +18,15 @@ const ALETHIA: &str = "951a55c40eb2063a83ab0b2ac1ad8e71fca2c933";
 
 pub(super) struct Sp1Guest(PathBuf);
 
+impl Sp1Guest {
+    fn acquire(root: &Path) -> Result<Self> {
+        let path = root.join(STAGE);
+        fs::create_dir(&path)
+            .with_context(|| format!("create SP1 build directory {}", path.display()))?;
+        Ok(Self(path))
+    }
+}
+
 impl Drop for Sp1Guest {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -72,11 +81,7 @@ pub(super) fn prepare(root: &Path) -> Result<Sp1Guest> {
         &format!("git+https://github.com/taikoxyz/alethia-reth?rev={ALETHIA}#{ALETHIA}"),
     )?;
 
-    // Acquire the directory exclusively. Never modify another build or the Cargo cache.
-    let path = root.join(STAGE);
-    fs::create_dir(&path)
-        .with_context(|| format!("create SP1 build directory {}", path.display()))?;
-    let stage = Sp1Guest(path);
+    let stage = Sp1Guest::acquire(root)?;
     copy_sources(
         &guest,
         &stage.0,
@@ -108,6 +113,27 @@ pub(super) fn prepare(root: &Path) -> Result<Sp1Guest> {
         "paths = [\"evm2\", \"ale-evm\"]\n",
     )?;
     Ok(stage)
+}
+
+#[test]
+fn sp1_stage_recovers_after_interruption_and_rejects_a_live_writer() -> Result<()> {
+    let root = crate::tests::temp_test_dir();
+    let path = root.join(STAGE);
+    fs::create_dir_all(&path)?;
+    let marker = path.join("Cargo.toml");
+    fs::write(&marker, "interrupted")?;
+
+    let stage = Sp1Guest::acquire(&root)?;
+    assert!(!marker.exists());
+    fs::write(&marker, "live")?;
+    assert!(Sp1Guest::acquire(&root).is_err());
+    assert_eq!(fs::read_to_string(&marker)?, "live");
+
+    drop(stage);
+    assert!(!path.exists());
+    drop(Sp1Guest::acquire(&root)?);
+    fs::remove_dir_all(root)?;
+    Ok(())
 }
 
 #[test]

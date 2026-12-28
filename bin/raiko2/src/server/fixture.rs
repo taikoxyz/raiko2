@@ -11,9 +11,8 @@ use raiko2_engine::{Engine, EngineObserver};
 #[cfg(test)]
 use raiko2_pipeline::forks::shasta::{load_risc0_shasta_backend, load_sp1_shasta_backend};
 use raiko2_pipeline::{
-    NativeBackend, NoopManifestBuilder, NoopValidation, PipelineKey, PipelineRoute, PipelineSpec,
-    Preflight, ProverBackend, Risc0ShastaBackend, Sp1ShastaBackend,
-    forks::shasta::load_shasta_backends,
+    NativeBackend, NoopValidation, PipelineKey, PipelineRoute, PipelineSpec, Preflight,
+    ProverBackend, Risc0ShastaBackend, Sp1ShastaBackend, forks::shasta::load_shasta_backends,
 };
 use raiko2_primitives::{
     Proof, ProofContext, ProofRequest, ProofType, ProverConfig, RaikoError, RaikoResult,
@@ -21,7 +20,7 @@ use raiko2_primitives::{
 use raiko2_primitives_shasta::{GuestInput, encode_proof_carry_data};
 use raiko2_protocol_shasta::{libhash::hash_shasta_subproof_input, shasta::ShastaEventData};
 use raiko2_prover::{
-    GuestInputCodec, Prover,
+    Prover,
     native::NativeProver,
     sp1::{
         ExecutionMode, ProverMode, RecursionMode, Sp1Config, Sp1ConfigOverrides, Sp1RequestContext,
@@ -51,7 +50,6 @@ pub(crate) type Sp1FixtureSpec = FixtureSpec<FixtureSp1Prover, Sp1ShastaBackend>
 pub(crate) type Sp1FixtureEngine = Engine<Sp1FixtureSpec>;
 
 const FIXTURE_VALIDATION: NoopValidation<GuestInput> = NoopValidation::new();
-const FIXTURE_MANIFEST: NoopManifestBuilder = NoopManifestBuilder;
 
 #[derive(Clone)]
 pub(crate) struct FixtureProvider {
@@ -156,7 +154,6 @@ where
     type GuestInput = GuestInput;
     type Preflight = Self;
     type Validation = NoopValidation<GuestInput>;
-    type ManifestBuilder = NoopManifestBuilder;
     type Prover = Pr;
     type Backend = Bk;
     type Provider = FixtureProvider;
@@ -184,10 +181,6 @@ where
     fn validation(&self) -> &Self::Validation {
         &FIXTURE_VALIDATION
     }
-
-    fn manifest_builder(&self) -> &Self::ManifestBuilder {
-        &FIXTURE_MANIFEST
-    }
 }
 
 fn proof_carry_extra_data(
@@ -206,14 +199,6 @@ fn proof_carry_extra_data(
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct FixtureRisc0Prover;
 
-impl GuestInputCodec<GuestInput> for FixtureRisc0Prover {
-    fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-        let bytes = bincode::serialize(input)
-            .map_err(|e| RaikoError::Guest(format!("Failed to serialize fixture input: {e}")))?;
-        Ok(Bytes::from(bytes))
-    }
-}
-
 #[async_trait::async_trait]
 impl<B> Prover<B> for FixtureRisc0Prover
 where
@@ -221,8 +206,10 @@ where
 {
     type GuestInput = GuestInput;
 
-    fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-        GuestInputCodec::encode(self, input, config)
+    fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+        let bytes = bincode::serialize(input)
+            .map_err(|e| RaikoError::Guest(format!("Failed to serialize fixture input: {e}")))?;
+        Ok(Bytes::from(bytes))
     }
 
     async fn prove_encoded(
@@ -312,14 +299,6 @@ impl FixtureSp1Prover {
     }
 }
 
-impl GuestInputCodec<GuestInput> for FixtureSp1Prover {
-    fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-        let bytes = bincode::serialize(input)
-            .map_err(|e| RaikoError::Guest(format!("Failed to serialize fixture input: {e}")))?;
-        Ok(Bytes::from(bytes))
-    }
-}
-
 #[async_trait::async_trait]
 impl<B> Prover<B> for FixtureSp1Prover
 where
@@ -327,8 +306,10 @@ where
 {
     type GuestInput = GuestInput;
 
-    fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-        GuestInputCodec::encode(self, input, config)
+    fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+        let bytes = bincode::serialize(input)
+            .map_err(|e| RaikoError::Guest(format!("Failed to serialize fixture input: {e}")))?;
+        Ok(Bytes::from(bytes))
     }
 
     async fn prove_encoded(

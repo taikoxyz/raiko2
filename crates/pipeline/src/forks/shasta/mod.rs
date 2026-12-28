@@ -13,7 +13,6 @@ pub use backends::{
 pub use checkpoint_verify::{
     compare_guest_input_checkpoint_against_l2_blocks, verify_guest_input_checkpoint_against_l2_rpc,
 };
-pub use manifest::ShastaManifestBuilder;
 pub use spec::{ShastaSpec, validate_shasta_guest_input};
 
 // ELF selection is handled by the backend instance.

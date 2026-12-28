@@ -848,7 +848,6 @@ mod tests {
         for result in [
             PreflightCacheResult::Hit,
             PreflightCacheResult::Miss,
-            PreflightCacheResult::Bypass,
             PreflightCacheResult::Error,
         ] {
             observer.record_cache_result(result);
@@ -887,7 +886,7 @@ mod tests {
 
         let (_, metrics) = render().expect("render metrics");
         let metrics = String::from_utf8(metrics).expect("metrics are UTF-8");
-        for result in ["hit", "miss", "bypass", "error"] {
+        for result in ["hit", "miss", "error"] {
             assert!(metrics.contains(&format!(
                 "raiko2_preflight_cache_requests_total{{pair=\"metrics_test/l1\",result=\"{result}\"}}"
             )));

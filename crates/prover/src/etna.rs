@@ -5,8 +5,7 @@ use std::time::Duration;
 use alloy_primitives::{Address, B256, Bytes, keccak256};
 pub use raiko2_guest_common::etna::EtnaAcceptancePolicy;
 use raiko2_pipeline::{
-    NativeBackend, NoopManifestBuilder, PipelineKey, PipelineSpec, Preflight, Validation,
-    forks::etna::EtnaHostRequest,
+    NativeBackend, PipelineKey, PipelineSpec, Preflight, Validation, forks::etna::EtnaHostRequest,
 };
 use raiko2_primitives::{
     AggregationGuestInput, Proof, ProofContext, ProverConfig, RaikoError, RaikoResult,
@@ -82,7 +81,6 @@ impl PipelineSpec for EtnaSpec {
     type GuestInput = Raiko2EtnaRequest;
     type Preflight = Self;
     type Validation = Self;
-    type ManifestBuilder = NoopManifestBuilder;
     type Prover = EtnaProver;
     type Backend = NativeBackend;
     type Provider = NetworkProvider;
@@ -104,9 +102,6 @@ impl PipelineSpec for EtnaSpec {
     }
     fn validation(&self) -> &Self::Validation {
         self
-    }
-    fn manifest_builder(&self) -> &Self::ManifestBuilder {
-        &NoopManifestBuilder
     }
 
     fn etna_policy_hash(&self) -> Option<B256> {

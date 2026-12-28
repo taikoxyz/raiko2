@@ -3,11 +3,10 @@
 #![allow(unreachable_pub)]
 #![allow(clippy::redundant_pub_crate)]
 
-//! Raiko2 Pipeline - hardfork-specific manifest builders and pipeline specs.
+//! Raiko2 Pipeline - hardfork-specific pipeline specs.
 
 use raiko2_primitives::{ProofContext, ProofType, RaikoError, RaikoResult};
 use raiko2_provider::Provider;
-use reth_ethereum_primitives::Block;
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr, sync::Arc};
 
@@ -463,17 +462,6 @@ pub trait Preflight: Send + Sync {
     ) -> RaikoResult<Self::Input>;
 }
 
-/// Build Taiko manifests for guest execution.
-#[async_trait::async_trait]
-pub trait ManifestBuilder: Send + Sync {
-    type Manifest: Send + Sync + 'static;
-    async fn taiko_manifest(
-        &self,
-        ctx: &ProofContext,
-        blocks: &[Block],
-    ) -> RaikoResult<Self::Manifest>;
-}
-
 /// Validate a guest input for the hardfork.
 pub trait Validation: Send + Sync {
     type Input;
@@ -502,29 +490,11 @@ impl<I: Send + Sync> Validation for NoopValidation<I> {
     }
 }
 
-/// No-op manifest builder for tests or fast paths.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct NoopManifestBuilder;
-
-#[async_trait::async_trait]
-impl ManifestBuilder for NoopManifestBuilder {
-    type Manifest = ();
-
-    async fn taiko_manifest(
-        &self,
-        _ctx: &ProofContext,
-        _blocks: &[Block],
-    ) -> RaikoResult<Self::Manifest> {
-        Ok(())
-    }
-}
-
 /// Pipeline-specific behavior for building inputs.
 pub trait PipelineSpec: Send + Sync {
     type GuestInput: Clone + Send + Sync + 'static;
     type Preflight: Preflight<Input = Self::GuestInput>;
     type Validation: Validation<Input = Self::GuestInput>;
-    type ManifestBuilder: ManifestBuilder;
     type Prover: Send + Sync;
     type Backend: ProverBackend;
     type Provider: Provider;
@@ -535,7 +505,6 @@ pub trait PipelineSpec: Send + Sync {
     fn provider(&self) -> &Self::Provider;
     fn preflight(&self) -> &Self::Preflight;
     fn validation(&self) -> &Self::Validation;
-    fn manifest_builder(&self) -> &Self::ManifestBuilder;
 
     #[cfg(feature = "etna-host")]
     fn etna_policy_hash(&self) -> Option<alloy_primitives::B256> {

@@ -9,9 +9,7 @@ use raiko2_primitives_shasta::{
     instance::{words_to_bytes_be, words_to_bytes_le},
 };
 
-use crate::{
-    GuestInputCodec, build_shasta_aggregation_input, ensure_shasta_proposal_input_matches_carry,
-};
+use crate::{build_shasta_aggregation_input, ensure_shasta_proposal_input_matches_carry};
 
 /// Native prover for local execution (returns public input only).
 #[derive(Debug, Default, Clone, Copy)]
@@ -24,14 +22,6 @@ const SHASTA_NATIVE_MOCK_INSTANCE_ID: u32 = 0xDEAD_C0DE;
 const SHASTA_NATIVE_MOCK_INSTANCE: Address = address!("0000777735367b36bc9b61c50022d9d0700db4ec");
 const NATIVE_MOCK_SIGNATURE_DOMAIN: &[u8] = b"raiko2-native-mock-signature";
 
-impl GuestInputCodec<GuestInput> for NativeProver {
-    fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-        let bytes = bincode::serialize(input)
-            .map_err(|e| RaikoError::Guest(format!("Failed to serialize input: {e}")))?;
-        Ok(Bytes::from(bytes))
-    }
-}
-
 #[async_trait::async_trait]
 impl<B> crate::Prover<B> for NativeProver
 where
@@ -39,8 +29,10 @@ where
 {
     type GuestInput = GuestInput;
 
-    fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-        GuestInputCodec::encode(self, input, config)
+    fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+        let bytes = bincode::serialize(input)
+            .map_err(|e| RaikoError::Guest(format!("Failed to serialize input: {e}")))?;
+        Ok(Bytes::from(bytes))
     }
 
     async fn prove_encoded(

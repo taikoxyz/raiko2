@@ -72,14 +72,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(any(feature = "sp1", test))]
 use std::time::Duration;
 
-/// Encoding helper for guest inputs.
-pub trait GuestInputCodec<I>: Send + Sync {
-    /// # Errors
-    ///
-    /// Returns an error if the input cannot be encoded.
-    fn encode(&self, input: &I, config: &ProverConfig) -> RaikoResult<Bytes>;
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProverProgress {
@@ -497,7 +489,7 @@ pub(crate) fn shasta_image_id_words_from_uuid(raw: &str) -> Result<[u32; 8], Str
 ///
 /// Returns an error when the supplied proofs do not contain the route-specific metadata needed
 /// to materialize an aggregate input artifact.
-pub fn validate_external_aggregate_proof_metadata(
+pub fn validate_aggregate_proof_metadata(
     pipeline_key: raiko2_pipeline::PipelineKey,
     proofs: &[Proof],
 ) -> Result<(), RaikoError> {
@@ -641,7 +633,7 @@ mod tests {
         CHECKPOINT_RETRY_MAX_DELAY, CheckpointRetrySchedule, SubmissionCheckpointPermit,
         build_shasta_aggregation_input, encode_proof_carry_data,
         ensure_shasta_proposal_input_matches_carry, parse_shasta_aggregation_input_hash,
-        parse_shasta_proposal_input_hash, validate_external_aggregate_proof_metadata,
+        parse_shasta_proposal_input_hash, validate_aggregate_proof_metadata,
     };
     #[cfg(feature = "risc0")]
     use super::{
@@ -779,7 +771,7 @@ mod tests {
     #[test]
     fn aggregate_validator_accepts_native_local_proof() {
         assert!(
-            validate_external_aggregate_proof_metadata(
+            validate_aggregate_proof_metadata(
                 PipelineKey::ShastaNative,
                 &[aggregate_proof_fixture()]
             )
@@ -790,11 +782,8 @@ mod tests {
     #[test]
     fn aggregate_validator_accepts_sgx_remote_proof() {
         assert!(
-            validate_external_aggregate_proof_metadata(
-                PipelineKey::ShastaSgx,
-                &[aggregate_proof_fixture()]
-            )
-            .is_ok()
+            validate_aggregate_proof_metadata(PipelineKey::ShastaSgx, &[aggregate_proof_fixture()])
+                .is_ok()
         );
     }
 
@@ -803,7 +792,7 @@ mod tests {
         let mut proof = aggregate_proof_fixture();
         proof.proof = None;
 
-        let err = validate_external_aggregate_proof_metadata(PipelineKey::ShastaSgx, &[proof])
+        let err = validate_aggregate_proof_metadata(PipelineKey::ShastaSgx, &[proof])
             .expect_err("missing proof bytes");
         assert!(
             err.to_string()
@@ -816,7 +805,7 @@ mod tests {
         let mut proof = aggregate_proof_fixture();
         proof.uuid = None;
 
-        let err = validate_external_aggregate_proof_metadata(PipelineKey::ShastaSp1, &[proof])
+        let err = validate_aggregate_proof_metadata(PipelineKey::ShastaSp1, &[proof])
             .expect_err("missing uuid");
         assert!(
             err.to_string()
@@ -830,7 +819,7 @@ mod tests {
         proof.proof = None;
         proof.quote = None;
 
-        let err = validate_external_aggregate_proof_metadata(PipelineKey::ShastaSp1, &[proof])
+        let err = validate_aggregate_proof_metadata(PipelineKey::ShastaSp1, &[proof])
             .expect_err("missing proof data");
         assert!(
             err.to_string()
@@ -843,7 +832,7 @@ mod tests {
         let mut proof = aggregate_proof_fixture();
         proof.quote = None;
 
-        let err = validate_external_aggregate_proof_metadata(PipelineKey::ShastaRisc0, &[proof])
+        let err = validate_aggregate_proof_metadata(PipelineKey::ShastaRisc0, &[proof])
             .expect_err("missing receipt");
         assert!(
             err.to_string()

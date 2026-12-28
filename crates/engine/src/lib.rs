@@ -2223,15 +2223,14 @@ mod tests {
 
     use alloy_primitives::Bytes;
     use raiko2_pipeline::{
-        NoopManifestBuilder, NoopValidation, PipelineKey, PipelineSpec, Preflight, ProofStage,
-        ProverBackend,
+        NoopValidation, PipelineKey, PipelineSpec, Preflight, ProofStage, ProverBackend,
     };
     use raiko2_primitives::{
         AggregationGuestInput, Proof, ProofContext, ProofRequest, ProverConfig, RaikoError,
         RaikoResult,
     };
     use raiko2_primitives_shasta::GuestInput;
-    use raiko2_prover::{GuestInputCodec, Prover};
+    use raiko2_prover::Prover;
     use raiko2_provider::Provider;
     use raiko2_queue::{
         AttachOutcome, DetachMode, RetryPolicy, RootOwner, SchedulerConfig, TaskState,
@@ -2529,18 +2528,12 @@ mod tests {
 
     struct MockProver;
 
-    impl GuestInputCodec<GuestInput> for MockProver {
-        fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
-        }
-    }
-
     #[async_trait::async_trait]
     impl Prover<TestBackend> for MockProver {
         type GuestInput = GuestInput;
 
-        fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-            GuestInputCodec::encode(self, input, config)
+        fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
         }
 
         async fn prove_encoded(
@@ -2582,18 +2575,12 @@ mod tests {
         proof_runs: Arc<AtomicUsize>,
     }
 
-    impl GuestInputCodec<GuestInput> for CountingProver {
-        fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
-        }
-    }
-
     #[async_trait::async_trait]
     impl Prover<TestBackend> for CountingProver {
         type GuestInput = GuestInput;
 
-        fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-            GuestInputCodec::encode(self, input, config)
+        fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
         }
 
         async fn prove_encoded(
@@ -2621,18 +2608,12 @@ mod tests {
 
     struct FailingProver;
 
-    impl GuestInputCodec<GuestInput> for FailingProver {
-        fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
-        }
-    }
-
     #[async_trait::async_trait]
     impl Prover<TestBackend> for FailingProver {
         type GuestInput = GuestInput;
 
-        fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-            GuestInputCodec::encode(self, input, config)
+        fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
         }
 
         async fn prove_encoded(
@@ -2656,18 +2637,12 @@ mod tests {
 
     struct SlowProver;
 
-    impl GuestInputCodec<GuestInput> for SlowProver {
-        fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
-        }
-    }
-
     #[async_trait::async_trait]
     impl Prover<TestBackend> for SlowProver {
         type GuestInput = GuestInput;
 
-        fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-            GuestInputCodec::encode(self, input, config)
+        fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
         }
 
         async fn prove_encoded(
@@ -2694,18 +2669,12 @@ mod tests {
         started: tokio::sync::mpsc::UnboundedSender<u64>,
     }
 
-    impl GuestInputCodec<GuestInput> for SignalledSlowProver {
-        fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
-        }
-    }
-
     #[async_trait::async_trait]
     impl Prover<TestBackend> for SignalledSlowProver {
         type GuestInput = GuestInput;
 
-        fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-            GuestInputCodec::encode(self, input, config)
+        fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
         }
 
         async fn prove_encoded(
@@ -2802,7 +2771,6 @@ mod tests {
         }
     }
     const NOOP_VALIDATION: NoopValidation<GuestInput> = NoopValidation::new();
-    const NOOP_MANIFEST: NoopManifestBuilder = NoopManifestBuilder;
 
     #[async_trait::async_trait]
     impl<Pv> Preflight for TestSpec<Pv>
@@ -2829,7 +2797,6 @@ mod tests {
         type GuestInput = GuestInput;
         type Preflight = Self;
         type Validation = NoopValidation<GuestInput>;
-        type ManifestBuilder = NoopManifestBuilder;
         type Prover = Pv;
         type Backend = TestBackend;
         type Provider = MockProvider;
@@ -2856,10 +2823,6 @@ mod tests {
 
         fn validation(&self) -> &Self::Validation {
             &NOOP_VALIDATION
-        }
-
-        fn manifest_builder(&self) -> &Self::ManifestBuilder {
-            &NOOP_MANIFEST
         }
     }
 

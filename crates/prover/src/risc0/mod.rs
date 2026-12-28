@@ -19,7 +19,7 @@ use risc0_zkvm::{
 use tracing::info;
 
 use crate::{
-    GuestInputCodec, encode_risc0_aggregation_proof_payload, encode_risc0_proposal_proof_payload,
+    encode_risc0_aggregation_proof_payload, encode_risc0_proposal_proof_payload,
     ensure_shasta_proposal_input_matches_carry, parse_shasta_aggregation_input_hash,
     parse_shasta_proposal_input_hash, risc0_aggregation::build_risc0_aggregation_input_from_proofs,
     with_shasta_extra_data,
@@ -192,14 +192,6 @@ impl Risc0Prover {
     }
 }
 
-impl GuestInputCodec<GuestInput> for Risc0Prover {
-    fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-        let bytes = bincode::serialize(input)
-            .map_err(|e| RaikoError::Guest(format!("Failed to serialize input: {e}")))?;
-        Ok(Bytes::from(bytes))
-    }
-}
-
 #[async_trait::async_trait]
 impl<B> crate::Prover<B> for Risc0Prover
 where
@@ -207,8 +199,10 @@ where
 {
     type GuestInput = GuestInput;
 
-    fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-        GuestInputCodec::encode(self, input, config)
+    fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+        let bytes = bincode::serialize(input)
+            .map_err(|e| RaikoError::Guest(format!("Failed to serialize input: {e}")))?;
+        Ok(Bytes::from(bytes))
     }
 
     async fn prove_encoded(

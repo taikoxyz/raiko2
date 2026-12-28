@@ -927,11 +927,8 @@ The job:
    tokens from this workflow file on `refs/heads/main`, so a fork, branch or PR cannot publish.
    The GCP side lives in `taiko-infra-mono` under `terraform/evmchain/iam` and
    `terraform/evmchain/data`.
-4. Fails closed on the tag check. It asks the registry's v2 API for the manifest and continues
-   only on HTTP 404 (also what Artifact Registry returns before a package's first push). HTTP 200
-   fails the job because the tag exists. Any other result (401/403, 429, 5xx, network errors) is
-   retried up to five times and then fails the job; it never falls through to a push.
-   `release-image` repeats its own check before the build and before `docker push`, and verifies
+4. Stops early if the tag already exists. `release-image` makes the final decision. It fails
+   unless the registry reports the tag as not found, checks again before `docker push`, and verifies
    the pushed tag resolves to the pushed digest.
 5. Publishes and writes the pushed `<repository>@sha256:…` reference, flavor, backend and source
    commit to the job summary. Deploy by that digest, not by the tag.

@@ -683,14 +683,6 @@ JSON in a request envelope does not perform this conversion. This local preparat
 requires prepared Cargo dependencies; a prebuilt candidate adapter may be used instead. Gaiko
 owns its replay command and assertions; conversion alone does not submit a remote proof request.
 
-### Archived local replay inputs
-
-Historical inputs remain under `test/guest_inputs/shasta/<network>/` for provenance. Hoodi
-proposals `17460` and `17462` have first-witness timestamps `1776853946` and `1776854714`, before
-Hoodi Unzen activation `1781787600`. Mainnet proposal `7857` starts at `1778151287`, before mainnet
-activation `1786021200`. They are archived pre-Unzen inputs, not positive replay examples for the
-current Unzen-only path. Use the shared post-Unzen case above for positive offline regression.
-
 ## Regression Harness
 
 The online file-based regression flow runs discovery/preflight against RPC and lives in

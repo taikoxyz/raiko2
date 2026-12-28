@@ -48,7 +48,6 @@ jobs:
               - 'xtask/**'
               - 'config/**'
               - 'tests/fixtures/**'
-              - 'test/guest_inputs/**'
               - 'test.json'
               - 'derivation-vectors.ref'
               - 'justfile'

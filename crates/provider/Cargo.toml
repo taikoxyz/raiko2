@@ -28,7 +28,7 @@ reth-evm.workspace = true
 reth-evm-ethereum.workspace = true
 reth-primitives-traits.workspace = true
 reqwest.workspace = true
-revm.workspace = true
+evm2.workspace = true
 risc0-ethereum-trie = { workspace = true, features = ["orphan"] }
 alloy-sol-types.workspace = true
 serde.workspace = true
@@ -38,7 +38,7 @@ tracing.workspace = true
 tower.workspace = true
 
 # Alethia reth for Taiko chains
-alethia-reth-block.workspace = true
+alethia-reth-block = { workspace = true, features = ["reth-std"] }
 alethia-reth-chainspec.workspace = true
 alethia-reth-primitives.workspace = true
 

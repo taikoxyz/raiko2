@@ -1,4 +1,4 @@
-//! SP1 guest program for revm-backed opcode prover-gas experiments.
+//! SP1 guest program for evm2-backed opcode prover-gas experiments.
 #![no_main]
 #![allow(missing_docs)]
 sp1_zkvm::entrypoint!(main);
@@ -6,13 +6,14 @@ sp1_zkvm::entrypoint!(main);
 mod sys;
 
 use alloy_primitives::keccak256;
-use raiko2_guest_sp1::revm_opcode_lab_impl::execute_revm_bytecode;
+use raiko2_guest_sp1::{crypto::install_guest_crypto, revm_opcode_lab_impl::execute_bytecode};
 use raiko2_primitives::OpcodeLabInput;
 use sp1_zkvm::io;
 
 const GAS_LIMIT_OVERHEAD: u64 = 1_000_000;
 
 pub fn main() {
+    install_guest_crypto();
     let input = io::read::<OpcodeLabInput>();
     let gas_limit = input
         .target_raw_gas
@@ -21,7 +22,7 @@ pub fn main() {
 
     #[cfg(feature = "bench")]
     println!("cycle-tracker-report-start: revm_opcode_lab_execute");
-    let accumulator = execute_revm_bytecode(&input.bytecode, gas_limit);
+    let accumulator = execute_bytecode(&input.bytecode, gas_limit);
     #[cfg(feature = "bench")]
     println!("cycle-tracker-report-end: revm_opcode_lab_execute");
 

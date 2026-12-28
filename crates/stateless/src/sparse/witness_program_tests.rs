@@ -1,6 +1,6 @@
 use super::{Bytecode, Bytes, WitnessCodePool, witness_program::collect};
 use alloy_primitives::{hex, keccak256};
-use reth_revm::bytecode::opcode;
+use evm2::interpreter::op as opcode;
 
 fn frame(raw: &Bytes) -> Bytes {
     let mut bytes = u32::try_from(raw.len()).unwrap().to_le_bytes().to_vec();
@@ -43,7 +43,7 @@ fn compare(bytes: &Bytes) {
 }
 
 #[test]
-fn aligned_legacy_matches_revm() {
+fn aligned_legacy_matches_evm2() {
     let mut seed = 9_u64;
     let mut data = vec![0; 65_536 + 8];
     for b in &mut data {
@@ -61,7 +61,7 @@ fn aligned_legacy_matches_revm() {
 }
 
 #[test]
-fn truncated_push_and_immediates_match_revm() {
+fn truncated_push_and_immediates_match_evm2() {
     for n in [266, 267, 512, 513, 1057] {
         for op in 0..=255u8 {
             let mut v = vec![opcode::JUMPDEST; n];
@@ -87,7 +87,17 @@ fn preserves_7702_validation_and_reserved_prefix() {
         for head in [[0xef, 0x01, 0x00], [0xef, 0x01, 0x01], [0xef, 0x00, 0x00]] {
             let mut v = head.to_vec();
             v.resize(n, 0x5b);
-            compare(&Bytes::from(v));
+            let raw = Bytes::from(v);
+            let valid = head[1] != 0x01 || (n == 23 && head[2] == 0);
+            assert_eq!(
+                WitnessCodePool::new(std::slice::from_ref(&raw)).is_ok(),
+                valid
+            );
+            assert_eq!(
+                WitnessCodePool::from_sp1_frames(&[frame(&raw)]).is_ok(),
+                valid
+            );
+            compare(&raw);
         }
     }
 }

@@ -1,15 +1,13 @@
 use crate::proof_type::ProofType;
 pub use alethia_reth_chainspec::TAIKO_DEVNET_CHAIN_ID;
+use alethia_reth_chainspec::hardfork::TaikoHardfork as AlethiaTaikoHardfork;
 pub use alethia_reth_chainspec::spec::TaikoChainSpec;
 use alethia_reth_chainspec::{TAIKO_DEVNET, TAIKO_HOODI, TAIKO_MAINNET};
-use alethia_reth_chainspec::{
-    hardfork::TaikoHardfork as AlethiaTaikoHardfork, spec::TaikoDevnetConfigExt,
-};
 use alloy_hardforks::{EthereumHardfork, ForkCondition as AlethiaForkCondition};
 use alloy_primitives::{Address, BlockNumber, ChainId, U256, map::HashMap, uint};
 use anyhow::{Result, anyhow, bail, ensure};
+use evm2::SpecId;
 use reth_chainspec::{ChainSpec as RethChainSpec, HOODI as RETH_HOODI, MAINNET as RETH_MAINNET};
-use reth_revm::primitives::hardfork::SpecId;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::{
@@ -388,9 +386,12 @@ impl ForkId {
         if let Ok(fork) = TaikoFork::from_str(value) {
             return Ok(Self::Taiko(fork));
         }
-        serde_json::from_str(&format!("\"{value}\""))
+        value
+            .parse::<SpecId>()
+            .ok()
+            .filter(|id| id.name() == value)
             .map(Self::Standard)
-            .map_err(|_| format!("unknown SpecId variant: {value}"))
+            .ok_or_else(|| format!("unknown SpecId variant: {value}"))
     }
 }
 
@@ -402,18 +403,20 @@ impl Serialize for ForkId {
         if !serializer.is_human_readable() {
             #[derive(Serialize)]
             enum BinaryForkId {
-                Standard(SpecId),
+                Standard(u32),
                 Taiko(TaikoFork),
             }
 
             return match self {
-                Self::Standard(spec_id) => BinaryForkId::Standard(*spec_id).serialize(serializer),
+                Self::Standard(spec_id) => {
+                    BinaryForkId::Standard(u32::from(*spec_id)).serialize(serializer)
+                }
                 Self::Taiko(fork) => BinaryForkId::Taiko(*fork).serialize(serializer),
             };
         }
 
         match self {
-            Self::Standard(spec_id) => spec_id.serialize(serializer),
+            Self::Standard(spec_id) => serializer.serialize_str(spec_id.name()),
             Self::Taiko(fork) => serializer.serialize_str(fork.as_str()),
         }
     }
@@ -427,12 +430,12 @@ impl<'de> Deserialize<'de> for ForkId {
         if !deserializer.is_human_readable() {
             #[derive(Deserialize)]
             enum BinaryForkId {
-                Standard(SpecId),
+                Standard(u32),
                 Taiko(TaikoFork),
             }
 
             return match BinaryForkId::deserialize(deserializer)? {
-                BinaryForkId::Standard(spec_id) => Ok(Self::Standard(spec_id)),
+                BinaryForkId::Standard(id) => decode_spec_id(id).map(Self::Standard),
                 BinaryForkId::Taiko(fork) => Ok(Self::Taiko(fork)),
             };
         }
@@ -440,6 +443,23 @@ impl<'de> Deserialize<'de> for ForkId {
         let s = String::deserialize(deserializer)?;
         Self::from_str(&s).map_err(serde::de::Error::custom)
     }
+}
+
+// The original enum encoded the fork name in JSON and its u32 variant index in bincode.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes fields by reference"
+)]
+fn serialize_spec_id<S: Serializer>(&spec: &SpecId, serializer: S) -> Result<S::Ok, S::Error> {
+    if serializer.is_human_readable() {
+        serializer.serialize_str(spec.name())
+    } else {
+        serializer.serialize_u32(spec.into())
+    }
+}
+
+fn decode_spec_id<E: serde::de::Error>(id: u32) -> Result<SpecId, E> {
+    SpecId::try_from_u32(id).ok_or_else(|| E::custom(format!("unknown SpecId index: {id}")))
 }
 
 fn parse_spec_id_str(value: &str) -> Result<SpecId, String> {
@@ -451,7 +471,9 @@ where
     D: Deserializer<'de>,
 {
     if !deserializer.is_human_readable() {
-        return Option::<SpecId>::deserialize(deserializer);
+        return Option::<u32>::deserialize(deserializer)?
+            .map(decode_spec_id)
+            .transpose();
     }
 
     let Some(value) = Option::<String>::deserialize(deserializer)? else {
@@ -468,10 +490,8 @@ fn deserialize_spec_id<'de, D>(deserializer: D) -> Result<SpecId, D::Error>
 where
     D: Deserializer<'de>,
 {
-    // For binary formats (bincode), deserialize the enum directly so it stays symmetric
-    // with `Serialize` (and works across host/guest).
     if !deserializer.is_human_readable() {
-        return SpecId::deserialize(deserializer);
+        return decode_spec_id(u32::deserialize(deserializer)?);
     }
 
     // For JSON, accept fork names as strings (including Taiko-specific names).
@@ -531,6 +551,7 @@ where
 pub struct ChainSpec {
     pub name: String,
     pub chain_id: ChainId,
+    #[serde(serialize_with = "serialize_spec_id")]
     pub max_spec_id: SpecId,
     pub hard_forks: BTreeMap<ForkId, ForkCondition>,
     pub eip_1559_constants: Eip1559Constants,
@@ -1048,7 +1069,7 @@ impl ChainSpec {
     ///
     /// # Errors
     ///
-    /// Returns an error when the chain is not Taiko or not supported.
+    /// Returns an error for unsupported chains or fork schedules incompatible with genesis.
     pub fn to_taiko_chain_spec(&self) -> Result<Arc<TaikoChainSpec>> {
         use alethia_reth_chainspec::hardfork::TaikoHardforks as _;
 
@@ -1059,9 +1080,7 @@ impl ChainSpec {
             );
         }
 
-        let base = builtin_taiko_chain_spec(self.chain_id)?;
-
-        let mut spec = self.base_taiko_chain_spec_with_configured_devnet_unzen(base.as_ref())?;
+        let mut spec = builtin_taiko_chain_spec(self.chain_id)?.as_ref().clone();
         self.apply_configured_taiko_forks(&mut spec);
         alethia_reth_chainspec::spec::validate_etna_staking_address(&spec)?;
         match spec.taiko_fork_activation(AlethiaTaikoHardfork::Etna) {
@@ -1072,35 +1091,22 @@ impl ChainSpec {
             ),
             other => bail!("unsupported Etna fork condition: {other:?}; expected timestamp"),
         }
+        if matches!(
+            self.chain_id,
+            TAIKO_DEVNET_CHAIN_ID | TAIKO_HOODI_DEVNET_CHAIN_ID
+        ) {
+            ensure!(
+                spec.is_unzen_active(0),
+                "Unzen must be active at genesis on {}",
+                self.name
+            );
+        }
         Ok(Arc::new(spec))
     }
 
     #[must_use]
     pub fn network(&self) -> String {
         self.name.clone()
-    }
-
-    fn base_taiko_chain_spec_with_configured_devnet_unzen(
-        &self,
-        base: &TaikoChainSpec,
-    ) -> Result<TaikoChainSpec> {
-        if self.chain_id != TAIKO_DEVNET_CHAIN_ID {
-            return Ok(base.clone());
-        }
-
-        let Some(unzen) = self.hard_forks.get(&ForkId::Taiko(TaikoFork::Unzen)) else {
-            return Ok(base.clone());
-        };
-
-        match unzen {
-            ForkCondition::Timestamp(timestamp) => Ok(base
-                .clone_with_devnet_unzen_timestamp(*timestamp)
-                .unwrap_or_else(|| base.clone())),
-            other => bail!(
-                "unsupported devnet Unzen fork condition for chain {}: {other:?}",
-                self.name
-            ),
-        }
     }
 
     fn apply_configured_taiko_forks(&self, spec: &mut TaikoChainSpec) {
@@ -1180,6 +1186,24 @@ mod tests {
             ForkCondition::Timestamp(timestamp) => timestamp,
             condition => panic!("expected mainnet Shasta timestamp fork, got {condition:?}"),
         }
+    }
+
+    #[test]
+    fn fork_ids_keep_the_pre_migration_wire_format() {
+        for (spec, name, index) in [
+            (SpecId::SHANGHAI, "SHANGHAI", 10_u32),
+            (SpecId::OSAKA, "OSAKA", 13),
+            (SpecId::AMSTERDAM, "AMSTERDAM", 14),
+        ] {
+            let fork = ForkId::Standard(spec);
+            let encoded = [0_u32.to_le_bytes(), index.to_le_bytes()].concat();
+            assert_eq!(bincode::serialize(&fork).unwrap(), encoded);
+            assert_eq!(bincode::deserialize::<ForkId>(&encoded).unwrap(), fork);
+            assert_eq!(serde_json::to_value(fork).unwrap(), name);
+            assert_eq!(ForkId::from_str(name).unwrap(), fork);
+        }
+        assert!(bincode::deserialize::<ForkId>(&[0, 0, 0, 0, 255, 255, 255, 255]).is_err());
+        assert!(ForkId::from_str("osaka").is_err());
     }
 
     #[cfg(feature = "chain-spec-json")]
@@ -1309,7 +1333,13 @@ mod tests {
             .ok_or_else(|| anyhow!("missing hoodi spec"))?;
 
         assert_eq!(ethereum.chain_id, RETH_MAINNET.chain.id());
-        assert_eq!(ethereum.max_spec_id, SpecId::OSAKA);
+        assert_eq!(ethereum.max_spec_id, SpecId::AMSTERDAM);
+        assert_eq!(
+            ethereum
+                .hard_forks
+                .get(&ForkId::Standard(SpecId::AMSTERDAM)),
+            Some(&ForkCondition::Timestamp(1_800_974_423))
+        );
         assert_eq!(
             ethereum
                 .hard_forks
@@ -1334,7 +1364,11 @@ mod tests {
         );
 
         assert_eq!(hoodi.chain_id, RETH_HOODI.chain.id());
-        assert_eq!(hoodi.max_spec_id, SpecId::OSAKA);
+        assert_eq!(hoodi.max_spec_id, SpecId::AMSTERDAM);
+        assert_eq!(
+            hoodi.hard_forks.get(&ForkId::Standard(SpecId::AMSTERDAM)),
+            Some(&ForkCondition::Timestamp(1_797_361_944))
+        );
         assert_eq!(
             hoodi.hard_forks.get(&ForkId::Standard(SpecId::PRAGUE)),
             Some(&ForkCondition::Timestamp(1_742_999_832))
@@ -1906,7 +1940,7 @@ mod etna_schedule_tests {
         assert_eq!(spec.inner.hardforks, devnet.inner.hardforks);
         assert!(spec.is_etna_active(0) && spec.is_amsterdam_active_at_timestamp(0));
         assert_eq!(
-            alethia_reth_chainspec::spec::TaikoExecutorSpec::etna_staking_address(spec.as_ref()),
+            spec.etna_staking_address(),
             Some(alloy_primitives::address!(
                 "1671000000000000000000000000000000010003"
             ))
@@ -1934,6 +1968,18 @@ mod etna_schedule_tests {
         let capped: ChainSpec = serde_json::from_value(overlay).unwrap();
         assert_eq!(capped.active_fork(1, 99).unwrap(), SpecId::OSAKA);
         assert!(capped.active_fork(1, 100).is_err());
+    }
+
+    #[test]
+    fn devnets_reject_delayed_unzen_even_before_etna() {
+        for chain_id in [TAIKO_DEVNET_CHAIN_ID, TAIKO_HOODI_DEVNET_CHAIN_ID] {
+            let mut config = configured(chain_id);
+            config
+                .hard_forks
+                .insert(ForkId::Taiko(TaikoFork::Unzen), ForkCondition::Timestamp(1));
+            let error = config.to_taiko_chain_spec().unwrap_err();
+            assert!(error.to_string().contains("active at genesis"), "{error}");
+        }
     }
 
     #[test]

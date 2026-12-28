@@ -7,8 +7,7 @@ const WORD: usize = core::mem::size_of::<u64>();
 /// The first byte is compared before anything else: unequal inputs such as digests, field elements
 /// and curve points mostly differ there, and that answer must not cost the alignment work below.
 ///
-/// A zkVM target without unaligned loads traps on one, so words are only read when both pointers
-/// sit at the same offset within a word.
+/// Both pointers must be aligned for each word load. An unaligned load can trap in the guest.
 ///
 /// # Safety
 ///
@@ -21,6 +20,21 @@ pub unsafe fn compare_bytes(lhs: *const u8, rhs: *const u8, len: usize) -> i32 {
     if let Some(difference) = byte_difference(lhs, rhs, 0, 1) {
         return difference;
     }
+    // Use word equality to skip matching bytes, but preserve byte order on a mismatch.
+    if len == 20 && (lhs.addr() | rhs.addr()) & 3 == 0 {
+        for at in [0, 4, 8, 12, 16] {
+            if lhs.add(at).cast::<u32>().read() != rhs.add(at).cast::<u32>().read() {
+                return byte_difference(lhs, rhs, at, at + 4).unwrap_or(0);
+            }
+        }
+        return 0;
+    }
+    if len == 32 {
+        if let Some(difference) = byte_difference(lhs, rhs, 1, 4) {
+            return difference;
+        }
+    }
+
     let mut offset = 0;
     if lhs.addr() % WORD == rhs.addr() % WORD {
         let head = ((WORD - lhs.addr() % WORD) % WORD).min(len);

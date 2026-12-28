@@ -102,7 +102,7 @@ def derive_workspace(workspace):
     # The diagnostic has its own bins and direct dependencies, with no guest tests.
     deps_end = manifest.index("\n[", deps) + 1
     guest_config = manifest[target:]
-    for dep in tomllib.loads(manifest)["patch"]["crates-io"].values():
+    for dep in tomllib.loads(manifest)["replace"].values():
         if "path" in dep:
             path = dep["path"]
             relative = Path(os.path.relpath(production / path, experiment)).as_posix()

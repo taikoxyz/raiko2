@@ -2,7 +2,7 @@
 
 use super::{input::verify_owned_consensus, ConsensusParameters, EtnaExecutionWitnesses};
 use alethia_reth_block::config::TaikoEvmConfig;
-use alethia_reth_chainspec::{spec::TaikoDevnetConfigExt, TAIKO_DEVNET};
+use alethia_reth_chainspec::TAIKO_DEVNET;
 use alloy_consensus::Header;
 use alloy_primitives::{b256, keccak256, Address, B256, U256};
 use anyhow::{bail, ensure, Context, Result};

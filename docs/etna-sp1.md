@@ -53,36 +53,16 @@ length as a little-endian u32 followed by the exact bytes and enough zeroes
 to round the whole frame up to eight bytes. The guest checks the lengths
 and padding, then applies the same consensus, DA and execution checks.
 
-Aligned code frames and trie nodes follow. REVM executes directly from the
-input buffer. The guest checks code lengths and padding, hashes only the
-original bytes and computes jump destinations locally. If the aligned packet
-exceeds the metadata or packet limit, the CLI falls back to the ordinary
-v9 encoding under its original limits.
+Aligned code frames and trie nodes follow. The guest checks each length and
+the zero padding, hashes only the original bytes and decodes them with evm2.
+If the aligned packet exceeds the metadata or packet limit, the CLI falls back
+to the ordinary v9 encoding under its original limits.
 
-In an aligned code frame, bit 31 of the inner length word asks the guest to
-index jumps immediately after hashing. The other 31 bits give the original
-code length. The host scans from the entry point and sets the hint at the
-first `JUMP` or `JUMPI`, with one exception. If a `PUSH` immediately before
-an unconditional `JUMP` names a `JUMPDEST` in the first 32 bytes, the host
-continues scanning at that destination once. It sets the hint only if it
-encounters another jump before execution stops. This skips the index for a
-direct near jump followed by `STOP` and still covers a later far jump.
-Neither the hint nor the padding contributes to the code hash.
-
-For a legacy program of at least 256 bytes outside the reserved 0xef prefix,
-the SP1 guest derives instruction boundaries from the code. It records one
-offset per 32-byte span. A jump checks for JUMPDEST and walks forward from
-the saved boundary to exclude PUSH data. Without a hint the index stays
-empty until a jump needs a later span. The first span starts at byte zero.
-Changing the hint can change the work but cannot make an invalid jump valid.
-
-Only the SP1 workspace patches revm-bytecode 43.0.0. The local copy under
-`guests/sp1/revm-bytecode` carries the crate's MIT license. The jump tables
-change `src/legacy/jump_map.rs` and its submodule. `Bytecode::new_legacy` in
-`src/bytecode/mod.rs` and `defer_legacy` in `src/legacy/analysis.rs` also defer
-the index of CREATE initcode and deployed code of at least 256 bytes to the
-first jump. When updating REVM, rerun the SP1 differential tests against the new
-decoder.
+Bit 31 of the inner length word requests early initialization of evm2's legacy
+jump table. The other 31 bits give the original code length. Without the hint,
+evm2 initializes the table on demand. The hint never supplies jump destinations.
+Both paths derive them from the authenticated code. Neither the hint nor the
+padding contributes to the code hash.
 
 The SP1 workspace also patches embedded-alloc 0.6.0, the heap that `sp1-zkvm`
 links. The replacement in `guests/sp1/embedded-alloc` keeps one free list for

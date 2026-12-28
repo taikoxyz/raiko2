@@ -380,8 +380,8 @@ fn native_acceptance_rejects_invalid_origin_timing() {
 #[test]
 fn native_acceptance_distinguishes_amsterdam_block_gas_from_receipt_gas() {
     use alloy_consensus::{proofs::calculate_receipt_root, TxReceipt, TxType};
+    use evm2::{constants::EIP7708_TRANSFER_TOPIC, evm::SYSTEM_ADDRESS};
     use reth_ethereum_primitives::Receipt;
-    use reth_revm::primitives::eip7708::{ETH_TRANSFER_LOG_ADDRESS, ETH_TRANSFER_LOG_TOPIC};
 
     let mut fixture = fixture_with_context(2, &[]);
     let (code, storage) = super::anchor_change::initial_staking_state(&fixture);
@@ -410,9 +410,9 @@ fn native_acceptance_distinguishes_amsterdam_block_gas_from_receipt_gas() {
     }
     let sender = blocks[1].transactions[0].recover_signer().unwrap();
     let transfer = alloy_primitives::Log::new(
-        ETH_TRANSFER_LOG_ADDRESS,
+        SYSTEM_ADDRESS,
         vec![
-            ETH_TRANSFER_LOG_TOPIC,
+            EIP7708_TRANSFER_TOPIC,
             sender.into_word(),
             recipient.into_word(),
         ],
@@ -468,7 +468,7 @@ fn native_acceptance_rejects_resigned_wrong_block_access_list_hash() {
     let block = &mut fixture.execution.authenticated.range.blocks[1];
     assert!(block.transactions.is_empty());
     block.execution.block_access_list_hash =
-        Some(alloy_eips_execution::eip7928::EMPTY_BLOCK_ACCESS_LIST_HASH);
+        Some(alloy_eips::eip7928::EMPTY_BLOCK_ACCESS_LIST_HASH);
     fixture.execution.rebind();
     fixture.seal_consensus(false);
     let (input, source, _) = owned(&fixture, 0);

@@ -14,6 +14,27 @@ pub type AddressMap<V> = HashMap<Address, V>;
 pub type B256Map<V> = HashMap<B256, V>;
 pub type B256HashMap<V> = B256Map<V>;
 pub type U256Map<V> = HashMap<U256, V>;
+pub type U256Set = alloc::collections::BTreeSet<U256>;
+
+// evm2's 52-byte (address, slot) keys share the ordered Entry type. Reth's
+// address and transaction-hash caches need the actual Alloy hash builders.
+pub type FbBuildHasher<const N: usize> = <[u8; N] as FixedBytesBackend>::Hasher;
+
+pub trait FixedBytesBackend {
+    type Hasher;
+}
+
+impl FixedBytesBackend for [u8; 20] {
+    type Hasher = upstream::map::FbBuildHasher<20>;
+}
+
+impl FixedBytesBackend for [u8; 32] {
+    type Hasher = upstream::map::FbBuildHasher<32>;
+}
+
+impl FixedBytesBackend for [u8; 52] {
+    type Hasher = Ordered;
+}
 
 // alloy-serde's quantity codec takes an explicit H: BuildHasher and accepts keys
 // without Ord. Preserve the upstream map for explicit hashers.
@@ -56,6 +77,10 @@ impl<H: BuildHasher> Backend for H {
 pub struct HashMap<K, V, H: Backend = Ordered>(H::Map<K, V>);
 
 impl<K, V, H: Backend> HashMap<K, V, H> {
+    pub fn with_hasher(hasher: H) -> Self {
+        Self::with_capacity_and_hasher(0, hasher)
+    }
+
     pub fn with_capacity_and_hasher(capacity: usize, hasher: H) -> Self {
         Self(hasher.with_capacity(capacity))
     }
@@ -95,6 +120,28 @@ impl<K, V, H: BuildHasher> HashMap<K, V, H> {
 }
 
 impl<K, V> HashMap<K, V> {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    // A tree does not retain spare slots after clearing. In particular, evm2
+    // must never replace a nonempty map when checking its storage pool.
+    pub fn capacity(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn extract_if<'a>(
+        &'a mut self,
+        predicate: impl FnMut(&K, &mut V) -> bool + 'a,
+    ) -> impl Iterator<Item = (K, V)> + 'a
+    where
+        K: Ord,
+    {
+        self.0.extract_if(.., predicate)
+    }
+
+    pub fn shrink_to_fit(&mut self) {}
+
     pub fn reserve(&mut self, _: usize) {}
 
     pub fn into_keys(self) -> hash_map::IntoKeys<K, V> {

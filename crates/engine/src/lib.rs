@@ -386,10 +386,6 @@ impl ProofCompletionPermit {
 }
 
 #[async_trait]
-#[expect(
-    clippy::double_must_use,
-    reason = "async-trait adds must_use to already must-use boxed futures"
-)]
 pub trait EngineObserver: Send + Sync {
     #[cfg(feature = "etna-host")]
     async fn load_etna_input(

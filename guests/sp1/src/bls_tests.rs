@@ -1,10 +1,7 @@
-use super::Sp1GuestCrypto;
+use super::{G1Point, G2Point, Sp1GuestCrypto};
 use alloy_primitives::hex;
 use bls12_381::{G1Affine, G1Projective, Scalar};
-use revm_precompile::{
-    bls12_381::{G1Point, G2Point},
-    Crypto, PrecompileHalt,
-};
+use evm2::{Crypto, PrecompileHalt};
 
 #[derive(Debug)]
 struct Reference;
@@ -32,7 +29,7 @@ fn points(seed: u8) -> (G1Point, G2Point) {
 }
 
 #[test]
-fn maps_match_revm_for_zero_noncanonical_and_distinct_fp2_limbs() {
+fn maps_match_evm2_for_zero_noncanonical_and_distinct_fp2_limbs() {
     let mut largest = MODULUS;
     largest[47] -= 1;
     for a in [ZERO, field(1), field(17), largest, MODULUS, [0xff; 48]] {
@@ -88,7 +85,7 @@ fn addition_accepts_curve_points_outside_the_subgroup_but_msm_and_pairing_do_not
 }
 
 #[test]
-fn addition_matches_revm_on_identity_doubling_and_invalid_coordinates() {
+fn addition_matches_evm2_on_identity_doubling_and_invalid_coordinates() {
     let (p, q) = points(1);
     let (r, s) = points(2);
     let mut flags = ZERO;
@@ -122,7 +119,7 @@ fn addition_matches_revm_on_identity_doubling_and_invalid_coordinates() {
 }
 
 #[test]
-fn msm_matches_revm_for_full_width_scalars_cancellation_and_multiple_bases() {
+fn msm_matches_evm2_for_full_width_scalars_cancellation_and_multiple_bases() {
     let order = hex!("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
     let mut minus = order;
     minus[31] -= 1;
@@ -181,7 +178,7 @@ fn pairing_combines_multiple_chunks_before_testing_the_identity() {
 }
 
 #[test]
-fn kzg_matches_revm_on_valid_and_broken_openings() {
+fn kzg_matches_evm2_on_valid_and_broken_openings() {
     const ORDER: [u8; 32] =
         hex!("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
     let g1 = G1Affine::generator();

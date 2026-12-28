@@ -95,7 +95,6 @@ pub struct NetworkProvider {
     l1_provider: DynProvider,
     l2_provider: RpcL2Provider,
     http_client: reqwest::Client,
-    _l1_chain_spec: Option<ChainSpec>,
 }
 
 impl NetworkProvider {
@@ -123,7 +122,7 @@ impl NetworkProvider {
         };
         let l2_provider =
             RpcL2Provider::from_clients(L2ProviderKind::Reth, l2_client, witness_client, None);
-        let mut provider = Self::from_clients(l1_client, l2_provider, None, config)?;
+        let mut provider = Self::from_clients(l1_client, l2_provider, config)?;
         provider.etna_pages = Some(pages);
         Ok(provider)
     }
@@ -134,7 +133,6 @@ impl NetworkProvider {
     pub fn new_pair_with_chain_specs_and_config(
         l1_rpc_url: &str,
         l2_rpc_url: &str,
-        l1_chain_spec: Option<ChainSpec>,
         l2_chain_spec: Option<ChainSpec>,
         l2_witness_rpc_url: Option<&str>,
         config: &RpcClientConfig,
@@ -143,7 +141,6 @@ impl NetworkProvider {
             l1_rpc_url,
             l2_rpc_url,
             L2ProviderKind::default(),
-            l1_chain_spec,
             l2_chain_spec,
             l2_witness_rpc_url,
             config,
@@ -157,7 +154,6 @@ impl NetworkProvider {
         l1_rpc_url: &str,
         l2_rpc_url: &str,
         l2_provider_kind: L2ProviderKind,
-        l1_chain_spec: Option<ChainSpec>,
         l2_chain_spec: Option<ChainSpec>,
         l2_witness_rpc_url: Option<&str>,
         config: &RpcClientConfig,
@@ -170,13 +166,12 @@ impl NetworkProvider {
             l2_witness_rpc_url,
             config,
         )?;
-        Self::from_clients(l1_client, l2_provider, l1_chain_spec, config)
+        Self::from_clients(l1_client, l2_provider, config)
     }
 
     fn from_clients(
         l1_client: RpcClient,
         l2_provider: RpcL2Provider,
-        l1_chain_spec: Option<ChainSpec>,
         config: &RpcClientConfig,
     ) -> RaikoResult<Self> {
         let l1_provider = ProviderBuilder::new().connect_client(l1_client).erased();
@@ -195,7 +190,6 @@ impl NetworkProvider {
             l1_provider,
             l2_provider,
             http_client,
-            _l1_chain_spec: l1_chain_spec,
         })
     }
 }
@@ -377,7 +371,6 @@ mod tests {
                     "http://127.0.0.1:1",
                     "http://127.0.0.1:1",
                     kind,
-                    None,
                     None,
                     None,
                     &RpcClientConfig::default(),

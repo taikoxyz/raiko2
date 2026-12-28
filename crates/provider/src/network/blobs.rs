@@ -379,7 +379,6 @@ mod tests {
             "http://127.0.0.1:1",
             None,
             None,
-            None,
             &RpcClientConfig::default(),
         )
         .expect("test provider should build")

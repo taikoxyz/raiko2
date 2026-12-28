@@ -65,7 +65,6 @@ pub(crate) fn build_provider(
         &pair.l1_rpc,
         &pair.l2_rpc,
         pair.l2_provider,
-        Some(pair.l1_spec.clone()),
         Some(pair.l2_spec.clone()),
         Some(&pair.l2_witness_rpc),
         &config.rpc.client,

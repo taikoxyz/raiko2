@@ -136,7 +136,6 @@ async fn main() -> Result<()> {
     let provider = NetworkProvider::new_pair_with_chain_specs_and_config(
         &resolved.l1_rpc_url,
         &resolved.l2_rpc_url,
-        Some(resolved.l1_chain_spec.clone()),
         Some(resolved.l2_chain_spec.clone()),
         None,
         &RpcClientConfig {

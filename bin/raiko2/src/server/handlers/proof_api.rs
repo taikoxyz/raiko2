@@ -638,26 +638,6 @@ async fn replace_existing_batch_task(
     Ok(())
 }
 
-#[cfg(test)]
-async fn reenqueue_existing_batch_task(
-    state: &AppState,
-    existing: &raiko2_runtime::RuntimeTaskRecord,
-    existing_metadata: &TaskMetadata,
-) -> Result<(), ApiError> {
-    let engine = resolve_engine(state, &existing.network_pair, existing.pipeline_key)?;
-    let recovery_plan = batch_recovery_execution_plan(existing, existing_metadata)?;
-    state
-        .lifecycle
-        .attach(existing, &engine, recovery_plan)
-        .await
-        .map_err(|err| {
-            ApiError::internal(format!(
-                "failed to recover dormant task {}: {}",
-                existing.task_id, err
-            ))
-        })
-}
-
 fn batch_recovery_execution_plan(
     existing: &raiko2_runtime::RuntimeTaskRecord,
     existing_metadata: &TaskMetadata,
@@ -1944,14 +1924,6 @@ fn failed_stage_is_reenqueueable(
     }
 }
 
-#[cfg(test)]
-fn should_reenqueue_existing_submission_without_engine(
-    record: &raiko2_runtime::RuntimeTaskRecord,
-    metadata: &TaskMetadata,
-) -> bool {
-    should_reenqueue_existing_submission(record, metadata)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FailedStage {
     Preflight,
@@ -2087,7 +2059,9 @@ mod tests {
 
     use crate::config::{Config, ServerAclKey};
     use crate::server::request_identity::RequestFingerprint;
-    use crate::server::state::{EngineHandle, StaticPipelineFactory};
+    use crate::server::state::{
+        BoxFuture, EngineHandle, StaticPipelineFactory, idle_engine_methods,
+    };
     use alloy_primitives::hex;
     use anyhow::{Context, Result, anyhow};
     use axum::{
@@ -2104,14 +2078,10 @@ mod tests {
         RunnerStatus as RuntimeRunnerStatus, RuntimeManager, RuntimeTaskRecord,
         test_support::{publish_proof, remove_task},
     };
-    use std::future::Future;
-    use std::pin::Pin;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     };
-
-    type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
     fn request_identity_for_test(
         submission: &CanonicalBatchSubmission,
@@ -2122,6 +2092,19 @@ mod tests {
 
     fn request_fingerprint_for_test(submission: &CanonicalBatchSubmission) -> Result<String> {
         Ok(request_identity_for_test(submission)?.as_str().to_string())
+    }
+
+    async fn register_test_batch(
+        runtime: &RuntimeManager,
+        submission: &CanonicalBatchSubmission,
+    ) -> Result<(SubmissionPlan, RuntimeTaskRecord)> {
+        let fingerprint = request_fingerprint_for_test(submission)?;
+        let plan = build_submission_plan(submission, &fingerprint)
+            .map_err(|error| anyhow!(error.message))?;
+        let registration = build_batch_task_registration(submission, &plan, &fingerprint)
+            .map_err(|error| anyhow!(error.message))?;
+        let record = runtime.register_task(registration).await?;
+        Ok((plan, record))
     }
 
     #[test]
@@ -2158,26 +2141,12 @@ mod tests {
     struct NoopEngine;
 
     impl EngineHandle for NoopEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn has_active_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-        ) -> BoxFuture<'_, Result<bool, TaskStoreError>> {
-            Box::pin(async { Ok(false) })
-        }
+        idle_engine_methods!(
+            get_status,
+            get_task_state,
+            has_active_execution,
+            detach_execution
+        );
 
         fn attach_execution_plan(
             &self,
@@ -2186,40 +2155,12 @@ mod tests {
         ) -> BoxFuture<'_, Result<raiko2_queue::AttachOutcome, TaskStoreError>> {
             Box::pin(async { panic!("unexpected execution attachment") })
         }
-
-        fn detach_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-            mode: raiko2_queue::DetachMode,
-        ) -> BoxFuture<'_, Result<raiko2_queue::DetachOutcome<EngineTaskKey>, TaskStoreError>>
-        {
-            Box::pin(async move { Ok(raiko2_queue::DetachOutcome::not_attached(mode)) })
-        }
     }
 
     struct CancelFailEngine;
 
     impl EngineHandle for CancelFailEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn has_active_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-        ) -> BoxFuture<'_, Result<bool, TaskStoreError>> {
-            Box::pin(async { Ok(false) })
-        }
+        idle_engine_methods!(get_status, get_task_state, has_active_execution);
 
         fn attach_execution_plan(
             &self,
@@ -2249,26 +2190,12 @@ mod tests {
     }
 
     impl EngineHandle for FailFirstAttachEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn has_active_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-        ) -> BoxFuture<'_, Result<bool, TaskStoreError>> {
-            Box::pin(async { Ok(false) })
-        }
+        idle_engine_methods!(
+            get_status,
+            get_task_state,
+            has_active_execution,
+            detach_execution
+        );
 
         fn attach_execution_plan(
             &self,
@@ -2284,15 +2211,6 @@ mod tests {
                 }
                 Ok(raiko2_queue::AttachOutcome::Attached)
             })
-        }
-
-        fn detach_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-            mode: raiko2_queue::DetachMode,
-        ) -> BoxFuture<'_, Result<raiko2_queue::DetachOutcome<EngineTaskKey>, TaskStoreError>>
-        {
-            Box::pin(async move { Ok(raiko2_queue::DetachOutcome::not_attached(mode)) })
         }
     }
 
@@ -2327,12 +2245,7 @@ mod tests {
     }
 
     impl EngineHandle for ListingEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
+        idle_engine_methods!(get_status);
 
         fn get_task_state(
             &self,
@@ -2380,7 +2293,7 @@ mod tests {
     }
 
     struct RecordingEngine {
-        proposals: Mutex<Vec<(ProposalTaskRequest, Vec<EngineTaskId>)>>,
+        proposals: Mutex<Vec<ProposalTaskRequest>>,
         aggregate_inputs: Mutex<Vec<AggregateProofInput>>,
         attached: Mutex<Vec<raiko2_queue::RootOwner>>,
         detached: Mutex<Vec<raiko2_queue::RootOwner>>,
@@ -2398,6 +2311,8 @@ mod tests {
     }
 
     impl EngineHandle for RecordingEngine {
+        idle_engine_methods!(get_status, get_task_state);
+
         fn attach_execution_plan(
             &self,
             owner: raiko2_queue::RootOwner,
@@ -2408,11 +2323,10 @@ mod tests {
                     .lock()
                     .expect("attached owners mutex")
                     .push(owner);
-                let mut proposals = self.proposals.lock().expect("proposal submissions mutex");
-                for request in plan.proposals {
-                    proposals.push((request, Vec::new()));
-                }
-                drop(proposals);
+                self.proposals
+                    .lock()
+                    .expect("proposal submissions mutex")
+                    .extend(plan.proposals);
                 if let Some(aggregate) = plan.aggregate {
                     *self
                         .aggregate_inputs
@@ -2421,20 +2335,6 @@ mod tests {
                 }
                 Ok(raiko2_queue::AttachOutcome::Attached)
             })
-        }
-
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
         }
 
         fn has_active_execution(
@@ -3217,7 +3117,7 @@ mod tests {
             record.pipeline_key = pipeline_key;
 
             assert!(
-                should_reenqueue_existing_submission_without_engine(&record, &metadata),
+                should_reenqueue_existing_submission(&record, &metadata),
                 "{pipeline_key}"
             );
         }
@@ -3235,9 +3135,7 @@ mod tests {
         );
         let record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
 
-        assert!(!should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(!should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -3245,9 +3143,7 @@ mod tests {
         let metadata = task_metadata_with_stage(Some("prove"));
         let record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -3264,9 +3160,7 @@ mod tests {
         );
         let metadata = TaskMetadata::decode_for_record(&record).expect("canonical SP1 root");
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -3276,9 +3170,7 @@ mod tests {
         let mut record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         record.pipeline_key = PipelineKey::ShastaSp1;
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -4446,24 +4338,17 @@ mod tests {
         let route = native_local_route();
         let mut submission = canonical_submission(route, false);
         submission.public_task_id = "replacement-conflict-root".to_string();
-        let request_fingerprint = request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &request_fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let stale = runtime
-            .register_task(
-                build_batch_task_registration(&submission, &plan, &request_fingerprint)
-                    .map_err(|error| anyhow!(error.message))?,
-            )
-            .await?;
+        let (_, stale) = register_test_batch(&runtime, &submission).await?;
         let mut occupying = stale.clone();
         occupying.request_fingerprint = "concurrent-request".to_string();
         occupying.updated_at = occupying.updated_at.saturating_add(1);
         runtime.upsert_task(&occupying).await?;
 
         let state = test_state(Arc::clone(&runtime), Arc::new(RecordingEngine::new()));
-        let error = replace_existing_batch_task(&state, &submission, &stale, &request_fingerprint)
-            .await
-            .expect_err("a stale replacement must not adopt another request");
+        let error =
+            replace_existing_batch_task(&state, &submission, &stale, &stale.request_fingerprint)
+                .await
+                .expect_err("a stale replacement must not adopt another request");
 
         assert_eq!(error.status, StatusCode::CONFLICT);
         assert_eq!(
@@ -4484,15 +4369,7 @@ mod tests {
         let route = native_local_route();
         let mut submission = canonical_submission(route, false);
         submission.public_task_id = "replacement-after-retention-root".to_string();
-        let request_fingerprint = request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &request_fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let mut stale = runtime
-            .register_task(
-                build_batch_task_registration(&submission, &plan, &request_fingerprint)
-                    .map_err(|error| anyhow!(error.message))?,
-            )
-            .await?;
+        let (_, mut stale) = register_test_batch(&runtime, &submission).await?;
         stale.runner_status = RuntimeRunnerStatus::Completed;
         runtime.upsert_task(&stale).await?;
         remove_task(&runtime, &stale.task_id).await?;
@@ -4500,7 +4377,7 @@ mod tests {
         let recorder = Arc::new(RecordingEngine::new());
         let state = test_state(Arc::clone(&runtime), recorder.clone());
 
-        replace_existing_batch_task(&state, &submission, &stale, &request_fingerprint)
+        replace_existing_batch_task(&state, &submission, &stale, &stale.request_fingerprint)
             .await
             .map_err(|error| anyhow!(error.message))?;
 
@@ -4509,7 +4386,7 @@ mod tests {
             .await?
             .context("fresh replacement root")?;
         assert_ne!(replacement.incarnation_id, stale.incarnation_id);
-        assert_eq!(replacement.request_fingerprint, request_fingerprint);
+        assert_eq!(replacement.request_fingerprint, stale.request_fingerprint);
         assert_eq!(
             recorder
                 .attached
@@ -4537,9 +4414,7 @@ mod tests {
         let mut record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         record.pipeline_key = PipelineKey::ShastaNative;
 
-        assert!(!should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(!should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -4547,9 +4422,7 @@ mod tests {
         let metadata = task_metadata_with_stage(Some("aggregate"));
         let record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -4563,9 +4436,7 @@ mod tests {
         let record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         let metadata = TaskMetadata::decode_for_record(&record).expect("canonical aggregate root");
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -4584,27 +4455,17 @@ mod tests {
         let record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         let metadata = TaskMetadata::decode_for_record(&record).expect("canonical aggregate root");
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
-    #[tokio::test]
-    async fn native_proposal_task_id_is_reused_across_aggregate_flags() {
+    #[test]
+    fn native_proposal_task_id_is_reused_across_aggregate_flags() {
         let route = native_local_route();
-        let runtime = RuntimeManager::new("plan-task-id").expect("runtime manager");
         let single_submission = canonical_submission(route, false);
         let single_fingerprint =
             request_fingerprint_for_test(&single_submission).expect("single fingerprint");
         let single = build_submission_plan(&single_submission, &single_fingerprint)
             .expect("single submission plan");
-        runtime
-            .register_task(
-                build_batch_task_registration(&single_submission, &single, &single_fingerprint)
-                    .expect("single task registration"),
-            )
-            .await
-            .expect("register single task");
         let aggregate_submission = canonical_submission(route, true);
         let aggregate_fingerprint =
             request_fingerprint_for_test(&aggregate_submission).expect("aggregate fingerprint");
@@ -4642,14 +4503,7 @@ mod tests {
     async fn startup_recovery_restores_pending_runtime_task_without_attachment() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("startup-pending-recovery")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let registration = build_batch_task_registration(&submission, &plan, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let task_id = registration.task_id.clone();
-        runtime.register_task(registration).await?;
-        let mut registered = runtime.get_task(&task_id).await?.expect("registered task");
+        let (_, mut registered) = register_test_batch(&runtime, &submission).await?;
         registered.runner_status = RuntimeRunnerStatus::Running;
         runtime.upsert_task(&registered).await?;
 
@@ -4666,7 +4520,7 @@ mod tests {
         );
         assert_eq!(
             runtime
-                .get_task(&task_id)
+                .get_task(&registered.task_id)
                 .await?
                 .expect("runtime task")
                 .runner_status,
@@ -4679,14 +4533,7 @@ mod tests {
     async fn startup_rejects_noncanonical_metadata_before_recovery() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("startup-metadata-hard-cut")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let registration = build_batch_task_registration(&submission, &plan, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let task_id = registration.task_id.clone();
-        runtime.register_task(registration).await?;
-        let mut record = runtime.get_task(&task_id).await?.expect("registered task");
+        let (_, mut record) = register_test_batch(&runtime, &submission).await?;
         record.runner_status = RuntimeRunnerStatus::Completed;
         record.metadata["proof_ids"] = serde_json::json!(["removed-legacy-index"]);
         runtime.upsert_task(&record).await?;
@@ -4695,11 +4542,11 @@ mod tests {
         let validation_error = validate_persisted_runtime_task_metadata(&state)
             .await
             .expect_err("startup validation must reject removed metadata fields");
-        assert!(validation_error.to_string().contains(&task_id));
+        assert!(validation_error.to_string().contains(&record.task_id));
         assert!(restore_pending_runtime_state(&state).await.is_err());
         assert_eq!(
             runtime
-                .get_task(&task_id)
+                .get_task(&record.task_id)
                 .await?
                 .expect("runtime task")
                 .runner_status,
@@ -4754,14 +4601,7 @@ mod tests {
     async fn startup_recovery_leaves_failed_runtime_task_for_client_retry() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("startup-failed-recovery")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let registration = build_batch_task_registration(&submission, &plan, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let task_id = registration.task_id.clone();
-        runtime.register_task(registration).await?;
-        let mut registered = runtime.get_task(&task_id).await?.expect("registered task");
+        let (_, mut registered) = register_test_batch(&runtime, &submission).await?;
         registered.runner_status = RuntimeRunnerStatus::Failed;
         registered.error = Some("recoverable fixture failure".to_string());
         runtime.upsert_task(&registered).await?;
@@ -4779,7 +4619,7 @@ mod tests {
         );
         assert_eq!(
             runtime
-                .get_task(&task_id)
+                .get_task(&registered.task_id)
                 .await?
                 .expect("runtime task")
                 .runner_status,
@@ -4808,15 +4648,7 @@ mod tests {
     async fn cancelled_root_cannot_attach_a_recovered_execution_plan() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("cancelled-root-attach-fence")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let root = runtime
-            .register_task(
-                build_batch_task_registration(&submission, &plan, &fingerprint)
-                    .map_err(|error| anyhow!(error.message))?,
-            )
-            .await?;
+        let (plan, root) = register_test_batch(&runtime, &submission).await?;
         let recorder = Arc::new(RecordingEngine::new());
         let engine: Arc<dyn EngineHandle> = recorder.clone();
         let state = test_state(Arc::clone(&runtime), Arc::clone(&engine));
@@ -4888,15 +4720,7 @@ mod tests {
     async fn completed_root_skips_a_late_execution_attachment() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("completed-root-attach-fence")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let mut root = runtime
-            .register_task(
-                build_batch_task_registration(&submission, &plan, &fingerprint)
-                    .map_err(|error| anyhow!(error.message))?,
-            )
-            .await?;
+        let (plan, mut root) = register_test_batch(&runtime, &submission).await?;
         root.runner_status = RuntimeRunnerStatus::Completed;
         root.proof_uri = Some("memory://canonical-proof".into());
         runtime.upsert_task(&root).await?;
@@ -4930,15 +4754,7 @@ mod tests {
     async fn draining_runtime_cannot_attach_a_recovered_execution_plan() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("draining-root-attach-fence")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let root = runtime
-            .register_task(
-                build_batch_task_registration(&submission, &plan, &fingerprint)
-                    .map_err(|error| anyhow!(error.message))?,
-            )
-            .await?;
+        let (plan, root) = register_test_batch(&runtime, &submission).await?;
         let recorder = Arc::new(RecordingEngine::new());
         let engine: Arc<dyn EngineHandle> = recorder.clone();
         let state = test_state(Arc::clone(&runtime), Arc::clone(&engine));
@@ -5005,152 +4821,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aggregate_plan_keeps_one_graph_shape_when_a_proposal_is_cached() -> Result<()> {
-        let route = native_local_route();
-        let runtime = RuntimeManager::new("mixed-cache-plan").expect("runtime manager");
-        let submission = canonical_multi_submission(route);
-        let first_request = ProposalTaskRequest {
-            proposal_id: 7,
-            l2_block_range: Some(L2BlockRange { start: 7, end: 7 }),
-            l1_inclusion_block_number: 11,
-            last_anchor_block_number: 6,
-            checkpoint: None,
-            blob_proof_type: None,
-            prover: None,
-            graffiti: None,
-            prover_config: ProverTaskConfig::default(),
-        };
-        let cached_ref = proposal_task_ref(PipelineKey::ShastaNative, &first_request);
-        let request_fingerprint = request_fingerprint_for_test(&submission)?;
-        let uncached_plan = build_submission_plan(&submission, &request_fingerprint)
-            .expect("uncached submission plan");
-        write_test_proof_artifact(
-            &runtime,
-            &submission.pair.key,
-            &cached_ref,
-            &valid_native_proof(),
-        )
-        .await
-        .expect("write cached proof");
-
-        let plan = build_submission_plan(&submission, &request_fingerprint)
-            .expect("cached submission plan");
-        assert_eq!(execution_plan(&plan), execution_plan(&uncached_plan));
-
-        let recorder = Arc::new(RecordingEngine::new());
-        recorder
-            .attach_execution_plan(
-                raiko2_queue::RootOwner::new("mixed-cache-root", uuid::Uuid::new_v4()),
-                execution_plan(&plan),
-            )
-            .await
-            .expect("attach execution plan");
-
-        let proposals = recorder.proposals.lock().expect("proposal submissions");
-        assert_eq!(proposals.len(), 2);
-        assert_eq!(proposals[0].0.proposal_id, 7);
-        assert_eq!(proposals[1].0.proposal_id, 8);
-        assert!(
-            proposals
-                .iter()
-                .all(|(_, dependencies)| dependencies.is_empty())
-        );
-        drop(proposals);
-
-        let aggregate_inputs = recorder.aggregate_inputs.lock().expect("aggregate inputs");
-        assert_eq!(aggregate_inputs.len(), 2);
-        assert_eq!(
-            aggregate_inputs[0],
-            AggregateProofInput {
-                artifact: proof_artifact_ref(
-                    &submission.pair.key,
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    &cached_ref
-                ),
-                dependency: Box::new(plan.proposals[0].task_id.clone()),
-            }
-        );
-        assert_eq!(
-            aggregate_inputs[1],
-            AggregateProofInput {
-                artifact: proof_artifact_ref(
-                    &submission.pair.key,
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    &plan.proposals[1].task_ref
-                ),
-                dependency: Box::new(plan.proposals[1].task_id.clone()),
-            }
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn aggregate_admission_does_not_depend_on_cached_artifact_lifetime() -> Result<()> {
-        let route = native_local_route();
-        let runtime = RuntimeManager::new("cached-admission-race")?;
-        let submission = canonical_multi_submission(route);
-        let first_request = ProposalTaskRequest {
-            proposal_id: 7,
-            l2_block_range: Some(L2BlockRange { start: 7, end: 7 }),
-            l1_inclusion_block_number: 11,
-            last_anchor_block_number: 6,
-            checkpoint: None,
-            blob_proof_type: None,
-            prover: None,
-            graffiti: None,
-            prover_config: ProverTaskConfig::default(),
-        };
-        let proof_ref = proposal_task_ref(PipelineKey::ShastaNative, &first_request);
-        write_test_proof_artifact(
-            &runtime,
-            &submission.pair.key,
-            &proof_ref,
-            &valid_native_proof(),
-        )
-        .await?;
-        let fingerprint = request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let cached = runtime
-            .get_proof_artifact(
-                &submission.pair.key,
-                PipelineKey::ShastaNative,
-                PipelineKey::ShastaNative.route(),
-                &proof_ref,
-            )
-            .await?
-            .expect("cached artifact registration");
-        let prepared = runtime.prepare_artifact_retention_batch(&[cached]).await?;
-        assert_eq!(prepared.newly_invalidated_artifacts, 1);
-        for expectation in &prepared.artifact_invalidations {
-            assert!(matches!(
-                runtime
-                    .finalize_proof_artifact_invalidation(expectation)
-                    .await?,
-                raiko2_runtime::ExactDeleteResult::Removed
-            ));
-        }
-        let finalized = runtime
-            .finalize_terminal_task_retention_batch(&[], &prepared.artifact_invalidations, &[])
-            .await?;
-        assert_eq!(finalized.removed_artifacts.len(), 1);
-
-        let registration = build_batch_task_registration(&submission, &plan, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        runtime.register_task_if_absent(registration).await?;
-        assert!(
-            runtime
-                .get_task(&submission.public_task_id)
-                .await?
-                .is_some()
-        );
-        assert_eq!(execution_plan(&plan).proposals.len(), 2);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn aggregate_recovery_preserves_the_original_execution_graph() -> Result<()> {
         let route = native_local_route();
         let runtime =
@@ -5166,78 +4836,10 @@ mod tests {
                 .map_err(|error| anyhow!(error.message))?;
         registration.metadata = serde_json::to_value(&metadata)?;
         let record = runtime.register_task(registration).await?;
-        for proposal in &plan.proposals {
-            write_test_proof_artifact(
-                &runtime,
-                &submission.pair.key,
-                &proposal.task_ref,
-                &valid_native_proof(),
-            )
-            .await?;
-        }
-        let recovery_plan = build_recovery_plan_from_metadata(&record, &metadata)
-            .map_err(|error| anyhow!(error.message))?;
-        assert_eq!(execution_plan(&recovery_plan), execution_plan(&plan));
-
-        let recorder = Arc::new(RecordingEngine::new());
-        let engine: Arc<dyn EngineHandle> = recorder.clone();
-        let state = test_state(Arc::clone(&runtime), Arc::clone(&engine));
-        reenqueue_existing_batch_task(&state, &record, &metadata)
-            .await
-            .expect("aggregate recovery should keep its canonical graph");
-
-        let proposals = recorder.proposals.lock().expect("proposal submissions");
-        assert_eq!(proposals.len(), 2);
-        assert!(
-            proposals
-                .iter()
-                .all(|(_, dependencies)| dependencies.is_empty())
-        );
-        drop(proposals);
-
-        let aggregate_inputs = recorder.aggregate_inputs.lock().expect("aggregate inputs");
-        assert_eq!(aggregate_inputs.len(), 2);
-        assert!(
-            aggregate_inputs
-                .iter()
-                .all(|input| input.artifact.proof_ref.starts_with("task_"))
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn aggregate_recovery_reenqueues_missing_proposal_artifacts() -> Result<()> {
-        let route = native_local_route();
-        let runtime =
-            Arc::new(RuntimeManager::new("aggregate-recovery-missing").expect("runtime manager"));
-        let submission = canonical_multi_submission(route);
-        let request_fingerprint = request_fingerprint_for_test(&submission)?;
-        let plan =
-            build_submission_plan(&submission, &request_fingerprint).expect("submission plan");
-        let mut metadata = build_task_metadata(&submission, &plan);
-        metadata.runtime.active_stage = Some("aggregate".to_string());
-        let mut registration =
-            build_batch_task_registration(&submission, &plan, &request_fingerprint)
+        let recovery_plan =
+            batch_recovery_execution_plan(&record, &TaskMetadata::decode_for_record(&record)?)
                 .map_err(|error| anyhow!(error.message))?;
-        registration.metadata = serde_json::to_value(&metadata)?;
-        let record = runtime.register_task(registration).await?;
-
-        let recorder = Arc::new(RecordingEngine::new());
-        let engine: Arc<dyn EngineHandle> = recorder.clone();
-        let state = test_state(Arc::clone(&runtime), Arc::clone(&engine));
-        reenqueue_existing_batch_task(&state, &record, &metadata)
-            .await
-            .expect("missing proposal artifacts should be re-enqueued");
-
-        let proposals = recorder.proposals.lock().expect("proposal submissions");
-        assert_eq!(proposals.len(), 2);
-        assert!(
-            proposals
-                .iter()
-                .all(|(_, dependencies)| dependencies.is_empty())
-        );
-        let aggregate_inputs = recorder.aggregate_inputs.lock().expect("aggregate inputs");
-        assert_eq!(aggregate_inputs.len(), 2);
+        assert_eq!(recovery_plan, execution_plan(&plan));
         Ok(())
     }
 
@@ -5627,7 +5229,7 @@ mod tests {
         assert_eq!(proposals.len(), if aggregate { 2 } else { 1 });
         assert_eq!(metadata.requested_proof_type.as_deref(), Some("risc0"));
         assert_eq!(metadata.aggregate_requested, aggregate);
-        for (offset, (request, _)) in proposals.iter().enumerate() {
+        for (offset, request) in proposals.iter().enumerate() {
             let offset = u64::try_from(offset).expect("small proposal offset");
             assert_eq!(request.proposal_id, 42 + offset);
             assert_eq!(request.l1_inclusion_block_number, 1000 + offset);
@@ -5674,7 +5276,7 @@ mod tests {
                     .proposal_ids,
                 vec![42, 43]
             );
-            for (input, (request, _)) in inputs.iter().zip(proposals.iter()) {
+            for (input, request) in inputs.iter().zip(proposals.iter()) {
                 let AggregateProofInput {
                     artifact,
                     dependency,

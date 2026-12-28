@@ -8,6 +8,8 @@ mod runtime_observer;
 mod setup;
 mod types;
 
+#[cfg(test)]
+pub(crate) use engine::{BoxFuture, idle_engine_methods};
 pub(crate) use engine::{EngineHandle, EngineQueueTaskState, EngineQueueTaskView};
 pub use factory::{PipelineFactory, StaticPipelineFactory};
 pub(crate) use runtime_observer::RuntimeObserver;

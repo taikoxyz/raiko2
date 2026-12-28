@@ -10,7 +10,7 @@ use std::pin::Pin;
 
 use super::types::{EngineStatusView, ProofStatus};
 
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Engine abstraction used by the HTTP server.
 pub trait EngineHandle: Send + Sync {
@@ -49,6 +49,61 @@ pub trait EngineHandle: Send + Sync {
         Box::pin(async {})
     }
 }
+
+/// Writes the named [`EngineHandle`] methods of a test engine as if it held no work.
+#[cfg(test)]
+macro_rules! idle_engine_methods {
+    (get_status) => {
+        fn get_status(
+            &self,
+            _id: raiko2_engine::EngineTaskId,
+        ) -> crate::server::state::BoxFuture<
+            '_,
+            Result<Option<crate::server::state::EngineStatusView>, raiko2_queue::TaskStoreError>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+    };
+    (get_task_state) => {
+        fn get_task_state(
+            &self,
+            _id: raiko2_engine::EngineTaskId,
+        ) -> crate::server::state::BoxFuture<
+            '_,
+            Result<Option<crate::server::state::EngineQueueTaskView>, raiko2_queue::TaskStoreError>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+    };
+    (has_active_execution) => {
+        fn has_active_execution(
+            &self,
+            _owner: raiko2_queue::RootOwner,
+        ) -> crate::server::state::BoxFuture<'_, Result<bool, raiko2_queue::TaskStoreError>> {
+            Box::pin(async { Ok(false) })
+        }
+    };
+    (detach_execution) => {
+        fn detach_execution(
+            &self,
+            _owner: raiko2_queue::RootOwner,
+            mode: raiko2_queue::DetachMode,
+        ) -> crate::server::state::BoxFuture<
+            '_,
+            Result<
+                raiko2_queue::DetachOutcome<raiko2_engine::EngineTaskKey>,
+                raiko2_queue::TaskStoreError,
+            >,
+        > {
+            Box::pin(async move { Ok(raiko2_queue::DetachOutcome::not_attached(mode)) })
+        }
+    };
+    ($($method:ident),+) => {
+        $(idle_engine_methods!($method);)+
+    };
+}
+#[cfg(test)]
+pub(crate) use idle_engine_methods;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EngineQueueTaskState {

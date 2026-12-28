@@ -678,17 +678,13 @@ fn finish_lifecycle_effect<T>(effect: Result<T>, publication_cleanup: Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::state::{EngineQueueTaskView, EngineStatusView, StaticPipelineFactory};
-    use raiko2_engine::{EngineTaskId, EngineTaskKey};
+    use crate::server::state::{BoxFuture, StaticPipelineFactory, idle_engine_methods};
+    use raiko2_engine::EngineTaskKey;
     use raiko2_pipeline::PipelineKey;
     use raiko2_queue::{AttachOutcome, TaskStoreError};
     use raiko2_runtime::{TaskRegistration, test_support::publish_proof};
-    use std::future::Future;
-    use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tokio::sync::Notify;
-
-    type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
     #[tokio::test]
     async fn artifact_finalization_accepts_an_already_missing_manifest() -> Result<()> {
@@ -754,19 +750,7 @@ mod tests {
     }
 
     impl EngineHandle for BlockingProjectionEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
+        idle_engine_methods!(get_status, get_task_state);
 
         fn has_active_execution(
             &self,
@@ -811,19 +795,7 @@ mod tests {
     }
 
     impl EngineHandle for BlockingAttachEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
+        idle_engine_methods!(get_status, get_task_state, detach_execution);
 
         fn has_active_execution(
             &self,
@@ -846,39 +818,17 @@ mod tests {
                 Ok(AttachOutcome::Attached)
             })
         }
-
-        fn detach_execution(
-            &self,
-            _owner: RootOwner,
-            mode: DetachMode,
-        ) -> BoxFuture<'_, Result<DetachOutcome<EngineTaskKey>, TaskStoreError>> {
-            Box::pin(async move { Ok(DetachOutcome::not_attached(mode)) })
-        }
     }
 
     struct FailingAttachEngine;
 
     impl EngineHandle for FailingAttachEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn has_active_execution(
-            &self,
-            _owner: RootOwner,
-        ) -> BoxFuture<'_, Result<bool, TaskStoreError>> {
-            Box::pin(async { Ok(false) })
-        }
+        idle_engine_methods!(
+            get_status,
+            get_task_state,
+            has_active_execution,
+            detach_execution
+        );
 
         fn attach_execution_plan(
             &self,
@@ -890,14 +840,6 @@ mod tests {
                     "attachment failed",
                 )))
             })
-        }
-
-        fn detach_execution(
-            &self,
-            _owner: RootOwner,
-            mode: DetachMode,
-        ) -> BoxFuture<'_, Result<DetachOutcome<EngineTaskKey>, TaskStoreError>> {
-            Box::pin(async move { Ok(DetachOutcome::not_attached(mode)) })
         }
     }
 

@@ -953,7 +953,8 @@ mod tests {
         proposal_task_id, run_runtime_cleanup_pass,
     };
     use crate::server::state::{
-        EngineHandle, EngineQueueTaskState, EngineQueueTaskView, StaticPipelineFactory,
+        BoxFuture, EngineHandle, EngineQueueTaskState, EngineQueueTaskView, StaticPipelineFactory,
+        idle_engine_methods,
     };
     use crate::server::task_metadata::{
         ProposalTask, RuntimeMetadata, TaskMetadata, TaskRuntimeMetadata, proposal_task_ref,
@@ -967,19 +968,15 @@ mod tests {
     use raiko2_runtime::{
         ExactDeleteResult, ProofArtifactDescriptor, ProofArtifactKey, ProofArtifactObject,
         ProofArtifactPutResult, ProofArtifactRegistration, RunnerStatus, RuntimeManager,
-        TaskRegistration, TaskRetentionState, now_ts,
+        RuntimeTaskRecord, TaskRegistration, TaskRetentionState, now_ts,
         test_support::{
             MemoryProofArtifactStore, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
             RuntimeStateWriteResult, RuntimeStoreScope, publish_proof, remove_task,
         },
     };
     use std::collections::HashSet;
-    use std::future::Future;
-    use std::pin::Pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-    type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
     #[test]
     fn runtime_cleanup_stats_report_idle_when_zero() {
@@ -1085,15 +1082,7 @@ mod tests {
         let factory = Arc::new(build_factory(engine));
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
-        let stats = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let stats = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
 
         assert_eq!(
             stats,
@@ -1443,6 +1432,7 @@ mod tests {
         Ok(())
     }
 
+    #[derive(Default)]
     struct MockEngine {
         failing_owners: HashSet<String>,
         active_owners: HashSet<RootOwner>,
@@ -1450,24 +1440,11 @@ mod tests {
         mutate_on_detach: Option<(Arc<RuntimeManager>, String)>,
     }
 
-    impl Default for MockEngine {
-        fn default() -> Self {
-            Self {
-                failing_owners: HashSet::new(),
-                active_owners: HashSet::new(),
-                queue_task_ids: HashSet::new(),
-                mutate_on_detach: None,
-            }
-        }
-    }
-
     impl MockEngine {
         fn with_failing_owners(failing_owners: HashSet<String>) -> Self {
             Self {
                 failing_owners,
-                active_owners: HashSet::new(),
-                queue_task_ids: HashSet::new(),
-                mutate_on_detach: None,
+                ..Self::default()
             }
         }
 
@@ -1491,13 +1468,7 @@ mod tests {
     }
 
     impl EngineHandle for MockEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<crate::server::state::EngineStatusView>, TaskStoreError>>
-        {
-            Box::pin(async { Ok(None) })
-        }
+        idle_engine_methods!(get_status);
 
         fn get_task_state(
             &self,
@@ -1569,7 +1540,7 @@ mod tests {
     #[tokio::test]
     async fn finalize_skipped_root_is_returned_to_retry_queue() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("finalize-skip")?);
-        register_runtime_task(
+        let expired = register_runtime_task(
             runtime.as_ref(),
             "expired-root",
             &encoded_proposal_task_id(62)?,
@@ -1577,10 +1548,6 @@ mod tests {
             1,
         )
         .await?;
-        let expired = runtime
-            .get_task("expired-root")
-            .await?
-            .context("expired root")?;
         let expected_lifetime = expired.lifetime();
         let engine = Arc::new(MockEngine::with_mutating_detach(
             runtime.clone(),
@@ -1766,15 +1733,7 @@ mod tests {
         let factory = Arc::new(build_factory(engine));
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
-        let stats = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let stats = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
 
         assert_eq!(
             stats,
@@ -1819,15 +1778,7 @@ mod tests {
         runtime.upsert_proof_artifact(artifact).await?;
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
-        let stats = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let stats = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
 
         assert_eq!(stats.orphaned_cancelled, 0);
         let record = runtime
@@ -1919,15 +1870,7 @@ mod tests {
         register_runtime_proof_artifact(runtime.as_ref(), &expired, shared_proof_ref).await?;
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
-        let stats = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let stats = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
 
         assert_eq!(
             stats,
@@ -1935,17 +1878,8 @@ mod tests {
                 scanned: 1,
                 expired: 1,
                 retired_roots: 1,
-                skipped_roots: 0,
                 removed_roots: 1,
-                skipped_shared_children: 0,
-                retained_failures: 0,
-                invalidated_artifacts: 0,
-                removed_artifacts: 0,
-                retained_artifact_failures: 0,
-                removed_pending_publications: 0,
-                retained_pending_publication_failures: 0,
-                orphaned_cancelled: 0,
-                overdue_active_warnings: 0,
+                ..RuntimeCleanupStats::default()
             }
         );
         assert!(runtime.get_task("expired-root").await?.is_none());
@@ -1968,7 +1902,7 @@ mod tests {
     async fn runtime_cleanup_invalidates_and_removes_unowned_artifact() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("ttl-artifact")?);
         let factory = Arc::new(build_factory(Arc::new(MockEngine::default())));
-        register_runtime_task(
+        let expired = register_runtime_task(
             runtime.as_ref(),
             "expired-root",
             &encoded_proposal_task_id(19)?,
@@ -1976,10 +1910,6 @@ mod tests {
             1,
         )
         .await?;
-        let expired = runtime
-            .get_task("expired-root")
-            .await?
-            .context("expired runtime root")?;
         let proof_ref = expired
             .artifact_refs
             .first()
@@ -1987,15 +1917,7 @@ mod tests {
         register_runtime_proof_artifact(runtime.as_ref(), &expired, proof_ref).await?;
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
-        let stats = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let stats = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
 
         assert_eq!(stats.removed_roots, 1);
         assert!(
@@ -2016,7 +1938,7 @@ mod tests {
     async fn legacy_orphan_artifact_is_reclaimed_without_terminal_roots() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("legacy-orphan")?);
         let factory = Arc::new(build_factory(Arc::new(MockEngine::default())));
-        register_runtime_task(
+        let root = register_runtime_task(
             runtime.as_ref(),
             "legacy-root",
             &encoded_proposal_task_id(47)?,
@@ -2024,10 +1946,6 @@ mod tests {
             1,
         )
         .await?;
-        let root = runtime
-            .get_task("legacy-root")
-            .await?
-            .context("legacy root")?;
         let proof_ref = root
             .artifact_refs
             .first()
@@ -2036,15 +1954,7 @@ mod tests {
         remove_task(&runtime, "legacy-root").await?;
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
-        let stats = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let stats = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
 
         assert_eq!(stats.scanned, 0);
         assert_eq!(stats.invalidated_artifacts, 1);
@@ -2069,7 +1979,7 @@ mod tests {
             FailOnceInvalidationStore::new()?,
         )));
         let factory = Arc::new(build_factory(Arc::new(MockEngine::default())));
-        register_runtime_task(
+        let expired = register_runtime_task(
             runtime.as_ref(),
             "expired-root",
             &encoded_proposal_task_id(18)?,
@@ -2077,10 +1987,6 @@ mod tests {
             1,
         )
         .await?;
-        let expired = runtime
-            .get_task("expired-root")
-            .await?
-            .context("expired runtime root")?;
         let proof_ref = expired
             .artifact_refs
             .first()
@@ -2088,15 +1994,7 @@ mod tests {
         register_runtime_proof_artifact(runtime.as_ref(), &expired, proof_ref).await?;
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
-        let first = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory.clone(),
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let first = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
         assert_eq!(first.removed_roots, 1);
         assert_eq!(first.retained_failures, 0);
         assert_eq!(first.retained_artifact_failures, 1);
@@ -2149,15 +2047,7 @@ mod tests {
         register_runtime_proof_artifact(runtime.as_ref(), &artifact_root, proof_ref).await?;
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
-        let cleanup = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let cleanup = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
 
         assert_eq!(cleanup.removed_roots, 2);
         assert_eq!(cleanup.retained_failures, 0);
@@ -2199,24 +2089,7 @@ mod tests {
     async fn artifact_invalidation_does_not_hold_the_execution_lifecycle_gate() -> Result<()> {
         let store = Arc::new(FailOnceInvalidationStore::blocking()?);
         let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
-        register_runtime_task(
-            runtime.as_ref(),
-            "expired-root",
-            &encoded_proposal_task_id(19)?,
-            RunnerStatus::Completed,
-            1,
-        )
-        .await?;
-        let expired = runtime
-            .get_task("expired-root")
-            .await?
-            .context("expired runtime root")?;
-        let proof_ref = expired
-            .artifact_refs
-            .first()
-            .context("expired proof reference")?;
-        register_runtime_proof_artifact(runtime.as_ref(), &expired, proof_ref).await?;
-        remove_task(&runtime, "expired-root").await?;
+        register_unowned_runtime_artifact(runtime.as_ref(), "expired-artifact").await?;
         let artifacts = runtime.list_reclaimable_proof_artifacts(None, 64).await?;
         assert_eq!(artifacts.len(), 1);
 
@@ -2246,7 +2119,7 @@ mod tests {
         let store = Arc::new(FailOnceInvalidationStore::pending_delete_failure()?);
         let runtime = Arc::new(RuntimeManager::with_store(store));
         let factory = Arc::new(build_factory(Arc::new(MockEngine::default())));
-        register_runtime_task(
+        let mut terminal = register_runtime_task(
             runtime.as_ref(),
             "pending-root",
             &encoded_proposal_task_id(20)?,
@@ -2254,10 +2127,6 @@ mod tests {
             1,
         )
         .await?;
-        let mut terminal = runtime
-            .get_task("pending-root")
-            .await?
-            .context("pending runtime root")?;
         let proof_ref = terminal
             .artifact_refs
             .first()
@@ -2280,35 +2149,10 @@ mod tests {
         terminal.updated_at = 1;
         runtime.upsert_task(&terminal).await?;
 
-        register_runtime_task(
-            runtime.as_ref(),
-            "legacy-artifact-root",
-            &encoded_proposal_task_id(48)?,
-            RunnerStatus::Completed,
-            1,
-        )
-        .await?;
-        let legacy_root = runtime
-            .get_task("legacy-artifact-root")
-            .await?
-            .context("legacy artifact root")?;
-        let legacy_ref = legacy_root
-            .artifact_refs
-            .first()
-            .context("legacy artifact proof reference")?;
-        register_runtime_proof_artifact(runtime.as_ref(), &legacy_root, legacy_ref).await?;
-        remove_task(&runtime, "legacy-artifact-root").await?;
+        register_unowned_runtime_artifact(runtime.as_ref(), "legacy-artifact").await?;
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
-        let first = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory.clone(),
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let first = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
         assert_eq!(first.removed_roots, 1);
         assert_eq!(first.retained_failures, 0);
         assert_eq!(first.removed_artifacts, 1);
@@ -2328,15 +2172,7 @@ mod tests {
         );
         assert!(runtime.get_task("pending-root").await?.is_none());
 
-        let retry = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let retry = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
         assert_eq!(retry.removed_pending_publications, 1);
         assert_eq!(cleanup_state.pending_retry_len(), 0);
         assert!(
@@ -2362,7 +2198,7 @@ mod tests {
         let factory = Arc::new(build_factory(engine));
         for proposal_id in 20_u64..23 {
             let task_id = format!("expired-{proposal_id}");
-            register_runtime_task(
+            let mut record = register_runtime_task(
                 runtime.as_ref(),
                 &task_id,
                 &encoded_proposal_task_id(proposal_id)?,
@@ -2370,7 +2206,6 @@ mod tests {
                 1,
             )
             .await?;
-            let mut record = runtime.get_task(&task_id).await?.context("pending root")?;
             let proof_ref = record
                 .artifact_refs
                 .first()
@@ -2405,15 +2240,7 @@ mod tests {
         let writes_before = store.runtime_state_writes.load(Ordering::Acquire);
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
-        let stats = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let stats = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
 
         let writes_after = store.runtime_state_writes.load(Ordering::Acquire);
         assert_eq!(stats.removed_roots, ROOT_COUNT);
@@ -2439,7 +2266,7 @@ mod tests {
         let factory = Arc::new(build_factory(engine));
         let proposal_task_id = encoded_proposal_task_id(9)?;
 
-        register_runtime_task(
+        let mut failed = register_runtime_task(
             runtime.as_ref(),
             "expired-root",
             &proposal_task_id,
@@ -2447,23 +2274,11 @@ mod tests {
             1,
         )
         .await?;
-        let mut failed = runtime
-            .get_task("expired-root")
-            .await?
-            .context("failed root before retention")?;
         failed.error = Some("prover failed before retention".to_string());
         runtime.upsert_task(&failed).await?;
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
-        let stats = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let stats = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
 
         assert_eq!(
             stats,
@@ -2471,17 +2286,8 @@ mod tests {
                 scanned: 1,
                 expired: 1,
                 retired_roots: 1,
-                skipped_roots: 0,
-                removed_roots: 0,
-                skipped_shared_children: 0,
                 retained_failures: 1,
-                invalidated_artifacts: 0,
-                removed_artifacts: 0,
-                retained_artifact_failures: 0,
-                removed_pending_publications: 0,
-                retained_pending_publication_failures: 0,
-                orphaned_cancelled: 0,
-                overdue_active_warnings: 0,
+                ..RuntimeCleanupStats::default()
             }
         );
         let retired = runtime
@@ -2509,32 +2315,15 @@ mod tests {
         );
         let mut cleanup_state = RuntimeCleanupLoopState::default();
         let healthy_factory = Arc::new(build_factory(Arc::new(MockEngine::default())));
-        let retry = run_runtime_cleanup_pass(
-            runtime.clone(),
-            healthy_factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let retry = cleanup_pass(&runtime, &healthy_factory, &mut cleanup_state).await?;
         assert_eq!(
             retry,
             RuntimeCleanupStats {
                 scanned: 1,
                 expired: 1,
                 retired_roots: 1,
-                skipped_roots: 0,
                 removed_roots: 1,
-                skipped_shared_children: 0,
-                retained_failures: 0,
-                invalidated_artifacts: 0,
-                removed_artifacts: 0,
-                retained_artifact_failures: 0,
-                removed_pending_publications: 0,
-                retained_pending_publication_failures: 0,
-                orphaned_cancelled: 0,
-                overdue_active_warnings: 0,
+                ..RuntimeCleanupStats::default()
             }
         );
         assert!(runtime.get_task("expired-root").await?.is_none());
@@ -2567,32 +2356,16 @@ mod tests {
         )
         .await?;
 
-        let first = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory.clone(),
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let first = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
         assert_eq!(
             first,
             RuntimeCleanupStats {
                 scanned: 2,
                 expired: 2,
                 retired_roots: 2,
-                skipped_roots: 0,
                 removed_roots: 1,
-                skipped_shared_children: 0,
                 retained_failures: 1,
-                invalidated_artifacts: 0,
-                removed_artifacts: 0,
-                retained_artifact_failures: 0,
-                removed_pending_publications: 0,
-                retained_pending_publication_failures: 0,
-                orphaned_cancelled: 0,
-                overdue_active_warnings: 0,
+                ..RuntimeCleanupStats::default()
             }
         );
         assert_eq!(
@@ -2612,32 +2385,16 @@ mod tests {
         )
         .await?;
 
-        let second = run_runtime_cleanup_pass(
-            runtime.clone(),
-            factory,
-            7_200,
-            7_200,
-            64,
-            &mut cleanup_state,
-        )
-        .await?;
+        let second = cleanup_pass(&runtime, &factory, &mut cleanup_state).await?;
         assert_eq!(
             second,
             RuntimeCleanupStats {
                 scanned: 2,
                 expired: 2,
                 retired_roots: 2,
-                skipped_roots: 0,
                 removed_roots: 1,
-                skipped_shared_children: 0,
                 retained_failures: 1,
-                invalidated_artifacts: 0,
-                removed_artifacts: 0,
-                retained_artifact_failures: 0,
-                removed_pending_publications: 0,
-                retained_pending_publication_failures: 0,
-                orphaned_cancelled: 0,
-                overdue_active_warnings: 0,
+                ..RuntimeCleanupStats::default()
             }
         );
         assert!(runtime.get_task("expired-c").await?.is_none());
@@ -2729,7 +2486,7 @@ mod tests {
         let engine = Arc::new(MockEngine::default());
         let factory = Arc::new(build_factory(engine.clone()));
         let proposal_task_id = encoded_proposal_task_id(44)?;
-        register_runtime_task(
+        let stale = register_runtime_task(
             runtime.as_ref(),
             "root",
             &proposal_task_id,
@@ -2737,7 +2494,6 @@ mod tests {
             now_ts().saturating_sub(100),
         )
         .await?;
-        let stale = runtime.get_task("root").await?.expect("stale root");
         remove_task(&runtime, "root").await?;
         register_runtime_task(
             runtime.as_ref(),
@@ -2763,6 +2519,23 @@ mod tests {
         Ok(())
     }
 
+    /// One pass that keeps orphaned and terminal roots for two hours.
+    async fn cleanup_pass(
+        runtime: &Arc<RuntimeManager>,
+        factory: &Arc<StaticPipelineFactory>,
+        cleanup_state: &mut RuntimeCleanupLoopState,
+    ) -> Result<RuntimeCleanupStats> {
+        run_runtime_cleanup_pass(
+            runtime.clone(),
+            factory.clone(),
+            7_200,
+            7_200,
+            64,
+            cleanup_state,
+        )
+        .await
+    }
+
     fn build_factory(engine: Arc<dyn EngineHandle>) -> StaticPipelineFactory {
         let mut factory = StaticPipelineFactory::default();
         factory.insert("taiko_dev/ethereum", PipelineKey::ShastaRisc0, engine);
@@ -2775,45 +2548,16 @@ mod tests {
         proposal_task_id: &str,
         status: RunnerStatus,
         updated_at: i64,
-    ) -> Result<()> {
-        register_runtime_task_with_pair(
+    ) -> Result<RuntimeTaskRecord> {
+        register_runtime_task_with_metadata(
             runtime,
             task_id,
-            proposal_task_id,
+            &metadata_for_task(proposal_task_id),
+            PipelineKey::ShastaRisc0,
             status,
             updated_at,
-            "taiko_dev/ethereum",
         )
         .await
-    }
-
-    async fn register_runtime_task_with_pair(
-        runtime: &RuntimeManager,
-        task_id: &str,
-        proposal_task_id: &str,
-        status: RunnerStatus,
-        updated_at: i64,
-        network_pair: &str,
-    ) -> Result<()> {
-        let metadata = metadata_for_task_with_pair(proposal_task_id, network_pair);
-        let artifact_refs = publication_proof_artifact_refs(&metadata, PipelineKey::ShastaRisc0);
-        runtime
-            .register_task(TaskRegistration {
-                task_id: task_id.to_string(),
-                pipeline_key: PipelineKey::ShastaRisc0,
-                route: "risc0/local".parse().expect("parse route"),
-                task_kind: "hoodi_batch".to_string(),
-                network_pair: network_pair.to_string(),
-                artifact_refs,
-                metadata: serde_json::to_value(metadata)?,
-                request_fingerprint: format!("request-{task_id}"),
-            })
-            .await?;
-        let mut record = runtime.get_task(task_id).await?.expect("runtime task");
-        record.runner_status = status;
-        record.updated_at = updated_at;
-        runtime.upsert_task(&record).await?;
-        Ok(())
     }
 
     async fn register_runtime_task_with_metadata(
@@ -2823,9 +2567,9 @@ mod tests {
         pipeline_key: PipelineKey,
         status: RunnerStatus,
         updated_at: i64,
-    ) -> Result<()> {
+    ) -> Result<RuntimeTaskRecord> {
         let artifact_refs = publication_proof_artifact_refs(metadata, pipeline_key);
-        runtime
+        let mut record = runtime
             .register_task(TaskRegistration {
                 task_id: task_id.to_string(),
                 pipeline_key,
@@ -2841,11 +2585,10 @@ mod tests {
                 request_fingerprint: format!("request-{task_id}"),
             })
             .await?;
-        let mut record = runtime.get_task(task_id).await?.expect("runtime task");
         record.runner_status = status;
         record.updated_at = updated_at;
         runtime.upsert_task(&record).await?;
-        Ok(())
+        Ok(record)
     }
 
     async fn register_runtime_proof_artifact(
@@ -2886,10 +2629,6 @@ mod tests {
     }
 
     fn metadata_for_task(proposal_task_id: &str) -> TaskMetadata {
-        metadata_for_task_with_pair(proposal_task_id, "taiko_dev/ethereum")
-    }
-
-    fn metadata_for_task_with_pair(proposal_task_id: &str, network_pair: &str) -> TaskMetadata {
         let (pipeline_key, request) = match serde_json::from_str::<EngineTaskKey>(proposal_task_id)
             .expect("decode proposal task id")
         {
@@ -2898,9 +2637,6 @@ mod tests {
                 unreachable!("expected proposal task id")
             }
         };
-        let (network, l1_network) = network_pair
-            .split_once('/')
-            .unwrap_or((network_pair, "ethereum"));
         let task_ref = proposal_task_ref(pipeline_key, &request);
         let l2_block_numbers = request
             .l2_block_range
@@ -2908,9 +2644,9 @@ mod tests {
             .unwrap_or_default();
         TaskMetadata {
             etna: None,
-            network_pair: network_pair.to_string(),
-            network: network.to_string(),
-            l1_network: l1_network.to_string(),
+            network_pair: "taiko_dev/ethereum".to_string(),
+            network: "taiko_dev".to_string(),
+            l1_network: "ethereum".to_string(),
             proof_type: pipeline_key.proof_type(),
             requested_proof_type: None,
             prover_type: None,

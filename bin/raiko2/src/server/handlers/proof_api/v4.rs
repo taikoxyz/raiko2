@@ -645,9 +645,8 @@ mod tests {
     use super::super::{AggregateStatus, ProposalStatus, RootRuntime, RuntimeRunnerStatus};
     use super::*;
     use crate::config::Config;
-    use crate::server::state::{EngineQueueTaskView, EngineStatusView, StaticPipelineFactory};
+    use crate::server::state::{BoxFuture, StaticPipelineFactory, idle_engine_methods};
     use crate::server::task_metadata::RuntimeMetadata;
-    use raiko2_engine::EngineTaskId;
     use raiko2_primitives::Proof;
     use raiko2_primitives_shasta::instance::SHASTA_PROPOSAL_ID_MAX;
     use raiko2_queue::TaskStoreError;
@@ -655,31 +654,17 @@ mod tests {
         RunnerStatus as RuntimeTaskRunnerStatus, RuntimeManager, TaskRegistration,
         test_support::publish_proof,
     };
-    use std::{future::Future, pin::Pin, sync::Arc};
-
-    type TestBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+    use std::sync::Arc;
 
     struct ActiveEngine;
 
     impl EngineHandle for ActiveEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> TestBoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> TestBoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
+        idle_engine_methods!(get_status, get_task_state, detach_execution);
 
         fn has_active_execution(
             &self,
             _owner: raiko2_queue::RootOwner,
-        ) -> TestBoxFuture<'_, Result<bool, TaskStoreError>> {
+        ) -> BoxFuture<'_, Result<bool, TaskStoreError>> {
             Box::pin(async { Ok(true) })
         }
 
@@ -687,19 +672,8 @@ mod tests {
             &self,
             _owner: raiko2_queue::RootOwner,
             _plan: raiko2_engine::EngineExecutionPlan,
-        ) -> TestBoxFuture<'_, Result<raiko2_queue::AttachOutcome, TaskStoreError>> {
+        ) -> BoxFuture<'_, Result<raiko2_queue::AttachOutcome, TaskStoreError>> {
             Box::pin(async { Ok(raiko2_queue::AttachOutcome::Attached) })
-        }
-
-        fn detach_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-            mode: raiko2_queue::DetachMode,
-        ) -> TestBoxFuture<
-            '_,
-            Result<raiko2_queue::DetachOutcome<raiko2_engine::EngineTaskKey>, TaskStoreError>,
-        > {
-            Box::pin(async move { Ok(raiko2_queue::DetachOutcome::not_attached(mode)) })
         }
     }
 

@@ -274,7 +274,7 @@ mod tests {
         sync::oneshot,
     };
 
-    use crate::network::NetworkProvider;
+    use crate::{RpcClientConfig, network::NetworkProvider};
 
     const BLOB_SIZE: usize = 131_072;
 
@@ -374,7 +374,15 @@ mod tests {
     }
 
     fn provider() -> NetworkProvider {
-        NetworkProvider::new("http://127.0.0.1:1").expect("test provider should build")
+        NetworkProvider::new_pair_with_chain_specs_and_config(
+            "http://127.0.0.1:1",
+            "http://127.0.0.1:1",
+            None,
+            None,
+            None,
+            &RpcClientConfig::default(),
+        )
+        .expect("test provider should build")
     }
 
     fn derivation_source(is_forced_inclusion: bool, timestamp: u64) -> DerivationSource {

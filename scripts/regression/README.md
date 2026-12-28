@@ -128,7 +128,6 @@ python3 scripts/regression/stress_shasta_proposal.py \
   --raiko-rpc http://127.0.0.1:18080 \
   --proposal-ids "$ids" \
   --prove-type sgx \
-  --api-version v4 \
   --prover 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 \
   --polling-interval 5 \
   --log-file /tmp/devnet-sgx-203-302.log
@@ -141,15 +140,13 @@ python3 scripts/regression/stress_shasta_proposal.py \
   --raiko-rpc http://127.0.0.1:18080 \
   --proposal-ids "$ids" \
   --prove-type sgxgeth \
-  --api-version v4 \
   --prover 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 \
   --polling-interval 5 \
   --log-file /tmp/devnet-sgxgeth-203-302.log
 ```
 
-Use `--l1-rpc`, `--l2-rpc`, `--event-contract`, `--abi-file`, and `--anchor-abi-file` only as
-overrides for non-standard environments. Fork-specific ABI files live under
-`scripts/regression/shasta/`.
+Use `--l1-rpc`, `--l2-rpc`, `--event-contract`, and `--abi-file` only as overrides for non-standard
+environments. The inbox ABI file is `scripts/regression/shasta/IInbox.json`.
 
 Then run `preflight` directly against a post-Unzen proposal (mainnet `41455` below). The tuple
 stays explicit, while RPC URLs and chain IDs come from the chain specs selected by `--l1-network`

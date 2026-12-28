@@ -64,7 +64,7 @@ for PROOF_TYPE in $PROOF_TYPES; do
     --network "$NETWORK" --l1-network "$L1_NETWORK" \
     --l1-rpc "$L1_RPC" --l2-rpc "$L2_RPC" \
     --raiko-rpc "$RAIKO_RPC" --proposal-ids "$PROPOSAL_IDS" \
-    --prove-type "$PROOF_TYPE" --api-version v4 --prover "$PROVER" \
+    --prove-type "$PROOF_TYPE" --prover "$PROVER" \
     --polling-interval 5 --log-file "$WORK_DIR/${PROOF_TYPE}-base.log"
 
   "$PYTHON" "$SKILL_ROOT/scripts/v4_aggregate.py" \
@@ -76,9 +76,9 @@ done
 ```
 
 Keep aggregate submission separate. The stress script's exact `--proposal-ids` path completes base
-proofs but does not flush and continuously poll its aggregate queue. Always pass `--api-version v4`;
-the script default is v3. The base run is an independent lane check; the aggregate request can
-register missing dependencies itself, but matching `PROVER` makes it reuse the completed base tasks.
+proofs but does not flush and continuously poll its aggregate queue. The base run is an independent
+lane check; the aggregate request can register missing dependencies itself, but matching `PROVER`
+makes it reuse the completed base tasks.
 The commands run lanes sequentially and stop at the first failure. Repeated aggregate POST polling
 also increments duplicate-request logs and metrics on the host.
 

@@ -91,5 +91,5 @@ cargo run -r -p guest-launcher -- \
   results; that is a build-environment issue, not a discovery/preflight failure.
 - Chain specs provide default RPC URLs and the Shasta inbox contract. Override with stress
   `--l1-rpc`, `--l2-rpc`, or `--event-contract` only for non-standard environments.
-- Fork-specific ABI files live under `scripts/regression/shasta/`.
+- The inbox ABI file is `scripts/regression/shasta/IInbox.json`.
 - Report the discovered proposal tuple and exact commands run in handoff notes.

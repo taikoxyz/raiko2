@@ -4,21 +4,17 @@ from datetime import datetime
 import json
 import logging
 from typing import Optional, Dict, Any, Tuple
-from collections import deque
 import asyncio
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
-from random import random
 import web3
 from web3 import Web3
 try:
     from web3.middleware import ExtraDataToPOAMiddleware
 except ImportError:
     ExtraDataToPOAMiddleware = None
-import sys
 import os
-from shasta_event_decoder import ShastaEventDecoder
 
 # UNZEN-era proposal spans can grow far beyond the old 192-block SHASTA limit.
 # Keep the regression harness aligned with the widest supported proposal window.
@@ -27,7 +23,6 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
 DEFAULT_CHAIN_SPEC_LIST = REPO_ROOT / "config" / "chain_spec_list_default.json"
 DEFAULT_SHASTA_IINBOX_ABI = SCRIPT_DIR / "shasta" / "IInbox.json"
-DEFAULT_SHASTA_ANCHOR_ABI = SCRIPT_DIR / "shasta" / "Anchor.json"
 DEFAULT_PROVER = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 SHASTA_FORK = "SHASTA"
 
@@ -61,7 +56,6 @@ class ResolvedMonitorConfig:
     l2_rpc: str
     event_contract: str
     abi_file: str
-    anchor_abi_file: str
 
 
 def load_chain_specs(chain_spec_list: Path) -> list[Dict[str, Any]]:
@@ -121,7 +115,6 @@ def resolve_monitor_config(
     l2_rpc: Optional[str],
     event_contract: Optional[str],
     abi_file: Optional[str],
-    anchor_abi_file: Optional[str],
 ) -> ResolvedMonitorConfig:
     specs = load_chain_specs(chain_spec_list)
     l1_spec = resolve_chain_spec(specs, l1_network)
@@ -131,9 +124,6 @@ def resolve_monitor_config(
         l2_rpc=resolve_rpc_url("L2", l2_spec, l2_rpc),
         event_contract=resolve_shasta_contract(l2_spec, event_contract),
         abi_file=str(Path(abi_file) if abi_file else DEFAULT_SHASTA_IINBOX_ABI),
-        anchor_abi_file=str(
-            Path(anchor_abi_file) if anchor_abi_file else DEFAULT_SHASTA_ANCHOR_ABI
-        ),
     )
 
 
@@ -189,7 +179,6 @@ class BatchMonitor:
         prove_type: str = "native",
         watch_mode: bool = False,
         time_speed: float = 1.0,
-        anchor_abi_file: Optional[str] = None,
         aggregate: int = 0,
         network: str = "taiko_hoodi",
         l1_network: str = "hoodi",
@@ -197,7 +186,6 @@ class BatchMonitor:
         proposal_out: Optional[Path] = None,
         api_key: Optional[str] = None,
         proposal_ids: Optional[list[int]] = None,
-        api_version: str = "v3",
         prover: str = DEFAULT_PROVER,
     ):
         self.network = network
@@ -210,11 +198,8 @@ class BatchMonitor:
         self.task_polling_interval = polling_interval
         self.max_retries = max_retries
         self.timeout = timeout
-        self.last_processed_l2_block = None
-        self.batchs_in_last_block = deque()
         self.block_running_ratio = block_running_ratio
         self.l2_block_range = l2_block_range
-        self.last_block = None
         self.ts_offset: Optional[int] = None
         self.last_block_ts_in_real_world: int = 0
         self.running_count = 0
@@ -222,18 +207,12 @@ class BatchMonitor:
         self.prover = prover
         self.watch_mode = watch_mode
         self.time_speed = time_speed
-        self.anchor_abi_file = anchor_abi_file
         self.aggregate = aggregate
         self.discover_only = discover_only
         self.proposal_out = proposal_out
         self.api_key = api_key
         self.proposal_ids = proposal_ids or []
-        if api_version not in ("v3", "v4"):
-            raise ValueError(f"unsupported api_version: {api_version}")
-        self.api_version = api_version
         self.discovered_proposals: list[Dict[str, Any]] = []
-        # Initialize Shasta event decoder
-        self.shasta_decoder = ShastaEventDecoder()
         # Cache for proposal block numbers: proposal_id -> l1_block_number
         # Used for both normal proposals and bond proposals
         self.proposal_block_cache: Dict[int, Optional[int]] = {}
@@ -267,22 +246,10 @@ class BatchMonitor:
             f.write(message)
 
     def _extract_proposal_id_from_proposed_log(self, log) -> Optional[int]:
-        """
-        Extract proposal id from a Proposed event log.
-
-        New ABI (plain event): `Proposed(uint48 id, address proposer, uint48 endOfSubmissionWindowTimestamp, uint8 basefeeSharingPctg, DerivationSource[] sources)`
-        Old ABI (bytes payload): `Proposed(bytes data)` where proposal id is inside `data`.
-        """
+        """Extract the proposal id from a `Proposed(uint48 id, ...)` event log."""
         try:
-            # New/plain event path
             if hasattr(log, "args") and hasattr(log.args, "id") and log.args.id is not None:
                 return int(log.args.id)
-
-            # Backward-compatible path: old `data: bytes` payload
-            if hasattr(log, "args") and hasattr(log.args, "data") and log.args.data is not None:
-                event_data = log.args.data
-                decoded = self.shasta_decoder.extract_batch_id(event_data)
-                return int(decoded) if decoded is not None else None
         except Exception as e:
             self.logger.debug(f"Failed to extract proposal id from log: {e}")
             return None
@@ -306,38 +273,6 @@ class BatchMonitor:
         self.l2_w3 = Web3(Web3.HTTPProvider(self.l2_rpc, {"timeout": 10}))
         if self.l2_w3.is_connected():
             self.logger.info(f"Connected to l2 node {self.l2_rpc}")
-        
-        # Load anchor ABI if provided, otherwise try to use the event ABI
-        if self.anchor_abi_file:
-            self.logger.info(f"Loading anchor ABI from {Path(self.anchor_abi_file).name}")
-            try:
-                with open(self.anchor_abi_file) as f:
-                    anchor_abi_data = json.load(f)
-                    self.l2_abi = anchor_abi_data.get("abi", anchor_abi_data if isinstance(anchor_abi_data, list) else [])
-            except Exception as e:
-                self.logger.warning(
-                    f"Could not load anchor ABI file {Path(self.anchor_abi_file).name}: {e}"
-                )
-                self.l2_abi = abi.get("abi", [])
-        else:
-            # Fallback to event ABI (might not have anchorV4 function)
-            self.logger.info("No anchor ABI file provided, using event ABI (may not have anchorV4)")
-            self.l2_abi = abi.get("abi", [])
-        
-        # Try to create L2 contract instance for decoding (address doesn't matter for decoding)
-        try:
-            self.l2_contract = self.l2_w3.eth.contract(
-                address=Web3.to_checksum_address("0x0000000000000000000000000000000000000000"), 
-                abi=self.l2_abi
-            )
-            # Check if anchorV4 function exists
-            if hasattr(self.l2_contract.functions, 'anchorV4'):
-                self.logger.info("anchorV4 function found in ABI, will use web3.py decoding")
-            else:
-                self.logger.warning("anchorV4 function not found in ABI, will use manual decoding")
-        except Exception as e:
-            self.logger.warning(f"Could not initialize L2 contract for decoding: {e}")
-            self.l2_contract = None
 
     async def get_l2_block(self, block_number: int) -> Optional[Dict[str, Any]]:
         """Get L2 block by number"""
@@ -401,72 +336,18 @@ class BatchMonitor:
         """
         Decode anchorV4 transaction input to extract anchor_number.
         
-        New ABI only has _checkpoint parameter, which contains blockNumber.
-        
-        First tries to use web3.py's contract decoding if ABI is available.
-        Falls back to manual decoding if that fails.
+        The only parameter is _checkpoint, which contains blockNumber.
         
         Returns anchor_number or None if decoding fails.
         """
         try:
-            # Try web3.py contract decoding first if available
-            if self.l2_contract is not None:
-                try:
-                    self.logger.debug(
-                        f"Attempting Web3.py decoding for tx input (length: {len(tx_input)} chars)"
-                    )
-                    
-                    # Decode the function call
-                    func_obj, func_params = self.l2_contract.decode_function_input(tx_input)
-                    self.logger.debug(f"Successfully decoded function: {func_obj.fn_name}")
-                    
-                    # Check if it's anchorV4
-                    if func_obj.fn_name == "anchorV4":
-                        # New anchorV4 ABI: only has `_checkpoint` parameter (ICheckpointStore.Checkpoint)
-                        # Checkpoint: (blockNumber: uint48, blockHash: bytes32, stateRoot: bytes32)
-                        checkpoint_params = func_params.get("_checkpoint", {})
-                        
-                        self.logger.debug(
-                            f"Decoded params - checkpoint_params type: {type(checkpoint_params)}"
-                        )
-                        
-                        anchor_number = None
-                        
-                        # Extract blockNumber from checkpoint
-                        if isinstance(checkpoint_params, (list, tuple)):
-                            anchor_number = checkpoint_params[0] if len(checkpoint_params) > 0 else None
-                            self.logger.debug(f"Extracted anchor_number from checkpoint tuple index 0: {anchor_number}")
-                        elif isinstance(checkpoint_params, dict):
-                            anchor_number = checkpoint_params.get("blockNumber")
-                            self.logger.debug(f"Extracted anchor_number from checkpoint dict: {anchor_number}")
-                        elif hasattr(checkpoint_params, 'blockNumber'):
-                            anchor_number = checkpoint_params.blockNumber
-                            self.logger.debug(f"Extracted anchor_number from checkpoint attribute: {anchor_number}")
-                        
-                        if anchor_number is not None:
-                            self.logger.debug(
-                                f"✓ Decoded via ABI: anchor_number={anchor_number}"
-                            )
-                            return anchor_number
-                        else:
-                            self.logger.warning(
-                                f"anchorV4 decoded but missing anchor_number"
-                            )
-                    else:
-                        self.logger.warning(f"Function is {func_obj.fn_name}, not anchorV4")
-                except Exception as e:
-                    import traceback
-                    self.logger.warning(f"Web3.py decoding failed: {e}")
-                    self.logger.debug(f"Web3.py decoding traceback:\n{traceback.format_exc()}")
-            
-            # Fallback to manual decoding
             # Remove 0x prefix if present
             if tx_input.startswith("0x"):
                 tx_input = tx_input[2:]
             
             input_bytes = bytes.fromhex(tx_input)
             
-            # New anchorV4 ABI (updated):
+            # anchorV4 ABI:
             #   anchorV4(ICheckpointStore.Checkpoint)
             #   Checkpoint: (blockNumber: uint48, blockHash: bytes32, stateRoot: bytes32)
             #
@@ -490,32 +371,12 @@ class BatchMonitor:
             anchor_number = int.from_bytes(checkpoint_block_number_word[26:32], byteorder="big")
             
             self.logger.debug(
-                f"Decoded anchor tx (manual): anchor_number={anchor_number}"
+                f"Decoded anchor tx: anchor_number={anchor_number}"
             )
             
             return anchor_number
         except Exception as e:
             self.logger.error(f"Error decoding anchor tx input: {e}")
-            import traceback
-            self.logger.debug(traceback.format_exc())
-            return None
-
-    async def parse_l2_block_anchor_tx(self, l2_block_number: int) -> Optional[AnchorTxInfo]:
-        """
-        Parse L2 block to extract anchor transaction information.
-        Returns AnchorTxInfo with proposal_id, anchor_number, and l2_block_number.
-        
-        proposal_id is extracted from block extradata (bytes[1:7]).
-        anchor_number is extracted from anchor transaction checkpoint.
-        """
-        try:
-            block = await self.get_l2_block(l2_block_number)
-            if block is None:
-                return None
-
-            return self._parse_anchor_info_from_block(block, l2_block_number)
-        except Exception as e:
-            self.logger.error(f"Error parsing L2 block {l2_block_number}: {e}")
             import traceback
             self.logger.debug(traceback.format_exc())
             return None
@@ -620,45 +481,6 @@ class BatchMonitor:
             f"Could not parse parent block {parent_block}, using default last_anchor_block_number=0"
         )
         return 0
-
-    def group_blocks_by_proposal_id(
-        self, anchor_infos: list[AnchorTxInfo]
-    ) -> list[ProposalGroup]:
-        """
-        Group consecutive L2 blocks by proposal_id.
-        The start point is the first block with a new proposal_id,
-        and the end point is the last block with the same proposal_id.
-        """
-        if not anchor_infos:
-            return []
-        
-        groups = []
-        current_proposal_id = None
-        current_group = None
-        
-        for info in anchor_infos:
-            if current_proposal_id is None or info.proposal_id != current_proposal_id:
-                # Start a new group
-                if current_group is not None:
-                    groups.append(current_group)
-                
-                current_proposal_id = info.proposal_id
-                current_group = ProposalGroup(
-                    proposal_id=info.proposal_id,
-                    anchor_number=info.anchor_number,
-                    l2_block_numbers=[info.l2_block_number]
-                )
-            else:
-                # Continue current group
-                current_group.l2_block_numbers.append(info.l2_block_number)
-                # Update anchor_number to use the first one in the group
-                # (all blocks in a group should have the same anchor_number)
-        
-        # Add the last group
-        if current_group is not None:
-            groups.append(current_group)
-        
-        return groups
 
     async def get_anchor_info(self, l2_block_number: int) -> Optional[AnchorTxInfo]:
         if l2_block_number in self.anchor_info_cache:
@@ -876,99 +698,6 @@ class BatchMonitor:
         )
         return l1_block_number
     
-    async def batch_find_proposal_blocks(
-        self, proposal_queries: list[Tuple[int, int]], search_start: int, search_end: int
-    ) -> Dict[int, Optional[int]]:
-        """
-        Batch query multiple proposal IDs to find their L1 inclusion blocks.
-        
-        Args:
-            proposal_queries: List of (proposal_id, anchor_number) tuples
-            search_start: Starting L1 block number to search
-            search_end: Ending L1 block number to search
-        
-        Returns:
-            Dictionary mapping proposal_id -> l1_block_number (or None if not found)
-        """
-        proposal_ids_to_find = {proposal_id for proposal_id, _ in proposal_queries}
-        # Filter out already cached proposals
-        uncached_queries = [
-            (proposal_id, anchor_number)
-            for proposal_id, anchor_number in proposal_queries
-            if proposal_id not in self.proposal_block_cache
-        ]
-        
-        if not uncached_queries:
-            self.logger.info("All proposals already in cache, skipping batch query")
-            return {
-                proposal_id: self.proposal_block_cache.get(proposal_id)
-                for proposal_id in proposal_ids_to_find
-            }
-        
-        uncached_proposal_ids = {proposal_id for proposal_id, _ in uncached_queries}
-        search_range = self._clamp_l1_search_range(search_start, search_end)
-        if search_range is None:
-            self.logger.info(
-                f"Skipping batch L1 search for proposals {list(uncached_proposal_ids)}: "
-                f"L1 head is behind expected range {search_start}..{search_end}"
-            )
-            for proposal_id in uncached_proposal_ids:
-                self.proposal_block_cache[proposal_id] = None
-            return {
-                proposal_id: self.proposal_block_cache.get(proposal_id)
-                for proposal_id in proposal_ids_to_find
-            }
-
-        search_start, search_end = search_range
-        self.logger.info(
-            f"Batch querying {len(uncached_proposal_ids)} proposals in L1 blocks {search_start} to {search_end}: {list(uncached_proposal_ids)}"
-        )
-        
-        try:
-            logs = self._get_proposed_logs(
-                fromBlock=search_start, toBlock=search_end
-            )
-            
-            # Build a map of proposal_id -> block_number from all logs
-            proposal_to_block = {}
-            for log in logs:
-                try:
-                    decoded_proposal_id = self._extract_proposal_id_from_proposed_log(log)
-                    if decoded_proposal_id in uncached_proposal_ids:
-                        # Only keep the first occurrence (earliest block)
-                        if decoded_proposal_id not in proposal_to_block:
-                            proposal_to_block[decoded_proposal_id] = log.blockNumber
-                            self.logger.debug(
-                                f"Found proposal_id {decoded_proposal_id} in L1 block {log.blockNumber}"
-                            )
-                except Exception as e:
-                    self.logger.debug(f"Error decoding event log in batch search: {e}")
-                    continue
-            
-            # Cache all found proposals (including None for not found)
-            for proposal_id in uncached_proposal_ids:
-                if proposal_id in proposal_to_block:
-                    self.proposal_block_cache[proposal_id] = proposal_to_block[proposal_id]
-                    self.logger.info(
-                        f"Cached proposal_id {proposal_id} -> L1 block {proposal_to_block[proposal_id]}"
-                    )
-                else:
-                    self.proposal_block_cache[proposal_id] = None
-                    self.logger.warning(
-                        f"Proposal_id {proposal_id} not found in batch search, cached as None"
-                    )
-        except Exception as e:
-            self.logger.warning(f"Error in batch proposal search: {e}")
-            # Mark all uncached as None if batch search fails
-            for proposal_id in uncached_proposal_ids:
-                self.proposal_block_cache[proposal_id] = None
-        
-        # Return results for all requested proposal IDs (including cached ones)
-        return {
-            proposal_id: self.proposal_block_cache.get(proposal_id)
-            for proposal_id in proposal_ids_to_find
-        }
-
     def get_latest_l1_block_number(self) -> int:
         """Get the latest L1 block number."""
         return int(self.l1_w3.eth.block_number)
@@ -997,19 +726,6 @@ class BatchMonitor:
             return None
         return search_start, clamped_end
 
-    def parse_batch_proposed_meta(self, log):
-        try:
-            parsed_log = self.evt_contract.events.Proposed.process_log(log)
-            # New/plain event: `id` is the proposal id
-            if hasattr(parsed_log.args, "id"):
-                return int(parsed_log.args.id)
-            # Old/bytes event: decode from `data`
-            if hasattr(parsed_log.args, "data"):
-                decoded = self.shasta_decoder.extract_batch_id(parsed_log.args.data)
-                return int(decoded) if decoded is not None else None
-        except Exception as e:
-            return None
-
     def _get_proposed_logs(self, **kwargs):
         """Fetch Proposed logs across web3.py camelCase/snake_case API variants."""
         converted = dict(kwargs)
@@ -1037,55 +753,6 @@ class BatchMonitor:
             raise last_error
         return self.evt_contract.events.Proposed.get_logs(**kwargs)
 
-    def get_batch_events_in_block(self, block_number) -> list[int]:
-        try:
-            logs = self._get_proposed_logs(
-                fromBlock=block_number, toBlock=block_number
-            )
-
-            batch_ids = []
-            for log in logs:
-                try:
-                    batch_id = self._extract_proposal_id_from_proposed_log(log)
-                    if batch_id is not None:
-                        batch_ids.append(batch_id)
-                        self.logger.info(f"Decoded batch ID: {batch_id}")
-                    else:
-                        self.logger.warning(
-                            f"Failed to decode batch ID from event data"
-                        )
-                except Exception as e:
-                    self.logger.error(f"Error decoding event data: {e}")
-                    continue
-
-            return batch_ids
-        except Exception as e:
-            self.logger.error(f"Error getting events from block {block_number}: {e}")
-            return []
-
-    @property
-    def block_range(self):
-        """Backward-compatible alias for the configured L2 batch scan range."""
-        return getattr(self, "l2_block_range", None)
-
-    @block_range.setter
-    def block_range(self, value):
-        self.l2_block_range = value
-
-    def _ensure_in_range_state(self) -> None:
-        """Initialize legacy in-range state expected by batch iteration helpers."""
-        if self.block_range is not None and not hasattr(self, "last_block"):
-            self.last_block = None
-
-    async def get_next_batches(self) -> Optional[tuple[int, list[int]]]:
-        """get latest block number"""
-        block_range = self.block_range
-        if block_range is not None:
-            self._ensure_in_range_state()
-            return await self.get_in_range_next_batch()
-        else:
-            return await self.get_latest_block_batchs()
-
     async def get_block(self, block_number) -> Optional[Dict[str, Any]]:
         """get block by number"""
         try:
@@ -1104,121 +771,16 @@ class BatchMonitor:
         except Exception as e:
             self.logger.error(f"Failed to get block {block_number}: {e}")
 
-    async def align_ts_offset(self, first_block: int) -> bool:
-        # query block timestamp
-        try:
-            block = await self.get_block(first_block)
-            timestamp = int(block["timestamp"], 16)
-            current_timestamp = int(time.time())
-            self.ts_offset = current_timestamp - timestamp
-            self.last_block_ts_in_real_world = current_timestamp
-            self.logger.info(
-                f"Begin timestamp: {timestamp}, timestamp offset: {self.ts_offset}"
-            )
-            return True
-        except Exception as e:
-            self.logger.error(f"align_ts_offset from {first_block} failed: {e}")
-            return False
-
-    async def get_in_range_next_batch(self) -> Optional[tuple[int, list[int]]]:
-        """get latest block number"""
-        start_block, end_block = self.block_range
-
-        if self.last_block is None:
-            next_block = start_block
-        else:
-            next_block = self.last_block + 1
-            # align block timestamp offset after first block gets processed
-            if self.ts_offset is None:
-                if not await self.align_ts_offset(start_block):
-                    return None
-
-        while True:
-            if next_block >= end_block:
-                self.logger.info(f"Block range {self.block_range} finished")
-                if self.running_count == 0:
-                    self.logger.info("All blocks finished, exiting")
-                    exit(0)
-                return None
-            else:
-                # check if events exist in this block
-                batch_ids = self.get_batch_events_in_block(next_block)
-                if len(batch_ids) == 0:
-                    self.logger.info(f"No batch events in block {next_block}")
-                    next_block += 1
-                    continue
-
-                if self.ts_offset is None:
-                    if not await self.align_ts_offset(next_block):
-                        return None
-
-                # check if next block timestamp reached
-                block = await self.get_block(next_block)
-                current_block_ts = int(block["timestamp"], 16)
-                current_block_ts_in_real_world = current_block_ts + self.ts_offset
-                real_world_ts = int(time.time())
-                real_world_elapsed_time = (
-                    real_world_ts - self.last_block_ts_in_real_world
-                )
-                accel_elapsed_time = real_world_elapsed_time * self.time_speed
-                self.logger.info(
-                    f"real_world_elapsed_time = {real_world_elapsed_time}, accel_world_elapsed_time = {accel_elapsed_time}"
-                )
-                current_accel_ts = self.last_block_ts_in_real_world + accel_elapsed_time
-                if current_accel_ts >= current_block_ts_in_real_world:
-                    self.last_block = next_block
-                    self.last_block_ts_in_real_world = real_world_ts
-                    self.ts_offset = real_world_ts - current_block_ts
-                    self.logger.info(
-                        f"last block processing timestamp in stress = {self.last_block_ts_in_real_world}"
-                    )
-                    return self.last_block, batch_ids
-                else:
-                    self.logger.info(
-                        f"Block {next_block} timestamp: {current_block_ts_in_real_world} is not reached, current: {current_accel_ts}, sleep {current_block_ts_in_real_world - current_accel_ts} sec."
-                    )
-                    self.last_block = next_block - 1
-                    await asyncio.sleep(
-                        (current_block_ts_in_real_world - current_accel_ts)
-                        / self.time_speed
-                    )
-                    return None
-
-    async def get_latest_block_batchs(self) -> Optional[tuple[int, list[int]]]:
-        """get latest block number"""
-        logs = self._get_proposed_logs(
-            fromBlock="latest", toBlock="latest"
-        )
-        if len(logs) == 0:
-            return None
-
-        batch_ids = []
-        for log in logs:
-            try:
-                batch_id = self._extract_proposal_id_from_proposed_log(log)
-                if batch_id is not None:
-                    batch_ids.append(batch_id)
-                    self.logger.info(f"Decoded batch ID: {batch_id}")
-                else:
-                    self.logger.warning(f"Failed to decode batch ID from event data")
-            except Exception as e:
-                self.logger.error(f"Error decoding event data: {e}")
-                continue
-
-        return logs[0].blockNumber, batch_ids
-
     def proposal_for_request(self, proposal: Dict[str, Any]) -> Dict[str, Any]:
-        if self.api_version == "v4":
-            l2_block_numbers = proposal["l2_block_numbers"]
-            return {
-                "proposal_id": proposal["proposal_id"],
-                "l1_inclusion_block_number": proposal["l1_inclusion_block_number"],
-                "l2_block_number_start": l2_block_numbers[0],
-                "l2_block_number_end": l2_block_numbers[-1],
-                "checkpoint": proposal.get("checkpoint"),
-                "last_anchor_block_number": proposal["last_anchor_block_number"],
-            }
-        return proposal
+        l2_block_numbers = proposal["l2_block_numbers"]
+        return {
+            "proposal_id": proposal["proposal_id"],
+            "l1_inclusion_block_number": proposal["l1_inclusion_block_number"],
+            "l2_block_number_start": l2_block_numbers[0],
+            "l2_block_number_end": l2_block_numbers[-1],
+            "checkpoint": proposal.get("checkpoint"),
+            "last_anchor_block_number": proposal["last_anchor_block_number"],
+        }
 
     def generate_post_data(
         self,
@@ -1227,42 +789,15 @@ class BatchMonitor:
     ) -> Dict[str, Any]:
         """generate post data"""
         normalized_proposals = [self.proposal_for_request(proposal) for proposal in proposals]
-        payload = {
+        return {
             "proposals": normalized_proposals,
             "prover": self.prover,
             "proof_type": self.prove_type,
             "aggregate": aggregate,
         }
-        if self.api_version == "v3":
-            payload.update({
-                "network": self.network,
-                "l1_network": self.l1_network,
-                "graffiti": "8008500000000000000000000000000000000000000000000000000000000000",
-                "blob_proof_type": "proof_of_equivalence",
-            })
-            if self.prove_type == "sp1":
-                payload["sp1"] = {
-                    "recursion": "plonk",
-                    "prover": "network",
-                    "verify": True,
-                }
-        return payload
 
     def proof_endpoint(self) -> str:
-        if self.api_version == "v4":
-            return f"{self.raiko_rpc}/v4/proof/proposal"
-        return f"{self.raiko_rpc}/v3/proof/batch/shasta"
-
-    @staticmethod
-    def response_proof_hex(data: Dict[str, Any]) -> Optional[str]:
-        proof = data.get("proof")
-        if isinstance(proof, str):
-            return proof
-        if isinstance(proof, dict):
-            nested = proof.get("proof")
-            if isinstance(nested, str):
-                return nested
-        return None
+        return f"{self.raiko_rpc}/v4/proof/proposal"
 
     async def submit_to_raiko(
         self, proposal_id: int, l1_inclusion_block: int, l2_block_numbers: list[int], last_anchor_block_number: int
@@ -1486,7 +1021,7 @@ class BatchMonitor:
                         )
                         break
                     elif task_status == "completed":
-                        proof_hex = self.response_proof_hex(response.data)
+                        proof_hex = response.data.get("proof")
                         completed = True
                         if proof_hex is None:
                             self.logger.info(
@@ -1534,7 +1069,7 @@ class BatchMonitor:
             )
             if response.message:
                 self.append_log(f"Message: {response.message}\n")
-            if response.data and (proof_hex := self.response_proof_hex(response.data)):
+            if response.data and (proof_hex := response.data.get("proof")):
                 self.append_log(f"Proof: {proof_hex}\n")
         finally:
             self.running_count -= 1
@@ -1542,50 +1077,6 @@ class BatchMonitor:
                 f"Proposal {group.proposal_id} in L1 {l1_inclusion_block} processed, remaining running: {self.running_count}"
             )
         return completed
-
-    async def scan_proposal_boundary(
-        self,
-        proposal_id: int,
-        boundary_block: int,
-        *,
-        step: int,
-        max_steps: Optional[int] = None,
-    ) -> int:
-        """
-        Walk backwards or forwards from a known block in a proposal until the
-        proposal changes. Returns the first/last block that still belongs to
-        `proposal_id` depending on `step`.
-        """
-        current_block = boundary_block + step
-        last_valid_block = boundary_block
-        steps_taken = 0
-        direction = "backwards" if step < 0 else "forwards"
-
-        while current_block >= 0 and (max_steps is None or steps_taken < max_steps):
-            self.logger.debug(
-                f"Checking {direction}: block {current_block} for proposal {proposal_id}"
-            )
-            anchor_info = await self.get_anchor_info(current_block)
-
-            if anchor_info is None:
-                self.logger.debug(
-                    f"Could not parse block {current_block}, stopping {direction} search"
-                )
-                break
-
-            if anchor_info.proposal_id != proposal_id:
-                boundary_name = "start" if step < 0 else "end"
-                self.logger.debug(
-                    f"Found different proposal {anchor_info.proposal_id} at block "
-                    f"{current_block}, {boundary_name} is {last_valid_block}"
-                )
-                break
-
-            last_valid_block = current_block
-            current_block += step
-            steps_taken += 1
-
-        return last_valid_block
 
     async def find_proposal_start_block(
         self,
@@ -1854,7 +1345,7 @@ class BatchMonitor:
             completed_requests = []
             for proposals in self.aggregate_requests:
                 response = await self.query_aggregate_status(proposals)
-                if response.data and self.response_proof_hex(response.data):
+                if response.data and response.data.get("proof"):
                     proposal_ids = [p["proposal_id"] for p in proposals]
                     self.logger.info(
                         f"Aggregate request for proposals {proposal_ids} completed"
@@ -2073,7 +1564,6 @@ class BatchMonitor:
             "aggregate": self.aggregate,
             "discover_only": self.discover_only,
             "proposal_ids": self.proposal_ids,
-            "api_version": self.api_version,
         }
         self.logger.info(f"Config:\n{json.dumps(config_dict, indent=2, default=str)}")
         
@@ -2182,8 +1672,8 @@ async def main():
 
     parser.add_argument(
         "--api-version",
-        choices=["v3", "v4"],
-        default="v3",
+        choices=["v4"],
+        default="v4",
         help="Raiko proof API version to submit against",
     )
 
@@ -2259,14 +1749,6 @@ async def main():
     )
 
     parser.add_argument(
-        "-b",
-        "--anchor-abi-file",
-        type=lambda x: parse_none_value(x, str),
-        default=None,
-        help="L2 anchor contract ABI file path override",
-    )
-
-    parser.add_argument(
         "-c",
         "--event-contract",
         type=lambda x: parse_none_value(x, str),
@@ -2334,7 +1816,6 @@ async def main():
         l2_rpc=args.l2_rpc,
         event_contract=args.event_contract,
         abi_file=args.abi_file,
-        anchor_abi_file=args.anchor_abi_file,
     )
 
     monitor = BatchMonitor(
@@ -2350,7 +1831,6 @@ async def main():
         prove_type=args.prove_type,
         watch_mode=args.watch_event,
         time_speed=args.time_speed,
-        anchor_abi_file=resolved.anchor_abi_file,
         aggregate=args.aggregate,
         network=args.network,
         l1_network=args.l1_network,
@@ -2358,7 +1838,6 @@ async def main():
         proposal_out=args.proposal_out,
         api_key=args.api_key,
         proposal_ids=proposal_ids,
-        api_version=args.api_version,
         prover=args.prover,
     )
 
@@ -2368,12 +1847,11 @@ async def main():
 
 
 # Example usage:
-# python stress_shasta_proposal.py -t native -g 1000,2000 -p 10 -o stress_dev.log -a http://localhost:8080 -c 0xe9BDA5fd0C7F8E97b12860a57Cbcc89f33AAfFE8 -e https://l1-rpc.example.com -l https://l2-rpc.example.com -i IInbox.json -b Anchor.json -x 100 -w
-# python stress_shasta_proposal.py -t native -g 1000,2000 -A 5 -a http://localhost:8080 -c 0xe9BDA5fd0C7F8E97b12860a57Cbcc89f33AAfFE8 -e https://l1-rpc.example.com -l https://l2-rpc.example.com -i IInbox.json -b Anchor.json
+# python stress_shasta_proposal.py -t native -g 1000,2000 -p 10 -o stress_dev.log -a http://localhost:8080 -c 0xe9BDA5fd0C7F8E97b12860a57Cbcc89f33AAfFE8 -e https://l1-rpc.example.com -l https://l2-rpc.example.com -x 100 -w
+# python stress_shasta_proposal.py -t native -g 1000,2000 -A 5 -a http://localhost:8080 -c 0xe9BDA5fd0C7F8E97b12860a57Cbcc89f33AAfFE8 -e https://l1-rpc.example.com -l https://l2-rpc.example.com
 # Note: 
 #   -a (--raiko-rpc): Raiko RPC endpoint (default: http://localhost:8080)
 #   -g now specifies L2 block range instead of L1 block range
-#   -b (--anchor-abi-file) is optional but recommended for proper anchorV4 decoding
 #   -A (--aggregate): Aggregate mode, if > 0, collect n proposals and submit as aggregate request
 if __name__ == "__main__":
     asyncio.run(main())

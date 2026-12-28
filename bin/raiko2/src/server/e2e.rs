@@ -212,24 +212,33 @@ where
     panic!("engine did not drain after 32 steps");
 }
 
-fn v4_acl_app(keys: Vec<ServerAclKey>) -> Router {
-    let mut config = base_config();
-    config.server.acl.keys = keys;
+fn app_with_empty_factory(config: Config) -> Router {
     let state = AppState::from_parts(
         Arc::new(config),
         Arc::new(StaticPipelineFactory::default()),
-        Arc::new(RuntimeManager::new("raiko2-e2e-v4-submit-acl").expect("runtime manager")),
+        Arc::new(RuntimeManager::new("raiko2-e2e").expect("runtime manager")),
     );
     app::build_router(state)
 }
 
-fn app_with_default_config(runtime_label: &str) -> Router {
-    let state = AppState::from_parts(
-        Arc::new(Config::default()),
-        Arc::new(StaticPipelineFactory::default()),
-        Arc::new(RuntimeManager::new(runtime_label).expect("runtime manager")),
-    );
-    app::build_router(state)
+fn v4_acl_app(keys: Vec<ServerAclKey>) -> Router {
+    let mut config = base_config();
+    config.server.acl.keys = keys;
+    app_with_empty_factory(config)
+}
+
+async fn ready_config(l1_chain_id: u64) -> Config {
+    let mut config = base_config();
+    let pair = &mut config.rpc.pairs[0];
+    let (l1_rpc, _) = spawn_chain_id_rpc(l1_chain_id)
+        .await
+        .expect("bind mock l1 rpc listener");
+    let (l2_rpc, _) = spawn_chain_id_rpc(167_001)
+        .await
+        .expect("bind mock l2 rpc listener");
+    pair.l1_rpc = Some(l1_rpc);
+    pair.l2_rpc = Some(l2_rpc);
+    config
 }
 
 fn v4_submit_acl_app(rate_limit_per_minute: Option<u32>) -> Router {
@@ -437,26 +446,7 @@ async fn complete_v4_sp1_aggregation(
 
 #[tokio::test]
 async fn e2e_ready_ok_with_matching_chain_id() {
-    let (l1_rpc, l1_handle) = match spawn_chain_id_rpc(1).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l1 rpc listener: {err}"),
-    };
-    let (l2_rpc, l2_handle) = match spawn_chain_id_rpc(167_001).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l2 rpc listener: {err}"),
-    };
-
-    let mut config = base_config();
-    config.rpc.pairs[0].l1_rpc = Some(l1_rpc);
-    config.rpc.pairs[0].l2_rpc = Some(l2_rpc);
-    let state = AppState::from_parts(
-        Arc::new(config),
-        Arc::new(StaticPipelineFactory::default()),
-        Arc::new(RuntimeManager::new("raiko2-e2e-ready-runtime").expect("runtime manager")),
-    );
-    let app = app::build_router(state);
+    let app = app_with_empty_factory(ready_config(1).await);
 
     let (status, body) = get_json(&app, "/ready").await;
     assert_eq!(status, StatusCode::OK);
@@ -467,9 +457,6 @@ async fn e2e_ready_ok_with_matching_chain_id() {
     assert_eq!(body["prover"]["ok"], true);
     assert_eq!(body["accelerator"]["ok"], true);
     assert_eq!(body["workers"]["ok"], true);
-
-    l1_handle.abort();
-    l2_handle.abort();
 }
 
 #[tokio::test]
@@ -498,7 +485,7 @@ async fn e2e_v4_submit_requires_submit_acl_key() {
 
 #[tokio::test]
 async fn e2e_removed_routes_are_not_registered() {
-    let app = app_with_default_config("raiko2-e2e-removed-routes");
+    let app = app_with_empty_factory(Config::default());
 
     for uri in [
         "/v3/proof/batch/shasta",
@@ -940,28 +927,7 @@ async fn e2e_v4_invalidate_artifacts_route_is_not_registered() {
 
 #[tokio::test]
 async fn e2e_ready_fails_when_l1_chain_id_mismatches() {
-    let (l1_rpc, l1_handle) = match spawn_chain_id_rpc(11_155_111).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l1 rpc listener: {err}"),
-    };
-    let (l2_rpc, l2_handle) = match spawn_chain_id_rpc(167_001).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l2 rpc listener: {err}"),
-    };
-
-    let mut config = base_config();
-    config.rpc.pairs[0].l1_rpc = Some(l1_rpc);
-    config.rpc.pairs[0].l2_rpc = Some(l2_rpc);
-    let state = AppState::from_parts(
-        Arc::new(config),
-        Arc::new(StaticPipelineFactory::default()),
-        Arc::new(
-            RuntimeManager::new("raiko2-e2e-ready-l1-mismatch-runtime").expect("runtime manager"),
-        ),
-    );
-    let app = app::build_router(state);
+    let app = app_with_empty_factory(ready_config(11_155_111).await);
 
     let (status, body) = get_json(&app, "/ready").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -973,27 +939,11 @@ async fn e2e_ready_fails_when_l1_chain_id_mismatches() {
             .expect("reth error")
             .contains("l1 chain_id mismatch")
     );
-
-    l1_handle.abort();
-    l2_handle.abort();
 }
 
 #[tokio::test]
 async fn e2e_ready_fails_after_runtime_begins_draining() {
-    let (l1_rpc, l1_handle) = match spawn_chain_id_rpc(1).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l1 rpc listener: {err}"),
-    };
-    let (l2_rpc, l2_handle) = match spawn_chain_id_rpc(167_001).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l2 rpc listener: {err}"),
-    };
-
-    let mut config = base_config();
-    config.rpc.pairs[0].l1_rpc = Some(l1_rpc);
-    config.rpc.pairs[0].l2_rpc = Some(l2_rpc);
+    let config = ready_config(1).await;
     let store: Arc<dyn RuntimeStore> = Arc::new(
         MemoryProofArtifactStore::new("test".into(), "ready-draining".into())
             .expect("memory artifact store"),
@@ -1029,41 +979,16 @@ async fn e2e_ready_fails_after_runtime_begins_draining() {
     let (status, body) = get_json(&app, "/ready").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["runtime"]["ok"], false);
-
-    l1_handle.abort();
-    l2_handle.abort();
 }
 
 #[tokio::test]
 async fn e2e_ready_fails_when_l2_witness_chain_id_mismatches() {
-    let (l1_rpc, l1_handle) = match spawn_chain_id_rpc(1).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l1 rpc listener: {err}"),
-    };
-    let (l2_rpc, l2_handle) = match spawn_chain_id_rpc(167_001).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l2 rpc listener: {err}"),
-    };
-    let (l2_witness_rpc, l2_witness_handle) = match spawn_chain_id_rpc(167_013).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l2 witness rpc listener: {err}"),
-    };
-
-    let mut config = base_config();
-    config.rpc.pairs[0].l1_rpc = Some(l1_rpc);
-    config.rpc.pairs[0].l2_rpc = Some(l2_rpc);
+    let mut config = ready_config(1).await;
+    let (l2_witness_rpc, _) = spawn_chain_id_rpc(167_013)
+        .await
+        .expect("bind mock l2 witness rpc listener");
     config.rpc.pairs[0].l2_witness_rpc = Some(l2_witness_rpc);
-    let state = AppState::from_parts(
-        Arc::new(config),
-        Arc::new(StaticPipelineFactory::default()),
-        Arc::new(
-            RuntimeManager::new("raiko2-e2e-ready-l2-witness-runtime").expect("runtime manager"),
-        ),
-    );
-    let app = app::build_router(state);
+    let app = app_with_empty_factory(config);
 
     let (status, body) = get_json(&app, "/ready").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1075,38 +1000,14 @@ async fn e2e_ready_fails_when_l2_witness_chain_id_mismatches() {
             .expect("reth error")
             .contains("l2_witness chain_id mismatch")
     );
-
-    l1_handle.abort();
-    l2_handle.abort();
-    l2_witness_handle.abort();
 }
 
 #[tokio::test]
 async fn e2e_ready_fails_when_sp1_verification_is_disabled() {
-    let (l1_rpc, l1_handle) = match spawn_chain_id_rpc(1).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l1 rpc listener: {err}"),
-    };
-    let (l2_rpc, l2_handle) = match spawn_chain_id_rpc(167_001).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l2 rpc listener: {err}"),
-    };
-
-    let mut config = base_config();
-    config.rpc.pairs[0].l1_rpc = Some(l1_rpc);
-    config.rpc.pairs[0].l2_rpc = Some(l2_rpc);
+    let mut config = ready_config(1).await;
     set_prover_routes(&mut config, "sp1/local");
     config.prover.sp1.verify = false;
-    let state = AppState::from_parts(
-        Arc::new(config),
-        Arc::new(StaticPipelineFactory::default()),
-        Arc::new(
-            RuntimeManager::new("raiko2-e2e-ready-sp1-verify-runtime").expect("runtime manager"),
-        ),
-    );
-    let app = app::build_router(state);
+    let app = app_with_empty_factory(config);
 
     let (status, body) = get_json(&app, "/ready").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1117,37 +1018,14 @@ async fn e2e_ready_fails_when_sp1_verification_is_disabled() {
         prover_error.contains("prover.sp1.verify must be true when prover.sp1.mode=prove"),
         "unexpected prover error: {prover_error}"
     );
-
-    l1_handle.abort();
-    l2_handle.abort();
 }
 
 #[tokio::test]
 async fn e2e_ready_checks_sp1_when_risc0_local_is_enabled() {
-    let (l1_rpc, l1_handle) = match spawn_chain_id_rpc(1).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l1 rpc listener: {err}"),
-    };
-    let (l2_rpc, l2_handle) = match spawn_chain_id_rpc(167_001).await {
-        Ok(value) => value,
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-        Err(err) => panic!("bind mock l2 rpc listener: {err}"),
-    };
-
-    let mut config = base_config();
-    config.rpc.pairs[0].l1_rpc = Some(l1_rpc);
-    config.rpc.pairs[0].l2_rpc = Some(l2_rpc);
+    let mut config = ready_config(1).await;
     set_prover_routes(&mut config, "risc0/local,sp1/local");
     config.prover.sp1.verify = false;
-    let state = AppState::from_parts(
-        Arc::new(config),
-        Arc::new(StaticPipelineFactory::default()),
-        Arc::new(
-            RuntimeManager::new("raiko2-e2e-ready-multi-zk-runtime").expect("runtime manager"),
-        ),
-    );
-    let app = app::build_router(state);
+    let app = app_with_empty_factory(config);
 
     let (status, body) = get_json(&app, "/ready").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1162,9 +1040,6 @@ async fn e2e_ready_checks_sp1_when_risc0_local_is_enabled() {
         prover_error.contains("prover.sp1.verify must be true when prover.sp1.mode=prove"),
         "unexpected prover error: {prover_error}"
     );
-
-    l1_handle.abort();
-    l2_handle.abort();
 }
 
 #[tokio::test]

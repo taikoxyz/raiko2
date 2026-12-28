@@ -397,22 +397,6 @@ where
 
     /// # Errors
     ///
-    /// Returns `TaskStoreError` if underlying store fails.
-    pub async fn list(&self) -> Result<Vec<TaskViewState<Id>>, TaskStoreError> {
-        self.store.list_view_states().await.map(|views| {
-            views
-                .into_iter()
-                .map(|(id, state, priority)| TaskViewState {
-                    id,
-                    state,
-                    priority,
-                })
-                .collect()
-        })
-    }
-
-    /// # Errors
-    ///
     /// Returns `TaskStoreError` if the underlying store fails.
     pub async fn maintenance_tick(&self) -> Result<usize, TaskStoreError> {
         self.maintenance_tick_at(now_millis()).await

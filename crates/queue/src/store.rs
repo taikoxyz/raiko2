@@ -1043,22 +1043,6 @@ where
         Ok(record.map(|r| (TaskStateKind::from(&r.state), r.priority)))
     }
 
-    pub(crate) async fn list_view_states(
-        &self,
-    ) -> StoreResult<Vec<(TaskId<Id>, TaskStateKind, Priority)>> {
-        let g = self.inner.lock().await;
-        Ok(g.tasks
-            .iter()
-            .map(|(id, record)| {
-                (
-                    id.clone(),
-                    TaskStateKind::from(&record.state),
-                    record.priority,
-                )
-            })
-            .collect())
-    }
-
     async fn pop_ready(&self, prio: Priority) -> StoreResult<Option<TaskId<Id>>> {
         let mut g = self.inner.lock().await;
         let id = match prio {

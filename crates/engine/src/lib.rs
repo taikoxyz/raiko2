@@ -650,43 +650,22 @@ where
         )
     }
 
-    pub fn with_store<Store>(spec: S, context: ProofContext, store: Store) -> Self
-    where
-        Store: raiko2_queue::TaskStore<EngineTask, EngineOutput<S::GuestInput>, EngineTaskKey>
-            + 'static,
-    {
-        Self::with_store_and_scheduler_config(
-            spec,
-            context,
-            store,
-            Self::default_scheduler_config(),
-        )
-    }
-
-    pub fn with_store_and_scheduler_config<Store>(
+    pub fn with_store_and_scheduler_config(
         spec: S,
         context: ProofContext,
-        store: Store,
+        store: MemoryStore<EngineTask, EngineOutput<S::GuestInput>, EngineTaskKey>,
         scheduler_config: SchedulerConfig,
-    ) -> Self
-    where
-        Store: raiko2_queue::TaskStore<EngineTask, EngineOutput<S::GuestInput>, EngineTaskKey>
-            + 'static,
-    {
+    ) -> Self {
         Self::with_store_scheduler_config_and_observer(spec, context, store, scheduler_config, None)
     }
 
-    pub fn with_store_scheduler_config_and_observer<Store>(
+    pub fn with_store_scheduler_config_and_observer(
         spec: S,
         context: ProofContext,
-        store: Store,
+        store: MemoryStore<EngineTask, EngineOutput<S::GuestInput>, EngineTaskKey>,
         scheduler_config: SchedulerConfig,
         observer: Option<Arc<dyn EngineObserver>>,
-    ) -> Self
-    where
-        Store: raiko2_queue::TaskStore<EngineTask, EngineOutput<S::GuestInput>, EngineTaskKey>
-            + 'static,
-    {
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 spec,

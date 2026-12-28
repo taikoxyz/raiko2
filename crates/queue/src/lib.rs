@@ -16,7 +16,7 @@ pub use scheduler::{
     ProjectionTaskView, ProjectionView, RetryPolicy, Scheduler, SchedulerConfig,
     TaskCompletionDisposition, TaskExecutionPolicy, TaskLease, TaskView, TaskViewState,
 };
-pub use store::{MemoryStore, StoreResult, TaskStore, TaskStoreError};
+pub use store::{MemoryStore, StoreResult, TaskStoreError};
 pub use types::{
     Priority, RootOwner, TaskId, TaskIdCodecError, TaskState, TaskStateKind, decode_task_id,
     encode_task_id,

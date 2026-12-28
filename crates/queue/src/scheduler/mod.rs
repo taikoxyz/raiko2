@@ -9,28 +9,26 @@ pub use types::{
     ProjectionTaskView, ProjectionView, TaskLease, TaskView, TaskViewState,
 };
 
-use crate::{Priority, RootOwner, TaskId, TaskStore, TaskStoreError};
+use crate::{MemoryStore, Priority, ReadyQueueSort, RootOwner, TaskId, TaskStoreError};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
 
-pub struct Scheduler<P, O: Clone, Id> {
-    store: Arc<dyn TaskStore<P, O, Id>>,
+pub struct Scheduler<P, O, Id> {
+    store: Arc<MemoryStore<P, O, Id>>,
     ready_notify: Arc<Notify>,
     // A lease transition can affect any active task watcher, so producers always broadcast here.
     lease_notify: Arc<Notify>,
     config: SchedulerConfig,
-    _phantom: core::marker::PhantomData<fn(P, O)>,
 }
 
-impl<P, O: Clone, Id> Clone for Scheduler<P, O, Id> {
+impl<P, O, Id> Clone for Scheduler<P, O, Id> {
     fn clone(&self) -> Self {
         Self {
             store: Arc::clone(&self.store),
             ready_notify: Arc::clone(&self.ready_notify),
             lease_notify: Arc::clone(&self.lease_notify),
             config: self.config.clone(),
-            _phantom: core::marker::PhantomData,
         }
     }
 }
@@ -62,35 +60,17 @@ impl TaskCompletionDisposition {
     }
 }
 
-impl<P, O: Clone, Id> Scheduler<P, O, Id>
-where
-    P: Send + 'static,
-    Id: Send + Sync + 'static,
-{
-    pub fn new<S>(store: S) -> Self
-    where
-        S: TaskStore<P, O, Id> + 'static,
-    {
+impl<P, O, Id> Scheduler<P, O, Id> {
+    pub fn new(store: MemoryStore<P, O, Id>) -> Self {
         Self::with_config(store, SchedulerConfig::default())
     }
 
-    pub fn with_config<S>(store: S, config: SchedulerConfig) -> Self
-    where
-        S: TaskStore<P, O, Id> + 'static,
-    {
-        Self::from_arc_with_config(Arc::new(store), config)
-    }
-
-    pub fn from_arc_with_config(
-        store: Arc<dyn TaskStore<P, O, Id>>,
-        config: SchedulerConfig,
-    ) -> Self {
+    pub fn with_config(store: MemoryStore<P, O, Id>, config: SchedulerConfig) -> Self {
         Self {
-            store,
+            store: Arc::new(store),
             ready_notify: Arc::new(Notify::new()),
             lease_notify: Arc::new(Notify::new()),
             config,
-            _phantom: core::marker::PhantomData,
         }
     }
 
@@ -121,9 +101,9 @@ where
 
 impl<P, O, Id> Scheduler<P, O, Id>
 where
-    P: Send + 'static,
-    O: Clone + Send + 'static,
-    Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
+    P: Clone,
+    O: Clone,
+    Id: ReadyQueueSort,
 {
     /// Atomically attaches one runtime root to its complete execution graph.
     ///
@@ -494,7 +474,7 @@ mod projection_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MemoryStore, StoreResult, TaskState};
+    use crate::{StoreResult, TaskState};
 
     type TestId = u64;
     type TestTaskId = TaskId<TestId>;

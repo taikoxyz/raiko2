@@ -4,7 +4,6 @@ use crate::{
     ProjectionView, ReadyQueueSort, RootOwner, TaskExecutionPolicy, TaskId, TaskState,
     TaskStateKind,
 };
-use async_trait::async_trait;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::hash::Hash;
@@ -69,105 +68,6 @@ impl Error for TaskStoreError {
             TaskStoreError::InvalidGraph(_) | TaskStoreError::Conflict(_) => None,
         }
     }
-}
-
-#[async_trait]
-pub trait TaskStore<P, O, Id>: Send + Sync
-where
-    P: Send + 'static,
-    O: Clone,
-    Id: Send + Sync + 'static,
-{
-    async fn attach_graph(
-        &self,
-        owner: RootOwner,
-        nodes: Vec<ExecutionNode<P, Id>>,
-    ) -> StoreResult<AttachOutcome>
-    where
-        P: PartialEq;
-    async fn detach_owner(
-        &self,
-        owner: &RootOwner,
-        mode: DetachMode,
-    ) -> StoreResult<DetachOutcome<Id>>;
-    async fn inspect_owner(&self, owner: &RootOwner) -> StoreResult<Option<ProjectionView<Id>>>;
-    async fn complete_success_and_release_dependents_if_running(
-        &self,
-        id: &TaskId<Id>,
-        lease_token: &str,
-        attempt: u32,
-        output: O,
-    ) -> StoreResult<bool>;
-    async fn complete_failure_and_fail_dependents_if_running(
-        &self,
-        id: &TaskId<Id>,
-        lease_token: &str,
-        attempt: u32,
-        error: String,
-        dependent_error: String,
-    ) -> StoreResult<bool>;
-    async fn retry_now_if_running(
-        &self,
-        id: TaskId<Id>,
-        lease_token: &str,
-        attempt: u32,
-        priority: Priority,
-        payload: P,
-    ) -> StoreResult<bool>;
-    async fn retry_later_if_running(
-        &self,
-        id: TaskId<Id>,
-        lease_token: &str,
-        attempt: u32,
-        error: String,
-        payload: P,
-        next_ready_at_ms: u64,
-    ) -> StoreResult<bool>;
-    async fn get_view(&self, id: &TaskId<Id>) -> StoreResult<Option<(TaskState<O, Id>, Priority)>>;
-    async fn get_view_state(
-        &self,
-        id: &TaskId<Id>,
-    ) -> StoreResult<Option<(TaskStateKind, Priority)>>;
-    async fn list_view_states(&self) -> StoreResult<Vec<(TaskId<Id>, TaskStateKind, Priority)>>;
-    async fn pop_ready(&self, prio: Priority) -> StoreResult<Option<TaskId<Id>>>;
-    async fn take_ready(
-        &self,
-        id: &TaskId<Id>,
-        lease_token: &str,
-    ) -> StoreResult<Option<(P, Priority, u32, TaskExecutionPolicy)>>;
-    async fn renew_lease(
-        &self,
-        id: &TaskId<Id>,
-        lease_token: &str,
-        attempt: u32,
-    ) -> StoreResult<bool>;
-
-    async fn pop_ready_and_take(
-        &self,
-        prio: Priority,
-        lease_token: &str,
-    ) -> StoreResult<Option<(TaskId<Id>, P, Priority, u32, TaskExecutionPolicy)>> {
-        loop {
-            let Some(id) = self.pop_ready(prio).await? else {
-                return Ok(None);
-            };
-            if let Some((payload, priority, attempt, execution_policy)) =
-                self.take_ready(&id, lease_token).await?
-            {
-                return Ok(Some((id, payload, priority, attempt, execution_policy)));
-            }
-        }
-    }
-    async fn checkpoint_payload_if_running(
-        &self,
-        id: &TaskId<Id>,
-        lease_token: &str,
-        attempt: u32,
-        payload: P,
-        execution_policy: TaskExecutionPolicy,
-    ) -> StoreResult<bool>;
-    async fn promote_scheduled(&self, now_ms: u64, limit: usize) -> StoreResult<usize>;
-    async fn requeue_expired_leases(&self, now_ms: u64, limit: usize) -> StoreResult<usize>;
 }
 
 pub struct MemoryStore<P, O, Id> {
@@ -739,14 +639,13 @@ where
 }
 
 #[allow(clippy::too_many_lines)]
-#[async_trait]
-impl<P, O, Id> TaskStore<P, O, Id> for MemoryStore<P, O, Id>
+impl<P, O, Id> MemoryStore<P, O, Id>
 where
-    P: Clone + Send + 'static,
-    O: Clone + Send + 'static,
+    P: Clone,
+    O: Clone,
     Id: ReadyQueueSort,
 {
-    async fn attach_graph(
+    pub(crate) async fn attach_graph(
         &self,
         owner: RootOwner,
         mut nodes: Vec<ExecutionNode<P, Id>>,
@@ -896,7 +795,7 @@ where
         Ok(AttachOutcome::Attached)
     }
 
-    async fn detach_owner(
+    pub(crate) async fn detach_owner(
         &self,
         owner: &RootOwner,
         mode: DetachMode,
@@ -977,7 +876,10 @@ where
         })
     }
 
-    async fn inspect_owner(&self, owner: &RootOwner) -> StoreResult<Option<ProjectionView<Id>>> {
+    pub(crate) async fn inspect_owner(
+        &self,
+        owner: &RootOwner,
+    ) -> StoreResult<Option<ProjectionView<Id>>> {
         let inner = self.inner.lock().await;
         let Some(owner_graph) = inner.owner_graphs.get(owner) else {
             return Ok(None);
@@ -1006,7 +908,7 @@ where
         }))
     }
 
-    async fn complete_success_and_release_dependents_if_running(
+    pub(crate) async fn complete_success_and_release_dependents_if_running(
         &self,
         id: &TaskId<Id>,
         lease_token: &str,
@@ -1028,7 +930,7 @@ where
         Ok(true)
     }
 
-    async fn complete_failure_and_fail_dependents_if_running(
+    pub(crate) async fn complete_failure_and_fail_dependents_if_running(
         &self,
         id: &TaskId<Id>,
         lease_token: &str,
@@ -1054,7 +956,7 @@ where
         Ok(true)
     }
 
-    async fn retry_now_if_running(
+    pub(crate) async fn retry_now_if_running(
         &self,
         id: TaskId<Id>,
         lease_token: &str,
@@ -1085,7 +987,7 @@ where
         Ok(true)
     }
 
-    async fn retry_later_if_running(
+    pub(crate) async fn retry_later_if_running(
         &self,
         id: TaskId<Id>,
         lease_token: &str,
@@ -1123,13 +1025,16 @@ where
         Ok(true)
     }
 
-    async fn get_view(&self, id: &TaskId<Id>) -> StoreResult<Option<(TaskState<O, Id>, Priority)>> {
+    pub(crate) async fn get_view(
+        &self,
+        id: &TaskId<Id>,
+    ) -> StoreResult<Option<(TaskState<O, Id>, Priority)>> {
         let g = self.inner.lock().await;
         let record = g.tasks.get(id);
         Ok(record.map(|r| (r.state.clone(), r.priority)))
     }
 
-    async fn get_view_state(
+    pub(crate) async fn get_view_state(
         &self,
         id: &TaskId<Id>,
     ) -> StoreResult<Option<(TaskStateKind, Priority)>> {
@@ -1138,7 +1043,9 @@ where
         Ok(record.map(|r| (TaskStateKind::from(&r.state), r.priority)))
     }
 
-    async fn list_view_states(&self) -> StoreResult<Vec<(TaskId<Id>, TaskStateKind, Priority)>> {
+    pub(crate) async fn list_view_states(
+        &self,
+    ) -> StoreResult<Vec<(TaskId<Id>, TaskStateKind, Priority)>> {
         let g = self.inner.lock().await;
         Ok(g.tasks
             .iter()
@@ -1171,7 +1078,24 @@ where
         take_ready_locked(&mut g, self.lease, id, lease_token)
     }
 
-    async fn checkpoint_payload_if_running(
+    pub(crate) async fn pop_ready_and_take(
+        &self,
+        prio: Priority,
+        lease_token: &str,
+    ) -> StoreResult<Option<(TaskId<Id>, P, Priority, u32, TaskExecutionPolicy)>> {
+        loop {
+            let Some(id) = self.pop_ready(prio).await? else {
+                return Ok(None);
+            };
+            if let Some((payload, priority, attempt, execution_policy)) =
+                self.take_ready(&id, lease_token).await?
+            {
+                return Ok(Some((id, payload, priority, attempt, execution_policy)));
+            }
+        }
+    }
+
+    pub(crate) async fn checkpoint_payload_if_running(
         &self,
         id: &TaskId<Id>,
         lease_token: &str,
@@ -1197,7 +1121,7 @@ where
         Ok(true)
     }
 
-    async fn renew_lease(
+    pub(crate) async fn renew_lease(
         &self,
         id: &TaskId<Id>,
         lease_token: &str,
@@ -1227,7 +1151,7 @@ where
         Ok(true)
     }
 
-    async fn promote_scheduled(&self, now_ms: u64, limit: usize) -> StoreResult<usize> {
+    pub(crate) async fn promote_scheduled(&self, now_ms: u64, limit: usize) -> StoreResult<usize> {
         let mut g = self.inner.lock().await;
         let mut moved = 0usize;
 
@@ -1276,7 +1200,11 @@ where
         Ok(moved)
     }
 
-    async fn requeue_expired_leases(&self, now_ms: u64, limit: usize) -> StoreResult<usize> {
+    pub(crate) async fn requeue_expired_leases(
+        &self,
+        now_ms: u64,
+        limit: usize,
+    ) -> StoreResult<usize> {
         let mut g = self.inner.lock().await;
         let mut expired = Vec::new();
 

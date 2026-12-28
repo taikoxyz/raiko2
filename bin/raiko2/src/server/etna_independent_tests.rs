@@ -683,13 +683,10 @@ async fn independent_etna_failed_exact_resubmit_recovers_and_fences_old_owner() 
         .etna
         .clone()
         .expect("Etna request");
-    assert_eq!(
-        runtime
-            .fail_task_if_unchanged(&original, "test provider unavailable".into())
-            .await
-            .expect("fail task"),
-        raiko2_runtime::RuntimeMutationOutcome::Applied
-    );
+    let mut failed = original.clone();
+    failed.runner_status = raiko2_runtime::RunnerStatus::Failed;
+    failed.error = Some("test provider unavailable".into());
+    runtime.upsert_task(&failed).await.expect("fail task");
     engine.plans.lock().expect("plans").clear();
     let (status, retried) = post(app, "/v4/proof/etna", request, None).await;
     assert_eq!(status, StatusCode::OK, "{retried}");
@@ -705,17 +702,17 @@ async fn independent_etna_failed_exact_resubmit_recovers_and_fences_old_owner() 
     let proof_ref = super::task_metadata::etna_proof_ref(&request_identity);
     let key = raiko2_pipeline::PipelineKey::EtnaSgx;
     assert!(
-        runtime
-            .publish_active_proof_artifact_bytes(
+        !runtime
+            .checkpoint_pending_proof_publication(
                 "taiko_dev/taiko_dev_l1",
                 key,
                 key.route(),
                 &proof_ref,
-                original.incarnation_id,
+                &[original.incarnation_id],
                 b"stale test output"
             )
             .await
-            .is_err(),
+            .expect("checkpoint"),
         "old incarnation cannot publish under new root"
     );
 }
@@ -743,17 +740,17 @@ async fn independent_etna_cancelled_root_cannot_publish_or_silently_restart() {
     );
     let key = raiko2_pipeline::PipelineKey::EtnaSgx;
     assert!(
-        runtime
-            .publish_active_proof_artifact_bytes(
+        !runtime
+            .checkpoint_pending_proof_publication(
                 "taiko_dev/taiko_dev_l1",
                 key,
                 key.route(),
                 &super::task_metadata::etna_proof_ref(&identity),
-                record.incarnation_id,
+                &[record.incarnation_id],
                 b"late test output"
             )
             .await
-            .is_err()
+            .expect("checkpoint")
     );
     let (status, polled) = get(app.clone(), task).await;
     assert_eq!(status, StatusCode::OK, "{polled}");
@@ -793,12 +790,11 @@ async fn independent_typed_etna_input_does_not_weaken_canonical_proof_or_owner_g
     let key = raiko2_pipeline::PipelineKey::EtnaSgx;
     let proof_ref = super::task_metadata::etna_proof_ref(&identity);
     let error = runtime
-        .publish_active_proof_artifact_bytes(
+        .commit_proof_artifact_publication(
             "taiko_dev/taiko_dev_l1",
             key,
             key.route(),
             &proof_ref,
-            record.incarnation_id,
             &bytes,
         )
         .await

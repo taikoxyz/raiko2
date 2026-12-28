@@ -1265,8 +1265,7 @@ async fn clear_prover_tasks(
                 RuntimeMutationOutcome::AlreadyApplied
                 | RuntimeMutationOutcome::Blocked
                 | RuntimeMutationOutcome::Missing
-                | RuntimeMutationOutcome::Stale
-                | RuntimeMutationOutcome::Conflict,
+                | RuntimeMutationOutcome::Stale,
             ) => false,
             Err(err) => {
                 match state.runtime.get_task(&record.task_id).await {
@@ -2078,7 +2077,6 @@ mod tests {
             RuntimeMutationOutcome::Stale,
             RuntimeMutationOutcome::Blocked,
             RuntimeMutationOutcome::Missing,
-            RuntimeMutationOutcome::Conflict,
         ] {
             let error = validate_legacy_sgxgeth_cancellation("task-test", outcome)
                 .expect_err("startup must fail when migration cancellation is not confirmed");
@@ -2104,7 +2102,7 @@ mod tests {
     use raiko2_queue::TaskStoreError;
     use raiko2_runtime::{
         ProofArtifactRegistration, RunnerStatus as RuntimeRunnerStatus, RuntimeManager,
-        RuntimeTaskRecord,
+        RuntimeTaskRecord, test_support::remove_task,
     };
     use std::future::Future;
     use std::pin::Pin;
@@ -4211,18 +4209,7 @@ mod tests {
             );
         }
 
-        assert!(matches!(
-            runtime
-                .retire_task_if_unchanged(&aggregate_record, None)
-                .await?,
-            RuntimeMutationOutcome::Applied
-        ));
-        assert!(matches!(
-            runtime
-                .remove_task_if_current(&aggregate_record.lifetime())
-                .await?,
-            RuntimeMutationOutcome::Applied
-        ));
+        remove_task(&runtime, &aggregate_record.task_id).await?;
         runtime
             .release_task_pending_publications(&proposal_record)
             .await?;
@@ -4495,12 +4482,7 @@ mod tests {
                 .is_none(),
             "the winning replacement must clean the predecessor publication intent"
         );
-        assert_eq!(
-            runtime
-                .reconcile_unowned_pending_proof_publications()
-                .await?,
-            0,
-        );
+        assert_eq!(runtime.runtime_state_stats().await.pending_publications, 0);
         assert!(
             runtime
                 .read_proof_artifact_bytes(
@@ -4575,18 +4557,7 @@ mod tests {
             .await?;
         stale.runner_status = RuntimeRunnerStatus::Completed;
         runtime.upsert_task(&stale).await?;
-        assert_eq!(
-            runtime.retire_task_if_unchanged(&stale, None).await?,
-            RuntimeMutationOutcome::Applied
-        );
-        let retired = runtime
-            .get_task(&stale.task_id)
-            .await?
-            .context("retired root")?;
-        assert_eq!(
-            runtime.remove_task_if_current(&retired.lifetime()).await?,
-            RuntimeMutationOutcome::Applied
-        );
+        remove_task(&runtime, &stale.task_id).await?;
 
         let recorder = Arc::new(RecordingEngine::new());
         let state = test_state(Arc::clone(&runtime), recorder.clone());

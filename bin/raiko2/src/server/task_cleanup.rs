@@ -989,7 +989,7 @@ mod tests {
         TaskRegistration, TaskRetentionState, now_ts,
         test_support::{
             MemoryProofArtifactStore, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
-            RuntimeStateWriteResult, RuntimeStoreScope,
+            RuntimeStateWriteResult, RuntimeStoreScope, remove_task,
         },
     };
     use std::collections::HashSet;
@@ -2089,18 +2089,7 @@ mod tests {
             .first()
             .context("legacy proof reference")?;
         register_runtime_proof_artifact(runtime.as_ref(), &root, proof_ref).await?;
-        assert!(matches!(
-            runtime.retire_task_if_unchanged(&root, None).await?,
-            raiko2_runtime::RuntimeMutationOutcome::Applied
-        ));
-        let retired = runtime
-            .get_task("legacy-root")
-            .await?
-            .context("retired legacy root")?;
-        assert!(matches!(
-            runtime.remove_task_if_current(&retired.lifetime()).await?,
-            raiko2_runtime::RuntimeMutationOutcome::Applied
-        ));
+        remove_task(&runtime, "legacy-root").await?;
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
         let stats = run_runtime_cleanup_pass(
@@ -2283,18 +2272,7 @@ mod tests {
             .first()
             .context("expired proof reference")?;
         register_runtime_proof_artifact(runtime.as_ref(), &expired, proof_ref).await?;
-        assert!(matches!(
-            runtime.retire_task_if_unchanged(&expired, None).await?,
-            raiko2_runtime::RuntimeMutationOutcome::Applied
-        ));
-        let retired = runtime
-            .get_task("expired-root")
-            .await?
-            .context("retired root")?;
-        assert!(matches!(
-            runtime.remove_task_if_current(&retired.lifetime()).await?,
-            raiko2_runtime::RuntimeMutationOutcome::Applied
-        ));
+        remove_task(&runtime, "expired-root").await?;
         let artifacts = runtime.list_reclaimable_proof_artifacts(None, 64).await?;
         assert_eq!(artifacts.len(), 1);
 
@@ -2375,20 +2353,7 @@ mod tests {
             .first()
             .context("legacy artifact proof reference")?;
         register_runtime_proof_artifact(runtime.as_ref(), &legacy_root, legacy_ref).await?;
-        assert!(matches!(
-            runtime.retire_task_if_unchanged(&legacy_root, None).await?,
-            raiko2_runtime::RuntimeMutationOutcome::Applied
-        ));
-        let retired_legacy = runtime
-            .get_task("legacy-artifact-root")
-            .await?
-            .context("retired legacy artifact root")?;
-        assert!(matches!(
-            runtime
-                .remove_task_if_current(&retired_legacy.lifetime())
-                .await?,
-            raiko2_runtime::RuntimeMutationOutcome::Applied
-        ));
+        remove_task(&runtime, "legacy-artifact-root").await?;
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
         let first = run_runtime_cleanup_pass(
@@ -2837,14 +2802,7 @@ mod tests {
         )
         .await?;
         let stale = runtime.get_task("root").await?.expect("stale root");
-        assert!(matches!(
-            runtime.retire_task_if_unchanged(&stale, None).await?,
-            raiko2_runtime::RuntimeMutationOutcome::Applied
-        ));
-        assert!(matches!(
-            runtime.remove_task_if_current(&stale.lifetime()).await?,
-            raiko2_runtime::RuntimeMutationOutcome::Applied
-        ));
+        remove_task(&runtime, "root").await?;
         register_runtime_task(
             runtime.as_ref(),
             "root",

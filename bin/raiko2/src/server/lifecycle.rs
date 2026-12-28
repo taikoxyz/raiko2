@@ -250,7 +250,7 @@ impl ProofLifecycle {
         let gate_guard = gate.lock().await;
         let Some(replacement) = self
             .runtime
-            .replace_task_if_unchanged_with_artifact_preconditions(expected, registration, &[])
+            .replace_task_if_unchanged(expected, registration)
             .await?
         else {
             return Ok(None);

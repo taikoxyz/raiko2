@@ -682,8 +682,7 @@ async fn same_hash_publication_repairs_missing_content_through_gcs_seam() -> Res
 #[tokio::test]
 async fn etna_review_exact_repost_repairs_content_behind_current_manifest() -> Result<()> {
     use crate::{RuntimeManager, TaskRegistration};
-    use alloy_primitives::{B256, Bytes};
-    use raiko2_pipeline::forks::etna::{ETNA_INPUT_REF_PREFIX, EtnaHostRequest};
+    use raiko2_pipeline::forks::etna::ETNA_INPUT_REF_PREFIX;
     use serde_json::json;
 
     let transport = Arc::new(FakeGcsTransport::default());
@@ -697,34 +696,7 @@ async fn etna_review_exact_repost_repairs_content_behind_current_manifest() -> R
         route: pipeline_key.route(),
         proof_ref: format!("{ETNA_INPUT_REF_PREFIX}{}", "11".repeat(32)),
     };
-    let hash = B256::repeat_byte(0x22);
-    let mut job: EtnaHostRequest = serde_json::from_value(json!({
-        "schema": "raiko2-etna-host-request-v1",
-        "statement": {
-            "l1_chain_id": "0x7e7e",
-            "l2_chain_id": "0x28c59",
-            "inbox": "0x3333333333333333333333333333333333333333",
-            "generation": "0x0",
-            "parent_hash": hash,
-            "parent_comet_hash": hash,
-            "config_hash": hash,
-            "input": {
-                "parent_height": "0x1",
-                "last_height": "0x2",
-                "last_block_hash": hash,
-                "last_comet_hash": hash,
-                "last_state_root": hash,
-                "l1_reference_block_number": "0x3",
-            },
-            "l1_reference_block_hash": hash,
-            "blob_hashes": [hash],
-            "cut_leaves": [],
-        },
-        "original_blobs": [Bytes::from(vec![0; 131_072])],
-        "expected_statement_hash": hash,
-    }))?;
-    job.expected_statement_hash = job.statement.as_statement().try_digest()?;
-    let bytes = serde_json::to_vec(&job)?;
+    let bytes = crate::tests::etna_input_bytes(0x22)?;
     let root = runtime
         .register_task(TaskRegistration {
             task_id: "etna-review-root".to_owned(),

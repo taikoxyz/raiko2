@@ -517,7 +517,7 @@ mod tests {
                 .is_none()
         );
 
-        runtime.remove_task_if_current(&root.lifetime()).await?;
+        crate::test_support::remove_task(&runtime, "root-cancelled-after-commit").await?;
         runtime
             .register_task(crate::TaskRegistration {
                 task_id: "replacement-root".into(),

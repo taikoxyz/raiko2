@@ -542,9 +542,7 @@
             .await?
             .expect("old root")
             .incarnation_id;
-        let root = runtime.get_task("root").await?.expect("old root");
-        runtime.cancel_task_if_current(&root.lifetime(), None).await?;
-        runtime.remove_task_if_current(&root.lifetime()).await?;
+        remove_task(&runtime, "root").await?;
         register_observer_task(
             runtime.as_ref(),
             "root",

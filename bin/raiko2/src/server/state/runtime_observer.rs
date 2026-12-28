@@ -2144,7 +2144,7 @@ mod tests {
     use raiko2_prover::{Sp1FulfillmentStrategy, Sp1NetworkMode, Sp1NetworkSubmissionProgress};
     use raiko2_runtime::test_support::{
         MemoryProofArtifactStore, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
-        RuntimeStateWriteResult, RuntimeStoreScope,
+        RuntimeStateWriteResult, RuntimeStoreScope, remove_task,
     };
     use raiko2_runtime::{
         ExactDeleteResult, ProofArtifactDescriptor, ProofArtifactKey, ProofArtifactObject,

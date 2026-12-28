@@ -20,9 +20,7 @@
             .context("old root")?
             .incarnation_id;
         let stale = runtime.get_task("root").await?.context("old root")?;
-        let root = runtime.get_task("root").await?.expect("old root");
-        runtime.cancel_task_if_current(&root.lifetime(), None).await?;
-        runtime.remove_task_if_current(&root.lifetime()).await?;
+        remove_task(&runtime, "root").await?;
         register_observer_task(
             runtime.as_ref(),
             "root",
@@ -176,9 +174,7 @@
         .await
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
 
-        let root = runtime.get_task("root").await?.expect("old root");
-        runtime.cancel_task_if_current(&root.lifetime(), None).await?;
-        runtime.remove_task_if_current(&root.lifetime()).await?;
+        remove_task(&runtime, "root").await?;
         register_observer_task(
             runtime.as_ref(),
             "root",
@@ -449,12 +445,7 @@
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
 
         let old_root = runtime.get_task("root-a").await?.context("old root a")?;
-        runtime
-            .cancel_task_if_current(&old_root.lifetime(), None)
-            .await?;
-        runtime
-            .remove_task_if_current(&old_root.lifetime())
-            .await?;
+        remove_task(&runtime, "root-a").await?;
         register_observer_task(
             runtime.as_ref(),
             "root-a",

@@ -8,6 +8,8 @@
 mod artifact_lock;
 mod artifact_store;
 mod publication;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test_support;
 
 pub use artifact_store::{
     ExactDeleteResult, ProofArtifactConflict, ProofArtifactDeleteResult, ProofArtifactDescriptor,
@@ -15,20 +17,6 @@ pub use artifact_store::{
     StartupCleanupScope, validate_scope_component,
 };
 pub use publication::ProofArtifactCleanupPending;
-
-/// Test-only exports of the same storage interfaces used in production.
-#[cfg(any(test, feature = "test-utils"))]
-pub mod test_support {
-    pub use crate::artifact_store::{
-        MemoryProofArtifactStore, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
-        RuntimeStateWriteResult, RuntimeStore, RuntimeStoreScope, StartupCleanupReport,
-        StartupCleanupScope,
-    };
-    pub use crate::{
-        ExactDeleteResult, ProofArtifactDeleteResult, ProofArtifactDescriptor, ProofArtifactKey,
-        ProofArtifactObject, ProofArtifactPutResult,
-    };
-}
 
 use anyhow::{Context, Result};
 use artifact_lock::ArtifactLifecycleLocks;
@@ -446,7 +434,6 @@ pub enum RuntimeMutationOutcome {
     Stale,
     Blocked,
     Missing,
-    Conflict,
 }
 
 #[derive(Debug, Clone)]
@@ -1402,24 +1389,6 @@ impl RuntimeManager {
         Ok(publication)
     }
 
-    pub async fn publish_active_proof_artifact_bytes(
-        &self,
-        network_pair: &str,
-        pipeline_key: PipelineKey,
-        route: PipelineRoute,
-        proof_ref: &str,
-        owner_incarnation: uuid::Uuid,
-        bytes: &[u8],
-    ) -> Result<ProofArtifactPutResult> {
-        self.publish_owned_canonical_artifact(
-            &Self::artifact_key(network_pair, pipeline_key, route, proof_ref),
-            owner_incarnation,
-            bytes,
-            publication::CanonicalArtifactPayload::Proof,
-        )
-        .await
-    }
-
     /// Ensures an exact Etna input is present before attaching its worker.
     pub async fn ensure_active_etna_input_bytes(
         &self,
@@ -1478,35 +1447,13 @@ impl RuntimeManager {
         let payload = publication::CanonicalArtifactPayload::EtnaInput;
         payload.validate(bytes)?;
         let pipeline = PipelineKey::EtnaSgx;
-        self.publish_owned_canonical_artifact(
-            &Self::artifact_key(network_pair, pipeline, pipeline.route(), input_ref),
-            owner_incarnation,
-            bytes,
-            payload,
-        )
-        .await
-    }
-
-    async fn publish_owned_canonical_artifact(
-        &self,
-        key: &ProofArtifactKey,
-        owner_incarnation: uuid::Uuid,
-        bytes: &[u8],
-        payload: publication::CanonicalArtifactPayload,
-    ) -> Result<ProofArtifactPutResult> {
-        let ProofArtifactKey {
-            network_pair,
-            pipeline_key,
-            route,
-            proof_ref,
-        } = key;
-        let (pipeline_key, route) = (*pipeline_key, *route);
+        let route = pipeline.route();
         anyhow::ensure!(
             self.has_active_artifact_owner(
                 network_pair,
-                pipeline_key,
+                pipeline,
                 route,
-                proof_ref,
+                input_ref,
                 owner_incarnation,
             )
             .await,
@@ -1515,22 +1462,23 @@ impl RuntimeManager {
         anyhow::ensure!(
             self.checkpoint_pending_proof_publication(
                 network_pair,
-                pipeline_key,
+                pipeline,
                 route,
-                proof_ref,
+                input_ref,
                 &[owner_incarnation],
                 bytes,
             )
             .await?,
             "active proof artifact owner changed before checkpoint"
         );
-        let publication = self.commit_canonical_artifact(key, bytes, payload).await?;
+        let key = Self::artifact_key(network_pair, pipeline, route, input_ref);
+        let publication = self.commit_canonical_artifact(&key, bytes, payload).await?;
         if matches!(publication, ProofArtifactPutResult::Conflict(_)) {
             self.release_pending_proof_publication_owner(
                 network_pair,
-                pipeline_key,
+                pipeline,
                 route,
-                proof_ref,
+                input_ref,
                 owner_incarnation,
             )
             .await?;
@@ -1540,24 +1488,24 @@ impl RuntimeManager {
             .try_object()
             .context("active proof artifact conflict references missing content")?;
         if self
-            .get_proof_artifact(network_pair, pipeline_key, route, proof_ref)
+            .get_proof_artifact(network_pair, pipeline, route, input_ref)
             .await?
             .is_some_and(|record| record.descriptor() == artifact.descriptor())
         {
             self.release_pending_proof_publication_owner(
                 network_pair,
-                pipeline_key,
+                pipeline,
                 route,
-                proof_ref,
+                input_ref,
                 owner_incarnation,
             )
             .await?;
             return Ok(publication);
         }
         let registration = ProofArtifactRegistration {
-            network_pair: network_pair.clone(),
-            proof_ref: proof_ref.clone(),
-            pipeline_key,
+            network_pair: network_pair.into(),
+            proof_ref: input_ref.into(),
+            pipeline_key: pipeline,
             route,
             proof_uri: artifact.proof_uri.clone(),
             content_hash: artifact.content_hash.clone(),
@@ -1565,7 +1513,7 @@ impl RuntimeManager {
         };
         let activated = self
             .activate_proof_artifact_with_tasks(
-                proof_ref,
+                input_ref,
                 registration,
                 &[owner_incarnation],
                 |_| Ok(Some(())),
@@ -1575,22 +1523,17 @@ impl RuntimeManager {
             anyhow::ensure!(
                 self.invalidate_pending_proof_publication(
                     network_pair,
-                    pipeline_key,
+                    pipeline,
                     route,
-                    proof_ref,
+                    input_ref,
                 )
                 .await?,
                 "active proof artifact owner changed while invalidation was blocked"
             );
             anyhow::bail!("active proof artifact owner changed before activation");
         }
-        self.remove_pending_proof_publication_if_unowned(
-            network_pair,
-            pipeline_key,
-            route,
-            proof_ref,
-        )
-        .await?;
+        self.remove_pending_proof_publication_if_unowned(network_pair, pipeline, route, input_ref)
+            .await?;
         Ok(publication)
     }
 
@@ -1651,15 +1594,13 @@ impl RuntimeManager {
     ///
     /// Returning `None` means the caller's snapshot is no longer authoritative. In that case this
     /// method leaves both the current task and pending-publication ownership untouched.
-    pub async fn replace_task_if_unchanged_with_artifact_preconditions(
+    pub async fn replace_task_if_unchanged(
         &self,
         expected: &RuntimeTaskRecord,
         registration: TaskRegistration,
-        artifact_preconditions: &[ProofArtifactPrecondition],
     ) -> Result<Option<RuntimeTaskRecord>> {
         let record = build_task_record(&registration)?;
         let expected = expected.clone();
-        let artifact_preconditions = artifact_preconditions.to_vec();
         self.mutate(move |state| {
             let Some(current) = state.tasks.get(&expected.task_id) else {
                 return Ok(None);
@@ -1667,7 +1608,6 @@ impl RuntimeManager {
             if current != &expected {
                 return Ok(None);
             }
-            ensure_artifact_preconditions(state, &artifact_preconditions)?;
             anyhow::ensure!(
                 record.task_id == expected.task_id || !state.tasks.contains_key(&record.task_id),
                 "replacement task id already belongs to another task"
@@ -1692,18 +1632,8 @@ impl RuntimeManager {
         &self,
         registration: TaskRegistration,
     ) -> Result<TaskRegistrationOutcome> {
-        self.register_task_if_absent_with_artifact_preconditions(registration, &[])
-            .await
-    }
-
-    pub async fn register_task_if_absent_with_artifact_preconditions(
-        &self,
-        registration: TaskRegistration,
-        artifact_preconditions: &[ProofArtifactPrecondition],
-    ) -> Result<TaskRegistrationOutcome> {
         let fingerprint = registration.request_fingerprint.clone();
         let record = build_task_record(&registration)?;
-        let artifact_preconditions = artifact_preconditions.to_vec();
         self.mutate(move |state| {
             if let Some(existing) = state.tasks.get(&record.task_id).cloned().or_else(|| {
                 state
@@ -1714,7 +1644,6 @@ impl RuntimeManager {
             }) {
                 return Ok(TaskRegistrationOutcome::Existing(existing));
             }
-            ensure_artifact_preconditions(state, &artifact_preconditions)?;
             state.tasks.insert(record.task_id.clone(), record.clone());
             Ok(TaskRegistrationOutcome::Created(record.clone()))
         })
@@ -1736,20 +1665,6 @@ impl RuntimeManager {
         Ok(self.state.read().await.tasks.get(task_id).cloned())
     }
 
-    pub async fn find_task_by_request_fingerprint(
-        &self,
-        fingerprint: &str,
-    ) -> Result<Option<RuntimeTaskRecord>> {
-        Ok(self
-            .state
-            .read()
-            .await
-            .tasks
-            .values()
-            .find(|task| task.request_fingerprint == fingerprint)
-            .cloned())
-    }
-
     /// Completes one concrete task lifetime only while every proof artifact it consumed remains
     /// the exact active registration validated by the caller.
     pub async fn complete_nonterminal_task(
@@ -1769,7 +1684,7 @@ impl RuntimeManager {
             if task.incarnation_id != expected_incarnation || task.runner_status.is_terminal() {
                 return Ok(false);
             }
-            if ensure_artifact_preconditions(state, &artifact_preconditions).is_err() {
+            if !artifact_preconditions_hold(state, &artifact_preconditions) {
                 return Ok(false);
             }
             let task = state
@@ -1854,31 +1769,6 @@ impl RuntimeManager {
         .await
     }
 
-    /// Marks one exact non-terminal task snapshot failed without overwriting concurrent progress.
-    pub async fn fail_task_if_unchanged(
-        &self,
-        expected: &RuntimeTaskRecord,
-        error: String,
-    ) -> Result<RuntimeMutationOutcome> {
-        let expected = expected.clone();
-        self.mutate(move |state| {
-            let Some(current) = state.tasks.get_mut(&expected.task_id) else {
-                return Ok(RuntimeMutationOutcome::Missing);
-            };
-            if current.incarnation_id != expected.incarnation_id {
-                return Ok(RuntimeMutationOutcome::Stale);
-            }
-            if current != &expected || current.runner_status.is_terminal() {
-                return Ok(RuntimeMutationOutcome::Blocked);
-            }
-            current.runner_status = RunnerStatus::Failed;
-            current.error = Some(error.clone());
-            current.updated_at = now_ts();
-            Ok(RuntimeMutationOutcome::Applied)
-        })
-        .await
-    }
-
     /// Cancels exactly one task lifetime without affecting a replacement task.
     pub async fn cancel_task_if_current(
         &self,
@@ -1930,42 +1820,6 @@ impl RuntimeManager {
             task.runner_status = RunnerStatus::Cancelled;
             task.error.clone_from(&error);
             task.updated_at = now_ts();
-            Ok(RuntimeMutationOutcome::Applied)
-        })
-        .await
-    }
-
-    /// Retires one unchanged task snapshot before destructive queue cleanup.
-    ///
-    /// Unlike cancellation, retirement also applies to completed and failed roots because the
-    /// caller is about to remove the root and must prevent a concurrent recovery from attaching
-    /// a new execution graph. A changed non-cancelled snapshot is blocked so stale invalidation or
-    /// cleanup cannot retire a root that recovery has reopened in the same incarnation.
-    pub async fn retire_task_if_unchanged(
-        &self,
-        expected: &RuntimeTaskRecord,
-        error: Option<String>,
-    ) -> Result<RuntimeMutationOutcome> {
-        let expected = expected.clone();
-        self.mutate(move |state| {
-            let Some(task) = state.tasks.get_mut(&expected.task_id) else {
-                return Ok(RuntimeMutationOutcome::Missing);
-            };
-            if task.incarnation_id != expected.incarnation_id {
-                return Ok(RuntimeMutationOutcome::Stale);
-            }
-            if task != &expected {
-                return Ok(RuntimeMutationOutcome::Blocked);
-            }
-            if task.runner_status == RunnerStatus::Cancelled {
-                return Ok(RuntimeMutationOutcome::AlreadyApplied);
-            }
-            task.runner_status = RunnerStatus::Cancelled;
-            task.error.clone_from(&error);
-            task.proof_uri = None;
-            // Retirement is cleanup admission for an already-observed snapshot, not a new
-            // retention event. Preserve the terminal timestamp so a failed queue detach remains
-            // eligible for the next cleanup scan instead of being retained for another full TTL.
             Ok(RuntimeMutationOutcome::Applied)
         })
         .await
@@ -2906,82 +2760,6 @@ impl RuntimeManager {
             .map(PendingProofPublicationRecord::expectation))
     }
 
-    /// Reconciles publication intents that no current runtime task still owns.
-    ///
-    /// An activated artifact is left to the artifact lifecycle while this pass removes only its
-    /// pending blob. A canonical object from the crash window before artifact registration is
-    /// invalidated only when it still matches the pending intent exactly.
-    pub async fn reconcile_unowned_pending_proof_publications(&self) -> Result<usize> {
-        let pending = {
-            let state = self.state.read().await;
-            state
-                .pending_publications
-                .iter()
-                .filter_map(|(key, record)| {
-                    if pending_publication_has_live_owner(
-                        &state,
-                        key,
-                        &record.network_pair,
-                        record.pipeline_key,
-                        record.route,
-                        &record.proof_ref,
-                    ) {
-                        return None;
-                    }
-                    let has_live_task = artifact_task_records(
-                        &state,
-                        &record.network_pair,
-                        record.pipeline_key,
-                        record.route,
-                        &record.proof_ref,
-                    )
-                    .iter()
-                    .any(|task| {
-                        !matches!(
-                            task.runner_status,
-                            RunnerStatus::Failed | RunnerStatus::Cancelled
-                        )
-                    });
-                    let active_for_live_task = has_live_task
-                        && state.artifacts.get(key).is_some_and(|artifact| {
-                            artifact.lifecycle == ProofArtifactLifecycle::Active
-                        });
-                    Some((
-                        record.network_pair.clone(),
-                        record.pipeline_key,
-                        record.route,
-                        record.proof_ref.clone(),
-                        !active_for_live_task,
-                    ))
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut removed = 0usize;
-        for (network_pair, pipeline_key, route, proof_ref, invalidate) in pending {
-            let reconciled = if invalidate {
-                self.invalidate_pending_proof_publication(
-                    &network_pair,
-                    pipeline_key,
-                    route,
-                    &proof_ref,
-                )
-                .await?
-            } else {
-                self.remove_pending_proof_publication_if_unowned(
-                    &network_pair,
-                    pipeline_key,
-                    route,
-                    &proof_ref,
-                )
-                .await?
-            };
-            if reconciled {
-                removed = removed.saturating_add(1);
-            }
-        }
-        Ok(removed)
-    }
-
     pub async fn remove_pending_proof_publication_if_unowned(
         &self,
         network_pair: &str,
@@ -3721,36 +3499,6 @@ impl RuntimeManager {
         })
         .await
     }
-
-    /// Removes exactly one retired task lifetime and its pending-publication ownership.
-    pub async fn remove_task_if_current(
-        &self,
-        lifetime: &TaskLifetime,
-    ) -> Result<RuntimeMutationOutcome> {
-        let task_id = lifetime.task_id.clone();
-        let incarnation_id = lifetime.incarnation_id;
-        self.mutate(move |state| {
-            let Some(current) = state.tasks.get(&task_id) else {
-                return Ok(RuntimeMutationOutcome::Missing);
-            };
-            if current.incarnation_id != incarnation_id {
-                return Ok(RuntimeMutationOutcome::Stale);
-            }
-            if current.runner_status != RunnerStatus::Cancelled {
-                return Ok(RuntimeMutationOutcome::Blocked);
-            }
-            let Some(removed) = state.tasks.remove(&task_id) else {
-                return Ok(RuntimeMutationOutcome::Conflict);
-            };
-            for pending in state.pending_publications.values_mut() {
-                pending
-                    .owner_incarnations
-                    .retain(|owner| *owner != removed.incarnation_id);
-            }
-            Ok(RuntimeMutationOutcome::Applied)
-        })
-        .await
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4119,27 +3867,22 @@ fn validate_pending_publication_record(
     Ok(())
 }
 
-fn ensure_artifact_preconditions(
+fn artifact_preconditions_hold(
     state: &RuntimeState,
     artifact_preconditions: &[ProofArtifactPrecondition],
-) -> Result<()> {
-    for expected in artifact_preconditions {
+) -> bool {
+    artifact_preconditions.iter().all(|expected| {
         let key = artifact_record_key(
             &expected.network_pair,
             expected.pipeline_key,
             expected.route,
             &expected.proof_ref,
         );
-        let Some(artifact) = state.artifacts.get(&key) else {
-            anyhow::bail!("cached proof artifact disappeared before task admission");
-        };
-        if artifact.lifecycle != ProofArtifactLifecycle::Active
-            || artifact.descriptor() != expected.descriptor
-        {
-            anyhow::bail!("cached proof artifact changed before task admission");
-        }
-    }
-    Ok(())
+        state.artifacts.get(&key).is_some_and(|artifact| {
+            artifact.lifecycle == ProofArtifactLifecycle::Active
+                && artifact.descriptor() == expected.descriptor
+        })
+    })
 }
 
 fn ensure_task_fingerprint_available(
@@ -4449,6 +4192,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
+    use test_support::remove_task;
 
     fn canonical_preflight_test_key(proposal_id: u64) -> CanonicalPreflightKeyV1 {
         CanonicalPreflightKeyV1 {
@@ -4468,6 +4212,47 @@ mod tests {
             proposal_event_digest: [0x22; 32].into(),
             chain_rules_fingerprint: [0x33; 32].into(),
         }
+    }
+
+    /// Returns a valid compact Etna request. Requests with different `hash_byte` values differ.
+    pub(crate) fn etna_input_bytes(hash_byte: u8) -> Result<Vec<u8>> {
+        let hash = alloy_primitives::B256::repeat_byte(hash_byte);
+        let mut job: raiko2_pipeline::forks::etna::EtnaHostRequest =
+            serde_json::from_value(serde_json::json!({
+                "schema": "raiko2-etna-host-request-v1",
+                "statement": {
+                    "l1_chain_id": "0x7e7e",
+                    "l2_chain_id": "0x28c59",
+                    "inbox": "0x3333333333333333333333333333333333333333",
+                    "generation": "0x0",
+                    "parent_hash": hash,
+                    "parent_comet_hash": hash,
+                    "config_hash": hash,
+                    "input": {
+                        "parent_height": "0x1",
+                        "last_height": "0x2",
+                        "last_block_hash": hash,
+                        "last_comet_hash": hash,
+                        "last_state_root": hash,
+                        "l1_reference_block_number": "0x3",
+                    },
+                    "l1_reference_block_hash": hash,
+                    "blob_hashes": [hash],
+                    "cut_leaves": [],
+                },
+                "original_blobs": [alloy_primitives::Bytes::from(vec![0; 131_072])],
+                "expected_statement_hash": hash,
+            }))?;
+        job.expected_statement_hash = job.statement.as_statement().try_digest()?;
+        Ok(serde_json::to_vec(&job)?)
+    }
+
+    fn etna_input_ref(hash_byte: u8) -> String {
+        format!(
+            "{}{}",
+            raiko2_pipeline::forks::etna::ETNA_INPUT_REF_PREFIX,
+            format!("{hash_byte:02x}").repeat(32)
+        )
     }
 
     async fn current_test_task(
@@ -4490,20 +4275,33 @@ mod tests {
             .await
     }
 
-    async fn remove_test_task(
-        runtime: &RuntimeManager,
-        task_id: &str,
-    ) -> Result<RuntimeMutationOutcome> {
-        let record = current_test_task(runtime, task_id).await?;
-        let retired = runtime.retire_task_if_unchanged(&record, None).await?;
-        anyhow::ensure!(
-            matches!(
-                retired,
-                RuntimeMutationOutcome::Applied | RuntimeMutationOutcome::AlreadyApplied
-            ),
-            "test task {task_id} could not be retired before removal: {retired:?}"
-        );
-        runtime.remove_task_if_current(&record.lifetime()).await
+    async fn fail_test_task(runtime: &RuntimeManager, task_id: &str) -> Result<()> {
+        runtime
+            .update_tasks_by_ref(task_id, |records| {
+                for record in records {
+                    record.runner_status = RunnerStatus::Failed;
+                    record.error = Some("retryable".into());
+                }
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Runs the pending publication steps of one retention pass.
+    async fn sweep_pending_publications(runtime: &RuntimeManager) -> Result<usize> {
+        let pending = runtime
+            .list_reclaimable_pending_publications(None, 64)
+            .await?;
+        for publication in &pending {
+            runtime
+                .finalize_pending_publication_retention(publication)
+                .await?;
+        }
+        let finalized = runtime
+            .finalize_terminal_task_retention_batch(&[], &[], &pending)
+            .await?;
+        Ok(finalized.removed_pending_publications.len())
     }
 
     #[tokio::test]
@@ -4512,10 +4310,16 @@ mod tests {
             RuntimeManager::new_memory("test".into(), "remove-requires-retirement".into())?;
         let root = register_native_task(&runtime, "root").await?;
 
-        assert_eq!(
-            runtime.remove_task_if_current(&root.lifetime()).await?,
-            RuntimeMutationOutcome::Blocked
-        );
+        let prepared = runtime
+            .prepare_terminal_task_retention_batch(std::slice::from_ref(&root))
+            .await?;
+        assert!(prepared.retired_tasks.is_empty());
+        assert_eq!(prepared.skipped_tasks, 1);
+        let error = runtime
+            .finalize_terminal_task_retention_batch(&[root], &[], &[])
+            .await
+            .expect_err("an active task must not be removed");
+        assert!(error.to_string().contains("requires retired tasks"));
         assert!(runtime.get_task("root").await?.is_some());
         Ok(())
     }
@@ -4647,12 +4451,17 @@ mod tests {
                 .await?,
             RuntimeMutationOutcome::Applied
         );
+        let cancelled = current_test_task(&runtime, "root").await?;
+        let prepared = runtime
+            .prepare_terminal_task_retention_batch(&[cancelled])
+            .await?;
         let replacement = runtime.register_task(registration).await?;
         assert_ne!(first.incarnation_id, replacement.incarnation_id);
-        assert_eq!(
-            runtime.remove_task_if_current(&first.lifetime()).await?,
-            RuntimeMutationOutcome::Stale
-        );
+        let finalized = runtime
+            .finalize_terminal_task_retention_batch(&prepared.retired_tasks, &[], &[])
+            .await?;
+        assert!(finalized.removed_tasks.is_empty());
+        assert_eq!(finalized.skipped_tasks, 1);
         assert_eq!(
             runtime
                 .get_task("root")
@@ -4696,9 +4505,10 @@ mod tests {
         );
         assert_eq!(
             runtime
-                .retire_task_if_unchanged(&stale, Some("stale invalidation".into()))
-                .await?,
-            RuntimeMutationOutcome::Blocked
+                .prepare_terminal_task_retention_batch(&[stale])
+                .await?
+                .skipped_tasks,
+            1
         );
         let current = current_test_task(&runtime, "root").await?;
         assert_eq!(current.runner_status, RunnerStatus::Running);
@@ -4712,13 +4522,20 @@ mod tests {
         );
         let cancelled = current_test_task(&runtime, "root").await?;
         assert_eq!(
-            runtime.retire_task_if_unchanged(&current, None).await?,
-            RuntimeMutationOutcome::Blocked,
+            runtime
+                .prepare_terminal_task_retention_batch(&[current])
+                .await?
+                .skipped_tasks,
+            1,
             "a pre-cancellation snapshot must not bypass the exact retirement CAS"
         );
         assert_eq!(
-            runtime.retire_task_if_unchanged(&cancelled, None).await?,
-            RuntimeMutationOutcome::AlreadyApplied
+            runtime
+                .prepare_terminal_task_retention_batch(&[cancelled])
+                .await?
+                .retired_tasks
+                .len(),
+            1
         );
         Ok(())
     }
@@ -4736,13 +4553,8 @@ mod tests {
             metadata: serde_json::json!({ "checkpoint": "old" }),
             request_fingerprint: "root-request".into(),
         };
-        let root = runtime.register_task(registration).await?;
-        assert_eq!(
-            runtime
-                .fail_task_if_unchanged(&root, "retryable".into())
-                .await?,
-            RuntimeMutationOutcome::Applied,
-        );
+        runtime.register_task(registration).await?;
+        fail_test_task(&runtime, "root").await?;
         let stale = current_test_task(&runtime, "root").await?;
         runtime
             .mutate(|state| {
@@ -4768,7 +4580,7 @@ mod tests {
     #[tokio::test]
     async fn recovery_rollback_is_an_exact_snapshot_cas() -> Result<()> {
         let runtime = RuntimeManager::new_memory("test".into(), "exact-recovery-rollback".into())?;
-        let root = runtime
+        runtime
             .register_task(TaskRegistration {
                 task_id: "root".into(),
                 pipeline_key: PipelineKey::ShastaNative,
@@ -4780,12 +4592,7 @@ mod tests {
                 request_fingerprint: "root-request".into(),
             })
             .await?;
-        assert_eq!(
-            runtime
-                .fail_task_if_unchanged(&root, "retryable".into())
-                .await?,
-            RuntimeMutationOutcome::Applied,
-        );
+        fail_test_task(&runtime, "root").await?;
         let original = current_test_task(&runtime, "root").await?;
         let reopened = runtime
             .prepare_task_for_recovery_if_unchanged(&original)
@@ -4825,44 +4632,6 @@ mod tests {
         let current = current_test_task(&runtime, "root").await?;
         assert_eq!(current.runner_status, RunnerStatus::Running);
         assert_eq!(current.error.as_deref(), Some("concurrent progress"));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn stale_failure_snapshot_cannot_overwrite_concurrent_progress() -> Result<()> {
-        let runtime = RuntimeManager::new_memory("test".into(), "exact-failure-cas".into())?;
-        let stale = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: PipelineKey::ShastaNative.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-request".into(),
-            })
-            .await?;
-        runtime
-            .update_tasks_by_ref("root", |records| {
-                let current = records.first_mut().context("registered root")?;
-                current.runner_status = RunnerStatus::Running;
-                current.image_ref = Some("submitted-image".into());
-                current.updated_at = now_ts();
-                Ok(())
-            })
-            .await?;
-
-        assert_eq!(
-            runtime
-                .fail_task_if_unchanged(&stale, "stale failure".into())
-                .await?,
-            RuntimeMutationOutcome::Blocked
-        );
-        let current = current_test_task(&runtime, "root").await?;
-        assert_eq!(current.runner_status, RunnerStatus::Running);
-        assert_eq!(current.image_ref.as_deref(), Some("submitted-image"));
-        assert_eq!(current.error, None);
         Ok(())
     }
 
@@ -5462,7 +5231,7 @@ mod tests {
         let root = current_test_task(runtime.as_ref(), "checkpoint-root").await?;
         assert!(
             runtime
-                .remove_task_if_current(&root.lifetime())
+                .cancel_task_if_current(&root.lifetime(), None)
                 .await
                 .is_err()
         );
@@ -6138,10 +5907,7 @@ mod tests {
         let first = register_native_task(&runtime, "root").await?;
         let precondition = active_artifact_precondition(&runtime, "stale-task-proof").await?;
 
-        assert!(matches!(
-            remove_test_task(&runtime, "root").await?,
-            RuntimeMutationOutcome::Applied
-        ));
+        remove_task(&runtime, "root").await?;
         let replacement = register_native_task(&runtime, "root").await?;
 
         assert!(
@@ -6279,46 +6045,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn terminal_retention_keeps_artifact_until_task_record_is_removed() -> Result<()> {
-        let runtime = RuntimeManager::new_memory(
-            "test".into(),
-            "terminal-retention-artifact-ownership".into(),
-        )?;
-        let terminal = register_retention_task(
-            &runtime,
-            "terminal-root",
-            &["terminal-proof"],
-            RunnerStatus::Completed,
-            1,
-        )
-        .await?;
-        register_retention_artifact(&runtime, "terminal-proof").await?;
-
-        let prepared = runtime
-            .prepare_terminal_task_retention_batch(&[terminal])
-            .await?;
-
-        assert_eq!(prepared.retired_tasks.len(), 1);
-        assert!(prepared.artifact_invalidations.is_empty());
-        assert_eq!(
-            runtime
-                .get_proof_artifact_including_invalidated(
-                    "l1-l2",
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    "terminal-proof",
-                )
-                .await?
-                .context("retained terminal proof")?
-                .lifecycle,
-            ProofArtifactLifecycle::Active
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn artifact_retention_treats_all_task_statuses_as_owners() -> Result<()> {
         for (suffix, status) in [
+            ("running", RunnerStatus::Running),
             ("failed", RunnerStatus::Failed),
             ("cancelled", RunnerStatus::Cancelled),
         ] {
@@ -6345,50 +6074,6 @@ mod tests {
                 "{status:?} task record must retain its proof artifact"
             );
         }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn pending_retention_treats_terminal_task_record_as_owner() -> Result<()> {
-        let runtime =
-            RuntimeManager::new_memory("test".into(), "pending-retention-terminal-owner".into())?;
-        let owner = register_retention_task(
-            &runtime,
-            "failed-root",
-            &["failed-proof"],
-            RunnerStatus::Running,
-            1,
-        )
-        .await?;
-        assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    "failed-proof",
-                    &[owner.incarnation_id],
-                    b"failed-proof-bytes",
-                )
-                .await?
-        );
-        runtime
-            .mutate(|state| {
-                state
-                    .tasks
-                    .get_mut("failed-root")
-                    .context("failed owner")?
-                    .runner_status = RunnerStatus::Failed;
-                Ok(())
-            })
-            .await?;
-
-        assert!(
-            runtime
-                .list_reclaimable_pending_publications(None, 64)
-                .await?
-                .is_empty()
-        );
         Ok(())
     }
 
@@ -6944,28 +6629,6 @@ mod tests {
         assert_eq!(first.newly_invalidated_artifacts, 1);
         assert_eq!(retry.newly_invalidated_artifacts, 0);
         assert_eq!(retry.artifact_invalidations.len(), 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn artifact_retention_skips_artifact_with_usable_owner() -> Result<()> {
-        let runtime = RuntimeManager::new_memory("test".into(), "artifact-retention-owner".into())?;
-        register_retention_task(
-            &runtime,
-            "live-root",
-            &["shared-proof"],
-            RunnerStatus::Running,
-            1,
-        )
-        .await?;
-        register_retention_artifact(&runtime, "shared-proof").await?;
-
-        assert!(
-            runtime
-                .list_reclaimable_proof_artifacts(None, 64)
-                .await?
-                .is_empty()
-        );
         Ok(())
     }
 
@@ -8078,8 +7741,7 @@ mod tests {
                 )
                 .await?
         );
-        cancel_test_task(&runtime, "root").await?;
-        remove_test_task(&runtime, "root").await?;
+        remove_task(&runtime, "root").await?;
         let second = match runtime.register_task_if_absent(registration).await? {
             TaskRegistrationOutcome::Created(record) => record,
             TaskRegistrationOutcome::Existing(_) => anyhow::bail!("unexpected existing task"),
@@ -8166,8 +7828,7 @@ mod tests {
             .await?
             .try_object()
             .context("old canonical artifact")?;
-        cancel_test_task(&runtime, "root").await?;
-        remove_test_task(&runtime, "root").await?;
+        remove_task(&runtime, "root").await?;
         let replacement = runtime.register_task(registration).await?;
 
         assert!(
@@ -8272,18 +7933,16 @@ mod tests {
     #[tokio::test]
     async fn active_artifact_publication_requires_a_durable_task_owner() -> Result<()> {
         let runtime = RuntimeManager::new_memory("test".into(), "active-owner".into())?;
-        let pipeline = PipelineKey::ShastaNative;
+        let pipeline = PipelineKey::EtnaSgx;
         let route = pipeline.route();
-        let proof_ref = "external-input-0";
+        let proof_ref = &etna_input_ref(1);
 
         let error = runtime
-            .publish_active_proof_artifact_bytes(
+            .publish_active_etna_input_bytes(
                 "l1-l2",
-                pipeline,
-                route,
                 proof_ref,
                 uuid::Uuid::new_v4(),
-                b"proof",
+                &etna_input_bytes(1)?,
             )
             .await
             .expect_err("anonymous active artifacts must be rejected");
@@ -8302,7 +7961,7 @@ mod tests {
     #[tokio::test]
     async fn terminal_task_cannot_publish_active_input_artifacts() -> Result<()> {
         let runtime = RuntimeManager::new_memory("test".into(), "terminal-input-owner".into())?;
-        let pipeline = PipelineKey::ShastaNative;
+        let pipeline = PipelineKey::EtnaSgx;
         let route = pipeline.route();
 
         let failed = match runtime
@@ -8312,7 +7971,7 @@ mod tests {
                 route,
                 task_kind: "aggregate".into(),
                 network_pair: "l1-l2".into(),
-                artifact_refs: vec!["failed-input".into()],
+                artifact_refs: vec![etna_input_ref(1)],
                 metadata: serde_json::json!({}),
                 request_fingerprint: "failed-request".into(),
             })
@@ -8321,12 +7980,7 @@ mod tests {
             TaskRegistrationOutcome::Created(record) => record,
             TaskRegistrationOutcome::Existing(_) => anyhow::bail!("unexpected existing task"),
         };
-        assert_eq!(
-            runtime
-                .fail_task_if_unchanged(&failed, "failed".into())
-                .await?,
-            RuntimeMutationOutcome::Applied
-        );
+        fail_test_task(&runtime, "failed-root").await?;
 
         let completed = match runtime
             .register_task_if_absent(TaskRegistration {
@@ -8335,7 +7989,7 @@ mod tests {
                 route,
                 task_kind: "aggregate".into(),
                 network_pair: "l1-l2".into(),
-                artifact_refs: vec!["completed-input".into()],
+                artifact_refs: vec![etna_input_ref(2)],
                 metadata: serde_json::json!({}),
                 request_fingerprint: "completed-request".into(),
             })
@@ -8356,19 +8010,17 @@ mod tests {
         );
 
         for (proof_ref, owner) in [
-            ("failed-input", failed.incarnation_id),
-            ("completed-input", completed.incarnation_id),
+            (etna_input_ref(1), failed.incarnation_id),
+            (etna_input_ref(2), completed.incarnation_id),
         ] {
             let error = runtime
-                .publish_active_proof_artifact_bytes(
-                    "l1-l2", pipeline, route, proof_ref, owner, b"proof",
-                )
+                .publish_active_etna_input_bytes("l1-l2", &proof_ref, owner, &etna_input_bytes(1)?)
                 .await
                 .expect_err("terminal task must not publish an active input artifact");
             assert!(error.to_string().contains("durable task owner"));
             assert!(
                 runtime
-                    .read_proof_artifact_bytes("l1-l2", pipeline, route, proof_ref)
+                    .read_proof_artifact_bytes("l1-l2", pipeline, route, &proof_ref)
                     .await?
                     .is_none()
             );
@@ -8557,9 +8209,9 @@ mod tests {
             "cancel-during-active-publication",
         )?);
         let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
-        let pipeline = PipelineKey::ShastaNative;
+        let pipeline = PipelineKey::EtnaSgx;
         let route = pipeline.route();
-        let proof_ref = "external-input-0";
+        let proof_ref = etna_input_ref(1);
         let owner = runtime
             .register_task(TaskRegistration {
                 task_id: "root".into(),
@@ -8567,7 +8219,7 @@ mod tests {
                 route,
                 task_kind: "aggregate".into(),
                 network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
+                artifact_refs: vec![proof_ref.clone()],
                 metadata: serde_json::json!({}),
                 request_fingerprint: "request".into(),
             })
@@ -8577,16 +8229,11 @@ mod tests {
         store.block_next_artifact_put.store(true, Ordering::SeqCst);
         let publication = tokio::spawn({
             let runtime = Arc::clone(&runtime);
+            let proof_ref = proof_ref.clone();
+            let input = etna_input_bytes(1)?;
             async move {
                 runtime
-                    .publish_active_proof_artifact_bytes(
-                        "l1-l2",
-                        pipeline,
-                        route,
-                        proof_ref,
-                        owner,
-                        br#"{"proof":"0xproof"}"#,
-                    )
+                    .publish_active_etna_input_bytes("l1-l2", &proof_ref, owner, &input)
                     .await
             }
         });
@@ -8613,13 +8260,13 @@ mod tests {
         );
         assert!(
             runtime
-                .get_proof_artifact("l1-l2", pipeline, route, proof_ref)
+                .get_proof_artifact("l1-l2", pipeline, route, &proof_ref)
                 .await?
                 .is_none()
         );
         assert!(
             runtime
-                .read_proof_artifact_bytes("l1-l2", pipeline, route, proof_ref)
+                .read_proof_artifact_bytes("l1-l2", pipeline, route, &proof_ref)
                 .await?
                 .is_some(),
             "external deletion is a retryable phase after runtime invalidation"
@@ -8627,7 +8274,7 @@ mod tests {
         assert_eq!(runtime.reconcile_invalidated_proof_artifacts().await?, 1);
         assert!(
             runtime
-                .read_proof_artifact_bytes("l1-l2", pipeline, route, proof_ref)
+                .read_proof_artifact_bytes("l1-l2", pipeline, route, &proof_ref)
                 .await?
                 .is_none(),
             "reconciliation must exact-delete the invalidated manifest"
@@ -8846,9 +8493,9 @@ mod tests {
     #[tokio::test]
     async fn active_artifact_publication_rejects_different_bytes() -> Result<()> {
         let runtime = RuntimeManager::new_memory("test".into(), "active-conflict".into())?;
-        let pipeline = PipelineKey::ShastaNative;
+        let pipeline = PipelineKey::EtnaSgx;
         let route = pipeline.route();
-        let proof_ref = "external-input-0";
+        let proof_ref = &etna_input_ref(1);
         let owner = match runtime
             .register_task_if_absent(TaskRegistration {
                 task_id: "root".into(),
@@ -8869,12 +8516,12 @@ mod tests {
             TaskRegistrationOutcome::Existing(_) => anyhow::bail!("unexpected existing task"),
         };
 
-        let first = br#"{"proof":"0xfirst"}"#;
+        let first = &etna_input_bytes(1)?;
         runtime
-            .publish_active_proof_artifact_bytes("l1-l2", pipeline, route, proof_ref, owner, first)
+            .publish_active_etna_input_bytes("l1-l2", proof_ref, owner, first)
             .await?;
         runtime
-            .publish_active_proof_artifact_bytes("l1-l2", pipeline, route, proof_ref, owner, first)
+            .publish_active_etna_input_bytes("l1-l2", proof_ref, owner, first)
             .await?;
         assert_eq!(
             runtime
@@ -8885,14 +8532,7 @@ mod tests {
             ProofArtifactLifecycle::Active
         );
         let error = runtime
-            .publish_active_proof_artifact_bytes(
-                "l1-l2",
-                pipeline,
-                route,
-                proof_ref,
-                owner,
-                br#"{"proof":"0xdifferent"}"#,
-            )
+            .publish_active_etna_input_bytes("l1-l2", proof_ref, owner, &etna_input_bytes(2)?)
             .await
             .expect_err("different bytes must remain a conflict");
 
@@ -8913,7 +8553,7 @@ mod tests {
                 .await?
                 .expect("original artifact")
                 .bytes,
-            first
+            *first
         );
         Ok(())
     }
@@ -9213,11 +8853,7 @@ mod tests {
                 )
                 .await?
         );
-        cancel_test_task(&first, "root").await?;
-        assert!(matches!(
-            remove_test_task(&first, "root").await?,
-            RuntimeMutationOutcome::Applied
-        ));
+        remove_task(&first, "root").await?;
         drop(first);
 
         let replacement = RuntimeManager::with_store(store);
@@ -9249,41 +8885,6 @@ mod tests {
             .context("replacement outbox")?;
         assert_eq!(pending.bytes, b"different-replacement-proof");
         assert_eq!(pending.owner_incarnations, vec![replacement_owner]);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn stale_remove_cannot_delete_replacement_incarnation() -> Result<()> {
-        let runtime = RuntimeManager::new_memory("test".into(), "remove-incarnation".into())?;
-        let registration = TaskRegistration {
-            task_id: "root".into(),
-            pipeline_key: PipelineKey::ShastaSp1,
-            route: PipelineKey::ShastaSp1.route(),
-            task_kind: "proposal".into(),
-            network_pair: "l1-l2".into(),
-            artifact_refs: Vec::new(),
-            metadata: serde_json::json!({}),
-            request_fingerprint: "root-request".into(),
-        };
-        let first = runtime.register_task(registration.clone()).await?;
-        assert!(matches!(
-            remove_test_task(&runtime, "root").await?,
-            RuntimeMutationOutcome::Applied
-        ));
-        let replacement = runtime.register_task(registration).await?;
-
-        assert!(matches!(
-            runtime.remove_task_if_current(&first.lifetime()).await?,
-            RuntimeMutationOutcome::Stale
-        ));
-        assert_eq!(
-            runtime
-                .get_task("root")
-                .await?
-                .expect("replacement")
-                .incarnation_id,
-            replacement.incarnation_id
-        );
         Ok(())
     }
 
@@ -9332,12 +8933,7 @@ mod tests {
 
         let recovered = RuntimeManager::with_store(store);
         recovered.initialize().await?;
-        assert_eq!(
-            recovered
-                .reconcile_unowned_pending_proof_publications()
-                .await?,
-            0
-        );
+        assert_eq!(sweep_pending_publications(&recovered).await?, 0);
         Ok(())
     }
 
@@ -9626,24 +9222,15 @@ mod tests {
                 .await?
                 .is_some()
         );
-        assert_eq!(
-            recovered
-                .reconcile_unowned_pending_proof_publications()
-                .await?,
-            1
-        );
+        remove_task(&recovered, "root").await?;
+        assert_eq!(sweep_pending_publications(&recovered).await?, 1);
         assert!(
             recovered
                 .get_pending_proof_publication("l1-l2", pipeline, route, proof_ref)
                 .await?
                 .is_none()
         );
-        assert_eq!(
-            recovered
-                .reconcile_unowned_pending_proof_publications()
-                .await?,
-            0
-        );
+        assert_eq!(sweep_pending_publications(&recovered).await?, 0);
         Ok(())
     }
 
@@ -9690,12 +9277,8 @@ mod tests {
 
         let recovered = RuntimeManager::with_store(store);
         recovered.initialize().await?;
-        assert_eq!(
-            recovered
-                .reconcile_unowned_pending_proof_publications()
-                .await?,
-            1
-        );
+        remove_task(&recovered, "root").await?;
+        assert_eq!(sweep_pending_publications(&recovered).await?, 1);
         assert!(
             recovered
                 .get_pending_proof_publication(network_pair, pipeline, route, proof_ref)
@@ -9705,6 +9288,12 @@ mod tests {
         assert!(
             recovered
                 .get_proof_artifact_including_invalidated(network_pair, pipeline, route, proof_ref)
+                .await?
+                .is_none()
+        );
+        assert!(
+            recovered
+                .read_proof_artifact_bytes(network_pair, pipeline, route, proof_ref)
                 .await?
                 .is_none()
         );
@@ -9764,12 +9353,8 @@ mod tests {
 
         let recovered = RuntimeManager::with_store(store.clone());
         recovered.initialize().await?;
-        assert_eq!(
-            recovered
-                .reconcile_unowned_pending_proof_publications()
-                .await?,
-            1
-        );
+        remove_task(&recovered, "root-dangling").await?;
+        assert_eq!(sweep_pending_publications(&recovered).await?, 1);
         assert!(
             recovered
                 .get_proof_artifact_including_invalidated(network_pair, pipeline, route, proof_ref)
@@ -9860,12 +9445,8 @@ mod tests {
 
         let recovered = RuntimeManager::with_store(store);
         recovered.initialize().await?;
-        assert_eq!(
-            recovered
-                .reconcile_unowned_pending_proof_publications()
-                .await?,
-            1
-        );
+        remove_task(&recovered, "root").await?;
+        assert_eq!(sweep_pending_publications(&recovered).await?, 1);
         assert!(
             recovered
                 .get_pending_proof_publication(network_pair, pipeline, route, proof_ref)
@@ -9943,7 +9524,7 @@ mod tests {
                 .is_none()
         );
 
-        remove_test_task(runtime.as_ref(), "root").await?;
+        remove_task(runtime.as_ref(), "root").await?;
         runtime.register_task(registration).await?;
         let replacement = runtime
             .get_task("root")

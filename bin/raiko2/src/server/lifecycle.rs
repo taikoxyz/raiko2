@@ -36,11 +36,7 @@ pub(crate) struct TerminalRetentionBatchOutcome {
     pub removed_roots: usize,
     pub retained_root_failures: usize,
     pub skipped_shared_children: usize,
-    pub invalidated_artifacts: usize,
-    pub removed_artifacts: usize,
-    pub retained_artifact_failures: usize,
     pub retry_roots: Vec<TaskLifetime>,
-    pub retry_artifacts: Vec<ProofArtifactKey>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -374,8 +370,8 @@ impl ProofLifecycle {
         Ok(outcome)
     }
 
-    /// Retires and detaches one bounded terminal-retention batch under the process-local execution
-    /// lifecycle gate, then finalizes exact external artifacts without blocking other lifecycles.
+    /// Retires, detaches and removes one bounded terminal-retention batch under the process-local
+    /// execution lifecycle gate. The artifact lane reclaims the proofs that this leaves unowned.
     pub(crate) async fn remove_terminal_retention_batch(
         &self,
         records: &[RuntimeTaskRecord],
@@ -385,7 +381,7 @@ impl ProofLifecycle {
         }
 
         let lifecycle_gate = self.runtime.execution_lifecycle_gate();
-        let lifecycle_gate_guard = lifecycle_gate.lock().await;
+        let _lifecycle_gate_guard = lifecycle_gate.lock().await;
         let prepared = self
             .runtime
             .prepare_terminal_task_retention_batch(records)
@@ -393,7 +389,6 @@ impl ProofLifecycle {
         let mut outcome = TerminalRetentionBatchOutcome {
             retired_roots: prepared.retired_tasks.len(),
             skipped_roots: prepared.skipped_tasks,
-            invalidated_artifacts: prepared.artifact_invalidations.len(),
             ..TerminalRetentionBatchOutcome::default()
         };
 
@@ -451,28 +446,6 @@ impl ProofLifecycle {
         outcome.retained_root_failures = outcome
             .retained_root_failures
             .saturating_add(finalized_roots.skipped_tasks);
-        drop(lifecycle_gate_guard);
-
-        let artifact_batch = finalize_terminal_retention_artifacts(
-            Arc::clone(&self.runtime),
-            prepared.artifact_invalidations,
-        )
-        .await;
-        outcome.retained_artifact_failures = artifact_batch.failures;
-        outcome.retry_artifacts = artifact_batch.retry_artifacts;
-
-        let removable_artifacts = artifact_batch.finalized;
-        if removable_artifacts.is_empty() {
-            return Ok(outcome);
-        }
-        let finalized = self
-            .runtime
-            .finalize_terminal_task_retention_batch(&[], &removable_artifacts, &[])
-            .await?;
-        outcome.removed_artifacts = finalized.removed_artifacts.len();
-        outcome.retained_artifact_failures = outcome
-            .retained_artifact_failures
-            .saturating_add(finalized.skipped_artifacts);
         Ok(outcome)
     }
 

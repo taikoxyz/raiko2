@@ -346,14 +346,8 @@ async fn run_runtime_cleanup_pass_inner(
         overdue_active_warnings,
         ..RuntimeCleanupStats::default()
     };
-    if let Err(error) = run_root_retention_lane(
-        &lifecycle,
-        &records,
-        &mut cleanup_state.roots,
-        &mut cleanup_state.artifacts,
-        &mut stats,
-    )
-    .await
+    if let Err(error) =
+        run_root_retention_lane(&lifecycle, &records, &mut cleanup_state.roots, &mut stats).await
     {
         cleanup_state.roots.fresh_cursor = root_cursor_before;
         return Err(error);
@@ -477,7 +471,6 @@ async fn run_root_retention_lane(
     lifecycle: &ProofLifecycle,
     records: &[RuntimeTaskRecord],
     root_lane: &mut RetentionLaneState<TaskLifetime, ExpiredTaskCursor>,
-    artifact_lane: &mut RetentionLaneState<ProofArtifactKey, ArtifactRetentionCursor>,
     stats: &mut RuntimeCleanupStats,
 ) -> Result<()> {
     let selected_retries = records
@@ -489,9 +482,6 @@ async fn run_root_retention_lane(
     root_lane.retries.acknowledge(&selected_retries);
     for lifetime in cleanup.retry_roots.iter().cloned() {
         root_lane.retries.enqueue(lifetime);
-    }
-    for key in cleanup.retry_artifacts.iter().cloned() {
-        artifact_lane.retries.enqueue(key);
     }
     crate::server::telemetry::record_runtime_cleanup_scheduler_lane(
         "root",
@@ -509,15 +499,6 @@ async fn run_root_retention_lane(
     stats.removed_roots = cleanup.removed_roots;
     stats.skipped_shared_children = cleanup.skipped_shared_children;
     stats.retained_failures = cleanup.retained_root_failures;
-    stats.invalidated_artifacts = stats
-        .invalidated_artifacts
-        .saturating_add(cleanup.invalidated_artifacts);
-    stats.removed_artifacts = stats
-        .removed_artifacts
-        .saturating_add(cleanup.removed_artifacts);
-    stats.retained_artifact_failures = stats
-        .retained_artifact_failures
-        .saturating_add(cleanup.retained_artifact_failures);
     Ok(())
 }
 

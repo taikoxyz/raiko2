@@ -384,7 +384,6 @@ pub struct TaskLifetime {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TerminalTaskRetentionPrepare {
     pub retired_tasks: Vec<RuntimeTaskRecord>,
-    pub artifact_invalidations: Vec<ArtifactExpectation>,
     pub skipped_tasks: usize,
 }
 
@@ -6199,7 +6198,6 @@ mod tests {
         );
         assert!(prepared.retired_tasks[0].error.is_none());
         assert_eq!(prepared.retired_tasks[0].updated_at, 2);
-        assert!(prepared.artifact_invalidations.is_empty());
         assert_eq!(
             runtime
                 .get_proof_artifact_including_invalidated(

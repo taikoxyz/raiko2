@@ -5,7 +5,6 @@ edition.workspace = true
 description = "Raiko V2 - Taiko zkVM Prover Server"
 authors = ["Taiko Labs"]
 license.workspace = true
-workspace = "../.."
 
 [lints]
 workspace = true

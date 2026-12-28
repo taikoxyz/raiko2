@@ -61,7 +61,6 @@ pub(crate) fn build_provider(
     config: &Config,
     pair: &ResolvedNetworkPair,
 ) -> Result<NetworkProvider> {
-    let rpc_config = config.rpc.provider_client_config();
     NetworkProvider::new_pair_with_l2_provider_kind_and_chain_specs_and_config(
         &pair.l1_rpc,
         &pair.l2_rpc,
@@ -69,7 +68,7 @@ pub(crate) fn build_provider(
         Some(pair.l1_spec.clone()),
         Some(pair.l2_spec.clone()),
         Some(&pair.l2_witness_rpc),
-        &rpc_config,
+        &config.rpc.client,
     )
     .map_err(|e| anyhow::anyhow!(e))
 }

@@ -1,52 +1,14 @@
 use alloy_primitives::Address;
 use anyhow::{Context, Result, bail};
 use raiko2_primitives::{ChainSpec, SupportedChainSpecs};
-use raiko2_provider::{
-    DEFAULT_RPC_TIMEOUT_MS, L2ProviderKind, RpcClientConfig as ProviderRpcClientConfig,
-    RpcRetryConfig as ProviderRpcRetryConfig,
-};
-use serde::{Deserialize, Serialize};
+use raiko2_provider::{L2ProviderKind, RpcClientConfig};
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::str::FromStr;
 use url::Url;
 
-const fn default_rpc_timeout_ms() -> u64 {
-    DEFAULT_RPC_TIMEOUT_MS
-}
-
-const fn default_rpc_concurrency_limit() -> usize {
-    32
-}
-
-const fn default_rpc_retry_max_attempts() -> u32 {
-    4
-}
-
-const fn default_rpc_retry_initial_backoff_ms() -> u64 {
-    1_000
-}
-
-const fn default_rpc_retry_cu_per_second() -> u64 {
-    1_000
-}
-
 const INVALID_RPC_URL: &str = "Invalid RPC URL format";
 
-fn default_rpc_pairs() -> Vec<NetworkPairConfig> {
-    vec![NetworkPairConfig {
-        network: "taiko_hoodi".to_string(),
-        l1_network: "hoodi".to_string(),
-        l1_rpc: None,
-        beacon_rpc: None,
-        l2_rpc: None,
-        l2_provider: L2ProviderKind::default(),
-        l2_witness_rpc: None,
-        sp1_verifier_rpc_url: None,
-        sp1_verifier_address: None,
-    }]
-}
-
-/// Validate that a string is a valid URL.
 pub(crate) fn is_valid_url(url: &str) -> bool {
     let Ok(url) = Url::parse(url) else {
         return false;
@@ -55,7 +17,7 @@ pub(crate) fn is_valid_url(url: &str) -> bool {
 }
 
 /// Explicitly allowed L2/L1 network pair.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkPairConfig {
     pub network: String,
@@ -111,65 +73,28 @@ impl ResolvedNetworkPair {
     }
 }
 
-/// RPC configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RpcConfig {
-    #[serde(default = "default_rpc_pairs")]
     pub pairs: Vec<NetworkPairConfig>,
-    #[serde(default)]
     pub client: RpcClientConfig,
 }
 
 impl Default for RpcConfig {
     fn default() -> Self {
         Self {
-            pairs: default_rpc_pairs(),
+            pairs: vec![NetworkPairConfig {
+                network: "taiko_hoodi".to_string(),
+                l1_network: "hoodi".to_string(),
+                l1_rpc: None,
+                beacon_rpc: None,
+                l2_rpc: None,
+                l2_provider: L2ProviderKind::default(),
+                l2_witness_rpc: None,
+                sp1_verifier_rpc_url: None,
+                sp1_verifier_address: None,
+            }],
             client: RpcClientConfig::default(),
-        }
-    }
-}
-
-/// RPC client configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RpcClientConfig {
-    #[serde(default = "default_rpc_timeout_ms")]
-    pub timeout_ms: u64,
-    #[serde(default = "default_rpc_concurrency_limit")]
-    pub concurrency_limit: usize,
-    #[serde(default)]
-    pub retry: RpcRetryConfig,
-}
-
-impl Default for RpcClientConfig {
-    fn default() -> Self {
-        Self {
-            timeout_ms: default_rpc_timeout_ms(),
-            concurrency_limit: default_rpc_concurrency_limit(),
-            retry: RpcRetryConfig::default(),
-        }
-    }
-}
-
-/// RPC retry configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RpcRetryConfig {
-    #[serde(default = "default_rpc_retry_max_attempts")]
-    pub max_attempts: u32,
-    #[serde(default = "default_rpc_retry_initial_backoff_ms")]
-    pub initial_backoff_ms: u64,
-    #[serde(default = "default_rpc_retry_cu_per_second")]
-    pub compute_units_per_second: u64,
-}
-
-impl Default for RpcRetryConfig {
-    fn default() -> Self {
-        Self {
-            max_attempts: default_rpc_retry_max_attempts(),
-            initial_backoff_ms: default_rpc_retry_initial_backoff_ms(),
-            compute_units_per_second: default_rpc_retry_cu_per_second(),
         }
     }
 }
@@ -204,9 +129,6 @@ impl RpcConfig {
                 && !is_valid_url(beacon_rpc)
             {
                 bail!("{INVALID_RPC_URL}: beacon_rpc = '{beacon_rpc}'");
-            }
-            if pair.l1_spec.seconds_per_slot == 0 {
-                bail!("{}: L1 chain spec seconds_per_slot must be > 0", pair.key);
             }
             if !is_valid_url(&pair.l2_rpc) {
                 bail!("{INVALID_RPC_URL}: l2_rpc = '{}'", pair.l2_rpc);
@@ -250,19 +172,6 @@ impl RpcConfig {
                     "unsupported network pair: network={network}, l1_network={l1_network}"
                 )
             })
-    }
-
-    #[must_use]
-    pub const fn provider_client_config(&self) -> ProviderRpcClientConfig {
-        ProviderRpcClientConfig {
-            timeout_ms: self.client.timeout_ms,
-            concurrency_limit: self.client.concurrency_limit,
-            retry: ProviderRpcRetryConfig {
-                max_attempts: self.client.retry.max_attempts,
-                initial_backoff_ms: self.client.retry.initial_backoff_ms,
-                compute_units_per_second: self.client.retry.compute_units_per_second,
-            },
-        }
     }
 }
 

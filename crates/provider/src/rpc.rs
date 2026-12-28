@@ -6,6 +6,7 @@ use alloy::transports::{
 };
 use alloy_json_rpc::{RequestPacket, ResponsePacket};
 use raiko2_primitives::{RaikoError, RaikoResult};
+use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -29,7 +30,8 @@ const fn default_retry_cu_per_second() -> u64 {
     1_000
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct RpcRetryConfig {
     pub max_attempts: u32,
     pub initial_backoff_ms: u64,
@@ -46,7 +48,9 @@ impl Default for RpcRetryConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Also the `[rpc.client]` table of the raiko2 configuration file.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct RpcClientConfig {
     pub timeout_ms: u64,
     pub concurrency_limit: usize,

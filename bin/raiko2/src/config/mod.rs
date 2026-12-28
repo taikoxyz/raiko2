@@ -3,7 +3,7 @@
 use crate::cli::Cli;
 use anyhow::{Context, Result, bail};
 use raiko2_primitives::ProofType;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::path::Path;
 
 mod preflight;
@@ -31,7 +31,7 @@ pub use server::{ServerAclFeature, ServerConfig};
 use raiko2_provider::L2ProviderKind;
 
 /// Full application configuration.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub server: ServerConfig,
@@ -112,7 +112,6 @@ impl Config {
             config.queue.maintenance_interval_ms = interval_ms;
         }
 
-        // Validate configuration
         config.validate()?;
 
         Ok(config)
@@ -148,7 +147,6 @@ impl Config {
         Ok(config)
     }
 
-    /// Validate the entire configuration.
     pub fn validate(&self) -> Result<()> {
         self.server
             .validate()

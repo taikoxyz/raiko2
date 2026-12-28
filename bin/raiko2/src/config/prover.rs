@@ -7,22 +7,15 @@ use raiko2_prover::sp1_config::{
 use serde::{Deserialize, Serialize};
 use std::ops::{Deref, DerefMut};
 
-/// Prover configuration.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProverConfig {
-    /// RISC0 specific configuration.
     pub risc0: Risc0Config,
-    /// SP1 specific configuration.
     pub sp1: Sp1ProverConfig,
-    /// Native execution configuration.
     pub native: NativeProverConfig,
-    /// Remote SGX prover configuration.
     pub sgx: RemoteProverConfig,
-    /// Remote SGXGETH prover configuration.
     pub sgxgeth: RemoteProverConfig,
     /// Dedicated Etna devnet profile.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub etna: Option<EtnaProverConfig>,
     #[serde(skip)]
     etna_disabled_by_override: bool,
@@ -53,7 +46,6 @@ impl ProverConfig {
         }
     }
 
-    /// Returns whether a concrete proof type is enabled.
     #[must_use]
     pub const fn is_enabled(&self, proof_type: ProofType) -> bool {
         self.runner(proof_type).is_some()
@@ -104,9 +96,6 @@ impl ProverConfig {
         self.etna_disabled_by_override = !self.sgx.enabled;
     }
 
-    /// # Errors
-    ///
-    /// Returns an error if a configured route or prover setting is invalid.
     pub fn validate(&self) -> Result<()> {
         if self.iter_routes().next().is_none() && self.enabled_etna().is_none() {
             bail!("at least one prover must be enabled");
@@ -340,20 +329,6 @@ pub struct Sp1ProverConfig {
     pub config: Sp1Config,
 }
 
-impl Serialize for Sp1ProverConfig {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let mut value = serde_json::to_value(&self.config).map_err(serde::ser::Error::custom)?;
-        let fields = value
-            .as_object_mut()
-            .ok_or_else(|| serde::ser::Error::custom("SP1 config must serialize as an object"))?;
-        fields.insert("enabled".to_string(), serde_json::Value::Bool(self.enabled));
-        value.serialize(serializer)
-    }
-}
-
 impl<'de> Deserialize<'de> for Sp1ProverConfig {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
@@ -386,8 +361,7 @@ impl DerefMut for Sp1ProverConfig {
     }
 }
 
-/// Native execution configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NativeProverConfig {
     pub enabled: bool,
@@ -400,7 +374,7 @@ impl Default for NativeProverConfig {
 }
 
 /// One remote prover lane.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RemoteProverConfig {
     pub enabled: bool,
@@ -433,17 +407,13 @@ impl RemoteProverConfig {
     }
 }
 
-/// RISC0 configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct Risc0Config {
     pub enabled: bool,
     pub runner: Risc0Runner,
     pub snark: bool,
-    #[serde(default)]
     pub mock: bool,
-    #[serde(default = "default_risc0_execution_po2")]
     pub execution_po2: u32,
 }
 
@@ -454,13 +424,13 @@ impl Default for Risc0Config {
             runner: Risc0Runner::Local,
             snark: true,
             mock: false,
-            execution_po2: default_risc0_execution_po2(),
+            execution_po2: 20,
         }
     }
 }
 
 /// Supported RISC0 execution backends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Risc0Runner {
     #[default]
@@ -473,10 +443,6 @@ impl Risc0Runner {
             Self::Local => RunnerKind::Local,
         }
     }
-}
-
-const fn default_risc0_execution_po2() -> u32 {
-    20
 }
 
 #[cfg(test)]

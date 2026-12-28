@@ -147,14 +147,14 @@ pub async fn ensure_startup_ready(config: &Config) -> Result<()> {
 }
 
 async fn check_rpc_pairs(config: &Config) -> Result<()> {
-    let client_config = config.rpc.provider_client_config();
+    let client_config = &config.rpc.client;
     for pair in config.rpc.resolved_pairs()? {
         check_rpc_chain_id(
             "l1",
             &pair.key,
             &pair.l1_rpc,
             pair.l1_chain_id(),
-            &client_config,
+            client_config,
         )
         .await?;
         check_rpc_chain_id(
@@ -162,7 +162,7 @@ async fn check_rpc_pairs(config: &Config) -> Result<()> {
             &pair.key,
             &pair.l2_rpc,
             pair.l2_chain_id(),
-            &client_config,
+            client_config,
         )
         .await?;
         if pair.l2_witness_rpc != pair.l2_rpc {
@@ -171,7 +171,7 @@ async fn check_rpc_pairs(config: &Config) -> Result<()> {
                 &pair.key,
                 &pair.l2_witness_rpc,
                 pair.l2_chain_id(),
-                &client_config,
+                client_config,
             )
             .await?;
         }

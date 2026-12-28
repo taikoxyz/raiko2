@@ -1,9 +1,8 @@
 use anyhow::{Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{collections::HashSet, fmt};
 
-/// Server configuration.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub host: String,
@@ -12,13 +11,13 @@ pub struct ServerConfig {
     pub acl: ServerAclConfig,
 }
 
-#[derive(Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerAclConfig {
     pub keys: Vec<ServerAclKey>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerAclKey {
     pub id: String,
@@ -29,7 +28,7 @@ pub struct ServerAclKey {
     pub rate_limit_per_minute: Option<u32>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
 pub enum ServerAclFeature {
     #[serde(rename = "admin")]
     Admin,
@@ -65,7 +64,6 @@ impl fmt::Debug for ServerConfig {
 }
 
 impl ServerConfig {
-    /// Validate server configuration.
     pub fn validate(&self) -> Result<()> {
         if self.host.is_empty() {
             bail!("Invalid host address");

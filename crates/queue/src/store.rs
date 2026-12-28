@@ -91,23 +91,6 @@ where
         mode: DetachMode,
     ) -> StoreResult<DetachOutcome<Id>>;
     async fn inspect_owner(&self, owner: &RootOwner) -> StoreResult<Option<ProjectionView<Id>>>;
-    async fn insert_task(
-        &self,
-        id: TaskId<Id>,
-        payload: P,
-        prio: Priority,
-        deps: Vec<TaskId<Id>>,
-        execution_policy: TaskExecutionPolicy,
-    ) -> StoreResult<bool>;
-    async fn get_state(&self, id: &TaskId<Id>) -> StoreResult<Option<TaskState<O, Id>>>;
-    async fn set_state_if_running(
-        &self,
-        id: &TaskId<Id>,
-        lease_token: &str,
-        attempt: u32,
-        state: TaskState<O, Id>,
-        payload: Option<P>,
-    ) -> StoreResult<bool>;
     async fn complete_success_and_release_dependents_if_running(
         &self,
         id: &TaskId<Id>,
@@ -123,11 +106,6 @@ where
         error: String,
         dependent_error: String,
     ) -> StoreResult<bool>;
-    async fn cancel_and_fail_dependents(
-        &self,
-        id: &TaskId<Id>,
-        dependent_error: String,
-    ) -> StoreResult<bool>;
     async fn retry_now_if_running(
         &self,
         id: TaskId<Id>,
@@ -135,15 +113,7 @@ where
         attempt: u32,
         priority: Priority,
         payload: P,
-    ) -> StoreResult<bool> {
-        let updated = self
-            .set_state_if_running(&id, lease_token, attempt, TaskState::Ready, Some(payload))
-            .await?;
-        if updated {
-            self.push_ready(priority, id).await?;
-        }
-        Ok(updated)
-    }
+    ) -> StoreResult<bool>;
     async fn retry_later_if_running(
         &self,
         id: TaskId<Id>,
@@ -152,34 +122,13 @@ where
         error: String,
         payload: P,
         next_ready_at_ms: u64,
-    ) -> StoreResult<bool> {
-        let updated = self
-            .set_state_if_running(
-                &id,
-                lease_token,
-                attempt,
-                TaskState::Retrying {
-                    error,
-                    attempt,
-                    next_ready_at_ms,
-                },
-                Some(payload),
-            )
-            .await?;
-        if updated {
-            self.schedule(id, next_ready_at_ms).await?;
-        }
-        Ok(updated)
-    }
+    ) -> StoreResult<bool>;
     async fn get_view(&self, id: &TaskId<Id>) -> StoreResult<Option<(TaskState<O, Id>, Priority)>>;
     async fn get_view_state(
         &self,
         id: &TaskId<Id>,
     ) -> StoreResult<Option<(TaskStateKind, Priority)>>;
     async fn list_view_states(&self) -> StoreResult<Vec<(TaskId<Id>, TaskStateKind, Priority)>>;
-    async fn dependents_of(&self, dep: &TaskId<Id>) -> StoreResult<Vec<TaskId<Id>>>;
-    async fn try_mark_ready(&self, id: &TaskId<Id>) -> StoreResult<Option<Priority>>;
-    async fn push_ready(&self, prio: Priority, id: TaskId<Id>) -> StoreResult<()>;
     async fn pop_ready(&self, prio: Priority) -> StoreResult<Option<TaskId<Id>>>;
     async fn take_ready(
         &self,
@@ -209,10 +158,6 @@ where
             }
         }
     }
-    async fn put_payload(&self, id: &TaskId<Id>, payload: P) -> StoreResult<()>;
-    async fn get_payload(&self, _id: &TaskId<Id>) -> StoreResult<Option<P>> {
-        Ok(None)
-    }
     async fn checkpoint_payload_if_running(
         &self,
         id: &TaskId<Id>,
@@ -221,10 +166,8 @@ where
         payload: P,
         execution_policy: TaskExecutionPolicy,
     ) -> StoreResult<bool>;
-    async fn schedule(&self, id: TaskId<Id>, not_before_ms: u64) -> StoreResult<()>;
     async fn promote_scheduled(&self, now_ms: u64, limit: usize) -> StoreResult<usize>;
     async fn requeue_expired_leases(&self, now_ms: u64, limit: usize) -> StoreResult<usize>;
-    async fn remove_task(&self, id: &TaskId<Id>) -> StoreResult<bool>;
 }
 
 pub struct MemoryStore<P, O, Id> {
@@ -771,18 +714,18 @@ fn cancel_task_locked<P, O, Id>(
     inner: &mut Inner<P, O, Id>,
     id: &TaskId<Id>,
     dependent_error: &str,
-) -> StoreResult<bool>
+) -> StoreResult<()>
 where
     Id: ReadyQueueSort,
 {
     let Some(record) = inner.tasks.get(id) else {
-        return Ok(false);
+        return Ok(());
     };
     if matches!(
         record.state,
         TaskState::Cancelled | TaskState::Succeeded { .. } | TaskState::Failed { .. }
     ) {
-        return Ok(false);
+        return Ok(());
     }
     remove_queue_memberships(inner, id);
     let record = inner
@@ -792,7 +735,7 @@ where
     record.state = TaskState::Cancelled;
     record.lease_until_ms = None;
     fail_dependents_locked(inner, id, dependent_error);
-    Ok(true)
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1003,7 +946,7 @@ where
         match mode {
             DetachMode::Cancel => {
                 for task_id in &retired {
-                    let _ = cancel_task_locked(&mut inner, task_id, "dependency cancelled")?;
+                    cancel_task_locked(&mut inner, task_id, "dependency cancelled")?;
                 }
             }
             DetachMode::Remove => {
@@ -1063,147 +1006,6 @@ where
         }))
     }
 
-    async fn insert_task(
-        &self,
-        id: TaskId<Id>,
-        payload: P,
-        prio: Priority,
-        deps: Vec<TaskId<Id>>,
-        execution_policy: TaskExecutionPolicy,
-    ) -> StoreResult<bool> {
-        let mut g = self.inner.lock().await;
-        let task_dependencies = deps.clone();
-        let dependency_state = resolve_dependency_insert_state(&g.tasks, deps);
-        let is_owned = g
-            .task_owners
-            .get(&id)
-            .is_some_and(|owners| !owners.is_empty());
-        let should_reset = matches!(
-            g.tasks.get(&id).map(|record| &record.state),
-            Some(TaskState::Failed { .. } | TaskState::Cancelled)
-        ) && !is_owned;
-        if should_reset {
-            let (remaining, next_state) = match &dependency_state {
-                DependencyInsertState::Pending { remaining, .. } => {
-                    (*remaining, TaskState::pending(*remaining))
-                }
-                DependencyInsertState::Failed => (
-                    0,
-                    TaskState::Failed {
-                        error: "dependency failed".to_string(),
-                        caused_by_dep: None,
-                    },
-                ),
-                DependencyInsertState::Cancelled => (0, TaskState::Cancelled),
-            };
-            remove_dependent_edges(&mut g.dependents, &id);
-            if let DependencyInsertState::Pending {
-                unresolved_deps, ..
-            } = &dependency_state
-            {
-                for dep in unresolved_deps {
-                    g.dependents
-                        .entry(dep.clone())
-                        .or_default()
-                        .push(id.clone());
-                }
-            }
-            g.remaining.insert(id.clone(), remaining);
-            remove_queue_memberships(&mut g, &id);
-            if let Some(existing) = g.tasks.get_mut(&id) {
-                existing.definition_payload = payload.clone();
-                existing.definition_execution_policy = execution_policy.clone();
-                existing.payload = Some(payload);
-                existing.priority = prio;
-                existing.attempt = 0;
-                existing.lease_until_ms = None;
-                existing.lease_sequence = 0;
-                existing.state = next_state;
-                existing.execution_policy = execution_policy;
-                existing.dependencies = task_dependencies;
-            }
-            return Ok(true);
-        }
-        if g.tasks.contains_key(&id) {
-            return Ok(false);
-        }
-        let (remaining, next_state) = match dependency_state {
-            DependencyInsertState::Pending {
-                remaining,
-                unresolved_deps,
-            } => {
-                for dep in unresolved_deps {
-                    g.dependents.entry(dep).or_default().push(id.clone());
-                }
-                (remaining, TaskState::pending(remaining))
-            }
-            DependencyInsertState::Failed => (
-                0,
-                TaskState::Failed {
-                    error: "dependency failed".to_string(),
-                    caused_by_dep: None,
-                },
-            ),
-            DependencyInsertState::Cancelled => (0, TaskState::Cancelled),
-        };
-        g.remaining.insert(id.clone(), remaining);
-        g.tasks.insert(
-            id,
-            TaskRecord {
-                definition_payload: payload.clone(),
-                definition_execution_policy: execution_policy.clone(),
-                payload: Some(payload),
-                state: next_state,
-                priority: prio,
-                attempt: 0,
-                lease_until_ms: None,
-                lease_sequence: 0,
-                execution_policy,
-                dependencies: task_dependencies,
-            },
-        );
-
-        Ok(true)
-    }
-
-    async fn get_state(&self, id: &TaskId<Id>) -> StoreResult<Option<TaskState<O, Id>>> {
-        let g = self.inner.lock().await;
-        Ok(g.tasks.get(id).map(|r| &r.state).cloned())
-    }
-
-    async fn set_state_if_running(
-        &self,
-        id: &TaskId<Id>,
-        lease_token: &str,
-        attempt: u32,
-        state: TaskState<O, Id>,
-        payload: Option<P>,
-    ) -> StoreResult<bool> {
-        let mut g = self.inner.lock().await;
-        let Some(record) = g.tasks.get_mut(id) else {
-            return Ok(false);
-        };
-        let TaskState::Running {
-            lease_token: current_lease_token,
-            attempt: current_attempt,
-        } = &record.state
-        else {
-            return Ok(false);
-        };
-        if current_lease_token != lease_token || *current_attempt != attempt {
-            return Ok(false);
-        }
-
-        if let Some(payload) = payload {
-            record.payload = Some(payload);
-        }
-        record.state = state;
-        if !matches!(record.state, TaskState::Running { .. }) {
-            record.lease_until_ms = None;
-        }
-        Ok(true)
-    }
-
     async fn complete_success_and_release_dependents_if_running(
         &self,
         id: &TaskId<Id>,
@@ -1250,23 +1052,6 @@ where
         record.lease_until_ms = None;
         fail_dependents_locked(&mut g, id, &dependent_error);
         Ok(true)
-    }
-
-    async fn cancel_and_fail_dependents(
-        &self,
-        id: &TaskId<Id>,
-        dependent_error: String,
-    ) -> StoreResult<bool> {
-        let mut g = self.inner.lock().await;
-        if g.task_owners
-            .get(id)
-            .is_some_and(|owners| !owners.is_empty())
-        {
-            return Err(TaskStoreError::conflict(
-                "an owned task must be cancelled by detaching its root owner",
-            ));
-        }
-        cancel_task_locked(&mut g, id, &dependent_error)
     }
 
     async fn retry_now_if_running(
@@ -1367,36 +1152,6 @@ where
             .collect())
     }
 
-    async fn dependents_of(&self, dep: &TaskId<Id>) -> StoreResult<Vec<TaskId<Id>>> {
-        let g = self.inner.lock().await;
-        Ok(g.dependents.get(dep).cloned().unwrap_or_default())
-    }
-
-    async fn try_mark_ready(&self, id: &TaskId<Id>) -> StoreResult<Option<Priority>> {
-        let mut g = self.inner.lock().await;
-        let remaining = g.remaining.get(id).copied().unwrap_or(0);
-        if remaining != 0 {
-            return Ok(None);
-        }
-        let Some(record) = g.tasks.get_mut(id) else {
-            return Ok(None);
-        };
-        match record.state {
-            TaskState::Pending { .. } => {
-                record.state = TaskState::Ready;
-                Ok(Some(record.priority))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    async fn push_ready(&self, prio: Priority, id: TaskId<Id>) -> StoreResult<()> {
-        let mut g = self.inner.lock().await;
-        push_ready_locked(&mut g, prio, id);
-
-        Ok(())
-    }
-
     async fn pop_ready(&self, prio: Priority) -> StoreResult<Option<TaskId<Id>>> {
         let mut g = self.inner.lock().await;
         let id = match prio {
@@ -1414,20 +1169,6 @@ where
     ) -> StoreResult<Option<(P, Priority, u32, TaskExecutionPolicy)>> {
         let mut g = self.inner.lock().await;
         take_ready_locked(&mut g, self.lease, id, lease_token)
-    }
-
-    async fn put_payload(&self, id: &TaskId<Id>, payload: P) -> StoreResult<()> {
-        let mut g = self.inner.lock().await;
-        if let Some(record) = g.tasks.get_mut(id) {
-            record.payload = Some(payload);
-        }
-
-        Ok(())
-    }
-
-    async fn get_payload(&self, id: &TaskId<Id>) -> StoreResult<Option<P>> {
-        let g = self.inner.lock().await;
-        Ok(g.tasks.get(id).and_then(|record| record.payload.clone()))
     }
 
     async fn checkpoint_payload_if_running(
@@ -1484,12 +1225,6 @@ where
             u64::try_from(lease_duration.as_millis().min(u128::from(u64::MAX))).unwrap_or(u64::MAX);
         record.lease_until_ms = Some(now_millis().saturating_add(lease_ms));
         Ok(true)
-    }
-
-    async fn schedule(&self, id: TaskId<Id>, not_before_ms: u64) -> StoreResult<()> {
-        let mut g = self.inner.lock().await;
-        g.scheduled.entry(not_before_ms).or_default().push_back(id);
-        Ok(())
     }
 
     async fn promote_scheduled(&self, now_ms: u64, limit: usize) -> StoreResult<usize> {
@@ -1575,29 +1310,6 @@ where
 
         Ok(moved)
     }
-
-    async fn remove_task(&self, id: &TaskId<Id>) -> StoreResult<bool> {
-        let mut g = self.inner.lock().await;
-        if g.task_owners
-            .get(id)
-            .is_some_and(|owners| !owners.is_empty())
-        {
-            return Err(TaskStoreError::conflict(
-                "an owned task must be removed by detaching its root owner",
-            ));
-        }
-        if g.tasks.remove(id).is_none() {
-            return Ok(false);
-        }
-
-        g.remaining.remove(id);
-        g.dependents.remove(id);
-        remove_dependent_edges(&mut g.dependents, id);
-
-        remove_queue_memberships(&mut g, id);
-
-        Ok(true)
-    }
 }
 
 fn now_millis() -> u64 {
@@ -1615,52 +1327,56 @@ fn now_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{NewTask, SchedulerConfig};
+
+    async fn store_with_ready_tasks(
+        tasks: &[(u64, Priority)],
+    ) -> StoreResult<MemoryStore<(), (), u64>> {
+        let store = MemoryStore::new();
+        let nodes = tasks
+            .iter()
+            .map(|&(id, priority)| ExecutionNode {
+                id: TaskId::new(id),
+                task: NewTask {
+                    priority,
+                    payload: (),
+                },
+                dependencies: Vec::new(),
+                execution_policy: SchedulerConfig::default().execution_policy(),
+            })
+            .collect();
+        store
+            .attach_graph(RootOwner::new("root", uuid::Uuid::new_v4()), nodes)
+            .await?;
+        Ok(store)
+    }
 
     #[tokio::test]
     async fn ready_push_pop_respects_priority() -> StoreResult<()> {
-        let store: MemoryStore<(), (), u64> = MemoryStore::new();
-        let a = TaskId::new(1);
-        let b = TaskId::new(2);
-        store.push_ready(Priority::Low, a.clone()).await?;
-        store.push_ready(Priority::High, b.clone()).await?;
-        assert_eq!(store.pop_ready(Priority::High).await?, Some(b));
-        assert_eq!(store.pop_ready(Priority::Low).await?, Some(a));
+        let store = store_with_ready_tasks(&[(1, Priority::Low), (2, Priority::High)]).await?;
+        assert_eq!(store.pop_ready(Priority::High).await?, Some(TaskId::new(2)));
+        assert_eq!(store.pop_ready(Priority::Low).await?, Some(TaskId::new(1)));
         Ok(())
     }
 
     #[tokio::test]
     async fn medium_ready_sorted_by_sort_prefix() -> StoreResult<()> {
-        let store: MemoryStore<(), (), u64> = MemoryStore::new();
-        store.push_ready(Priority::Medium, TaskId::new(100)).await?;
-        store.push_ready(Priority::Medium, TaskId::new(5)).await?;
-        store.push_ready(Priority::Medium, TaskId::new(42)).await?;
-        assert_eq!(
-            store.pop_ready(Priority::Medium).await?,
-            Some(TaskId::new(5))
-        );
-        assert_eq!(
-            store.pop_ready(Priority::Medium).await?,
-            Some(TaskId::new(42))
-        );
-        assert_eq!(
-            store.pop_ready(Priority::Medium).await?,
-            Some(TaskId::new(100))
-        );
+        let store = store_with_ready_tasks(&[100, 5, 42].map(|id| (id, Priority::Medium))).await?;
+        for id in [5, 42, 100] {
+            assert_eq!(
+                store.pop_ready(Priority::Medium).await?,
+                Some(TaskId::new(id))
+            );
+        }
         Ok(())
     }
 
     #[tokio::test]
     async fn low_ready_sorted_by_sort_prefix() -> StoreResult<()> {
-        let store: MemoryStore<(), (), u64> = MemoryStore::new();
-        store.push_ready(Priority::Low, TaskId::new(100)).await?;
-        store.push_ready(Priority::Low, TaskId::new(5)).await?;
-        store.push_ready(Priority::Low, TaskId::new(42)).await?;
-        assert_eq!(store.pop_ready(Priority::Low).await?, Some(TaskId::new(5)));
-        assert_eq!(store.pop_ready(Priority::Low).await?, Some(TaskId::new(42)));
-        assert_eq!(
-            store.pop_ready(Priority::Low).await?,
-            Some(TaskId::new(100))
-        );
+        let store = store_with_ready_tasks(&[100, 5, 42].map(|id| (id, Priority::Low))).await?;
+        for id in [5, 42, 100] {
+            assert_eq!(store.pop_ready(Priority::Low).await?, Some(TaskId::new(id)));
+        }
         Ok(())
     }
 }

@@ -3244,7 +3244,7 @@ mod tests {
             &task_id,
             &EngineTask::Aggregate {
                 request,
-                source: raiko2_engine::AggregationSource::Inputs(Vec::new()),
+                inputs: Vec::new(),
             },
             &EngineTaskSuccess::Proof {
                 stage: raiko2_pipeline::PipelineStage::Aggregate,
@@ -4681,7 +4681,7 @@ mod tests {
                 &aggregate_task_id,
                 &EngineTask::Aggregate {
                     request: aggregate_request.clone(),
-                    source: raiko2_engine::AggregationSource::Inputs(vec![]),
+                    inputs: vec![],
                 },
                 NetworkProverBackend::Sp1,
             )
@@ -4694,7 +4694,7 @@ mod tests {
             &aggregate_task_id,
             &EngineTask::Aggregate {
                 request: aggregate_request.clone(),
-                source: raiko2_engine::AggregationSource::Inputs(vec![]),
+                inputs: vec![],
             },
             &ProverProgress::Sp1NetworkSubmission(Sp1NetworkSubmissionProgress {
                 attempt: 1,
@@ -4718,7 +4718,7 @@ mod tests {
             &aggregate_task_id,
             &EngineTask::Aggregate {
                 request: aggregate_request,
-                source: raiko2_engine::AggregationSource::Inputs(vec![]),
+                inputs: vec![],
             },
             NetworkProverBackend::Sp1,
         )

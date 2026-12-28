@@ -1,4 +1,6 @@
-use raiko2_engine::{Engine, EngineExecutionPlan, EngineTaskId, EngineTaskKey};
+use raiko2_engine::{
+    Engine, EngineExecutionPlan, EngineTaskId, EngineTaskKey, tasks::EngineOutput,
+};
 use raiko2_queue::{
     AttachOutcome, DetachMode, DetachOutcome, RootOwner, TaskState, TaskStateKind, TaskStoreError,
     TaskView,
@@ -7,8 +9,6 @@ use std::future::Future;
 use std::pin::Pin;
 
 use super::types::{EngineStatusView, ProofStatus};
-
-type EngineOutput<I> = raiko2_engine::tasks::EngineOutput<I>;
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -78,7 +78,7 @@ const fn queue_task_state(state: TaskStateKind) -> EngineQueueTaskState {
     }
 }
 
-fn summarize_task<I>(view: TaskView<EngineOutput<I>, EngineTaskKey>) -> EngineStatusView {
+fn summarize_task(view: TaskView<EngineOutput, EngineTaskKey>) -> EngineStatusView {
     match view.state {
         TaskState::Pending { .. } | TaskState::Ready => EngineStatusView {
             status: ProofStatus::Pending,
@@ -208,11 +208,9 @@ where
 mod tests {
     use super::summarize_task;
     use crate::server::state::types::ProofStatus;
-    use raiko2_engine::tasks::EngineOutput;
     use raiko2_engine::{EngineTaskId, EngineTaskKey, ProposalTaskRequest, ProverTaskConfig};
     use raiko2_pipeline::{PipelineKey, PipelineStage, PipelineStageResult};
     use raiko2_primitives::Proof;
-    use raiko2_primitives_shasta::GuestInput;
     use raiko2_queue::{Priority, TaskState, TaskView};
     use serde_json::json;
 
@@ -227,9 +225,7 @@ mod tests {
             })),
             ..Proof::default()
         };
-        let output: EngineOutput<GuestInput> = EngineOutput::Proof(Box::new(
-            PipelineStageResult::new(PipelineStage::Prove, proof),
-        ));
+        let output = PipelineStageResult::new(PipelineStage::Prove, proof);
         let task = TaskView {
             id: EngineTaskId::new(EngineTaskKey::Proposal {
                 pipeline: PipelineKey::ShastaRisc0,

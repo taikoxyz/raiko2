@@ -354,7 +354,7 @@ fn build_submission_plan(
     if submission.aggregate_requested {
         aggregate_inputs.reserve(proposals.len());
         for proposal in &proposals {
-            aggregate_inputs.push(AggregateProofInput::PendingProofArtifact {
+            aggregate_inputs.push(AggregateProofInput {
                 artifact: proof_artifact_ref(
                     &submission.pair.key,
                     submission.route.pipeline_key(),
@@ -677,7 +677,7 @@ fn build_recovery_plan_from_metadata(
     if metadata.aggregate_requested {
         aggregate_inputs.reserve(proposals.len());
         for proposal in &proposals {
-            aggregate_inputs.push(AggregateProofInput::PendingProofArtifact {
+            aggregate_inputs.push(AggregateProofInput {
                 artifact: proof_artifact_ref(
                     &existing.network_pair,
                     existing.pipeline_key,
@@ -5061,7 +5061,7 @@ mod tests {
         assert_eq!(aggregate_inputs.len(), 2);
         assert_eq!(
             aggregate_inputs[0],
-            AggregateProofInput::PendingProofArtifact {
+            AggregateProofInput {
                 artifact: proof_artifact_ref(
                     &submission.pair.key,
                     PipelineKey::ShastaNative,
@@ -5073,7 +5073,7 @@ mod tests {
         );
         assert_eq!(
             aggregate_inputs[1],
-            AggregateProofInput::PendingProofArtifact {
+            AggregateProofInput {
                 artifact: proof_artifact_ref(
                     &submission.pair.key,
                     PipelineKey::ShastaNative,
@@ -5197,13 +5197,11 @@ mod tests {
 
         let aggregate_inputs = recorder.aggregate_inputs.lock().expect("aggregate inputs");
         assert_eq!(aggregate_inputs.len(), 2);
-        assert!(aggregate_inputs.iter().all(|input| {
-            matches!(
-                input,
-                AggregateProofInput::PendingProofArtifact { artifact, .. }
-                    if artifact.proof_ref.starts_with("task_")
-            )
-        }));
+        assert!(
+            aggregate_inputs
+                .iter()
+                .all(|input| input.artifact.proof_ref.starts_with("task_"))
+        );
         Ok(())
     }
 
@@ -5240,11 +5238,6 @@ mod tests {
         );
         let aggregate_inputs = recorder.aggregate_inputs.lock().expect("aggregate inputs");
         assert_eq!(aggregate_inputs.len(), 2);
-        assert!(
-            aggregate_inputs
-                .iter()
-                .all(|input| matches!(input, AggregateProofInput::PendingProofArtifact { .. }))
-        );
         Ok(())
     }
 
@@ -5682,13 +5675,10 @@ mod tests {
                 vec![42, 43]
             );
             for (input, (request, _)) in inputs.iter().zip(proposals.iter()) {
-                let AggregateProofInput::PendingProofArtifact {
+                let AggregateProofInput {
                     artifact,
                     dependency,
-                } = input
-                else {
-                    panic!("client supplies proposal metadata, not ready-made proofs");
-                };
+                } = input;
                 assert_eq!(artifact.pipeline_key, PipelineKey::ShastaRisc0);
                 assert_eq!(artifact.route, PipelineKey::ShastaRisc0.route());
                 assert_eq!(

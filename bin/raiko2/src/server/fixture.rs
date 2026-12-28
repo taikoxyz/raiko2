@@ -783,12 +783,6 @@ pub(crate) fn state_with_observed_sp1_fixture_engine(
 }
 
 #[cfg(test)]
-pub(crate) fn app_with_observed_sp1_fixture_engine(config: Config) -> (Router, Sp1FixtureEngine) {
-    let (state, engine) = state_with_observed_sp1_fixture_engine(config);
-    (app::build_router_with_legacy_v3_for_tests(state), engine)
-}
-
-#[cfg(test)]
 pub(crate) fn app_with_observed_native_fixture_engine(
     config: Config,
 ) -> (Router, NativeFixtureEngine) {

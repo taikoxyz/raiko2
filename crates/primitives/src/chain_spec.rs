@@ -1,10 +1,8 @@
 use crate::proof_type::ProofType;
 pub use alethia_reth_chainspec::TAIKO_DEVNET_CHAIN_ID;
+use alethia_reth_chainspec::hardfork::TaikoHardfork as AlethiaTaikoHardfork;
 pub use alethia_reth_chainspec::spec::TaikoChainSpec;
 use alethia_reth_chainspec::{TAIKO_DEVNET, TAIKO_HOODI, TAIKO_MAINNET};
-use alethia_reth_chainspec::{
-    hardfork::TaikoHardfork as AlethiaTaikoHardfork, spec::TaikoDevnetConfigExt,
-};
 use alloy_hardforks::{EthereumHardfork, ForkCondition as AlethiaForkCondition};
 use alloy_primitives::{Address, BlockNumber, ChainId, U256, map::HashMap, uint};
 use anyhow::{Result, anyhow, bail, ensure};
@@ -1071,7 +1069,7 @@ impl ChainSpec {
     ///
     /// # Errors
     ///
-    /// Returns an error when the chain is not Taiko or not supported.
+    /// Returns an error for unsupported chains or fork schedules incompatible with genesis.
     pub fn to_taiko_chain_spec(&self) -> Result<Arc<TaikoChainSpec>> {
         use alethia_reth_chainspec::hardfork::TaikoHardforks as _;
 
@@ -1082,9 +1080,7 @@ impl ChainSpec {
             );
         }
 
-        let base = builtin_taiko_chain_spec(self.chain_id)?;
-
-        let mut spec = self.base_taiko_chain_spec_with_configured_devnet_unzen(base.as_ref())?;
+        let mut spec = builtin_taiko_chain_spec(self.chain_id)?.as_ref().clone();
         self.apply_configured_taiko_forks(&mut spec);
         alethia_reth_chainspec::spec::validate_etna_staking_address(&spec)?;
         match spec.taiko_fork_activation(AlethiaTaikoHardfork::Etna) {
@@ -1095,35 +1091,22 @@ impl ChainSpec {
             ),
             other => bail!("unsupported Etna fork condition: {other:?}; expected timestamp"),
         }
+        if matches!(
+            self.chain_id,
+            TAIKO_DEVNET_CHAIN_ID | TAIKO_HOODI_DEVNET_CHAIN_ID
+        ) {
+            ensure!(
+                spec.is_unzen_active(0),
+                "Unzen must be active at genesis on {}",
+                self.name
+            );
+        }
         Ok(Arc::new(spec))
     }
 
     #[must_use]
     pub fn network(&self) -> String {
         self.name.clone()
-    }
-
-    fn base_taiko_chain_spec_with_configured_devnet_unzen(
-        &self,
-        base: &TaikoChainSpec,
-    ) -> Result<TaikoChainSpec> {
-        if self.chain_id != TAIKO_DEVNET_CHAIN_ID {
-            return Ok(base.clone());
-        }
-
-        let Some(unzen) = self.hard_forks.get(&ForkId::Taiko(TaikoFork::Unzen)) else {
-            return Ok(base.clone());
-        };
-
-        match unzen {
-            ForkCondition::Timestamp(timestamp) => Ok(base
-                .clone_with_devnet_unzen_timestamp(*timestamp)
-                .unwrap_or_else(|| base.clone())),
-            other => bail!(
-                "unsupported devnet Unzen fork condition for chain {}: {other:?}",
-                self.name
-            ),
-        }
     }
 
     fn apply_configured_taiko_forks(&self, spec: &mut TaikoChainSpec) {
@@ -1957,7 +1940,7 @@ mod etna_schedule_tests {
         assert_eq!(spec.inner.hardforks, devnet.inner.hardforks);
         assert!(spec.is_etna_active(0) && spec.is_amsterdam_active_at_timestamp(0));
         assert_eq!(
-            alethia_reth_chainspec::spec::TaikoExecutorSpec::etna_staking_address(spec.as_ref()),
+            spec.etna_staking_address(),
             Some(alloy_primitives::address!(
                 "1671000000000000000000000000000000010003"
             ))
@@ -1985,6 +1968,18 @@ mod etna_schedule_tests {
         let capped: ChainSpec = serde_json::from_value(overlay).unwrap();
         assert_eq!(capped.active_fork(1, 99).unwrap(), SpecId::OSAKA);
         assert!(capped.active_fork(1, 100).is_err());
+    }
+
+    #[test]
+    fn devnets_reject_delayed_unzen_even_before_etna() {
+        for chain_id in [TAIKO_DEVNET_CHAIN_ID, TAIKO_HOODI_DEVNET_CHAIN_ID] {
+            let mut config = configured(chain_id);
+            config
+                .hard_forks
+                .insert(ForkId::Taiko(TaikoFork::Unzen), ForkCondition::Timestamp(1));
+            let error = config.to_taiko_chain_spec().unwrap_err();
+            assert!(error.to_string().contains("active at genesis"), "{error}");
+        }
     }
 
     #[test]

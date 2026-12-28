@@ -7,9 +7,8 @@ use crate::etna::{
 use alethia_reth_block::{
     config::{TaikoEvmConfig, TaikoNextBlockEnvAttributes},
     derived_block::{assemble_filtered_block, DerivedBlockExecutionOutcome},
-    executor::TaikoBlockExecutor,
 };
-use alethia_reth_chainspec::{spec::TaikoDevnetConfigExt, TAIKO_DEVNET};
+use alethia_reth_chainspec::TAIKO_DEVNET;
 use alethia_reth_consensus::eip4396::{calculate_next_block_eip4396_base_fee, MIN_BASE_FEE};
 use alethia_reth_primitives::addresses::etna_staking_address;
 use alloy_consensus::{SignableTransaction, TrieAccount, TxEip1559};
@@ -25,7 +24,7 @@ use alloy_signer_local::PrivateKeySigner;
 use evm2::{block::BundleSource, bytecode::Bytecode, evm::InMemoryDB, AccountInfo};
 use raiko2_primitives::{ExecutionWitness, WitnessHeader, WitnessStateNode};
 use reth_ethereum_primitives::{Block, BlockBody};
-use reth_evm::{BlockExecutor, ConfigureEvm};
+use reth_evm::{BlockExecutor, BlockExecutorFactory, ConfigureEvm};
 use reth_primitives_traits::{RecoveredBlock, SealedHeader, SignerRecoverable};
 use reth_trie_common::{HashedPostState, KeccakKeyHasher};
 use risc0_ethereum_trie::Trie;
@@ -250,14 +249,9 @@ impl ExecutingRange {
                 .context_for_next_block(&sealed, attrs.clone())
                 .unwrap();
             let finalized = ctx.finalized_block_zk_gas.clone();
-            let evm = config.evm_factory().create_evm(&mut db, env);
-            // Use the upstream builder's transaction indices and require the exact input list.
-            let mut executor = TaikoBlockExecutor::new(
-                evm,
-                ctx,
-                config.executor_factory.spec().clone(),
-                *config.executor_factory.receipt_builder(),
-            );
+            let factory = &config.executor_factory;
+            let evm = factory.evm_with_env(&mut db, env);
+            let mut executor = factory.create_executor(evm, ctx);
             executor.enable_block_access_list_builder();
             let committed = executor
                 .execute_block_with_committed_transactions(

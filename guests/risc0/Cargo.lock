@@ -34,11 +34,11 @@ dependencies = [
 [[package]]
 name = "alethia-reth-block"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933#951a55c40eb2063a83ab0b2ac1ad8e71fca2c933"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
 dependencies = [
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
+ "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
  "alethia-reth-evm",
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
  "alloy-consensus",
  "alloy-eips",
  "alloy-hardforks",
@@ -56,15 +56,16 @@ dependencies = [
  "reth-storage-api",
  "reth-storage-errors",
  "reth-trie-common",
+ "thiserror 2.0.24",
  "tracing",
 ]
 
 [[package]]
 name = "alethia-reth-chainspec"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933#951a55c40eb2063a83ab0b2ac1ad8e71fca2c933"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
 dependencies = [
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
  "alloy-chains",
  "alloy-consensus",
  "alloy-eips",
@@ -74,36 +75,33 @@ dependencies = [
  "auto_impl",
  "reth-chainspec",
  "reth-ethereum-forks",
- "reth-ethereum-primitives",
  "reth-network-peers",
  "reth-primitives-traits",
  "serde_json",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
 name = "alethia-reth-chainspec"
 version = "1.5.1"
 source = "git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#f022efafb2517716c692f7c052f17d7e30f7d215"
-replace = "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)"
+replace = "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)"
 
 [[package]]
 name = "alethia-reth-consensus"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933#951a55c40eb2063a83ab0b2ac1ad8e71fca2c933"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
 dependencies = [
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
- "alethia-reth-evm",
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
+ "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
  "alloy-consensus",
  "alloy-eips",
  "alloy-hardforks",
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "alloy-sol-types",
- "reth-chainspec",
  "reth-consensus",
  "reth-consensus-common",
  "reth-ethereum-consensus",
- "reth-ethereum-primitives",
  "reth-execution-types",
  "reth-primitives-traits",
 ]
@@ -112,15 +110,16 @@ dependencies = [
 name = "alethia-reth-consensus"
 version = "1.5.1"
 source = "git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#f022efafb2517716c692f7c052f17d7e30f7d215"
-replace = "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)"
+replace = "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)"
 
 [[package]]
 name = "alethia-reth-evm"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933#951a55c40eb2063a83ab0b2ac1ad8e71fca2c933"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
 dependencies = [
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
  "alloy-consensus",
+ "alloy-eips",
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "evm2",
  "evm2-macros",
@@ -132,7 +131,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-primitives"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933#951a55c40eb2063a83ab0b2ac1ad8e71fca2c933"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -143,9 +142,9 @@ dependencies = [
  "reth-ethereum-primitives",
  "reth-primitives-traits",
  "serde",
- "serde_json",
  "serde_with",
  "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
+ "thiserror 2.0.24",
  "tracing",
 ]
 
@@ -153,7 +152,7 @@ dependencies = [
 name = "alethia-reth-primitives"
 version = "1.5.1"
 source = "git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#f022efafb2517716c692f7c052f17d7e30f7d215"
-replace = "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)"
+replace = "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)"
 
 [[package]]
 name = "allocator-api2"
@@ -4087,9 +4086,9 @@ name = "raiko2-guest-common"
 version = "0.1.0"
 dependencies = [
  "alethia-reth-block",
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
- "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
+ "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
  "alloy-consensus",
  "alloy-eips",
  "alloy-hardforks",
@@ -4135,7 +4134,7 @@ dependencies = [
 name = "raiko2-primitives"
 version = "0.1.0"
 dependencies = [
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
+ "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
  "alloy-consensus",
  "alloy-eips",
  "alloy-hardforks",
@@ -4206,7 +4205,7 @@ dependencies = [
 name = "raiko2-protocol-shasta"
 version = "0.1.0"
 dependencies = [
- "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
+ "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
  "alloy-eips",
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "alloy-sol-types",
@@ -4222,9 +4221,9 @@ name = "raiko2-stateless"
 version = "0.1.0"
 dependencies = [
  "alethia-reth-block",
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
- "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=951a55c40eb2063a83ab0b2ac1ad8e71fca2c933)",
+ "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
  "alloy-consensus",
  "alloy-eips",
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",

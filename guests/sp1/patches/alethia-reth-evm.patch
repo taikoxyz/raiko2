@@ -14,23 +14,23 @@
 
  [lib]
  path = "src/lib.rs"
-@@ -22,7 +22,7 @@
+@@ -21,7 +21,7 @@
  ]
 
  [dependencies]
 -alethia-reth-primitives = { path = "../primitives", default-features = false }
-+alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "951a55c40eb2063a83ab0b2ac1ad8e71fca2c933", default-features = false }
++alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "c2c27508a3ca0f124047d5727694d0247ab44bbd", default-features = false }
  alloy-consensus = { workspace = true }
+ alloy-eips = { workspace = true }
  alloy-primitives = { workspace = true }
- corosensei = { workspace = true, optional = true }
-@@ -33,7 +33,19 @@
- serde = { workspace = true, optional = true }
+@@ -32,6 +32,20 @@
+ reth-evm-ethereum = { workspace = true }
  tracing = { workspace = true }
 
-+
 +[workspace]
 +[workspace.dependencies]
 +alloy-consensus = {version = "2.7.0", default-features = false}
++alloy-eips = {version = "2.7.0", default-features = false}
 +alloy-primitives = {version = "1.6.1", default-features = false, features = ["map-foldhash"]}
 +corosensei = "0.3.4"
 +evm2 = {version = "1.0.0", default-features = false, features = ["block", "portable"]}
@@ -38,20 +38,18 @@
 +reth-evm = {git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false}
 +reth-evm-ethereum = {git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false}
 +serde = {version = "1.0", default-features = false}
++serde_json = {version = "1.0", default-features = false, features = ["alloc"]}
 +tracing = {version = "0.1.0", default-features = false}
++
  [dev-dependencies]
--alloy-eips = { workspace = true }
--serde = { workspace = true, features = ["derive"] }
--serde_json = { workspace = true, features = ["preserve_order", "std"] }
-+alloy-eips = { version = "2.7.0", default-features = false }
-+serde = { version = "1.0", default-features = false, features = ["derive"] }
-+serde_json = { version = "1.0", default-features = false, features = ["alloc", "preserve_order", "std"] }
+ serde = { workspace = true, features = ["derive"] }
+ serde_json = { workspace = true, features = ["preserve_order", "std"] }
 --- a/ale-evm/src/evm.rs
 +++ b/ale-evm/src/evm.rs
-@@ -2,7 +2,10 @@
+@@ -1,7 +1,10 @@
+ //! Native evm2 type family and block-local state for Taiko execution.
  use std::ops::{Deref, DerefMut};
 
- use alloy_primitives::Address;
 -use evm2::{Evm, EvmTypesHost, Inspector, ethereum::TxEnvelope};
 +use evm2::{
 +    Evm, EvmTypesHost, Inspector, ethereum::TxEnvelope,
@@ -60,7 +58,7 @@
 
  use crate::{factory::TaikoConfigSelector, spec::TaikoSpecId, zk_gas::meter::ZkGasMeter};
 
-@@ -11,6 +14,22 @@
+@@ -10,6 +13,22 @@
  pub struct TaikoEvmTypes;
 
  impl EvmTypesHost for TaikoEvmTypes {
@@ -85,7 +83,7 @@
      /// The Taiko fork remains available even when several forks share a base specification.
 --- a/ale-evm/src/factory.rs
 +++ b/ale-evm/src/factory.rs
-@@ -19,6 +19,8 @@
+@@ -17,6 +17,8 @@
  pub struct UnzenConfig;
 
  impl EvmConfig<TaikoEvmTypes> for UnzenConfig {
@@ -96,7 +94,7 @@
      /// Installs the Unzen overrides on a private copy of the Osaka table.
 --- a/ale-evm/src/zk_gas/adapter.rs
 +++ b/ale-evm/src/zk_gas/adapter.rs
-@@ -94,10 +94,7 @@
+@@ -81,10 +81,7 @@
          interp: &mut Interpreter<'_, '_, TaikoEvmTypes>,
          stop: InstrStop,
      ) {
@@ -108,7 +106,7 @@
              step.operands.restore_halt_gas(interp, step.opcode, step.gas_before, stop);
          }
          self.finish_step(interp);
-@@ -112,11 +109,7 @@
+@@ -99,11 +96,7 @@
              return;
          };
          let gas_after = interp.gas().remaining();
@@ -121,7 +119,7 @@
      }
  }
 
-@@ -135,16 +128,7 @@
+@@ -122,16 +115,7 @@
 
      /// Saves the instruction and its available gas before any execution or inspector changes.
      fn step(&mut self, interp: &mut Interpreter<'_, '_, TaikoEvmTypes>) {
@@ -139,7 +137,7 @@
          self.inner.step(interp);
          // evm2 skips step_end if the inspector stops before dispatch. The next callback may
          // already belong to the parent frame or another top-level message.
-@@ -280,7 +264,48 @@
+@@ -267,7 +251,48 @@
      pc: usize,
  }
 

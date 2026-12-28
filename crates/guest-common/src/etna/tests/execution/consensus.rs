@@ -910,7 +910,6 @@ fn native_consensus_rejects_resigned_incorrect_current_and_next_commitments() {
 
 #[test]
 fn native_consensus_rejects_configured_staking_different_from_actual_evm_target() {
-    use alethia_reth_chainspec::spec::TaikoExecutorSpec;
     use etna_core::l1_header::L1HeaderView;
     use raiko2_stateless::read_storage_batch_with_witness_resources;
 

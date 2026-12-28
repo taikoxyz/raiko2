@@ -2,7 +2,6 @@
 
 use super::{verify_blob_range_statement_execution, EtnaExecutionWitnesses, L1AnchorProof};
 use alethia_reth_block::config::TaikoEvmConfig;
-use alethia_reth_chainspec::spec::TaikoExecutorSpec;
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256};
 use anyhow::{ensure, Context, Result};

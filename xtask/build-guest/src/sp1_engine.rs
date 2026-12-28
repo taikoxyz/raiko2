@@ -15,7 +15,7 @@ use cargo_metadata::MetadataCommand;
 use crate::{provenance::collect_files, util};
 
 pub(super) const STAGE: &str = "guests/.sp1-guest";
-const ALETHIA: &str = "951a55c40eb2063a83ab0b2ac1ad8e71fca2c933";
+const ALETHIA: &str = "c2c27508a3ca0f124047d5727694d0247ab44bbd";
 
 pub(super) struct Sp1Guest {
     path: PathBuf,

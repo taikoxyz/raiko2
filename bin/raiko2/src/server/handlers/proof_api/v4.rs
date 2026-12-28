@@ -655,7 +655,7 @@ mod tests {
         ProofArtifactRegistration, RunnerStatus as RuntimeTaskRunnerStatus, RuntimeManager,
         TaskRegistration,
     };
-    use std::{future::Future, path::PathBuf, pin::Pin, process, sync::Arc, time::SystemTime};
+    use std::{future::Future, pin::Pin, sync::Arc};
 
     type TestBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -708,9 +708,7 @@ mod tests {
     async fn etna_main_service_rejects_malformed_compact_json() {
         use tower::ServiceExt;
 
-        let runtime = Arc::new(
-            RuntimeManager::new(test_runtime_root("etna-invalid-json")).expect("runtime manager"),
-        );
+        let runtime = Arc::new(RuntimeManager::new("etna-invalid-json").expect("runtime manager"));
         let state = AppState::from_parts(
             Arc::new(Config::default()),
             Arc::new(StaticPipelineFactory::default()),
@@ -729,10 +727,8 @@ mod tests {
 
     #[test]
     fn native_request_uses_local_native_pipeline() {
-        let runtime = Arc::new(
-            RuntimeManager::new(test_runtime_root("native-v4-submission"))
-                .expect("runtime manager"),
-        );
+        let runtime =
+            Arc::new(RuntimeManager::new("native-v4-submission").expect("runtime manager"));
         let state = AppState::from_parts(
             Arc::new(Config::default()),
             Arc::new(StaticPipelineFactory::default()),
@@ -782,10 +778,8 @@ mod tests {
 
     #[tokio::test]
     async fn existing_submission_does_not_depend_on_a_global_lifecycle_operation() {
-        let runtime = Arc::new(
-            RuntimeManager::new(test_runtime_root("existing-submit-lifecycle"))
-                .expect("runtime manager"),
-        );
+        let runtime =
+            Arc::new(RuntimeManager::new("existing-submit-lifecycle").expect("runtime manager"));
         let mut config = Config::default();
         config
             .prover
@@ -1208,8 +1202,7 @@ mod tests {
         label: &str,
         completed: bool,
     ) -> (AppState, String, wire::ProofRequest) {
-        let runtime =
-            Arc::new(RuntimeManager::new(test_runtime_root(label)).expect("runtime manager"));
+        let runtime = Arc::new(RuntimeManager::new(label).expect("runtime manager"));
         let mut config = Config::default();
         config
             .prover
@@ -1355,12 +1348,5 @@ mod tests {
             })
             .await
             .expect("register proof artifact");
-    }
-
-    fn test_runtime_root(label: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos());
-        std::env::temp_dir().join(format!("raiko2-{label}-{}-{nanos}", process::id()))
     }
 }

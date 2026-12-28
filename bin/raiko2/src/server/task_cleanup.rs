@@ -997,7 +997,6 @@ mod tests {
     use std::pin::Pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -1035,7 +1034,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_cleanup_cancels_orphaned_roots_without_remote_progress() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root("orphaned"))?);
+        let runtime = Arc::new(RuntimeManager::new("orphaned")?);
         let orphaned_task_id = encoded_proposal_task_id(10)?;
         let remote_task_id = encoded_proposal_task_id_for_pipeline(11, PipelineKey::ShastaSp1)?;
         let queued_task_id = encoded_proposal_task_id(13)?;
@@ -1143,7 +1142,7 @@ mod tests {
 
     #[tokio::test]
     async fn overdue_active_task_is_observed_once_without_removal() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root("overdue-active"))?);
+        let runtime = Arc::new(RuntimeManager::new("overdue-active")?);
         let task_id = "overdue-active-root";
         register_runtime_task(
             runtime.as_ref(),
@@ -1190,9 +1189,7 @@ mod tests {
 
     #[tokio::test]
     async fn orphan_cleanup_has_an_independent_batch_limit() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "orphan-batch-limit",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("orphan-batch-limit")?);
         let stale = now_ts().saturating_sub(7_201);
         for index in 0..65 {
             register_runtime_task(
@@ -1238,9 +1235,7 @@ mod tests {
 
     #[tokio::test]
     async fn overdue_active_observations_do_not_evict_at_four_batches() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "overdue-capacity",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("overdue-capacity")?);
         let stale = now_ts().saturating_sub(7_201);
         for index in 0..5 {
             register_runtime_task(
@@ -1286,9 +1281,7 @@ mod tests {
 
     #[tokio::test]
     async fn cleanup_pass_sweeps_dead_artifact_lifecycle_locks() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "artifact-lock-sweep",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("artifact-lock-sweep")?);
         let pipeline = PipelineKey::ShastaSp1;
         let route = pipeline.route();
 
@@ -1316,7 +1309,7 @@ mod tests {
 
     #[tokio::test]
     async fn orphan_cursor_rolls_back_when_a_page_fails() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root("orphan-cursor"))?);
+        let runtime = Arc::new(RuntimeManager::new("orphan-cursor")?);
         let stale = now_ts().saturating_sub(7_201);
         for (index, task_id) in ["a-orphan", "b-orphan"].into_iter().enumerate() {
             register_runtime_task(
@@ -1427,9 +1420,7 @@ mod tests {
 
     #[tokio::test]
     async fn orphan_cancellation_failure_names_task_and_keeps_cursor_uncommitted() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "orphan-cancellation-context",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("orphan-cancellation-context")?);
         register_runtime_task(
             runtime.as_ref(),
             "cancel-poison",
@@ -1596,7 +1587,7 @@ mod tests {
 
     #[tokio::test]
     async fn finalize_skipped_root_is_returned_to_retry_queue() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root("finalize-skip"))?);
+        let runtime = Arc::new(RuntimeManager::new("finalize-skip")?);
         register_runtime_task(
             runtime.as_ref(),
             "expired-root",
@@ -1769,7 +1760,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_cleanup_keeps_stale_root_with_active_queue_task() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root("orphaned-active"))?);
+        let runtime = Arc::new(RuntimeManager::new("orphaned-active")?);
         let active_task_id = encoded_proposal_task_id(14)?;
         let stale = now_ts().saturating_sub(7_201);
 
@@ -1819,9 +1810,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_cleanup_persists_artifact_completion_before_orphan_cancellation() -> Result<()>
     {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "orphaned-artifact-complete",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("orphaned-artifact-complete")?);
         let encoded_proposal_ref = encoded_proposal_task_id(15)?;
         let engine = Arc::new(MockEngine::default());
         let factory = Arc::new(build_factory(engine));
@@ -1884,7 +1873,7 @@ mod tests {
 
     #[tokio::test]
     async fn restart_reconciliation_completes_compressed_sp1_proposal_root() -> Result<()> {
-        let runtime = RuntimeManager::new(unique_runtime_root("sp1-artifact-reconcile"))?;
+        let runtime = RuntimeManager::new("sp1-artifact-reconcile")?;
         let encoded_task = encoded_proposal_task_id_for_pipeline(16, PipelineKey::ShastaSp1)?;
         let metadata = metadata_for_task(&encoded_task);
         register_runtime_task_with_metadata(
@@ -1943,7 +1932,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_cleanup_removes_expired_root_but_keeps_shared_child_tasks() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root("ttl-shared"))?);
+        let runtime = Arc::new(RuntimeManager::new("ttl-shared")?);
         let engine = Arc::new(MockEngine::default());
         let factory = Arc::new(build_factory(engine.clone()));
         let proposal_task_id = encoded_proposal_task_id(1)?;
@@ -2022,7 +2011,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_cleanup_invalidates_and_removes_unowned_artifact() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root("ttl-artifact"))?);
+        let runtime = Arc::new(RuntimeManager::new("ttl-artifact")?);
         let factory = Arc::new(build_factory(Arc::new(MockEngine::default())));
         register_runtime_task(
             runtime.as_ref(),
@@ -2070,7 +2059,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_orphan_artifact_is_reclaimed_without_terminal_roots() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root("legacy-orphan"))?);
+        let runtime = Arc::new(RuntimeManager::new("legacy-orphan")?);
         let factory = Arc::new(build_factory(Arc::new(MockEngine::default())));
         register_runtime_task(
             runtime.as_ref(),
@@ -2485,13 +2474,7 @@ mod tests {
     async fn runtime_cleanup_retries_a_durable_retirement_after_projection_failure() -> Result<()> {
         let store = Arc::new(MemoryProofArtifactStore::new(
             "test".to_string(),
-            format!(
-                "ttl-failure-{}",
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .expect("time")
-                    .as_nanos()
-            ),
+            "ttl-failure".to_string(),
         )?);
         let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
         runtime.initialize().await?;
@@ -2605,7 +2588,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_cleanup_cursor_advances_past_failed_old_records() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root("ttl-cursor"))?);
+        let runtime = Arc::new(RuntimeManager::new("ttl-cursor")?);
         let engine = Arc::new(MockEngine::with_failing_owners(HashSet::from([
             "expired-a".to_string(),
         ])));
@@ -2787,9 +2770,7 @@ mod tests {
 
     #[tokio::test]
     async fn expired_snapshot_cannot_remove_replacement_queue_children() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "cleanup-incarnation",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("cleanup-incarnation")?);
         let engine = Arc::new(MockEngine::default());
         let factory = Arc::new(build_factory(engine.clone()));
         let proposal_task_id = encoded_proposal_task_id(44)?;
@@ -3042,15 +3023,5 @@ mod tests {
         };
         let task_id = proposal_task_id(pipeline_key, request);
         serde_json::to_string(&task_id).context("encode proposal task id")
-    }
-
-    fn unique_runtime_root(prefix: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "{prefix}-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("time")
-                .as_nanos()
-        ))
     }
 }

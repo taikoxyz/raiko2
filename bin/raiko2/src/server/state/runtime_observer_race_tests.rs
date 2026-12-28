@@ -1,8 +1,6 @@
     #[tokio::test]
     async fn stale_cancellation_cannot_cancel_replacement_incarnation() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-stale-cancellation",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-stale-cancellation")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         register_observer_task(
@@ -45,9 +43,7 @@
     #[tokio::test]
     async fn proof_publication_without_active_roots_invalidates_artifact_and_outbox() -> Result<()>
     {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-zero-active-publication",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-zero-active-publication")?);
         let network_pair = "taiko_dev/ethereum";
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
@@ -140,9 +136,7 @@
     }
     #[tokio::test]
     async fn stale_execution_permit_cannot_mutate_replacement_incarnation() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-stale-execution-permit",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-stale-execution-permit")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -234,9 +228,7 @@
 
     #[tokio::test]
     async fn proof_checkpoint_includes_root_joined_before_checkpoint() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-late-shared-root",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-late-shared-root")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -311,9 +303,7 @@
 
     #[tokio::test]
     async fn proof_completion_includes_distinct_root_joined_after_checkpoint() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-post-checkpoint-shared-root",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-post-checkpoint-shared-root")?);
         let network_pair = "taiko_dev/ethereum";
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
@@ -397,9 +387,7 @@
 
     #[tokio::test]
     async fn proof_completion_excludes_replacement_joined_after_checkpoint() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-post-checkpoint-replacement",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-post-checkpoint-replacement")?);
         let network_pair = "taiko_dev/ethereum";
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
@@ -489,9 +477,7 @@
 
     #[tokio::test]
     async fn terminal_failure_includes_late_joining_shared_root() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-late-terminal-root",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-late-terminal-root")?);
         let network_pair = "taiko_dev/ethereum";
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();

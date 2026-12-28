@@ -2470,16 +2470,6 @@ mod tests {
         }
     }
 
-    fn unique_runtime_root(prefix: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "{prefix}-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("time")
-                .as_nanos()
-        ))
-    }
-
     fn checkpoint_permit(runtime: &RuntimeManager) -> SubmissionCheckpointPermit {
         SubmissionCheckpointPermit::tracked(
             runtime
@@ -2651,9 +2641,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn runtime_observer_keeps_aggregate_root_allocated_after_proposal_proof() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-aggregate-pending",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-aggregate-pending")?);
         let pipeline = PipelineKey::ShastaSp1;
         let route = "sp1/network"
             .parse::<PipelineRoute>()
@@ -2776,9 +2764,9 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     async fn compressed_sp1_proposal_remains_valid_when_standalone_owner_joins_late() -> Result<()>
     {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
+        let runtime = Arc::new(RuntimeManager::new(
             "runtime-observer-late-standalone-owner",
-        ))?);
+        )?);
         let pipeline = PipelineKey::ShastaSp1;
         let route = "sp1/network"
             .parse::<PipelineRoute>()
@@ -2915,9 +2903,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_publishes_compressed_sp1_root_artifact() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-compressed-sp1-root",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-compressed-sp1-root")?);
         let pipeline = PipelineKey::ShastaSp1;
         let request = proposal_request();
         let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -2974,9 +2960,9 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_loads_do_not_reuse_an_invalidated_artifact() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
+        let runtime = Arc::new(RuntimeManager::new(
             "runtime-observer-invalidated-read-fence",
-        ))?);
+        )?);
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
         let request = proposal_request();
@@ -3059,9 +3045,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_rejects_incomplete_sp1_root_artifact() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-incomplete-sp1-root",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-incomplete-sp1-root")?);
         let pipeline = PipelineKey::ShastaSp1;
         let request = proposal_request();
         let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -3112,9 +3096,9 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_rejects_publication_without_active_runtime_row() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
+        let runtime = Arc::new(RuntimeManager::new(
             "runtime-observer-detached-publication",
-        ))?);
+        )?);
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
         let request = proposal_request();
@@ -3157,9 +3141,9 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_cleanup_pending_keeps_root_nonterminal() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
+        let runtime = Arc::new(RuntimeManager::new(
             "runtime-observer-proposal-cleanup-pending",
-        ))?);
+        )?);
         let network_pair = "taiko_dev/ethereum";
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
@@ -3214,9 +3198,9 @@ mod tests {
 
     #[tokio::test]
     async fn aggregate_cleanup_pending_keeps_root_nonterminal() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
+        let runtime = Arc::new(RuntimeManager::new(
             "runtime-observer-aggregate-cleanup-pending",
-        ))?);
+        )?);
         let network_pair = "taiko_dev/ethereum";
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
@@ -3298,9 +3282,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_recovers_pending_publication_outbox() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-publication-outbox",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-publication-outbox")?);
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
         let request = proposal_request();
@@ -3345,9 +3327,9 @@ mod tests {
 
     #[tokio::test]
     async fn publication_retry_can_finish_after_root_sync_completed() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
+        let runtime = Arc::new(RuntimeManager::new(
             "runtime-observer-completed-publication-retry",
-        ))?);
+        )?);
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
         let request = proposal_request();
@@ -3411,15 +3393,10 @@ mod tests {
 
     #[tokio::test]
     async fn transient_success_sync_failure_stays_in_publication_retry_loop() -> Result<()> {
-        let artifact_root = unique_runtime_root("runtime-observer-sync-retry-artifacts");
         let store = Arc::new(BlocksCanonicalPutStore {
             inner: MemoryProofArtifactStore::new(
                 "shared-environment".to_string(),
-                artifact_root
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
+                "runtime-observer-sync-retry-artifacts".to_string(),
             )?,
             block_next_put: AtomicBool::new(true),
             put_entered: tokio::sync::Notify::new(),
@@ -3499,15 +3476,10 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_before_canonical_put_invalidates_late_publication() -> Result<()> {
-        let artifact_root = unique_runtime_root("runtime-observer-cancel-before-put-artifacts");
         let store = Arc::new(BlocksCanonicalPutStore {
             inner: MemoryProofArtifactStore::new(
                 "shared-environment".to_string(),
-                artifact_root
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
+                "runtime-observer-cancel-before-put-artifacts".to_string(),
             )?,
             block_next_put: AtomicBool::new(true),
             put_entered: tokio::sync::Notify::new(),
@@ -3628,9 +3600,7 @@ mod tests {
     }
     #[tokio::test]
     async fn runtime_observer_filters_matching_task_refs_by_network_pair() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-network-pair",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-network-pair")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -3690,9 +3660,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_retry_start_does_not_reopen_failed_root() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-retry-start",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-retry-start")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -3744,9 +3712,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn runtime_observer_completes_non_aggregate_root_after_all_proofs() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-multi-proposal",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-multi-proposal")?);
         let pipeline = PipelineKey::ShastaSp1;
         let first_request = proposal_request_with_id(42);
         let second_request = proposal_request_with_id(43);
@@ -3891,9 +3857,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn runtime_observer_records_sp1_network_submission_metadata() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-sp1",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-sp1")?);
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
             pipeline: PipelineKey::ShastaSp1,
             request: proposal_request(),
@@ -4011,9 +3975,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_counts_replayed_external_submission_once() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-submission-metrics",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-submission-metrics")?);
         let pipeline = PipelineKey::ShastaSp1;
         let request = proposal_request_with_id(9_901);
         let id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -4150,9 +4112,7 @@ mod tests {
 
     #[tokio::test]
     async fn provider_checkpoint_includes_a_root_joined_after_execution_admission() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-late-provider-owner",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-late-provider-owner")?);
         let pipeline = PipelineKey::ShastaSp1;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -4244,9 +4204,9 @@ mod tests {
 
     #[tokio::test]
     async fn same_attempt_provider_identity_drift_is_permanently_rejected() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
+        let runtime = Arc::new(RuntimeManager::new(
             "runtime-observer-provider-identity-drift",
-        ))?);
+        )?);
         let pipeline = PipelineKey::ShastaSp1;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -4322,9 +4282,9 @@ mod tests {
 
     #[tokio::test]
     async fn late_owner_recovers_checkpoint_from_a_cancelled_shared_owner() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
+        let runtime = Arc::new(RuntimeManager::new(
             "runtime-observer-post-checkpoint-owner",
-        ))?);
+        )?);
         let pipeline = PipelineKey::ShastaSp1;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -4425,9 +4385,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_root_rejects_a_late_provider_checkpoint() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-cancelled-progress",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-cancelled-progress")?);
         let pipeline = PipelineKey::ShastaSp1;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -4504,9 +4462,7 @@ mod tests {
 
     #[tokio::test]
     async fn draining_lifecycle_allows_pre_admitted_checkpoint() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-progress-draining",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-progress-draining")?);
         let pipeline = PipelineKey::ShastaSp1;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -4566,9 +4522,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn runtime_observer_loads_proposal_request_id_from_task_metadata_only() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-sp1-load-proposal",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-sp1-load-proposal")?);
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
             pipeline: PipelineKey::ShastaSp1,
             request: proposal_request(),
@@ -4689,9 +4643,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_observer_loads_aggregate_request_id_from_aggregate_metadata_only() -> Result<()>
     {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-sp1-load-aggregate",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-sp1-load-aggregate")?);
         let aggregate_request = AggregationTaskRequest {
             request_id: "agg-42".to_string(),
             proposal_ids: vec![42, 43],
@@ -4797,9 +4749,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn runtime_observer_does_not_decrement_inflight_after_process_restart() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-no-negative-gauge",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-no-negative-gauge")?);
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
             pipeline: PipelineKey::ShastaNative,
             request: proposal_request(),
@@ -4874,9 +4824,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_decrements_inflight_for_completed_root() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-terminal-metrics",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-terminal-metrics")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -4936,9 +4884,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_decrements_inflight_when_last_owner_is_cancelled() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-cancelled-metrics",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-cancelled-metrics")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -4995,9 +4941,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_records_failure_kind_metrics() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-failure-kind",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-failure-kind")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -5046,9 +4990,9 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_failure_persists_roots_and_returns_their_projection_owners() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
+        let runtime = Arc::new(RuntimeManager::new(
             "runtime-observer-terminal-failure-projection",
-        ))?);
+        )?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {

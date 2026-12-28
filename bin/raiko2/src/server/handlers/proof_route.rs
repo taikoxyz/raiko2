@@ -65,23 +65,13 @@ mod tests {
     use raiko2_prover::sp1_config::ProverMode as Sp1ProverMode;
     use raiko2_runtime::RuntimeManager;
     use std::sync::Arc;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn test_state_with_config(config: Config) -> AppState {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time")
-            .as_nanos();
         let config = Arc::new(config);
         AppState::from_parts(
             config,
             Arc::new(StaticPipelineFactory::default()),
-            Arc::new(
-                RuntimeManager::new(
-                    std::env::temp_dir().join(format!("raiko2-proof-route-tests-{nanos}")),
-                )
-                .expect("runtime manager"),
-            ),
+            Arc::new(RuntimeManager::new("raiko2-proof-route-tests").expect("runtime manager")),
         )
     }
 

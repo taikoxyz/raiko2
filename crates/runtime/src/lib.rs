@@ -622,16 +622,8 @@ impl RuntimeManager {
     }
 
     #[cfg(any(test, feature = "test-utils"))]
-    pub fn new(test_root: impl AsRef<std::path::Path>) -> Result<Self> {
-        let namespace = format!(
-            "test-{}",
-            artifact_store::content_hash(test_root.as_ref().to_string_lossy().as_bytes())
-        );
-        let store = Arc::new(MemoryProofArtifactStore::new(
-            "local".to_string(),
-            namespace,
-        )?);
-        Ok(Self::from_shared_store(store))
+    pub fn new(namespace: &str) -> Result<Self> {
+        Self::new_memory("local".into(), namespace.into())
     }
 
     pub fn new_memory(environment: String, namespace: String) -> Result<Self> {

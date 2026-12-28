@@ -1,8 +1,6 @@
     #[tokio::test]
     async fn invalidated_publication_preserves_completed_roots_without_exact_commit() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-invalidated-completion-rollback",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-invalidated-completion-rollback")?);
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
         let request = proposal_request();
@@ -79,9 +77,7 @@
     #[tokio::test]
     async fn invalidated_publication_rolls_back_only_completed_root_with_exact_proof_uri()
     -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-exact-completion-rollback",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-exact-completion-rollback")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -150,9 +146,7 @@
 
     #[tokio::test]
     async fn cancellation_preserves_artifact_referenced_by_completed_root() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-cancel-shared-completed",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-cancel-shared-completed")?);
         let network_pair = "taiko_dev/ethereum";
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
@@ -242,9 +236,7 @@
 
     #[tokio::test]
     async fn publication_sync_accepts_concurrently_reconciled_completed_root() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-publication-reconciled-root",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-publication-reconciled-root")?);
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
         let request = proposal_request();
@@ -345,9 +337,7 @@
 
     #[tokio::test]
     async fn retryable_publication_failure_resets_only_active_roots() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-retryable-publication-matrix",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-retryable-publication-matrix")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -423,9 +413,7 @@
 
     #[tokio::test]
     async fn proof_publication_success_updates_active_and_completed_shared_roots() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-terminal-root",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-terminal-root")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
@@ -518,9 +506,7 @@
 
     #[tokio::test]
     async fn stale_completion_failure_cannot_cancel_replacement_incarnation() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-stale-completion-failure",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer-stale-completion-failure")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = proposal_request();
         let proof_ref = proposal_task_ref(pipeline, &request);

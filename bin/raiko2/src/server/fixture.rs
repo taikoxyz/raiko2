@@ -1,10 +1,7 @@
 //! Shared fixture-backed local server harness.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::Duration;
 
 use alloy::consensus::Header;
 use alloy_primitives::{B256, Bytes};
@@ -55,19 +52,6 @@ pub(crate) type Sp1FixtureEngine = Engine<Sp1FixtureSpec>;
 
 const FIXTURE_VALIDATION: NoopValidation<GuestInput> = NoopValidation::new();
 const FIXTURE_MANIFEST: NoopManifestBuilder = NoopManifestBuilder;
-static RUNTIME_ROOT_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-pub(crate) fn unique_runtime_root(prefix: &str) -> std::path::PathBuf {
-    let sequence = RUNTIME_ROOT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{}-{sequence}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time")
-            .as_nanos()
-    ))
-}
 
 #[derive(Clone)]
 pub(crate) struct FixtureProvider {
@@ -712,10 +696,7 @@ where
     AppState::from_parts(
         Arc::new(config),
         Arc::new(factory),
-        Arc::new(
-            RuntimeManager::new(unique_runtime_root("raiko2-e2e-runtime"))
-                .expect("runtime manager"),
-        ),
+        Arc::new(RuntimeManager::new("raiko2-e2e-runtime").expect("runtime manager")),
     )
 }
 
@@ -742,10 +723,8 @@ pub(crate) fn app_with_observed_risc0_fixture_engine(
 pub(crate) fn state_with_observed_risc0_fixture_engine(
     config: Config,
 ) -> (AppState, Risc0FixtureEngine) {
-    let runtime = Arc::new(
-        RuntimeManager::new(unique_runtime_root("raiko2-e2e-observed-runtime"))
-            .expect("runtime manager"),
-    );
+    let runtime =
+        Arc::new(RuntimeManager::new("raiko2-e2e-observed-runtime").expect("runtime manager"));
     let observer = engine_observer(Arc::clone(&runtime), PipelineKey::ShastaRisc0.route());
     let engine = risc0_fixture_engine_with_observer(json!({}), Some(observer));
 
@@ -764,10 +743,8 @@ pub(crate) fn state_with_observed_risc0_fixture_engine(
 pub(crate) fn state_with_observed_sp1_fixture_engine(
     config: Config,
 ) -> (AppState, Sp1FixtureEngine) {
-    let runtime = Arc::new(
-        RuntimeManager::new(unique_runtime_root("raiko2-e2e-observed-sp1-runtime"))
-            .expect("runtime manager"),
-    );
+    let runtime =
+        Arc::new(RuntimeManager::new("raiko2-e2e-observed-sp1-runtime").expect("runtime manager"));
     let observer = engine_observer(Arc::clone(&runtime), PipelineKey::ShastaSp1.route());
     let engine = sp1_fixture_engine_with_observer(json!({}), Some(observer));
 
@@ -787,8 +764,7 @@ pub(crate) fn app_with_observed_native_fixture_engine(
     config: Config,
 ) -> (Router, NativeFixtureEngine) {
     let runtime = Arc::new(
-        RuntimeManager::new(unique_runtime_root("raiko2-e2e-observed-native-runtime"))
-            .expect("runtime manager"),
+        RuntimeManager::new("raiko2-e2e-observed-native-runtime").expect("runtime manager"),
     );
     let observer = engine_observer(Arc::clone(&runtime), PipelineKey::ShastaNative.route());
     let engine = native_fixture_engine_with_observer(Some(observer));
@@ -841,9 +817,7 @@ pub(crate) async fn spawn_chain_id_rpc(
 }
 
 fn fixture_app_state(config: Config) -> Result<AppState> {
-    let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-        "raiko2-fixture-runtime",
-    ))?);
+    let runtime = Arc::new(RuntimeManager::new("raiko2-fixture-runtime")?);
     let maintenance_interval = Duration::from_millis(config.queue.maintenance_interval_ms);
     let workers = config.queue.workers;
     let shasta_backends = load_shasta_backends().map_err(anyhow::Error::msg)?;

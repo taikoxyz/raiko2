@@ -804,9 +804,7 @@ mod tests {
 
     #[test]
     fn preflight_cache_mode_controls_coordinator_wiring() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "preflight-cache-mode",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("preflight-cache-mode")?);
         let pair = preflight_cache_test_pair();
         let mut config = Config::default();
 
@@ -830,9 +828,7 @@ mod tests {
 
     #[tokio::test]
     async fn multiple_engine_observers_share_runtime_checkpoint_drain() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "shutdown-checkpoint-order",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("shutdown-checkpoint-order")?);
         let first_observer = RuntimeObserver::new(
             Arc::clone(&runtime),
             "taiko_dev/ethereum".to_string(),
@@ -1275,13 +1271,5 @@ mod tests {
             RunnerKind::Local
         );
         Ok(())
-    }
-
-    fn unique_test_runtime_root(prefix: &str) -> std::path::PathBuf {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        std::env::temp_dir().join(format!("raiko2-state-{prefix}-{unique}"))
     }
 }

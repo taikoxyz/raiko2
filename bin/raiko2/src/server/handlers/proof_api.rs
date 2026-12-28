@@ -2927,9 +2927,7 @@ mod tests {
 
     #[tokio::test]
     async fn prover_status_skips_invalid_metadata_and_missing_pipeline() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "prover-status-skips",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("prover-status-skips")?);
         let metadata = sp1_requested_metadata(Some("prove"));
         let mut missing_pipeline_metadata = metadata.clone();
         missing_pipeline_metadata.network_pair = "missing/ethereum".to_string();
@@ -2959,9 +2957,7 @@ mod tests {
 
     #[tokio::test]
     async fn prover_status_counts_missing_queue_task_as_orphaned() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "prover-status-orphaned",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("prover-status-orphaned")?);
         let request = test_proposal_request(42);
         let mut metadata = sp1_requested_metadata(Some("prove"));
         metadata.proposals[0].request = request;
@@ -2994,9 +2990,7 @@ mod tests {
 
     #[tokio::test]
     async fn prover_status_counts_terminal_queue_task_as_orphaned() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "prover-status-terminal-queue",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("prover-status-terminal-queue")?);
         let request = test_proposal_request(42);
         let mut metadata = sp1_requested_metadata(Some("prove"));
         metadata.proposals[0].request = request.clone();
@@ -3040,9 +3034,7 @@ mod tests {
 
     #[tokio::test]
     async fn prover_status_lists_queue_once_per_engine_and_counts_unique_tasks() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "prover-status-list-once",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("prover-status-list-once")?);
         let request = test_proposal_request(42);
         let mut metadata = sp1_requested_metadata(Some("prove"));
         metadata.proposals[0].request = request.clone();
@@ -3098,9 +3090,7 @@ mod tests {
 
     #[tokio::test]
     async fn clear_prover_reports_skipped_records_and_keeps_clearing() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "clear-prover-skips",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("clear-prover-skips")?);
         let metadata = sp1_requested_metadata(Some("prove"));
         let mut missing_pipeline_metadata = metadata.clone();
         missing_pipeline_metadata.network_pair = "missing/ethereum".to_string();
@@ -3179,9 +3169,7 @@ mod tests {
 
     #[tokio::test]
     async fn clear_prover_keeps_runtime_cancelled_when_queue_cancel_fails() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "clear-prover-queue-fail",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("clear-prover-queue-fail")?);
         let request = test_proposal_request(42);
         let mut metadata = sp1_requested_metadata(Some("prove"));
         metadata.proposals[0].request = request;
@@ -3220,9 +3208,7 @@ mod tests {
 
     #[tokio::test]
     async fn clear_prover_rejects_oversized_api_key() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "oversized-api-key",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("oversized-api-key")?);
         let state = test_state_with_acl(Arc::clone(&runtime), []);
         let Err(err) = clear_sp1_prover(state, "secret-with-extra-bytes").await else {
             panic!("oversized API key should fail");
@@ -3342,9 +3328,7 @@ mod tests {
             PipelineRoute::new(crate::config::GuestSystem::Sp1, RunnerKind::Network),
             PipelineKey::ShastaSp1,
         );
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "remote-progress-duplicate",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("remote-progress-duplicate")?);
         let mut submission = canonical_submission(route, false);
         let mut metadata = task_metadata_with_stage(Some("prove"));
         metadata.proof_type = ProofType::Sp1;
@@ -3399,9 +3383,7 @@ mod tests {
         let pipeline = PipelineKey::ShastaSp1;
         let network_route = "sp1/network".parse().expect("SP1 network route");
         let route = CanonicalProofRoute::new(network_route, pipeline);
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "remote-progress-recovery-failure",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("remote-progress-recovery-failure")?);
         let mut submission = canonical_submission(route, false);
         let mut metadata = task_metadata_with_stage(Some("prove"));
         set_test_proposal_runtime(
@@ -3443,9 +3425,7 @@ mod tests {
 
     #[tokio::test]
     async fn prover_status_skips_terminal_network_inflight_roots() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "terminal-network-status",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("terminal-network-status")?);
         let mut metadata = task_metadata_with_stage(Some("prove"));
         metadata.requested_proof_type = Some("sp1".to_string());
         set_test_proposal_runtime(
@@ -3471,9 +3451,7 @@ mod tests {
     #[tokio::test]
     async fn stale_recovery_returns_cached_artifact_before_reenqueue() -> Result<()> {
         let route = native_local_route();
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "stale-cache-before-reenqueue",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("stale-cache-before-reenqueue")?);
         let submission = canonical_submission(route, false);
         let mut metadata = task_metadata_with_stage(Some("prove"));
         metadata.proof_type = ProofType::Native;
@@ -3521,9 +3499,7 @@ mod tests {
     #[tokio::test]
     async fn completed_duplicate_with_missing_artifact_is_reenqueued() -> Result<()> {
         let route = native_local_route();
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "completed-missing-artifact-reenqueue",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("completed-missing-artifact-reenqueue")?);
         let mut submission = canonical_submission(route, false);
         let mut metadata = task_metadata_with_stage(None);
         metadata.proof_type = ProofType::Native;
@@ -3569,9 +3545,7 @@ mod tests {
     #[tokio::test]
     async fn active_allocated_duplicate_is_not_reenqueued() -> Result<()> {
         let route = native_local_route();
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "active-allocated-duplicate",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("active-allocated-duplicate")?);
         let mut submission = canonical_submission(route, false);
         let mut metadata = task_metadata_with_stage(None);
         metadata.proof_type = ProofType::Native;
@@ -3632,9 +3606,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_skips_reenqueue_when_task_changed() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "recover-task-changed",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("recover-task-changed")?);
         let metadata = task_metadata_with_stage(Some("preflight"));
         let mut record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         record.pipeline_key = PipelineKey::ShastaNative;
@@ -3671,9 +3643,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_plan_failure_restores_previous_runtime_status() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "recover-rollback",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("recover-rollback")?);
         let metadata = task_metadata_with_stage(Some("preflight"));
         let mut record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         record.pipeline_key = PipelineKey::ShastaNative;
@@ -3698,9 +3668,7 @@ mod tests {
 
     #[tokio::test]
     async fn inconsistent_sgx_record_is_rejected_before_pipeline_replacement() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "stale-sgx-to-sgxgeth-retry",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("stale-sgx-to-sgxgeth-retry")?);
         let sgx_engine = Arc::new(RecordingEngine::new());
         let sgxgeth_engine = Arc::new(RecordingEngine::new());
         let state = test_state_with_engines(
@@ -3768,9 +3736,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_sgxgeth_record_projects_canonical_route() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "legacy-sgxgeth-request",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("legacy-sgxgeth-request")?);
         let state = test_state_with_engines(
             Arc::clone(&runtime),
             [(
@@ -3802,9 +3768,9 @@ mod tests {
             ("allocated", RuntimeRunnerStatus::Allocated),
             ("running", RuntimeRunnerStatus::Running),
         ] {
-            let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(&format!(
+            let runtime = Arc::new(RuntimeManager::new(&format!(
                 "startup-legacy-sgxgeth-{label}"
-            )))?);
+            ))?);
             let submission = canonical_submission(sgxgeth_remote_route(), false);
             let (_metadata, record) = legacy_sgxgeth_record(&submission, status)?;
             runtime.upsert_task(&record).await?;
@@ -3847,9 +3813,9 @@ mod tests {
             ("completed", RuntimeRunnerStatus::Completed),
             ("cancelled", RuntimeRunnerStatus::Cancelled),
         ] {
-            let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(&format!(
+            let runtime = Arc::new(RuntimeManager::new(&format!(
                 "startup-legacy-sgxgeth-{label}"
-            )))?);
+            ))?);
             let submission = canonical_submission(sgxgeth_remote_route(), false);
             let (_metadata, mut record) = legacy_sgxgeth_record(&submission, status)?;
             if status == RuntimeRunnerStatus::Failed {
@@ -3899,9 +3865,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_and_canonical_sgxgeth_tasks_register_without_conflict() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "legacy-canonical-sgxgeth-coexist",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("legacy-canonical-sgxgeth-coexist")?);
         let mut canonical = canonical_submission(sgxgeth_remote_route(), false);
         let canonical_identity = request_identity_for_test(&canonical)?;
         let canonical_fingerprint = canonical_identity.as_str();
@@ -3927,9 +3891,7 @@ mod tests {
 
     #[tokio::test]
     async fn running_sp1_network_record_is_replaced_after_local_route_change() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "running-sp1-network-to-local",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("running-sp1-network-to-local")?);
         let recorder = Arc::new(RecordingEngine::new());
         let state = test_state_with_engines(
             Arc::clone(&runtime),
@@ -3982,9 +3944,7 @@ mod tests {
 
     #[tokio::test]
     async fn completed_sp1_artifact_is_not_reused_across_routes() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "completed-sp1-local-to-network",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("completed-sp1-local-to-network")?);
         let requested_route = CanonicalProofRoute::new(
             PipelineRoute::new(crate::config::GuestSystem::Sp1, RunnerKind::Network),
             PipelineKey::ShastaSp1,
@@ -4039,9 +3999,7 @@ mod tests {
 
     #[tokio::test]
     async fn completed_sp1_root_accepts_compressed_proposal_artifact() -> Result<()> {
-        let runtime = RuntimeManager::new(unique_test_runtime_root(
-            "completed-sp1-compressed-proposal",
-        ))?;
+        let runtime = RuntimeManager::new("completed-sp1-compressed-proposal")?;
         let route = PipelineRoute::new(crate::config::GuestSystem::Sp1, RunnerKind::Network);
         let mut metadata = task_metadata_with_stage(None);
         metadata.proof_type = ProofType::Sp1;
@@ -4112,7 +4070,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn clearing_aggregate_outboxes_preserves_shared_proposal_until_last_root() -> Result<()> {
-        let runtime = RuntimeManager::new(unique_test_runtime_root("shared-proposal-outbox"))?;
+        let runtime = RuntimeManager::new("shared-proposal-outbox")?;
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
         let mut aggregate_metadata = task_metadata_with_stage(Some("aggregate"));
@@ -4240,9 +4198,9 @@ mod tests {
 
     #[tokio::test]
     async fn replacement_swaps_only_the_observed_root_projection() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
+        let runtime = Arc::new(RuntimeManager::new(
             "replacement-preserves-shared-proposal",
-        ))?);
+        )?);
         let pipeline = PipelineKey::ShastaNative;
         let request = test_proposal_request(42);
         let shared_task_ref = proposal_task_ref(pipeline, &request);
@@ -4344,9 +4302,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_replacement_commits_one_successor_projection() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "concurrent-root-replacement",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("concurrent-root-replacement")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = test_proposal_request(42);
         let proof_ref = proposal_task_ref(pipeline, &request);
@@ -4500,9 +4456,7 @@ mod tests {
 
     #[tokio::test]
     async fn stale_replacement_does_not_return_a_conflicting_root() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "stale-replacement-conflict",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("stale-replacement-conflict")?);
         let route = native_local_route();
         let mut submission = canonical_submission(route, false);
         submission.public_task_id = "replacement-conflict-root".to_string();
@@ -4540,9 +4494,7 @@ mod tests {
     #[tokio::test]
     async fn replacement_registers_fresh_task_when_retention_removed_the_observed_root()
     -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "replacement-after-retention",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("replacement-after-retention")?);
         let route = native_local_route();
         let mut submission = canonical_submission(route, false);
         submission.public_task_id = "replacement-after-retention-root".to_string();
@@ -4654,8 +4606,7 @@ mod tests {
     #[tokio::test]
     async fn native_proposal_task_id_is_reused_across_aggregate_flags() {
         let route = native_local_route();
-        let runtime =
-            RuntimeManager::new(unique_test_runtime_root("plan-task-id")).expect("runtime manager");
+        let runtime = RuntimeManager::new("plan-task-id").expect("runtime manager");
         let single_submission = canonical_submission(route, false);
         let single_fingerprint =
             request_fingerprint_for_test(&single_submission).expect("single fingerprint");
@@ -4703,9 +4654,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_recovery_restores_pending_runtime_task_without_attachment() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "startup-pending-recovery",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("startup-pending-recovery")?);
         let submission = canonical_submission(native_local_route(), false);
         let fingerprint = request_fingerprint_for_test(&submission)?;
         let plan = build_submission_plan(&submission, &fingerprint)
@@ -4742,9 +4691,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_rejects_noncanonical_metadata_before_recovery() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "startup-metadata-hard-cut",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("startup-metadata-hard-cut")?);
         let submission = canonical_submission(native_local_route(), false);
         let fingerprint = request_fingerprint_for_test(&submission)?;
         let plan = build_submission_plan(&submission, &fingerprint)
@@ -4777,9 +4724,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_recovery_preserves_provider_checkpoint_without_attachment() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "startup-provider-checkpoint",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("startup-provider-checkpoint")?);
         let mut metadata = task_metadata_with_stage(Some("prove"));
         set_test_proposal_runtime(
             &mut metadata,
@@ -4821,9 +4766,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_recovery_leaves_failed_runtime_task_for_client_retry() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "startup-failed-recovery",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("startup-failed-recovery")?);
         let submission = canonical_submission(native_local_route(), false);
         let fingerprint = request_fingerprint_for_test(&submission)?;
         let plan = build_submission_plan(&submission, &fingerprint)
@@ -4877,9 +4820,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_root_cannot_attach_a_recovered_execution_plan() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "cancelled-root-attach-fence",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("cancelled-root-attach-fence")?);
         let submission = canonical_submission(native_local_route(), false);
         let fingerprint = request_fingerprint_for_test(&submission)?;
         let plan = build_submission_plan(&submission, &fingerprint)
@@ -4959,9 +4900,7 @@ mod tests {
 
     #[tokio::test]
     async fn completed_root_skips_a_late_execution_attachment() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "completed-root-attach-fence",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("completed-root-attach-fence")?);
         let submission = canonical_submission(native_local_route(), false);
         let fingerprint = request_fingerprint_for_test(&submission)?;
         let plan = build_submission_plan(&submission, &fingerprint)
@@ -5003,9 +4942,7 @@ mod tests {
 
     #[tokio::test]
     async fn draining_runtime_cannot_attach_a_recovered_execution_plan() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "draining-root-attach-fence",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("draining-root-attach-fence")?);
         let submission = canonical_submission(native_local_route(), false);
         let fingerprint = request_fingerprint_for_test(&submission)?;
         let plan = build_submission_plan(&submission, &fingerprint)
@@ -5084,8 +5021,7 @@ mod tests {
     #[tokio::test]
     async fn aggregate_plan_keeps_one_graph_shape_when_a_proposal_is_cached() -> Result<()> {
         let route = native_local_route();
-        let runtime = RuntimeManager::new(unique_test_runtime_root("mixed-cache-plan"))
-            .expect("runtime manager");
+        let runtime = RuntimeManager::new("mixed-cache-plan").expect("runtime manager");
         let submission = canonical_multi_submission(route);
         let first_request = ProposalTaskRequest {
             proposal_id: 7,
@@ -5167,7 +5103,7 @@ mod tests {
     #[tokio::test]
     async fn aggregate_admission_does_not_depend_on_cached_artifact_lifetime() -> Result<()> {
         let route = native_local_route();
-        let runtime = RuntimeManager::new(unique_test_runtime_root("cached-admission-race"))?;
+        let runtime = RuntimeManager::new("cached-admission-race")?;
         let submission = canonical_multi_submission(route);
         let first_request = ProposalTaskRequest {
             proposal_id: 7,
@@ -5231,10 +5167,8 @@ mod tests {
     #[tokio::test]
     async fn aggregate_recovery_preserves_the_original_execution_graph() -> Result<()> {
         let route = native_local_route();
-        let runtime = Arc::new(
-            RuntimeManager::new(unique_test_runtime_root("aggregate-recovery-artifacts"))
-                .expect("runtime manager"),
-        );
+        let runtime =
+            Arc::new(RuntimeManager::new("aggregate-recovery-artifacts").expect("runtime manager"));
         let submission = canonical_multi_submission(route);
         let request_fingerprint = request_fingerprint_for_test(&submission)?;
         let plan =
@@ -5290,10 +5224,8 @@ mod tests {
     #[tokio::test]
     async fn aggregate_recovery_reenqueues_missing_proposal_artifacts() -> Result<()> {
         let route = native_local_route();
-        let runtime = Arc::new(
-            RuntimeManager::new(unique_test_runtime_root("aggregate-recovery-missing"))
-                .expect("runtime manager"),
-        );
+        let runtime =
+            Arc::new(RuntimeManager::new("aggregate-recovery-missing").expect("runtime manager"));
         let submission = canonical_multi_submission(route);
         let request_fingerprint = request_fingerprint_for_test(&submission)?;
         let plan =
@@ -5333,8 +5265,7 @@ mod tests {
     #[tokio::test]
     async fn corrupt_proof_artifact_does_not_change_plan_and_fails_read() -> Result<()> {
         let route = native_local_route();
-        let runtime = RuntimeManager::new(unique_test_runtime_root("corrupt-cache-plan"))
-            .expect("runtime manager");
+        let runtime = RuntimeManager::new("corrupt-cache-plan").expect("runtime manager");
         let submission = canonical_submission(route, true);
         let request = ProposalTaskRequest {
             proposal_id: 7,
@@ -5401,8 +5332,7 @@ mod tests {
 
     #[tokio::test]
     async fn published_artifact_without_lifecycle_registration_is_not_readable() -> Result<()> {
-        let runtime =
-            RuntimeManager::new(unique_test_runtime_root("artifact-registration-recovery"))?;
+        let runtime = RuntimeManager::new("artifact-registration-recovery")?;
         let proof = valid_native_proof();
         runtime
             .publish_proof_artifact_bytes(
@@ -5441,7 +5371,7 @@ mod tests {
 
     #[tokio::test]
     async fn sp1_network_artifact_without_lifecycle_registration_is_not_readable() -> Result<()> {
-        let runtime = RuntimeManager::new(unique_test_runtime_root("sp1-network-artifact-route"))?;
+        let runtime = RuntimeManager::new("sp1-network-artifact-route")?;
         let route = CanonicalProofRoute::new(
             PipelineRoute::new(crate::config::GuestSystem::Sp1, RunnerKind::Network),
             PipelineKey::ShastaSp1,
@@ -5525,9 +5455,7 @@ mod tests {
 
     #[tokio::test]
     async fn v4_clear_prover_authorizes_before_parsing_body() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "v4-clear-auth-before-body",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("v4-clear-auth-before-body")?);
         let state = test_state_with_acl(Arc::clone(&runtime), []);
         let request = Request::builder()
             .method("POST")
@@ -5545,9 +5473,7 @@ mod tests {
 
     #[tokio::test]
     async fn v4_submit_is_open_when_submit_acl_feature_is_disabled() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "v4-submit-open-without-submit-acl",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("v4-submit-open-without-submit-acl")?);
         let state = test_state_with_acl(Arc::clone(&runtime), []);
         let request = Request::builder()
             .method("POST")
@@ -5808,9 +5734,7 @@ mod tests {
     async fn risc0_client_v4_disabled_rejects_before_admission_and_status_is_backlog_only()
     -> Result<()> {
         assert!(!Config::default().prover.risc0.enabled);
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "client-v4-disabled",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("client-v4-disabled")?);
         let engine = Arc::new(RecordingEngine::new());
         let app = client_v4_app(Arc::clone(&runtime), Arc::clone(&engine), false);
         for (aggregate, checkpoint) in [(false, true), (false, false), (true, true)] {
@@ -5850,9 +5774,7 @@ mod tests {
     #[tokio::test]
     async fn risc0_client_v4_proposal_and_aggregation_poll_to_root_proof() -> Result<()> {
         for (aggregate, checkpoint) in [(false, true), (false, false), (true, true)] {
-            let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-                "client-v4-poll",
-            ))?);
+            let runtime = Arc::new(RuntimeManager::new("client-v4-poll")?);
             let engine = Arc::new(RecordingEngine::new());
             let app = client_v4_app(Arc::clone(&runtime), Arc::clone(&engine), true);
             let payload = risc0_client_v4_payload(aggregate, checkpoint);
@@ -5978,9 +5900,7 @@ mod tests {
 
     #[tokio::test]
     async fn risc0_client_v4_backlog_clear_requires_acl_and_preserves_sp1() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "client-v4-clear",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("client-v4-clear")?);
         let (app, spies) = client_v4_backlog_fixture(Arc::clone(&runtime)).await?;
         let (risc0_engine, risc0_owner) = spies.get(&PipelineKey::ShastaRisc0).expect("RISC0 spy");
         let (sp1_engine, _) = spies.get(&PipelineKey::ShastaSp1).expect("SP1 spy");
@@ -6070,14 +5990,6 @@ mod tests {
         Ok(())
     }
 
-    fn unique_test_runtime_root(prefix: &str) -> std::path::PathBuf {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        std::env::temp_dir().join(format!("raiko2-{prefix}-{unique}"))
-    }
-
     fn proposal_status(status: ProofStatus, proof: Option<&str>) -> ProposalStatus {
         ProposalStatus {
             index: 0,
@@ -6123,8 +6035,7 @@ mod tests {
             Arc::new(config),
             Arc::new(factory),
             Arc::new(
-                RuntimeManager::new(unique_test_runtime_root("resolve-engine-network-runtime"))
-                    .expect("runtime manager"),
+                RuntimeManager::new("resolve-engine-network-runtime").expect("runtime manager"),
             ),
         );
 

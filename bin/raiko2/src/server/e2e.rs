@@ -32,7 +32,6 @@ use super::fixture::{
     engine_observer, native_fixture_engine_for_pipeline, risc0_fixture_engine,
     risc0_fixture_engine_with_observer, sp1_fixture_engine, spawn_chain_id_rpc,
     state_with_observed_risc0_fixture_engine, state_with_observed_sp1_fixture_engine,
-    unique_runtime_root,
 };
 use super::state::{AppState, StaticPipelineFactory};
 use super::task_metadata::{
@@ -230,10 +229,7 @@ fn v4_acl_app(keys: Vec<ServerAclKey>) -> Router {
     let state = AppState::from_parts(
         Arc::new(config),
         Arc::new(StaticPipelineFactory::default()),
-        Arc::new(
-            RuntimeManager::new(unique_runtime_root("raiko2-e2e-v4-submit-acl"))
-                .expect("runtime manager"),
-        ),
+        Arc::new(RuntimeManager::new("raiko2-e2e-v4-submit-acl").expect("runtime manager")),
     );
     app::build_router(state)
 }
@@ -242,7 +238,7 @@ fn app_with_default_config(runtime_label: &str) -> Router {
     let state = AppState::from_parts(
         Arc::new(Config::default()),
         Arc::new(StaticPipelineFactory::default()),
-        Arc::new(RuntimeManager::new(unique_runtime_root(runtime_label)).expect("runtime manager")),
+        Arc::new(RuntimeManager::new(runtime_label).expect("runtime manager")),
     );
     app::build_router(state)
 }
@@ -469,10 +465,7 @@ async fn e2e_ready_ok_with_matching_chain_id() {
     let state = AppState::from_parts(
         Arc::new(config),
         Arc::new(StaticPipelineFactory::default()),
-        Arc::new(
-            RuntimeManager::new(unique_runtime_root("raiko2-e2e-ready-runtime"))
-                .expect("runtime manager"),
-        ),
+        Arc::new(RuntimeManager::new("raiko2-e2e-ready-runtime").expect("runtime manager")),
     );
     let app = app::build_router(state);
 
@@ -976,8 +969,7 @@ async fn e2e_ready_fails_when_l1_chain_id_mismatches() {
         Arc::new(config),
         Arc::new(StaticPipelineFactory::default()),
         Arc::new(
-            RuntimeManager::new(unique_runtime_root("raiko2-e2e-ready-l1-mismatch-runtime"))
-                .expect("runtime manager"),
+            RuntimeManager::new("raiko2-e2e-ready-l1-mismatch-runtime").expect("runtime manager"),
         ),
     );
     let app = app::build_router(state);
@@ -1079,8 +1071,7 @@ async fn e2e_ready_fails_when_l2_witness_chain_id_mismatches() {
         Arc::new(config),
         Arc::new(StaticPipelineFactory::default()),
         Arc::new(
-            RuntimeManager::new(unique_runtime_root("raiko2-e2e-ready-l2-witness-runtime"))
-                .expect("runtime manager"),
+            RuntimeManager::new("raiko2-e2e-ready-l2-witness-runtime").expect("runtime manager"),
         ),
     );
     let app = app::build_router(state);
@@ -1123,8 +1114,7 @@ async fn e2e_ready_fails_when_sp1_verification_is_disabled() {
         Arc::new(config),
         Arc::new(StaticPipelineFactory::default()),
         Arc::new(
-            RuntimeManager::new(unique_runtime_root("raiko2-e2e-ready-sp1-verify-runtime"))
-                .expect("runtime manager"),
+            RuntimeManager::new("raiko2-e2e-ready-sp1-verify-runtime").expect("runtime manager"),
         ),
     );
     let app = app::build_router(state);
@@ -1165,8 +1155,7 @@ async fn e2e_ready_checks_sp1_when_risc0_local_is_enabled() {
         Arc::new(config),
         Arc::new(StaticPipelineFactory::default()),
         Arc::new(
-            RuntimeManager::new(unique_runtime_root("raiko2-e2e-ready-multi-zk-runtime"))
-                .expect("runtime manager"),
+            RuntimeManager::new("raiko2-e2e-ready-multi-zk-runtime").expect("runtime manager"),
         ),
     );
     let app = app::build_router(state);
@@ -1240,8 +1229,18 @@ async fn e2e_v4_submit_rejects_unknown_proof_types_and_fields() {
 #[tokio::test]
 async fn e2e_v4_task_id_is_scoped_to_runtime_namespace() {
     let mut task_ids = Vec::new();
-    for _ in 0..2 {
-        let app = app_with_risc0_fixture_engine(base_config(), risc0_fixture_engine(json!({})));
+    for namespace in ["namespace-a", "namespace-b"] {
+        let mut factory = StaticPipelineFactory::default();
+        factory.insert(
+            "taiko_dev/ethereum",
+            PipelineKey::ShastaRisc0,
+            Arc::new(risc0_fixture_engine(json!({}))),
+        );
+        let app = app::build_router(AppState::from_parts(
+            Arc::new(base_config()),
+            Arc::new(factory),
+            Arc::new(RuntimeManager::new(namespace).expect("runtime manager")),
+        ));
         task_ids.push(submit_v4(&app, v4_batch_request("risc0", 3, 3, false)).await);
     }
 

@@ -21,8 +21,6 @@ pub struct ProverConfig {
     pub sgx: RemoteProverConfig,
     /// Remote SGXGETH prover configuration.
     pub sgxgeth: RemoteProverConfig,
-    /// Request sampling policy for `proof_type=zk_any`.
-    pub zk_any: ZkAnyConfig,
     /// Dedicated Etna devnet profile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub etna: Option<EtnaProverConfig>,
@@ -147,14 +145,6 @@ impl ProverConfig {
             }
             #[cfg(feature = "etna-host")]
             etna.validate()?;
-        }
-
-        self.zk_any.validate()?;
-        if self.zk_any.sp1.is_some() && !self.is_enabled(ProofType::Sp1) {
-            bail!("prover.zk_any.sp1 requires prover.sp1.enabled=true");
-        }
-        if self.zk_any.risc0.is_some() && !self.is_enabled(ProofType::Risc0) {
-            bail!("prover.zk_any.risc0 requires prover.risc0.enabled=true");
         }
 
         Ok(())
@@ -436,76 +426,6 @@ fn validate_route(proof_type: ProofType, runner: RunnerKind) -> std::result::Res
     }
 }
 
-/// Server-side request sampling configuration for `proof_type=zk_any`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
-pub struct ZkAnyConfig {
-    pub sp1: Option<ZkAnyTargetConfig>,
-    pub risc0: Option<ZkAnyTargetConfig>,
-}
-
-impl ZkAnyConfig {
-    pub fn validate(&self) -> Result<()> {
-        let mut total_probability = 0.0f64;
-
-        for (proof_type, target) in self.targets() {
-            if !target.probability.is_finite() {
-                bail!("prover.zk_any.{proof_type}.probability must be finite");
-            }
-            if !(0.0..=1.0).contains(&target.probability) {
-                bail!("prover.zk_any.{proof_type}.probability must be between 0 and 1");
-            }
-            total_probability += target.probability;
-        }
-
-        if total_probability > 1.0 {
-            bail!("prover.zk_any total probability must be less than or equal to 1");
-        }
-
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn targets(&self) -> Vec<(&'static str, &ZkAnyTargetConfig)> {
-        let mut targets = Vec::new();
-        if let Some(sp1) = self.sp1.as_ref() {
-            targets.push(("sp1", sp1));
-        }
-        if let Some(risc0) = self.risc0.as_ref() {
-            targets.push(("risc0", risc0));
-        }
-        targets
-    }
-
-    #[must_use]
-    pub fn sampling_entries(&self) -> Vec<(ProofType, ZkAnyTargetConfig)> {
-        let mut entries = Vec::new();
-        if let Some(sp1) = self.sp1.as_ref() {
-            entries.push((ProofType::Sp1, sp1.clone()));
-        }
-        if let Some(risc0) = self.risc0.as_ref() {
-            entries.push((ProofType::Risc0, risc0.clone()));
-        }
-        entries
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ZkAnyTargetConfig {
-    pub probability: f64,
-    pub per_day: u64,
-}
-
-impl Default for ZkAnyTargetConfig {
-    fn default() -> Self {
-        Self {
-            probability: 0.0,
-            per_day: 0,
-        }
-    }
-}
-
 /// SP1 configuration plus host-level enablement.
 #[derive(Debug, Clone, Default)]
 pub struct Sp1ProverConfig {
@@ -654,9 +574,7 @@ const fn default_risc0_execution_po2() -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ProverConfig, ProverRoutesOverride, Sp1ExecutionMode, ZkAnyConfig, ZkAnyTargetConfig,
-    };
+    use super::{ProverConfig, ProverRoutesOverride, Sp1ExecutionMode};
     use raiko2_pipeline::RunnerKind;
     use raiko2_primitives::ProofType;
     use raiko2_prover::sp1_config::ProverMode as Sp1ProverMode;
@@ -916,106 +834,6 @@ runner = "remote"
                 "unexpected error for {legacy_field}: {err}"
             );
         }
-    }
-
-    #[test]
-    fn zk_any_config_rejects_probability_above_one() {
-        let config = ZkAnyConfig {
-            sp1: Some(ZkAnyTargetConfig {
-                probability: 1.1,
-                per_day: 0,
-            }),
-            risc0: None,
-        };
-
-        assert!(
-            config
-                .validate()
-                .expect_err("invalid probability should fail")
-                .to_string()
-                .contains("prover.zk_any.sp1.probability")
-        );
-    }
-
-    #[test]
-    fn zk_any_config_rejects_total_probability_above_one() {
-        let config = ZkAnyConfig {
-            sp1: Some(ZkAnyTargetConfig {
-                probability: 0.6,
-                per_day: 0,
-            }),
-            risc0: Some(ZkAnyTargetConfig {
-                probability: 0.5,
-                per_day: 0,
-            }),
-        };
-
-        assert!(
-            config
-                .validate()
-                .expect_err("invalid probability sum should fail")
-                .to_string()
-                .contains("total probability")
-        );
-    }
-
-    #[test]
-    fn prover_config_accepts_valid_zk_any_policy() {
-        let mut config = config_with_routes("risc0/local,sp1/local");
-        config.zk_any = ZkAnyConfig {
-            sp1: Some(ZkAnyTargetConfig {
-                probability: 0.3,
-                per_day: 100,
-            }),
-            risc0: Some(ZkAnyTargetConfig {
-                probability: 0.4,
-                per_day: 0,
-            }),
-        };
-        config.sp1.prover = Sp1ProverMode::Local;
-
-        config.validate().expect("valid zk_any policy");
-    }
-
-    #[test]
-    fn zk_any_rejects_disabled_sp1_target() {
-        let mut config = config_with_routes("risc0/local");
-        config.zk_any = ZkAnyConfig {
-            sp1: Some(ZkAnyTargetConfig {
-                probability: 0.5,
-                per_day: 0,
-            }),
-            risc0: None,
-        };
-
-        let err = config
-            .validate()
-            .expect_err("zk_any must not target a disabled SP1 route");
-        assert!(
-            err.to_string()
-                .contains("prover.zk_any.sp1 requires prover.sp1.enabled=true")
-        );
-    }
-
-    #[test]
-    fn zk_any_rejects_disabled_risc0_target() {
-        let mut config = config_with_routes("sp1/local");
-        config.zk_any = ZkAnyConfig {
-            sp1: None,
-            risc0: Some(ZkAnyTargetConfig {
-                probability: 0.5,
-                per_day: 0,
-            }),
-        };
-        config.sp1.prover = Sp1ProverMode::Local;
-
-        let err = config
-            .validate()
-            .expect_err("zk_any must not target a disabled RISC0 route");
-        assert!(
-            err.to_string()
-                .contains("prover.zk_any.risc0 requires prover.risc0.enabled=true")
-        );
     }
 
     #[test]

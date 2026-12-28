@@ -93,7 +93,7 @@ pub struct Cli {
 #[cfg(feature = "fixture-server")]
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Run a local fixture-backed HTTP server for manual v3 testing
+    /// Run a local fixture-backed HTTP server for manual API testing
     FixtureServer(FixtureServerArgs),
 }
 

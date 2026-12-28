@@ -2142,18 +2142,14 @@ fn now_ms() -> i64 {
 mod tests {
     use super::*;
     use crate::server::task_metadata::{
-        AggregateInputProofArtifact, ProposalTask, RuntimeMetadata, aggregate_task_ref,
-        proposal_task_ref, stage_task_ref,
+        ProposalTask, RuntimeMetadata, aggregate_task_ref, proposal_task_ref, stage_task_ref,
     };
     use crate::server::telemetry;
     use async_trait::async_trait;
     use raiko2_engine::{AggregationTaskRequest, ProposalTaskRequest};
     use raiko2_pipeline::PipelineKey;
     use raiko2_primitives::ProofType;
-    use raiko2_prover::{
-        Sp1FulfillmentStrategy, Sp1NetworkMode, Sp1NetworkSubmissionProgress,
-        sp1_config::ExecutionMode,
-    };
+    use raiko2_prover::{Sp1FulfillmentStrategy, Sp1NetworkMode, Sp1NetworkSubmissionProgress};
     use raiko2_runtime::test_support::{
         MemoryProofArtifactStore, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
         RuntimeStateWriteResult, RuntimeStoreScope,
@@ -2645,12 +2641,10 @@ mod tests {
                     proof_type: pipeline.proof_type(),
                     requested_proof_type: None,
                     prover_type: None,
-                    execution_mode: None,
                     aggregate_requested: false,
                     proposals: vec![proposal_metadata_task(pipeline, request)],
                     aggregate_task_id: None,
                     aggregate_request: None,
-                    aggregate_input_artifacts: Vec::new(),
                     runtime: RuntimeMetadata::default(),
                 })?,
                 request_fingerprint: format!("request-{task_id}"),
@@ -2692,12 +2686,10 @@ mod tests {
             proof_type: ProofType::Sp1,
             requested_proof_type: None,
             prover_type: None,
-            execution_mode: Some(ExecutionMode::Prove),
             aggregate_requested: true,
             proposals: vec![proposal_metadata_task(pipeline, &request)],
             aggregate_task_id: Some(aggregate_ref),
             aggregate_request: Some(aggregate_request),
-            aggregate_input_artifacts: Vec::new(),
             runtime: RuntimeMetadata::default(),
         };
         let artifact_refs = publication_proof_artifact_refs(&metadata, pipeline);
@@ -2821,12 +2813,10 @@ mod tests {
             proof_type: ProofType::Sp1,
             requested_proof_type: None,
             prover_type: None,
-            execution_mode: Some(ExecutionMode::Prove),
             aggregate_requested: true,
             proposals: vec![proposal_metadata_task(pipeline, &request)],
             aggregate_task_id: Some(aggregate_task_ref(pipeline, &aggregate_request)),
             aggregate_request: Some(aggregate_request),
-            aggregate_input_artifacts: Vec::new(),
             runtime: RuntimeMetadata::default(),
         };
         runtime
@@ -3260,19 +3250,13 @@ mod tests {
             proof_type: ProofType::Native,
             requested_proof_type: None,
             prover_type: None,
-            execution_mode: None,
             aggregate_requested: true,
-            proposals: Vec::new(),
+            proposals: vec![
+                proposal_metadata_task(pipeline, &proposal_request_with_id(42)),
+                proposal_metadata_task(pipeline, &proposal_request_with_id(43)),
+            ],
             aggregate_task_id: Some(proof_ref.clone()),
             aggregate_request: Some(request.clone()),
-            aggregate_input_artifacts: vec![
-                AggregateInputProofArtifact {
-                    proof_ref: "aggregate-cleanup-pending-input-42".to_string(),
-                },
-                AggregateInputProofArtifact {
-                    proof_ref: "aggregate-cleanup-pending-input-43".to_string(),
-                },
-            ],
             runtime: RuntimeMetadata::default(),
         };
         runtime
@@ -3800,7 +3784,6 @@ mod tests {
                     proof_type: ProofType::Sp1,
                     requested_proof_type: None,
                     prover_type: None,
-                    execution_mode: Some(ExecutionMode::Prove),
                     aggregate_requested: false,
                     proposals: vec![
                         proposal_metadata_task(pipeline, &first_request),
@@ -3808,7 +3791,6 @@ mod tests {
                     ],
                     aggregate_task_id: None,
                     aggregate_request: None,
-                    aggregate_input_artifacts: Vec::new(),
                     runtime: RuntimeMetadata::default(),
                 })?,
                 request_fingerprint: "task-public-multi-proposal".into(),
@@ -3941,7 +3923,6 @@ mod tests {
                     proof_type: ProofType::Sp1,
                     requested_proof_type: None,
                     prover_type: None,
-                    execution_mode: Some(ExecutionMode::Prove),
                     aggregate_requested: false,
                     proposals: vec![ProposalTask {
                         proposal_id: 42,
@@ -3954,7 +3935,6 @@ mod tests {
                     }],
                     aggregate_task_id: None,
                     aggregate_request: None,
-                    aggregate_input_artifacts: Vec::new(),
                     runtime: RuntimeMetadata::default(),
                 })?,
                 request_fingerprint: "task-public-sp1".into(),
@@ -4624,7 +4604,6 @@ mod tests {
                     proof_type: ProofType::Sp1,
                     requested_proof_type: None,
                     prover_type: None,
-                    execution_mode: Some(ExecutionMode::Prove),
                     aggregate_requested: false,
                     proposals: vec![
                         ProposalTask {
@@ -4648,7 +4627,6 @@ mod tests {
                     ],
                     aggregate_task_id: None,
                     aggregate_request: None,
-                    aggregate_input_artifacts: Vec::new(),
                     runtime: RuntimeMetadata::default(),
                 })?,
                 request_fingerprint: "task-public-sp1-load".into(),
@@ -4731,42 +4709,33 @@ mod tests {
             pipeline: PipelineKey::ShastaSp1,
             request: aggregate_request.clone(),
         });
-        let task_ref = aggregate_task_ref(PipelineKey::ShastaSp1, &aggregate_request);
+        let pipeline = PipelineKey::ShastaSp1;
+        let metadata = TaskMetadata {
+            etna: None,
+            network_pair: "taiko_dev/ethereum".to_string(),
+            network: "taiko_dev".to_string(),
+            l1_network: "ethereum".to_string(),
+            proof_type: ProofType::Sp1,
+            requested_proof_type: None,
+            prover_type: None,
+            aggregate_requested: true,
+            proposals: vec![
+                proposal_metadata_task(pipeline, &proposal_request_with_id(42)),
+                proposal_metadata_task(pipeline, &proposal_request_with_id(43)),
+            ],
+            aggregate_task_id: Some(aggregate_task_ref(pipeline, &aggregate_request)),
+            aggregate_request: Some(aggregate_request.clone()),
+            runtime: RuntimeMetadata::default(),
+        };
         runtime
             .register_task(TaskRegistration {
                 task_id: "task_public_sp1_aggregate".to_string(),
-                pipeline_key: PipelineKey::ShastaSp1,
+                pipeline_key: pipeline,
                 route: "sp1/network".parse::<PipelineRoute>().expect("parse route"),
                 task_kind: "hoodi_batch".to_string(),
                 network_pair: "taiko_dev/ethereum".into(),
-                artifact_refs: vec![
-                    task_ref.clone(),
-                    "aggregate-input-42".to_string(),
-                    "aggregate-input-43".to_string(),
-                ],
-                metadata: serde_json::to_value(TaskMetadata {
-                    etna: None,
-                    network_pair: "taiko_dev/ethereum".to_string(),
-                    network: "taiko_dev".to_string(),
-                    l1_network: "ethereum".to_string(),
-                    proof_type: ProofType::Sp1,
-                    requested_proof_type: None,
-                    prover_type: None,
-                    execution_mode: Some(ExecutionMode::Prove),
-                    aggregate_requested: true,
-                    proposals: vec![],
-                    aggregate_task_id: Some(task_ref),
-                    aggregate_request: Some(aggregate_request.clone()),
-                    aggregate_input_artifacts: vec![
-                        AggregateInputProofArtifact {
-                            proof_ref: "aggregate-input-42".to_string(),
-                        },
-                        AggregateInputProofArtifact {
-                            proof_ref: "aggregate-input-43".to_string(),
-                        },
-                    ],
-                    runtime: RuntimeMetadata::default(),
-                })?,
+                artifact_refs: publication_proof_artifact_refs(&metadata, pipeline),
+                metadata: serde_json::to_value(metadata)?,
                 request_fingerprint: "task-public-sp1-aggregate".into(),
             })
             .await?;
@@ -4853,7 +4822,6 @@ mod tests {
             proof_type: ProofType::Native,
             requested_proof_type: None,
             prover_type: None,
-            execution_mode: None,
             aggregate_requested: false,
             proposals: vec![ProposalTask {
                 proposal_id: 42,
@@ -4866,7 +4834,6 @@ mod tests {
             }],
             aggregate_task_id: None,
             aggregate_request: None,
-            aggregate_input_artifacts: Vec::new(),
             runtime: RuntimeMetadata::default(),
         };
         metadata.mark_stage_started(&preflight_ref, "preflight", now_ms() - 1_000);

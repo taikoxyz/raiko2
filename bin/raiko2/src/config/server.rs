@@ -35,10 +35,6 @@ pub struct ServerAclKey {
 pub enum ServerAclFeature {
     #[serde(rename = "admin")]
     Admin,
-    #[serde(rename = "admin.ballot.read")]
-    AdminBallotRead,
-    #[serde(rename = "admin.ballot.write")]
-    AdminBallotWrite,
     #[serde(rename = "prover.submit")]
     ProverSubmit,
     #[serde(rename = "prover.clear")]

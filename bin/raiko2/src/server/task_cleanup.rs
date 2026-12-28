@@ -3062,7 +3062,6 @@ mod tests {
             proof_type: pipeline_key.proof_type(),
             requested_proof_type: None,
             prover_type: None,
-            execution_mode: None,
             aggregate_requested: false,
             proposals: vec![ProposalTask {
                 proposal_id: request.proposal_id,
@@ -3075,7 +3074,6 @@ mod tests {
             }],
             aggregate_task_id: None,
             aggregate_request: None,
-            aggregate_input_artifacts: Vec::new(),
             runtime: RuntimeMetadata::default(),
         }
     }

@@ -727,7 +727,7 @@ pub(crate) fn app_with_risc0_fixture_engine(config: Config, engine: Risc0Fixture
         PipelineKey::ShastaRisc0,
         engine,
     );
-    app::build_router_with_legacy_v3_for_tests(state)
+    app::build_router(state)
 }
 
 #[cfg(test)]
@@ -735,7 +735,7 @@ pub(crate) fn app_with_observed_risc0_fixture_engine(
     config: Config,
 ) -> (Router, Risc0FixtureEngine) {
     let (state, engine) = state_with_observed_risc0_fixture_engine(config);
-    (app::build_router_with_legacy_v3_for_tests(state), engine)
+    (app::build_router(state), engine)
 }
 
 #[cfg(test)]
@@ -801,7 +801,7 @@ pub(crate) fn app_with_observed_native_fixture_engine(
     );
     let state = AppState::from_parts(Arc::new(config), Arc::new(factory), runtime);
 
-    (app::build_router_with_legacy_v3_for_tests(state), engine)
+    (app::build_router(state), engine)
 }
 
 pub(crate) async fn spawn_chain_id_rpc(

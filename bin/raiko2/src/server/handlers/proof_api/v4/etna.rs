@@ -232,7 +232,6 @@ fn registration_for_job(
         proof_type: ProofType::Sgx,
         requested_proof_type: Some("sgx".to_owned()),
         prover_type: None,
-        execution_mode: None,
         aggregate_requested: false,
         proposals: Vec::new(),
         etna: Some(EtnaTaskMetadata {
@@ -242,7 +241,6 @@ fn registration_for_job(
         }),
         aggregate_task_id: None,
         aggregate_request: None,
-        aggregate_input_artifacts: Vec::new(),
         runtime: RuntimeMetadata::default(),
     };
     Ok(TaskRegistration {

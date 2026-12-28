@@ -174,18 +174,6 @@ timeout_ms = 300000
 # reading the generation's origin state. Set 0 for state lookups only.
 # max_fallback_log_blocks = 100000
 
-# Optional request sampling policy for proof_type=zk_any.
-# When disabled or not drawn, the server returns data.status = "zk_any_not_drawn"
-# and does not register a task.
-#
-# [prover.zk_any.sp1]
-# probability = 0.05
-# per_day = 8
-#
-# [prover.zk_any.risc0]
-# probability = 0.05
-# per_day = 8
-
 [queue]
 workers = 6
 maintenance_interval_ms = 200

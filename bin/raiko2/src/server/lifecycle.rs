@@ -5,8 +5,8 @@ use raiko2_engine::EngineExecutionPlan;
 use raiko2_queue::{DetachMode, DetachOutcome, RootOwner};
 use raiko2_runtime::{
     ArtifactExpectation, ExactDeleteResult, PendingPublicationExpectation, ProofArtifactKey,
-    ProofArtifactPrecondition, ProofArtifactRecord, RunnerStatus, RuntimeManager,
-    RuntimeMutationOutcome, RuntimeTaskRecord, TaskLifetime, TaskRegistration,
+    ProofArtifactRecord, RunnerStatus, RuntimeManager, RuntimeMutationOutcome, RuntimeTaskRecord,
+    TaskLifetime, TaskRegistration,
 };
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -216,14 +216,12 @@ impl ProofLifecycle {
         &self,
         expected: &RuntimeTaskRecord,
         registration: TaskRegistration,
-        artifact_preconditions: &[ProofArtifactPrecondition],
         replacement_engine: &Arc<dyn EngineHandle>,
         replacement_plan: EngineExecutionPlan,
     ) -> Result<Option<RuntimeTaskRecord>> {
         self.replace_root(
             expected,
             registration,
-            artifact_preconditions,
             Some((replacement_engine, replacement_plan)),
         )
         .await
@@ -236,14 +234,13 @@ impl ProofLifecycle {
         expected: &RuntimeTaskRecord,
         registration: TaskRegistration,
     ) -> Result<Option<RuntimeTaskRecord>> {
-        self.replace_root(expected, registration, &[], None).await
+        self.replace_root(expected, registration, None).await
     }
 
     async fn replace_root(
         &self,
         expected: &RuntimeTaskRecord,
         registration: TaskRegistration,
-        artifact_preconditions: &[ProofArtifactPrecondition],
         execution: Option<(&Arc<dyn EngineHandle>, EngineExecutionPlan)>,
     ) -> Result<Option<RuntimeTaskRecord>> {
         let previous_engine = self
@@ -253,11 +250,7 @@ impl ProofLifecycle {
         let gate_guard = gate.lock().await;
         let Some(replacement) = self
             .runtime
-            .replace_task_if_unchanged_with_artifact_preconditions(
-                expected,
-                registration,
-                artifact_preconditions,
-            )
+            .replace_task_if_unchanged_with_artifact_preconditions(expected, registration, &[])
             .await?
         else {
             return Ok(None);
@@ -543,51 +536,6 @@ impl ProofLifecycle {
             .retained_pending_publication_failures
             .saturating_add(finalized.skipped_pending_publications);
         Ok(outcome)
-    }
-
-    /// Removes one unchanged root and its exact queue projection as one lifecycle transition.
-    pub(crate) async fn remove(
-        &self,
-        record: &RuntimeTaskRecord,
-        mode: DetachMode,
-    ) -> Result<(
-        RuntimeMutationOutcome,
-        DetachOutcome<raiko2_engine::EngineTaskKey>,
-    )> {
-        let engine = self
-            .pipelines
-            .get(&record.network_pair, record.pipeline_key);
-        let gate = self.runtime.execution_lifecycle_gate();
-        let gate = gate.lock().await;
-        let outcome = self.runtime.retire_task_if_unchanged(record, None).await?;
-        if !matches!(
-            outcome,
-            RuntimeMutationOutcome::Applied | RuntimeMutationOutcome::AlreadyApplied
-        ) {
-            return Ok((outcome, DetachOutcome::not_attached(mode)));
-        }
-        let detached: Result<_> = if let Some(engine) = engine {
-            engine
-                .detach_execution(
-                    RootOwner::new(record.task_id.clone(), record.incarnation_id),
-                    mode,
-                )
-                .await
-                .map_err(anyhow::Error::from)
-        } else {
-            Ok(DetachOutcome::not_attached(mode))
-        };
-        let removal = match detached {
-            Ok(detached) => self
-                .runtime
-                .remove_task_if_current(&record.lifetime())
-                .await
-                .map(|removed| (removed, detached)),
-            Err(error) => Err(error),
-        };
-        drop(gate);
-        let publication_cleanup = self.runtime.release_task_pending_publications(record).await;
-        finish_lifecycle_effect(removal, publication_cleanup)
     }
 }
 

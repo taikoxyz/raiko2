@@ -253,6 +253,7 @@ impl RpcConfig {
     }
 
     /// Resolve a single allowed pair by public network names.
+    #[cfg(any(test, feature = "etna-host"))]
     pub fn resolve_pair(&self, network: &str, l1_network: &str) -> Result<ResolvedNetworkPair> {
         self.resolved_pairs()?
             .into_iter()

@@ -9,17 +9,17 @@ use axum::{
 };
 #[cfg(test)]
 use raiko2_pipeline::{PipelineKey, PipelineRoute};
+use raiko2_primitives::{L2BlockRange, ProofType};
 use std::sync::Arc;
 
 use super::super::proof_types::v4 as wire;
 use super::{
-    ApiData, ApiError, ApiOk, AppState, BatchProofType, BatchShastaRequest,
-    CanonicalBatchSubmission, ClearProverStatus, EngineHandle, ProofStatus, ProverStatus,
-    ProverTaskScope, PublicProverArgs, ServerAclFeature, ShastaProposal, TaskData,
-    authorize_acl_feature_with_rate_limit, authorize_optional_acl_feature_with_rate_limit,
-    build_canonical_batch_submission, build_submission_plan, clear_prover_tasks,
-    collect_prover_status, handle_created_batch_task, handle_existing_batch_task, load_task_data,
-    register_batch_task, replace_existing_batch_task, resolve_engine,
+    ApiData, ApiError, ApiOk, AppState, CanonicalBatchSubmission, CanonicalProposal, EngineHandle,
+    ProofStatus, ProverStatus, ServerAclFeature, TaskData, authorize_acl_feature_with_rate_limit,
+    authorize_optional_acl_feature_with_rate_limit, build_canonical_batch_submission,
+    build_submission_plan, clear_prover_tasks, collect_prover_status, handle_created_batch_task,
+    handle_existing_batch_task, load_task_data, operation_status, proposal_pair,
+    register_batch_task, replace_existing_batch_task, resolve_engine, validate_shasta_proposal_id,
 };
 #[cfg(test)]
 use super::{TaskMetadata, parse_task_metadata};
@@ -99,12 +99,10 @@ pub(crate) async fn get_prover_status(
     query: Result<Query<wire::ProverStatusQuery>, QueryRejection>,
 ) -> Result<Json<ApiOk<ProverStatus>>, Error> {
     let Query(query) = query.map_err(|err| Error::from_query_rejection(&err))?;
-    let (tasks, network, skipped) = collect_prover_status(
-        &state,
-        ProverTaskScope::ProofType(batch_proof_type(query.proof_type)),
-    )
-    .await
-    .map_err(Error::from_api_error)?;
+    let (tasks, network, skipped) =
+        collect_prover_status(&state, canonical_proof_type(query.proof_type))
+            .await
+            .map_err(Error::from_api_error)?;
     let data = ProverStatus {
         clean: tasks.is_clean() && network.is_clean() && skipped.is_clean(),
         tasks,
@@ -128,24 +126,11 @@ pub(crate) async fn clear_prover(
     let Json(req) = Json::<wire::ProverClearRequest>::from_request(req, &state)
         .await
         .map_err(|err| Error::from_json_rejection(&err))?;
-    let ClearProverStatus {
-        status,
-        cancelled,
-        skipped,
-        failed,
-    } = clear_prover_tasks(
-        &state,
-        ProverTaskScope::ProofType(batch_proof_type(req.proof_type)),
-    )
-    .await
-    .map_err(Error::from_api_error)?;
-    let data = wire::ClearProverData {
-        cancelled,
-        skipped,
-        failed,
-    };
+    let data = clear_prover_tasks(&state, canonical_proof_type(req.proof_type))
+        .await
+        .map_err(Error::from_api_error)?;
     Ok(Json(ApiOk {
-        status,
+        status: operation_status(data.failed),
         proof_type: req.proof_type.as_str().to_string(),
         data,
     }))
@@ -285,13 +270,13 @@ impl IntoResponse for ProofRequestError {
     }
 }
 
-const fn batch_proof_type(proof_type: wire::ProofType) -> BatchProofType {
+const fn canonical_proof_type(proof_type: wire::ProofType) -> ProofType {
     match proof_type {
-        wire::ProofType::Native => BatchProofType::Native,
-        wire::ProofType::Risc0 => BatchProofType::Risc0,
-        wire::ProofType::Sp1 => BatchProofType::Sp1,
-        wire::ProofType::Sgx => BatchProofType::Sgx,
-        wire::ProofType::SgxGeth => BatchProofType::SgxGeth,
+        wire::ProofType::Native => ProofType::Native,
+        wire::ProofType::Risc0 => ProofType::Risc0,
+        wire::ProofType::Sp1 => ProofType::Sp1,
+        wire::ProofType::Sgx => ProofType::Sgx,
+        wire::ProofType::SgxGeth => ProofType::SgxGeth,
     }
 }
 
@@ -404,43 +389,42 @@ fn proposal_submission(
     state: &AppState,
     req: &wire::ProofRequest,
 ) -> Result<CanonicalBatchSubmission, Error> {
-    // Translate v4 proof requests into the canonical batch path so routing,
-    // metadata, proposal dependencies, and aggregate requeue stay single-sourced.
-    let proof_type = req.proof_type;
-    let batch_req = BatchShastaRequest {
-        proposals: req
-            .proposals
-            .iter()
-            .map(|proposal| {
-                let l2_block_numbers = collect_inclusive_range(
-                    proposal.l2_block_number_start,
-                    proposal.l2_block_number_end,
-                    "proposals[].l2_block_number_start",
-                    "proposals[].l2_block_number_end",
-                )?;
-                Ok(ShastaProposal {
-                    proposal_id: proposal.proposal_id,
-                    checkpoint: proposal.checkpoint,
-                    l1_inclusion_block_number: proposal.l1_inclusion_block_number,
-                    l2_block_numbers,
-                    last_anchor_block_number: proposal.last_anchor_block_number,
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?,
-        proof_type: batch_proof_type(proof_type),
-        aggregate: req.aggregate,
-        prover: req.prover.map(|addr| addr.to_string()),
-        network: None,
-        l1_network: None,
-        blob_proof_type: None,
-        graffiti: None,
-        prover_args: PublicProverArgs::default(),
-    };
+    let pair = proposal_pair(state).map_err(Error::from_api_error)?;
+    let proposals = req
+        .proposals
+        .iter()
+        .map(canonicalize_proposal)
+        .collect::<Result<Vec<_>, _>>()?;
+    build_canonical_batch_submission(
+        state,
+        pair,
+        canonical_proof_type(req.proof_type),
+        req.aggregate,
+        req.prover.map(|addr| addr.to_string()),
+        proposals,
+    )
+    .map_err(Error::from_api_error)
+}
 
-    let submission = build_canonical_batch_submission(state, batch_req)
-        .map_err(Error::from_api_error)?
-        .ok_or_else(|| Error::unsupported_proof_type("proof type was not selected"))?;
-    Ok(submission)
+fn canonicalize_proposal(proposal: &wire::ProposalRequest) -> Result<CanonicalProposal, Error> {
+    validate_shasta_proposal_id("proposal.proposal_id", proposal.proposal_id)
+        .map_err(Error::from_api_error)?;
+    Ok(CanonicalProposal {
+        proposal_id: proposal.proposal_id,
+        checkpoint: proposal.checkpoint,
+        l1_inclusion_block_number: proposal.l1_inclusion_block_number,
+        l2_block_numbers: collect_inclusive_range(
+            proposal.l2_block_number_start,
+            proposal.l2_block_number_end,
+            "proposals[].l2_block_number_start",
+            "proposals[].l2_block_number_end",
+        )?,
+        l2_block_range: L2BlockRange {
+            start: proposal.l2_block_number_start,
+            end: proposal.l2_block_number_end,
+        },
+        last_anchor_block_number: proposal.last_anchor_block_number,
+    })
 }
 
 struct ProposalIdentity<'a> {
@@ -488,7 +472,7 @@ impl RequestIdentity for ProposalIdentity<'_> {
         sink.str("prover_config", &self.prover_config_json);
         sink.str(
             "requested_proof_type",
-            submission.requested_proof_type.as_str(),
+            &submission.route.proof_type().to_string(),
         );
         sink.opt_str("prover", submission.prover.as_deref());
         sink.bool("aggregate_requested", submission.aggregate_requested);
@@ -534,7 +518,7 @@ impl RequestIdentity for ProposalIdentity<'_> {
     }
 }
 
-fn proposal_request_fingerprint(
+pub(super) fn proposal_request_fingerprint(
     environment: &str,
     namespace: &str,
     submission: &CanonicalBatchSubmission,
@@ -571,23 +555,18 @@ async fn submit_submission(
                     state,
                     &submission.pair.key,
                     submission.route.pipeline_key(),
-                    submission.requested_proof_type.as_str(),
+                    submission.route.proof_type(),
                 )?;
-                replace_existing_batch_task(
-                    state,
-                    submission,
-                    &existing,
-                    Some(request_fingerprint),
-                )
-                .await
-                .map_err(Error::from_api_error)?;
+                replace_existing_batch_task(state, submission, &existing, request_fingerprint)
+                    .await
+                    .map_err(Error::from_api_error)?;
                 return Ok(submission.public_task_id.clone());
             }
             return Err(Error::request_conflict(
                 "same proof task id was submitted with different proof input",
             ));
         }
-        handle_existing_batch_task(state, submission, existing, Some(request_fingerprint))
+        handle_existing_batch_task(state, submission, existing, request_fingerprint)
             .await
             .map_err(Error::from_api_error)?;
         return Ok(submission.public_task_id.clone());
@@ -597,7 +576,7 @@ async fn submit_submission(
         state,
         &submission.pair.key,
         submission.route.pipeline_key(),
-        submission.requested_proof_type.as_str(),
+        submission.route.proof_type(),
     )?;
     let plan =
         build_submission_plan(submission, request_fingerprint).map_err(Error::from_api_error)?;
@@ -616,7 +595,7 @@ async fn submit_submission(
                     "same proof task id was submitted with different proof input",
                 ));
             }
-            handle_existing_batch_task(state, submission, existing, Some(request_fingerprint))
+            handle_existing_batch_task(state, submission, existing, request_fingerprint)
                 .await
                 .map_err(Error::from_api_error)?;
         }
@@ -662,18 +641,6 @@ fn proof_status_string(status: &ProofStatus) -> String {
 }
 
 #[cfg(test)]
-pub(super) fn proposal_request_fingerprint_for_test(
-    submission: &CanonicalBatchSubmission,
-) -> Result<String, Error> {
-    Ok(
-        proposal_request_fingerprint("test", "raiko2-test", submission)
-            .map_err(Error::from_api_error)?
-            .as_str()
-            .to_string(),
-    )
-}
-
-#[cfg(test)]
 mod tests {
     use super::super::{AggregateStatus, ProposalStatus, RootRuntime, RuntimeRunnerStatus};
     use super::*;
@@ -682,6 +649,7 @@ mod tests {
     use crate::server::task_metadata::RuntimeMetadata;
     use raiko2_engine::EngineTaskId;
     use raiko2_primitives::Proof;
+    use raiko2_primitives_shasta::instance::SHASTA_PROPOSAL_ID_MAX;
     use raiko2_queue::TaskStoreError;
     use raiko2_runtime::{
         ProofArtifactRegistration, RunnerStatus as RuntimeTaskRunnerStatus, RuntimeManager,
@@ -786,13 +754,30 @@ mod tests {
 
         let submission = proposal_submission(&state, &req).expect("canonical submission");
 
-        assert!(matches!(
-            submission.requested_proof_type,
-            BatchProofType::Native
-        ));
         assert_eq!(submission.route.pipeline_key(), PipelineKey::ShastaNative);
         assert_eq!(submission.route.route.to_string(), "native/local");
         assert!(submission.aggregate_requested);
+    }
+
+    #[test]
+    fn canonicalize_proposal_rejects_uint48_overflow() {
+        let Err(err) = canonicalize_proposal(&wire::ProposalRequest {
+            proposal_id: SHASTA_PROPOSAL_ID_MAX + 1,
+            checkpoint: None,
+            l1_inclusion_block_number: 1,
+            l2_block_number_start: 1,
+            l2_block_number_end: 1,
+            last_anchor_block_number: 0,
+        }) else {
+            panic!("proposal id overflow must fail");
+        };
+
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(
+            err.message.contains("uint48"),
+            "unexpected error: {}",
+            err.message
+        );
     }
 
     #[tokio::test]
@@ -834,14 +819,12 @@ mod tests {
             network: submission.pair.network.clone(),
             l1_network: submission.pair.l1_network.clone(),
             proof_type: submission.route.proof_type(),
-            requested_proof_type: Some(submission.requested_proof_type.as_str().to_string()),
+            requested_proof_type: Some(submission.route.proof_type().to_string()),
             prover_type: submission.prover_type,
-            execution_mode: submission.execution_mode,
             aggregate_requested: false,
             proposals: Vec::new(),
             aggregate_task_id: None,
             aggregate_request: None,
-            aggregate_input_artifacts: Vec::new(),
             runtime: RuntimeMetadata::default(),
         };
         runtime
@@ -1167,7 +1150,6 @@ mod tests {
             etna: None,
             route: "shasta/sp1".to_string(),
             prover_type: None,
-            execution_mode: None,
             status: ProofStatus::Completed,
             network: "taiko_dev".to_string(),
             l1_network: "ethereum".to_string(),

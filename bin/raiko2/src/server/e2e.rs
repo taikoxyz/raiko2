@@ -518,7 +518,11 @@ async fn e2e_v4_submit_requires_submit_acl_key() {
 async fn e2e_removed_routes_are_not_registered() {
     let app = app_with_default_config("raiko2-e2e-removed-routes");
 
-    for uri in ["/v3/proof/batch/shasta", "/proof/batch/shasta"] {
+    for uri in [
+        "/v3/proof/batch/shasta",
+        "/proof/batch/shasta",
+        "/admin/ballot",
+    ] {
         let (status, body) = post_raw_json_text_with_optional_api_key(&app, uri, None, "{}").await;
         assert_eq!(
             (status, body.as_str()),
@@ -1498,27 +1502,30 @@ async fn e2e_v4_aggregate_reuses_cached_proposal_proof() {
 
 #[tokio::test]
 async fn e2e_v4_rejects_sp1_config_the_hosted_api_does_not_serve() {
-    let cases: [(&str, fn(&mut Config), &str); 3] = [
+    for (route, mode, verify, message) in [
         (
             "sp1/local",
-            |config| config.prover.sp1.mode = Sp1ExecutionMode::Execute,
+            Sp1ExecutionMode::Execute,
+            true,
             "sp1.mode=execute is not supported by the proof API",
         ),
         (
             "sp1/local",
-            |config| config.prover.sp1.verify = false,
+            Sp1ExecutionMode::Prove,
+            false,
             "sp1.mode=prove requires sp1.verify=true on the hosted API",
         ),
         (
             "sp1/network",
-            |_| {},
+            Sp1ExecutionMode::Prove,
+            true,
             "sp1 network verification is not enabled for network pair taiko_dev/ethereum",
         ),
-    ];
-    for (route, change, message) in cases {
+    ] {
         let mut config = base_config();
         set_prover_routes(&mut config, route);
-        change(&mut config);
+        config.prover.sp1.mode = mode;
+        config.prover.sp1.verify = verify;
         let engine = sp1_fixture_engine(json!({}));
         let app = app::build_router(app_with_engine(
             config,
@@ -1598,8 +1605,6 @@ async fn e2e_task_status_falls_back_to_runtime_metadata_without_mutating_runtime
     };
     let proposal_ref = proposal_task_ref(PipelineKey::ShastaSp1, &proposal_request);
     let mut metadata = TaskMetadata {
-        aggregate_input_artifacts: Vec::new(),
-        execution_mode: None,
         etna: None,
         network_pair: "taiko_dev/ethereum".to_string(),
         network: "taiko_dev".to_string(),
@@ -1776,8 +1781,6 @@ async fn e2e_completed_task_recovers_root_proof_from_artifact_store() {
     };
     let proof_ref = proposal_task_ref(PipelineKey::ShastaRisc0, &proposal_request);
     let metadata = TaskMetadata {
-        aggregate_input_artifacts: Vec::new(),
-        execution_mode: None,
         etna: None,
         network_pair: "taiko_dev/ethereum".to_string(),
         network: "taiko_dev".to_string(),

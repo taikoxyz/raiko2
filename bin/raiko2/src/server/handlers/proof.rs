@@ -6,5 +6,5 @@ mod proof_route;
 mod proof_types;
 
 pub(crate) use proof_api::{
-    restore_pending_runtime_state, v3, v4, validate_persisted_runtime_task_metadata,
+    restore_pending_runtime_state, v4, validate_persisted_runtime_task_metadata,
 };

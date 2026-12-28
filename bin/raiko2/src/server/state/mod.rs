@@ -55,7 +55,6 @@ type NativeSpec = ShastaSpec<NativeProver, NativeBackend, NetworkProvider>;
 type Gaiko2Spec = ShastaSpec<Gaiko2Prover, NativeBackend, NetworkProvider>;
 
 use super::lifecycle::ProofLifecycle;
-use super::sampling::ZkAnySampler;
 use super::task_cleanup::spawn_runtime_cleanup_loop;
 use super::telemetry::{
     PreflightCacheMetricsObserver, record_startup_cleanup_failure, record_startup_cleanup_report,
@@ -95,7 +94,6 @@ pub struct AppState {
     pub pipelines: Arc<dyn PipelineFactory>,
     pub runtime: Arc<RuntimeManager>,
     pub(crate) lifecycle: ProofLifecycle,
-    pub zk_any_sampler: Arc<Mutex<ZkAnySampler>>,
     pub(crate) acl_rate_limiter: Arc<AclRateLimiter>,
     background_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
@@ -477,14 +475,12 @@ impl AppState {
         runtime: Arc<RuntimeManager>,
     ) -> Self {
         runtime.set_lifecycle_observer(runtime_lifecycle_observer());
-        let zk_any_sampler = Arc::new(Mutex::new(ZkAnySampler::from_config(&config.prover.zk_any)));
         let lifecycle = ProofLifecycle::new(Arc::clone(&runtime), Arc::clone(&pipelines));
         Self {
             config,
             pipelines,
             runtime,
             lifecycle,
-            zk_any_sampler,
             acl_rate_limiter: Arc::new(AclRateLimiter::default()),
             background_tasks: Arc::new(Mutex::new(Vec::new())),
         }

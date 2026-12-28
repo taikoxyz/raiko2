@@ -19,7 +19,7 @@ pub use preflight::PreflightConfig;
 pub(crate) use prover::EtnaNetwork;
 #[cfg(feature = "etna-host")]
 pub(crate) use prover::EtnaProverConfig;
-pub use prover::{ProverConfig, ZkAnyConfig, ZkAnyTargetConfig};
+pub use prover::ProverConfig;
 pub use queue::QueueConfig;
 pub use raiko2_pipeline::{GuestSystem, RunnerKind};
 pub use rpc::{NetworkPairConfig, ResolvedNetworkPair, RpcConfig};

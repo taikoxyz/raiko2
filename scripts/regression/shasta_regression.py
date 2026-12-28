@@ -4,7 +4,7 @@ from pathlib import Path
 import json
 import sys
 import subprocess
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 import requests
 import argparse
 import logging
@@ -168,53 +168,50 @@ def missing_preflight_metadata(span: Dict[str, int]) -> List[str]:
     ]
 
 
-def rpc_call(rpc_url: str, method: str, params: List, timeout: int) -> Optional[Dict]:
-    try:
-        response = requests.post(
-            rpc_url,
-            json={"jsonrpc": "2.0", "method": method, "params": params, "id": 1},
-            timeout=timeout,
-        )
-        response.raise_for_status()
-        return response.json()
-    except Exception as err:
-        logger = logging.getLogger("shasta_regression")
-        logger.debug(
-            "RPC call failed: url=%s method=%s params=%s timeout=%s error=%s",
-            rpc_url,
-            method,
-            params,
-            timeout,
-            err,
-        )
-        return None
+RPC_ATTEMPTS = 3
 
 
-def get_l2_block(rpc_url: str, block_number: int, timeout: int) -> Optional[Dict]:
-    payload = rpc_call(
+def rpc_call(rpc_url: str, method: str, params: List, timeout: int) -> Any:
+    """Return the result of a call for data that must exist.
+
+    The discovery below would read an empty result as the edge of a proposal.
+    """
+    reason = ""
+    for attempt in range(RPC_ATTEMPTS):
+        time.sleep(attempt)
+        try:
+            response = requests.post(
+                rpc_url,
+                json={"jsonrpc": "2.0", "method": method, "params": params, "id": 1},
+                timeout=timeout,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("result") is not None:
+                return payload["result"]
+            reason = payload.get("error") or "empty result"
+        except requests.RequestException as err:
+            # The text of the error can contain the RPC URL and its key.
+            reason = type(err).__name__
+    raise RuntimeError(f"{method} {params} failed {RPC_ATTEMPTS} times: {reason}")
+
+
+def get_l2_block(rpc_url: str, block_number: int, timeout: int) -> Dict:
+    return rpc_call(
         rpc_url, "eth_getBlockByNumber", [hex(block_number), False], timeout
     )
-    if not payload:
-        return None
-    return payload.get("result")
 
 
 def get_latest_l2_block_number(rpc_url: str, timeout: int) -> int:
-    payload = rpc_call(rpc_url, "eth_blockNumber", [], timeout)
-    if not payload:
-        return 0
-    return int(payload.get("result", "0x0"), 16)
+    return int(rpc_call(rpc_url, "eth_blockNumber", [], timeout), 16)
 
 
 def discover_proposal_spans_from_l2_range(
     rpc_url: str, start: int, end: int, timeout: int
 ) -> List[Dict[str, int]]:
-    blocks: List[Dict] = []
-    for num in range(start, end + 1):
-        block = get_l2_block(rpc_url, num, timeout)
-        if block:
-            blocks.append(block)
-    return discover_proposal_spans_from_blocks(blocks)
+    return discover_proposal_spans_from_blocks(
+        get_l2_block(rpc_url, num, timeout) for num in range(start, end + 1)
+    )
 
 
 def run_command(cmd: List[str]) -> subprocess.CompletedProcess:
@@ -485,8 +482,6 @@ def proposal_id_for_block(
     rpc_url: str, block_number: int, timeout: int
 ) -> Optional[int]:
     block = get_l2_block(rpc_url, block_number, timeout)
-    if not block:
-        return None
     return extract_proposal_id_from_extradata(block.get("extraData", ""))
 
 
@@ -598,41 +593,40 @@ def main() -> int:
         logger.error("%s", message)
         return 2
 
-    if args.proposal_metadata:
-        try:
+    summary_range = None
+    try:
+        if args.proposal_metadata:
             selected = load_proposal_metadata(args.proposal_metadata)
-        except ValueError as err:
-            logger.error("%s", err)
-            return 2
-        summary_range = None
-        summary_proposals = [span["proposal_id"] for span in selected]
-    elif range_tuple:
-        expanded_start, expanded_end, start_pid, end_pid = (
-            expand_range_to_proposal_boundaries(
-                l2_rpc, range_tuple[0], range_tuple[1], timeout
+        elif range_tuple:
+            expanded_start, expanded_end, start_pid, end_pid = (
+                expand_range_to_proposal_boundaries(
+                    l2_rpc, range_tuple[0], range_tuple[1], timeout
+                )
             )
-        )
-        logger.info(
-            "Resolved range %s:%s (proposals %s..%s)",
-            expanded_start,
-            expanded_end,
-            start_pid,
-            end_pid,
-        )
-        selected = discover_proposal_spans_from_l2_range(
-            l2_rpc, expanded_start, expanded_end, timeout
-        )
-        summary_range = f"{expanded_start}:{expanded_end}"
-        summary_proposals = [span["proposal_id"] for span in selected]
-    elif args.count:
-        selected = discover_latest_completed_proposal_spans_from_l2(
-            l2_rpc, args.count, timeout, MAX_SCAN_DEFAULT
-        )
-        summary_range = None
-        summary_proposals = [span["proposal_id"] for span in selected]
-    else:
-        logger.error("Either --range, --count, or --proposal-metadata must be provided.")
+            logger.info(
+                "Resolved range %s:%s (proposals %s..%s)",
+                expanded_start,
+                expanded_end,
+                start_pid,
+                end_pid,
+            )
+            selected = discover_proposal_spans_from_l2_range(
+                l2_rpc, expanded_start, expanded_end, timeout
+            )
+            summary_range = f"{expanded_start}:{expanded_end}"
+        elif args.count:
+            selected = discover_latest_completed_proposal_spans_from_l2(
+                l2_rpc, args.count, timeout, MAX_SCAN_DEFAULT
+            )
+        else:
+            logger.error(
+                "Either --range, --count, or --proposal-metadata must be provided."
+            )
+            return 2
+    except (RuntimeError, ValueError) as err:
+        logger.error("%s", err)
         return 2
+    summary_proposals = [span["proposal_id"] for span in selected]
 
     logger.info("Selected %s proposals", len(selected))
     summary = {

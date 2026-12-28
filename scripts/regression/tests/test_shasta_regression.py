@@ -5,6 +5,8 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+import requests
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from shasta_regression import load_config, output_paths
@@ -221,12 +223,25 @@ class TestChainSpecCache(unittest.TestCase):
 
 
 class TestRpcCall(unittest.TestCase):
-    def test_rpc_call_handles_request_error(self):
+    def test_persistent_failure_raises_without_the_rpc_url(self):
         from shasta_regression import rpc_call
 
-        with mock.patch("shasta_regression.requests.post") as post:
-            post.side_effect = Exception("boom")
-            self.assertIsNone(rpc_call("http://rpc", "eth_blockNumber", [], 1))
+        empty = mock.Mock(**{"json.return_value": {"result": None}})
+        refused = mock.Mock(**{"json.return_value": {"error": {"message": "limit"}}})
+        offline = requests.ConnectionError("cannot reach http://rpc/key")
+        for reply, reason in [
+            (empty, "empty result"),
+            (refused, "limit"),
+            (offline, "ConnectionError"),
+        ]:
+            with (
+                self.subTest(reason),
+                mock.patch("shasta_regression.time.sleep"),
+                mock.patch("shasta_regression.requests.post", side_effect=[reply] * 3),
+                self.assertRaisesRegex(RuntimeError, reason) as raised,
+            ):
+                rpc_call("http://rpc/key", "eth_blockNumber", [], 1)
+            self.assertNotIn("http://rpc/key", str(raised.exception))
 
 
 class TestCountValidation(unittest.TestCase):
@@ -283,7 +298,7 @@ class TestRangeExpansion(unittest.TestCase):
         def extradata(pid: int) -> str:
             return f"0x4b{pid:012x}"
 
-        block_map = {}
+        block_map = {7: {"number": 7, "extraData": extradata(99)}}
         for num in range(8, 13):
             block_map[num] = {"number": num, "extraData": extradata(100)}
         for num in range(13, 16):
@@ -339,6 +354,45 @@ class TestCompletedProposalSpanDiscovery(unittest.TestCase):
                 {"proposal_id": 2, "l2_start": 4, "l2_end": 6, "block_count": 3},
             ],
         )
+
+    def test_one_empty_reply_does_not_move_a_span(self):
+        from shasta_regression import discover_latest_completed_proposal_spans_from_l2
+
+        def discover(empty_call=None):
+            calls = 0
+
+            def post(_url, json, timeout):
+                nonlocal calls
+                calls += 1
+                result = "0x12c"
+                if json["method"] == "eth_getBlockByNumber":
+                    number = int(json["params"][0], 16)
+                    proposal_id = 7 + (number >= 100) + (number >= 240)
+                    result = {
+                        "number": hex(number),
+                        "extraData": f"0x4b{proposal_id:012x}",
+                    }
+                if calls == empty_call:
+                    result = None
+                return mock.Mock(**{"json.return_value": {"result": result}})
+
+            with (
+                mock.patch("shasta_regression.time.sleep"),
+                mock.patch("shasta_regression.requests.post", side_effect=post),
+            ):
+                spans = discover_latest_completed_proposal_spans_from_l2(
+                    "http://rpc", count=1, timeout=1
+                )
+            return spans, calls
+
+        expected = [
+            {"proposal_id": 8, "l2_start": 100, "l2_end": 239, "block_count": 140}
+        ]
+        spans, calls = discover()
+        self.assertEqual(spans, expected)
+        for empty_call in range(1, calls + 1):
+            with self.subTest(empty_call=empty_call):
+                self.assertEqual(discover(empty_call)[0], expected)
 
 
 if __name__ == "__main__":

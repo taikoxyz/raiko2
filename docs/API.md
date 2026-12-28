@@ -209,15 +209,8 @@ Proposal validation and proving support Unzen and later only. The proposal times
 witness block timestamp must be at or after the built-in Unzen activation for the input chain.
 Pre-Unzen inputs are rejected before parent-state reads or block replay.
 
-Proof submission is asynchronous. Legacy `/v3/*` and `/proof/*` compatibility routes are kept in
-the codebase for short-term reference, but are not mounted by the default server router. The legacy
-`POST /proof/*` responses intentionally match old `raiko` v3 response shapes and do not expose
-raiko2 task IDs. When those routes are mounted in tests or a temporary compatibility build,
-operators can:
-
-- query `GET /v3/proof/report` for all root task IDs and full root-task views
-- poll `GET /v3/tasks/{id}` for one full root-task view
-- query `GET /v3/proof/list` for completed root tasks with final proof material
+Proof submission is asynchronous. Repeat the submission request or poll `GET /v4/tasks/{id}` to
+follow a task.
 
 The public API surface is:
 
@@ -238,8 +231,6 @@ ACL-protected API surface requires an `x-api-key` whose ACL allows the listed fe
 - `GET /v4/tasks/{id}` requires `prover.submit` when a `prover.submit` or `admin` ACL
   key is configured
 - `POST /v4/prover/clear` requires `prover.clear`
-- `GET /admin/ballot` requires `admin.ballot.read`
-- `POST /admin/ballot` requires `admin.ballot.write`
 
 ACL key `id` and `key` values must be unique. ACL keys may set `rate_limit_per_minute`,
 which defaults to `200` requests per minute when omitted. ACL-protected endpoints return
@@ -247,7 +238,7 @@ which defaults to `200` requests per minute when omitted. ACL-protected endpoint
 When no ACL key allows `prover.submit`, the v4 submit and task lookup endpoints are public and
 not rate-limited. Configure a `prover.submit` or `admin` key to protect that surface.
 
-`/v1/...` routes are removed.
+`/v1/*`, `/v3/*` and `/proof/*` routes are removed.
 
 ## Health
 
@@ -333,19 +324,6 @@ lock-registry sweep's live/dead observations, swept entries, exact proof delete 
 `Invalidated` records, and publication rejected while exact cleanup is pending. Artifact keys,
 generations, hashes, task IDs, and proposal IDs are deliberately excluded from metric labels.
 
-## Admin Ballot
-
-```http
-GET /admin/ballot
-POST /admin/ballot
-x-api-key: <server.acl.keys[].key with allow=["admin.ballot.read" or "admin.ballot.write"]>
-```
-
-These endpoints mirror old `raiko` dynamic ballot control for `proof_type=zk_any`. `GET` requires
-`admin.ballot.read`; `POST` requires `admin.ballot.write`. The payload is a JSON object whose
-keys are `Sp1` and `Risc0`, and whose values are `[probability, per_day]` tuples. Only those two
-proof types are accepted.
-
 ## V4 Prover API Spec
 
 V4 uses explicit proof types for proposal proving, aggregation and Etna range
@@ -390,7 +368,7 @@ V4 error envelope:
 ```
 
 The v4 proof request endpoint (`POST /v4/proof/proposal`) returns request errors with HTTP 200 and
-this JSON envelope, matching the v3 polling style. Only source HTTP 400 and 409 errors are rewritten
+this JSON envelope. Only source HTTP 400 and 409 errors are rewritten
 to HTTP 200 on this proof request endpoint.
 Authentication, authorization, missing-feature/not-found, rate-limit, and server-side failures keep
 their HTTP status codes. Etna submission and the other v4 endpoints use the
@@ -403,7 +381,7 @@ V4 error codes for proposal submission and common task operations:
 | Error | Source HTTP | Proof Request HTTP | Description |
 | --- | --- | --- | --- |
 | `missing_proof_type` | 400 | 200 | `proof_type` is required. |
-| `invalid_proof_type` | 400 | 200 | `proof_type` is syntactically invalid or a policy/fallback type such as `zk_any`. |
+| `invalid_proof_type` | 400 | 200 | `proof_type` is not one of the types listed above. |
 | `unsupported_proof_type` | 400 or 503 | 200 or 503 | The requested concrete proof type is valid v4 input but unavailable in this server configuration, or the configured backend is unavailable. |
 | `invalid_request` | 400 | 200 | The request body is malformed or contains endpoint-incompatible fields. |
 | `not_found` | 404 | 404 | The route exists, but the requested server feature is not enabled. |
@@ -423,7 +401,6 @@ Common proof submission fields:
 Common proof-type validation:
 
 - Missing `proof_type` returns `missing_proof_type`.
-- `proof_type=zk_any` returns `invalid_proof_type`.
 - Unknown proof type strings return `invalid_proof_type`.
 - Any valid concrete `proof_type` whose self-contained prover table is disabled returns
   `unsupported_proof_type`.
@@ -432,7 +409,6 @@ Common proof-type validation:
 
 Proof submission validation:
 
-- Legacy v3 fields outside the v4 request shape return `invalid_request`.
 - Unknown request body fields return `invalid_request`.
 
 Proof submission response shape:
@@ -559,7 +535,7 @@ Polling and idempotency:
 - Requests with corrected proof-input fields, for example after an L1 reorg changes
   `l1_inclusion_block_number` or `checkpoint`, get a different root task ID because the normalized
   request fingerprint changes.
-- `aggregate=true` uses the same v3-style batch admission model: missing proposal proofs are
+- `aggregate=true` needs no earlier proposal requests: missing proposal proofs are
   registered as dependencies in the same request, and a recoverable repeated request may re-enqueue
   proposal or aggregation work according to the persisted root state.
 
@@ -577,7 +553,6 @@ Validation:
   most 100,000 L2 blocks.
 - The total expanded L2 block count across all `proposals[]` entries may not exceed 100,000.
 - Mixed-proof-type aggregation is not supported.
-- `aggregate=true` requires a concrete proof type; `zk_any` is not accepted by v4.
 - Top-level legacy fields such as `proposal_id_start`, `proposal_id_end`, `proposal_id`,
   `l2_block_number_start`, `l2_block_number_end`, `network`, `l1_network`, `blob_proof_type`,
   `aggregation_ids`, `proofs`, `graffiti`, and prover-specific argument objects are not accepted by
@@ -611,7 +586,6 @@ Response:
     "task_id": "task_0x1234",
     "route": "sp1/network",
     "prover_type": "network",
-    "execution_mode": "prove",
     "status": "completed",
     "network": "taiko_mainnet",
     "l1_network": "ethereum",
@@ -654,14 +628,14 @@ Response fields:
 | `data.task_id` | string | Opaque root task ID. |
 | `data.route` | string | Resolved route, such as `sp1/network` or `risc0/local`. |
 | `data.prover_type` | string/null | Effective prover mode: `mock`, `local`, or `network`. |
-| `data.execution_mode` | string/null | SP1 execution mode. Proof API tasks use `prove`; `execute` requests are rejected. |
 | `data.status` | string | `pending`, `proving`, `completed`, `failed`, or `cancelled`. |
 | `data.network` | string | Server-configured L2 network. |
 | `data.l1_network` | string | Server-configured L1 network. |
-| `data.runtime` | object/null | Persisted runtime snapshot. |
+| `data.runtime` | object/null | Persisted runtime snapshot. `runner_status` is `allocated`, `running`, `completed`, `failed`, or `cancelled`. `engine_state_present=false` means that the engine holds no live task for this root, so the snapshot is the last stored one. |
 | `data.current_index` | number/null | Current proposal index for multi-proposal roots. |
 | `data.proposals` | array | Proposal task views. |
 | `data.proposals[].l2_block_numbers` | array | L2 block numbers covered by the proposal. |
+| `data.proposals[].runtime`, `data.aggregate.runtime` | object/null | Runner metadata when it exists. SP1 network progress includes `provider_request_id`, `submitted_at`, `expires_at` and the `sp1_*` settings used to resume the same request. |
 | `data.aggregate` | object/null | Aggregation task view, when the root has aggregation. |
 | `data.proof` | string/null | Final root proof hex string when completed. A completed standalone SP1 proposal may be `null` when the canonical artifact is a Compressed proposal payload. |
 | `data.proof_ref` | string/null | Stable persisted proof reference. |
@@ -690,7 +664,6 @@ Validation:
 - Unknown task ID returns `404 task_not_found`.
 - The v4 task response does not include a top-level `proof_type`; inspect `data.route` for the
   resolved route.
-- `aggregation_ids` is not returned by the v4 task response.
 
 ### Query V4 Prover Status
 
@@ -749,10 +722,7 @@ Validation:
 
 Scope:
 
-- `proof_type` selects tasks by their concrete requested backend. This includes tasks submitted through
-  the v3 API (`POST /v3/proof/batch/shasta`, `POST /v3/proof/aggregate`) that resolved to the same
-  concrete `proof_type`. It excludes tasks admitted as `zk_any` and drawn to this backend, which stay
-  grouped under their original `zk_any` request.
+- `proof_type` selects tasks by their requested backend.
 
 ### Clear V4 Prover Backlog
 
@@ -821,12 +791,7 @@ Validation:
 
 Scope:
 
-- `proof_type` cancels tasks by their concrete requested backend. This includes non-terminal tasks
-  submitted through the v3 API (`POST /v3/proof/batch/shasta`, `POST /v3/proof/aggregate`) that
-  resolved to the same concrete `proof_type`. It excludes tasks admitted as `zk_any` and drawn to this
-  backend. If a temporary legacy v3 build admits `zk_any` tasks, they remain grouped under their
-  original `zk_any` request and are cleared through the legacy `POST /v3/prover/clear` route in that
-  legacy build.
+- `proof_type` cancels tasks by their requested backend.
 
 ### Terminal Proof Cleanup
 
@@ -845,497 +810,6 @@ There is intentionally no online range- or prefix-selective terminal-artifact in
 The operational tradeoff is a namespace-wide runtime reset, possible duplicate provider spend, and
 reproving rather than a distributed negative-marker protocol. Add `"preflight"` to startup cleanup
 only when derivation, fork, or witness-generation rules changed.
-
-## Legacy V3 Submit Shasta Batch Proof
-
-This legacy route is not mounted by the default server router.
-
-```http
-POST /v3/proof/batch/shasta
-Content-Type: application/json
-```
-
-Registers a batch root task. The server expands it into proposal prove tasks and, when
-`aggregate=true`, an aggregation task. Configure remote lanes independently through `[prover.sgx]`
-and `[prover.sgxgeth]`; each table owns its `enabled`, `base_url`, and `timeout_ms` values.
-
-### Request
-
-```json
-{
-  "proposals": [
-    {
-      "proposal_id": 42,
-      "checkpoint": {
-        "block_number": 44,
-        "block_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
-        "state_root": "0x0000000000000000000000000000000000000000000000000000000000000000"
-      },
-      "l1_inclusion_block_number": 100,
-      "l2_block_numbers": [42, 43, 44],
-      "last_anchor_block_number": 41
-    }
-  ],
-  "aggregate": true,
-  "proof_type": "sp1",
-  "network": "taiko_hoodi",
-  "l1_network": "hoodi",
-  "sp1": {
-    "mode": "prove",
-    "prover": "network",
-    "verify": true,
-    "network_mode": "reserved",
-    "fulfillment_strategy": "reserved",
-    "skip_simulation": true,
-    "cycle_limit": 1000000000000,
-    "timeout_secs": 7200
-  },
-  "graffiti": "0x0000000000000000000000000000000000000000000000000000000000000000",
-  "prover": "0x0000000000000000000000000000000000000000",
-  "blob_proof_type": "proof_of_equivalence"
-}
-```
-
-### Rules
-
-- `proposals` must not be empty.
-- `aggregate=true` is allowed with a single proposal for backward compatibility with `raiko`.
-- `proposal.l2_block_numbers` must be non-empty, strictly increasing, and contiguous.
-- `proposal.checkpoint` is optional and is validated against the canonical final witness
-  checkpoint when the proof is built.
-- `proposal.l1_inclusion_block_number` is required. The server derives canonical proposal
-  data from RPC; request-time internal manifest overrides are not accepted.
-- `proposal.proposal_id` must fit the on-chain `Proposal.id` `uint48` field.
-- `proposal.last_anchor_block_number` participates in anchor monotonicity validation.
-- `proof_type` mapping:
-  - `native -> native/local` when `prover.native.enabled = true`; otherwise rejected
-  - `sp1 -> sp1/local | sp1/network` from `prover.sp1.enabled` and `prover.sp1.prover`
-  - `risc0 -> risc0/local` from `prover.risc0.enabled`, with
-    `prover_type = mock | local`
-  - `zk_any -> admission-time draw to sp1 or risc0`
-  - `sgx -> sgx/remote` backed by `raiko2-sgx-prover`
-  - `sgxgeth -> sgxgeth/remote` backed by the external geth-backed remote SGX server
-- Each concrete proof type is accepted only when its matching route is enabled.
-- `proof_type=zk_any` is only supported on `POST /v3/proof/batch/shasta`.
-- `proof_type=zk_any` is only valid when `aggregate=false`. It is an admission-time draw for
-  proposal proving. When drawn, the selected concrete proof type (`sp1` or `risc0`) is the
-  canonical route, task key, and proof artifact key.
-- `aggregate=true` requires a concrete `proof_type` such as `sp1`, `risc0`, `sgx`, or `sgxgeth`.
-  Aggregate requests may reuse existing proposal proof artifacts for that concrete proof type.
-- Hosted `proof_type=sp1` batch proposal proving always emits Compressed proofs.
-- Hosted `proof_type=sp1` aggregation always emits a Plonk proof.
-- When a `zk_any` request is not drawn, the server returns HTTP 200 with:
-  - `proof_type = "zk_any"`
-  - `batch_id = first proposal_id`
-  - `data.status = "zk_any_not_drawn"`
-- Request-scoped prover overrides are strict and typed. The public API accepts flattened
-  top-level prover namespaces:
-  - `sp1` is supported
-  - `native`, `risc0`, `sgx`, and `sgxgeth` request-scoped prover args are rejected
-- `proof_type=zk_any` does not accept request-scoped prover args.
-- `network` and `l1_network` are optional for backward compatibility with old `raiko` clients.
-  When omitted, the server uses the first configured entry in `rpc.pairs` as the default pair.
-  If either field is provided, both fields must be provided together.
-- `sp1.mode=execute` is rejected by the proof API because it does not produce the publishable
-  Compressed proposal or final aggregate payload required by the proof lifecycle.
-- `sp1.mode=prove` requires `sp1.verify=true` on the hosted API.
-- `sp1.prover=network` with `sp1.verify=true` requires the selected `(network, l1_network)` pair
-  to declare `sp1_verifier_rpc_url` and `sp1_verifier_address` in server config.
-  `sp1_verifier_address` is the Succinct SP1 verifier gateway used for `ISP1Verifier.verifyProof`,
-  not the Taiko proposal verifier registered in the chain spec.
-- `sp1` network-only settings require `sp1.prover=network`.
-- `sp1.network_mode=mainnet` requires `sp1.fulfillment_strategy=auction`.
-- `sp1.network_mode=reserved` requires `sp1.fulfillment_strategy=reserved` or `hosted`.
-- When provided, `network` and `l1_network` must match an explicitly configured allowed pair.
-- `NETWORK_PRIVATE_KEY` must be present in the server environment when `sp1.prover=network` is
-  used. `sp1.rpc_url` is operator configuration only and is not accepted as a request override.
-
-### Response
-
-`POST /v3/proof/batch/shasta` is idempotent for canonically identical requests.
-
-- The first accepted request returns old-raiko `registered`.
-- A repeated identical request may return:
-  - `data.status = "registered"`
-  - `data.status = "work_in_progress"`
-  - `data.proof` when the proof is ready
-  - `data.status = {"anyhow_error": "..."}` for a terminal stored task failure
-- A failed repeated task is re-enqueued when it failed before remote submission, or when stored
-  remote-submission metadata is sufficient to resume it. This decision is independent of proof type.
-- Request validation errors return old-raiko top-level `status = "error"` with HTTP 200.
-- `GET /v3/proof/report` and `GET /v3/tasks/{id}` remain the raiko2 task-inspection APIs.
-
-```json
-{
-  "status": "ok",
-  "proof_type": "sp1",
-  "data": {
-    "status": "registered"
-  }
-}
-```
-
-Example repeated-request success after completion:
-
-```json
-{
-  "status": "ok",
-  "proof_type": "sp1",
-  "data": {
-    "proof": {
-      "proof": "0x...",
-      "input": null,
-      "quote": null,
-      "uuid": null,
-      "kzg_proof": null,
-      "extra_data": null
-    }
-  }
-}
-```
-
-Example stored task failure:
-
-```json
-{
-  "status": "ok",
-  "proof_type": "sp1",
-  "data": {
-    "status": {
-      "anyhow_error": "..."
-    }
-  }
-}
-```
-
-Example not-drawn response:
-
-```json
-{
-  "status": "ok",
-  "proof_type": "zk_any",
-  "batch_id": 42,
-  "data": {
-    "status": "zk_any_not_drawn"
-  }
-}
-```
-
-## Legacy V3 Submit Aggregate Proof
-
-This legacy route is not mounted by the default server router.
-
-```http
-POST /v3/proof/aggregate
-Content-Type: application/json
-```
-
-Registers an aggregation root task from externally supplied proposal proofs.
-
-### Request
-
-```json
-{
-  "aggregation_ids": [42, 43],
-  "proofs": [
-    {
-      "proof": "0x...",
-      "input": "0x...",
-      "uuid": "...",
-      "extra_data": {}
-    },
-    {
-      "proof": "0x...",
-      "input": "0x...",
-      "uuid": "...",
-      "extra_data": {}
-    }
-  ],
-  "proof_type": "sp1",
-  "network": "taiko_hoodi",
-  "l1_network": "hoodi"
-}
-```
-
-### Rules
-
-- `proofs` must not be empty.
-- Single-proof aggregation is allowed for backward compatibility with `raiko`.
-- `aggregation_ids` is optional for backward compatibility with old `raiko` clients.
-- When provided, `aggregation_ids` must contain exactly one ID per entry in `proofs`.
-- `proof_type` must be a concrete proof type: `risc0`, `sp1`, `sgx`, or `sgxgeth`.
-- `proof_type=zk_any` is not supported for aggregate requests.
-- `network` and `l1_network` are optional for backward compatibility with old `raiko` clients.
-  When omitted, the server uses the first configured entry in `rpc.pairs` as the default pair.
-  If either field is provided, both fields must be provided together.
-- `proof_type=sp1` requires each proof to include `proof`, `input`, `uuid`, and `extra_data`.
-- Hosted `proof_type=sp1` aggregate requests expect Compressed proposal proofs and emit a Plonk
-  aggregation proof.
-- `sp1.mode=prove` requires `sp1.verify=true` on the hosted API.
-- `sp1.prover=network` with `sp1.verify=true` requires pair-level SP1 verifier config on the
-  selected `(network, l1_network)`.
-- Required metadata depends on the selected route:
-  - `native`: `input` + `extra_data`
-  - `sgx` / `sgxgeth`: `input` + `extra_data`
-  - `sp1`: `proof` + `input` + `uuid` + `extra_data`
-  - `risc0/local`: `input` + `uuid` + `quote` + `extra_data`
-
-### Response
-
-```json
-{
-  "status": "ok",
-  "proof_type": "sp1",
-  "data": {
-    "status": "registered"
-  }
-}
-```
-
-Repeated `POST /v3/proof/aggregate` with the same logical request is idempotent. It reuses the
-existing root task and returns the same legacy-compatible `registered` / `work_in_progress` /
-`proof` / stored failure status response semantics as `POST /v3/proof/batch/shasta`.
-
-## Legacy V3 Report All Root Tasks
-
-These legacy routes are not mounted by the default server router.
-
-```http
-GET /v3/proof/report
-GET /proof/report
-```
-
-Returns an array of root-task views in the same shape as `GET /v3/tasks/{id}` `data`, one entry
-per registered root task.
-
-## Legacy V3 List Completed Root Proofs
-
-These legacy routes are not mounted by the default server router.
-
-```http
-GET /v3/proof/list
-GET /proof/list
-```
-
-Returns only root-task views whose root status is `completed` and whose final `proof` field is
-present.
-
-## Legacy V3 Prune All Root Tasks
-
-These legacy routes are not mounted by the default server router.
-
-```http
-POST /v3/proof/prune
-POST /proof/prune
-x-api-key: <server.acl.keys[].key with allow=["admin"]>
-```
-
-Requires an ACL key that allows `admin`.
-
-Removes all registered root tasks and detaches their owner-aware in-process execution projections.
-Reusable proof artifacts in the configured artifact store are retained.
-
-### Response
-
-```json
-{
-  "status": "ok"
-}
-```
-
-## Legacy V3 Query Prover Status
-
-This legacy route is not mounted by the default server router.
-
-```http
-GET /v3/prover/status
-```
-
-Returns queue and external-network activity for non-terminal roots originally submitted with
-`proof_type=zk_any`. Concrete `sp1` or `risc0` tasks created by the admission draw are still grouped
-under the original `zk_any` request for this operator view.
-
-### Response
-
-```json
-{
-  "status": "ok",
-  "data": {
-    "clean": false,
-    "tasks": {
-      "pending": 1,
-      "ready": 0,
-      "retrying": 0,
-      "running": 2,
-      "orphaned": 0
-    },
-    "network": {
-      "sp1": {
-        "inflight_orders": 1
-      }
-    },
-    "skipped": {
-      "invalid_metadata": 0,
-      "unavailable_pipeline": 1,
-      "remote_progress": 0
-    }
-  }
-}
-```
-
-`orphaned` counts non-terminal runtime records without active local queue execution and without
-remote submission progress. The runtime cleanup pass cancels stale orphaned records after the
-seven-day runtime retention window.
-`clean=true` means there are no matching non-terminal queue tasks in `pending`, `ready`,
-`retrying`, `running`, or `orphaned` state, no resumable SP1 network submissions, and
-no skipped non-terminal roots with invalid metadata or unavailable pipelines.
-
-## Legacy V3 Clear Prover
-
-This legacy route is not mounted by the default server router.
-
-```http
-POST /v3/prover/clear
-x-api-key: <server.acl.keys[].key with allow=["prover.clear"] or allow=["admin"]>
-```
-
-Requires an ACL key that allows `prover.clear` or `admin`. Marks every exact non-terminal root
-originally submitted with `proof_type=zk_any` as `cancelled` first, then detaches its owner from the
-proposal and aggregation execution graph.
-
-Shared child tasks still referenced by another live root are left running.
-Already submitted upstream SP1 requests are protected and skipped.
-
-### Response
-
-```json
-{
-  "status": "ok",
-  "cancelled": 2,
-  "skipped": {
-    "invalid_metadata": 0,
-    "unavailable_pipeline": 1,
-    "remote_progress": 0
-  },
-  "failed": 0
-}
-```
-
-`status` is `partial_failure` when `failed` is non-zero; callers must retry or alert on those
-incomplete projection or artifact effects. The authoritative root remains cancelled while
-reconciliation retries the effect.
-
-## Legacy V3 Query Root Task
-
-This legacy route is not mounted by the default server router.
-
-```http
-GET /v3/tasks/{id}
-```
-
-Returns the root-task view derived from the original batch request.
-
-### Response
-
-```json
-{
-  "status": "ok",
-  "proof_type": "sp1",
-  "data": {
-    "task_id": "task_...",
-    "route": "sp1/network",
-    "prover_type": "network",
-    "execution_mode": "prove",
-    "status": "completed",
-    "network": "taiko_hoodi",
-    "l1_network": "hoodi",
-    "runtime": {
-      "runner_status": "completed",
-      "active_stage": "aggregate",
-      "last_event": "completed",
-      "updated_at": 1742836800,
-      "engine_state_present": true
-    },
-    "current_index": null,
-    "proposals": [
-      {
-        "index": 0,
-        "proposal_id": 42,
-        "checkpoint": null,
-        "task_id": "...",
-        "status": "completed",
-        "l1_inclusion_block_number": 100,
-        "l2_block_numbers": [42, 43, 44],
-        "last_anchor_block_number": 41,
-        "proof": "0x...",
-        "proof_ref": "proposal:...",
-        "proof_uri": "gs://raiko2-runtime/raiko2/runtime/v1/devnet/raiko2-devnet-a/proofs/shasta-sp1-local/sp1~2Fnetwork/taiko_hoodi~2Fhoodi/proposal_.../content/<sha256>.proof.json"
-      }
-    ],
-    "aggregate": {
-      "task_id": "...",
-      "status": "completed",
-      "proof": "0x...",
-      "proof_ref": "aggregate:...",
-      "proof_uri": "gs://raiko2-runtime/raiko2/runtime/v1/devnet/raiko2-devnet-a/proofs/shasta-sp1-local/sp1~2Fnetwork/taiko_hoodi~2Fhoodi/aggregate_.../content/<sha256>.proof.json"
-    },
-    "proof": "0x...",
-    "proof_ref": "aggregate:...",
-    "proof_uri": "gs://raiko2-runtime/raiko2/runtime/v1/devnet/raiko2-devnet-a/proofs/shasta-sp1-local/sp1~2Fnetwork/taiko_hoodi~2Fhoodi/aggregate_.../content/<sha256>.proof.json"
-  }
-}
-```
-
-### Runtime Semantics
-
-- `data.route` is the canonical resolved route that accepted the request, such as
-  `native/local`, `sp1/local`, `sp1/network`, or `risc0/local`.
-- `data.prover_type` is present for zkVM proof types and reports the effective prover mode:
-  `mock`, `local`, or `network`. RISC0 supports `mock` and `local` only.
-- `data.execution_mode` is present for SP1 tasks and distinguishes `prove` from `execute`.
-- `data.runtime.runner_status` is the root runtime lifecycle stored by the configured runtime store:
-  `allocated`, `running`, `completed`, `failed`, or `cancelled`.
-- `data.status` is the proof-oriented root status shown to API clients:
-  `pending`, `proving`, `completed`, `failed`, or `cancelled`.
-- `proof_ref` and `proof_uri`, when present, point at the persisted proof artifact for the
-  resolved concrete route. For `zk_any` requests these fields use the selected `sp1` or `risc0`
-  artifact key, never `zk_any`.
-- A standalone SP1 proposal can be `completed` with `data.proof = null` when `proof_ref` and
-  `proof_uri` identify a readable Compressed proposal artifact. Proposal entries in an aggregate
-  task use the same contract. The aggregate root itself becomes `completed` only after a separate
-  final artifact with a non-null `proof` is readable.
-- `proposals[].runtime` and `aggregate.runtime` expose runner-specific metadata when it exists.
-  SP1 network progress includes `provider_request_id`, `submitted_at`, `expires_at`, and the
-  persisted `sp1_*` submission settings used to resume the same request.
-- Terminal root task records use the configurable `runtime.terminal_task_ttl_secs` retention policy,
-  which defaults to six hours. Artifact manifests and pending publication intents, including
-  external aggregation inputs, are reclaimed independently when no runtime task record references
-  them; object-store failure never retains a successfully detached root. Active manifests must not have a
-  bucket age rule, and immutable proof or program content must remain available until every manifest
-  that references it is gone. Retention admission preserves the terminal runner status, proof URI,
-  error, and timestamp until exact task removal commits. Unreferenced immutable content uses the
-  configured bucket lifecycle window. Active root tasks are never removed by terminal
-  cleanup. The terminal TTL also applies to failed or cancelled roots that carry remote submission
-  progress. Once that checkpoint expires, a later resubmission may create and pay for a new provider
-  request even if the old provider request eventually completes.
-- `engine_state_present=false` means the API is serving the last runtime snapshot even though the
-  in-memory engine no longer has a live task state object for that stage.
-
-## Legacy V3 Cancel Root Task
-
-This legacy route is not mounted by the default server router.
-
-```http
-POST /v3/tasks/{id}/cancel
-x-api-key: <server.acl.keys[].key with allow=["admin"]>
-```
-
-Requires an ACL key that allows `admin`.
-
-Cancelling a root task first marks the exact non-terminal runtime lifetime `cancelled`, then detaches
-that root owner from its proposal and optional aggregation graph. Shared child tasks remain for any
-other live owner. A failed detach does not roll the root back; the request returns an error and
-reconciliation retries the incomplete effect.
 
 ## Error Envelope
 

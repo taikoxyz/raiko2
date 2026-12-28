@@ -199,16 +199,12 @@ flowchart LR
 
 ## API Compatibility
 
-- V4 is the active public API. Legacy v3 and `/proof/*` compatibility routes are not mounted by
-  the server while clients are using v4.
-- The legacy v3 contract remains documented and covered by compatibility tests while the code is
-  still present.
-- Single-proof aggregation is allowed for compatibility with existing `raiko` clients.
+- V4 is the public API. The server has no v3 or `/proof/*` routes.
+- Aggregation of a single proposal is allowed for compatibility with existing `raiko` clients.
 - Proposal manifests support `blob_proof_type = "proof_of_equivalence"` only; legacy
   `kzg_versioned_hash` manifests are rejected.
-- Public batch request proof types are `native`, `risc0`, `sp1`, `sgx`, `sgxgeth`, and
-  admission-time `zk_any` for proposal sampling. V4 accepts `native` for smoke tests and
-  regression when `prover.native.enabled = true`; it always resolves to `native/local`.
+- Public proof types are `native`, `risc0`, `sp1`, `sgx` and `sgxgeth`. `native` serves smoke tests
+  and regression when `prover.native.enabled = true`; it always resolves to `native/local`.
 - Hosted SP1 proposal proving emits Compressed proposal artifacts and SP1 aggregation emits Plonk
   final proofs. A standalone SP1 proposal may therefore complete with `proof = null` while its
   readable artifact carries `quote`, `input`, `uuid`, and `extra_data`; aggregate completion always

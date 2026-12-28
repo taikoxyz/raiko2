@@ -9,6 +9,7 @@ pub use types::{
     ProjectionTaskView, ProjectionView, TaskLease, TaskView, TaskViewState,
 };
 
+use crate::store::now_millis;
 use crate::{MemoryStore, Priority, ReadyQueueSort, RootOwner, TaskId, TaskStoreError};
 use std::sync::Arc;
 use std::time::Duration;
@@ -438,18 +439,6 @@ where
         }
         Ok(moved)
     }
-}
-
-fn now_millis() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-    )
-    .unwrap_or_default()
 }
 
 enum RetrySchedule {

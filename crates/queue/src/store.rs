@@ -1240,7 +1240,7 @@ where
     }
 }
 
-fn now_millis() -> u64 {
+pub(crate) fn now_millis() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     u64::try_from(

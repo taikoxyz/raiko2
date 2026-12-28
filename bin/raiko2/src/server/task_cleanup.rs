@@ -10,12 +10,12 @@ use raiko2_engine::{EngineTaskId, EngineTaskKey, ProposalTaskRequest};
 use raiko2_runtime::{
     ArtifactRetentionCursor, ExpiredTaskCursor, PendingPublicationExpectation,
     PendingPublicationRetentionCursor, ProofArtifactKey, ProofArtifactRecord, RunnerStatus,
-    RuntimeManager, RuntimeTaskRecord, TaskLifetime,
+    RuntimeManager, RuntimeTaskRecord, TaskLifetime, now_ts, proof_artifact_key,
 };
 use std::collections::{HashSet, VecDeque};
 use std::hash::Hash;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
 
@@ -718,15 +718,6 @@ async fn load_pending_retries(
     Ok(pending)
 }
 
-fn proof_artifact_key(record: &ProofArtifactRecord) -> ProofArtifactKey {
-    ProofArtifactKey {
-        network_pair: record.network_pair.clone(),
-        pipeline_key: record.pipeline_key,
-        route: record.route,
-        proof_ref: record.proof_ref.clone(),
-    }
-}
-
 async fn observe_overdue_active_tasks(
     runtime: &RuntimeManager,
     ttl_secs: u64,
@@ -974,14 +965,6 @@ pub(crate) const fn proposal_task_id(
     })
 }
 
-fn now_ts() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .cast_signed()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1003,7 +986,7 @@ mod tests {
     use raiko2_runtime::{
         ExactDeleteResult, ProofArtifactDescriptor, ProofArtifactKey, ProofArtifactObject,
         ProofArtifactPutResult, ProofArtifactRegistration, RunnerStatus, RuntimeManager,
-        TaskRegistration, TaskRetentionState,
+        TaskRegistration, TaskRetentionState, now_ts,
         test_support::{
             MemoryProofArtifactStore, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
             RuntimeStateWriteResult, RuntimeStoreScope,
@@ -3111,13 +3094,5 @@ mod tests {
                 .expect("time")
                 .as_nanos()
         ))
-    }
-
-    fn now_ts() -> i64 {
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        i64::try_from(secs).unwrap_or(i64::MAX)
     }
 }

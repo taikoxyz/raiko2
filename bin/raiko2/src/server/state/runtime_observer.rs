@@ -14,7 +14,7 @@ use raiko2_prover::{
 use raiko2_queue::RootOwner;
 use raiko2_runtime::{
     ProofArtifactDescriptor, ProofArtifactPutResult, ProofArtifactRegistration, RunnerStatus,
-    RuntimeManager, RuntimeTaskRecord,
+    RuntimeManager, RuntimeTaskRecord, now_ts,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -2110,14 +2110,6 @@ const fn stage_name_from_pipeline_stage(stage: raiko2_pipeline::PipelineStage) -
         raiko2_pipeline::PipelineStage::Prove => "prove",
         raiko2_pipeline::PipelineStage::Aggregate => "aggregate",
     }
-}
-
-fn now_ts() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .cast_signed()
 }
 
 #[cfg(test)]

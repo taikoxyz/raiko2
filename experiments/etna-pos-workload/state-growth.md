@@ -79,8 +79,9 @@ execution or changed journal fails the run.
 
 ## Which boundaries were exercised
 
-The [comparison probe](rank_guest.rs) replays first insertions by sorted
-key rank, preserving order. A miss below the smallest key compares once
+The comparison probe `rank_guest.rs` replays first insertions by sorted
+key rank, preserving order. The probe, its trace patch and the commands to run
+them are in this directory at `a08c89e1`. A miss below the smallest key compares once
 per visited level with this implementation. Native and SP1 probes agreed.
 The table lists transaction counts, measured separately from Mode A PGU.
 
@@ -131,24 +132,6 @@ path, = [r["executable"] for r in rows if r.get("executable") and r["target"]["n
 print(path)')
 python3 "$experiment/state_growth.py" --native "$native" --runner "$runner" --elf "$elf" --output "$out"
 ```
-
-To regenerate the key ranks after the sweep, apply the trace patch in that
-same disposable native copy. Trace prints are excluded from the benchmark.
-
-```sh
-git apply "$experiment/fixtures/rank-trace.patch"
-ETNA_N=1104 ETNA_SHARED=false ETNA_READ=true ETNA_BENCH_OUTPUT="$out/traced.json" \
-  cargo test --locked -p raiko2-guest-common --lib etna_local_calibration -- --ignored --nocapture > "$out/trace.log" 2>&1
-cmp "$out/traced.json" "$out/distinct_read_1104/packet.json"
-python3 "$experiment/rank_trace.py" "$out/trace.log" "$out/ranks"
-rustc --edition 2021 -O "$experiment/rank_guest.rs" -o "$out/depth"
-"$out/depth" "$out/ranks"
-```
-
-For SP1 add a second `[[bin]]` to the disposable diagnostic manifest with
-`name = "sp1-etna-depth"` and `path = "rank_guest.rs"`. Build that target
-with the same toolchain. Run `"$runner" "$depth_elf" "$out/ranks" 2 0 100 "$out/depth.json"`.
-Decode the hex public values as UTF-8 and compare with the host probe.
 
 ## Scope
 

@@ -69,9 +69,6 @@ jobs:
             zkgas_experiments:
               - 'experiments/etna-pos-workload/**'
               - 'crates/guest-common/src/etna/tests/**'
-              - 'crates/stateless/src/sparse.rs'
-              - 'crates/stateless/src/sparse/storage_paths.rs'
-              - 'crates/stateless/src/sparse/update.rs'
               - 'experiments/opcode-gas/**'
               - 'experiments/risc0-zkgas/**'
               - 'xtask/src/export_unzen_zk_gas_schedule.rs'
@@ -99,7 +96,6 @@ jobs:
       - name: test zkGas experiments
         run: |
           git apply --check experiments/etna-pos-workload/fixtures/storage-scale.patch
-          git apply --check experiments/etna-pos-workload/fixtures/rank-trace.patch
           python -m unittest discover -s experiments/etna-pos-workload/tests
           python -m unittest discover -s experiments/opcode-gas/tests
           python -m unittest discover -s experiments/risc0-zkgas/tests

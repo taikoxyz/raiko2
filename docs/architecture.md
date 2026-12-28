@@ -6,8 +6,7 @@ provider checkpoints, and published proof artifacts recoverable across process r
 
 This document expands the normative architecture and operator contract in [README.md](../README.md)
 with component boundaries, state transitions, and operational diagrams. If this document conflicts
-with README.md, README.md governs. Historical plans under `docs/plans/` explain how individual
-changes were developed but are not the source of truth for current behavior.
+with README.md, README.md governs.
 
 ## Design Invariants
 

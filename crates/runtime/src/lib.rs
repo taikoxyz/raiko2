@@ -4336,16 +4336,7 @@ mod tests {
 
     #[test]
     fn task_retention_state_is_process_local_and_accepts_older_removing_snapshots() -> Result<()> {
-        let registration = TaskRegistration {
-            task_id: "root".into(),
-            pipeline_key: PipelineKey::ShastaNative,
-            route: PipelineKey::ShastaNative.route(),
-            task_kind: "proposal".into(),
-            network_pair: "l1-l2".into(),
-            artifact_refs: Vec::new(),
-            metadata: serde_json::json!({}),
-            request_fingerprint: "root-request".into(),
-        };
+        let registration = proposal_task("root", PipelineKey::ShastaNative, &[]);
         let record = build_task_record(&registration)?;
         let encoded = serde_json::to_value(&record)?;
         assert!(encoded.get("retention_state").is_none());
@@ -4425,16 +4416,7 @@ mod tests {
     #[tokio::test]
     async fn exact_root_commands_do_not_touch_a_replacement() -> Result<()> {
         let runtime = RuntimeManager::new_memory("test".into(), "exact-root-commands".into())?;
-        let registration = TaskRegistration {
-            task_id: "root".into(),
-            pipeline_key: PipelineKey::ShastaNative,
-            route: PipelineKey::ShastaNative.route(),
-            task_kind: "proposal".into(),
-            network_pair: "l1-l2".into(),
-            artifact_refs: Vec::new(),
-            metadata: serde_json::json!({}),
-            request_fingerprint: "root-request".into(),
-        };
+        let registration = proposal_task("root", PipelineKey::ShastaNative, &[]);
         let first = runtime.register_task(registration.clone()).await?;
         assert_eq!(
             runtime
@@ -4466,18 +4448,7 @@ mod tests {
     #[tokio::test]
     async fn stale_snapshot_cannot_cancel_or_retire_concurrent_progress() -> Result<()> {
         let runtime = RuntimeManager::new_memory("test".into(), "exact-cancel-snapshot".into())?;
-        let stale = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: PipelineKey::ShastaNative.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-request".into(),
-            })
-            .await?;
+        let stale = register_native_task(&runtime, "root").await?;
         runtime
             .update_tasks_by_ref("root", |records| {
                 let current = records.first_mut().context("registered root")?;
@@ -4535,14 +4506,8 @@ mod tests {
     async fn stale_recovery_snapshot_cannot_discard_new_checkpoint_metadata() -> Result<()> {
         let runtime = RuntimeManager::new_memory("test".into(), "exact-recovery-snapshot".into())?;
         let registration = TaskRegistration {
-            task_id: "root".into(),
-            pipeline_key: PipelineKey::ShastaNative,
-            route: PipelineKey::ShastaNative.route(),
-            task_kind: "proposal".into(),
-            network_pair: "l1-l2".into(),
-            artifact_refs: Vec::new(),
             metadata: serde_json::json!({ "checkpoint": "old" }),
-            request_fingerprint: "root-request".into(),
+            ..proposal_task("root", PipelineKey::ShastaNative, &[])
         };
         runtime.register_task(registration).await?;
         fail_test_task(&runtime, "root").await?;
@@ -4571,18 +4536,7 @@ mod tests {
     #[tokio::test]
     async fn recovery_rollback_is_an_exact_snapshot_cas() -> Result<()> {
         let runtime = RuntimeManager::new_memory("test".into(), "exact-recovery-rollback".into())?;
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: PipelineKey::ShastaNative.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-request".into(),
-            })
-            .await?;
+        register_native_task(&runtime, "root").await?;
         fail_test_task(&runtime, "root").await?;
         let original = current_test_task(&runtime, "root").await?;
         let reopened = runtime
@@ -5147,14 +5101,8 @@ mod tests {
     async fn memory_runtime_deduplicates_request_fingerprint() -> Result<()> {
         let runtime = RuntimeManager::new_memory("test".into(), "one".into())?;
         let registration = TaskRegistration {
-            task_id: "task-a".into(),
-            pipeline_key: PipelineKey::ShastaNative,
-            route: PipelineKey::ShastaNative.route(),
-            task_kind: "proposal".into(),
-            network_pair: "l1-l2".into(),
-            artifact_refs: Vec::new(),
-            metadata: serde_json::json!({}),
             request_fingerprint: "same".into(),
+            ..proposal_task("task-a", PipelineKey::ShastaNative, &[])
         };
         assert!(matches!(
             runtime
@@ -5189,16 +5137,11 @@ mod tests {
             "checkpoint-permits".into(),
         )?);
         runtime
-            .register_task(TaskRegistration {
-                task_id: "checkpoint-root".into(),
-                pipeline_key: PipelineKey::ShastaSp1,
-                route: PipelineKey::ShastaSp1.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "checkpoint-root".into(),
-            })
+            .register_task(proposal_task(
+                "checkpoint-root",
+                PipelineKey::ShastaSp1,
+                &[],
+            ))
             .await?;
         let first = runtime.acquire_submission_checkpoint_permit()?;
         let second = runtime.acquire_submission_checkpoint_permit()?;
@@ -5334,16 +5277,11 @@ mod tests {
         let store = Arc::new(RuntimeStateProbeStore::new("checkpoint-drain-retry")?);
         let runtime = RuntimeManager::with_store(store.clone());
         runtime
-            .register_task(TaskRegistration {
-                task_id: "checkpoint-root".into(),
-                pipeline_key: PipelineKey::ShastaSp1,
-                route: PipelineKey::ShastaSp1.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "checkpoint-root".into(),
-            })
+            .register_task(proposal_task(
+                "checkpoint-root",
+                PipelineKey::ShastaSp1,
+                &[],
+            ))
             .await?;
         let permit = runtime.acquire_submission_checkpoint_permit()?;
         store.fail_before_commit.store(3, Ordering::SeqCst);
@@ -5403,16 +5341,11 @@ mod tests {
         let store = Arc::new(RuntimeStateProbeStore::new("checkpoint-write-timeout")?);
         let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
         runtime
-            .register_task(TaskRegistration {
-                task_id: "checkpoint-root".into(),
-                pipeline_key: PipelineKey::ShastaSp1,
-                route: PipelineKey::ShastaSp1.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "checkpoint-root".into(),
-            })
+            .register_task(proposal_task(
+                "checkpoint-root",
+                PipelineKey::ShastaSp1,
+                &[],
+            ))
             .await?;
         let permit = runtime.acquire_submission_checkpoint_permit()?;
         store
@@ -5470,14 +5403,8 @@ mod tests {
         };
         runtime
             .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: PipelineKey::ShastaSp1,
-                route: PipelineKey::ShastaSp1.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec!["pending".into()],
                 metadata: serde_json::json!({"network_pair": "l1-l2"}),
-                request_fingerprint: "pending-root".into(),
+                ..proposal_task("root", PipelineKey::ShastaSp1, &["pending"])
             })
             .await?;
         let active = registration("active", 1);
@@ -5491,16 +5418,14 @@ mod tests {
             .context("runtime root")?
             .incarnation_id;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaSp1,
-                    PipelineKey::ShastaSp1.route(),
-                    "pending",
-                    &[owner],
-                    b"pending-proof",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaSp1,
+                "pending",
+                owner,
+                b"pending-proof"
+            )
+            .await?
         );
         assert_eq!(
             runtime
@@ -5572,17 +5497,15 @@ mod tests {
                 .is_err()
         );
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaSp1,
-                    PipelineKey::ShastaSp1.route(),
-                    "pending",
-                    &[owner],
-                    b"pending-proof",
-                )
-                .await
-                .is_err()
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaSp1,
+                "pending",
+                owner,
+                b"pending-proof"
+            )
+            .await
+            .is_err()
         );
         assert!(
             runtime
@@ -5676,17 +5599,7 @@ mod tests {
         store.force_conflict.store(true, Ordering::SeqCst);
         let runtime = RuntimeManager::with_store(store.clone());
 
-        let error = runtime
-            .register_task(TaskRegistration {
-                task_id: "conflicting-task".into(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: PipelineKey::ShastaNative.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "conflicting-task".into(),
-            })
+        let error = register_native_task(&runtime, "conflicting-task")
             .await
             .expect_err("a true generation conflict must fail closed");
 
@@ -5704,18 +5617,7 @@ mod tests {
         store.commit_then_conflict.store(true, Ordering::SeqCst);
         let runtime = RuntimeManager::with_store(store.clone());
 
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "committed-task".into(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: PipelineKey::ShastaNative.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "committed-task".into(),
-            })
-            .await?;
+        register_native_task(&runtime, "committed-task").await?;
 
         assert!(runtime.accepts_mutations());
         assert!(runtime.get_task("committed-task").await?.is_some());
@@ -5730,16 +5632,7 @@ mod tests {
             "readiness-generation-conflict",
         )?);
         let runtime = RuntimeManager::with_store(store.clone());
-        let registration = TaskRegistration {
-            task_id: "root".into(),
-            pipeline_key: PipelineKey::ShastaNative,
-            route: PipelineKey::ShastaNative.route(),
-            task_kind: "proposal".into(),
-            network_pair: "l1-l2".into(),
-            artifact_refs: Vec::new(),
-            metadata: serde_json::json!({}),
-            request_fingerprint: "root-request".into(),
-        };
+        let registration = proposal_task("root", PipelineKey::ShastaNative, &[]);
         runtime.register_task(registration.clone()).await?;
         let stored = store
             .inner
@@ -5776,18 +5669,7 @@ mod tests {
         store.commit_then_error.store(true, Ordering::SeqCst);
         let runtime = RuntimeManager::with_store(store.clone());
 
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "committed-task".into(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: PipelineKey::ShastaNative.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "committed-task".into(),
-            })
-            .await?;
+        register_native_task(&runtime, "committed-task").await?;
 
         assert!(runtime.accepts_mutations());
         assert!(runtime.get_task("committed-task").await?.is_some());
@@ -5803,17 +5685,7 @@ mod tests {
             .store(true, Ordering::SeqCst);
         let runtime = RuntimeManager::with_store(store.clone());
 
-        let error = runtime
-            .register_task(TaskRegistration {
-                task_id: "must-not-commit".into(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: PipelineKey::ShastaNative.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "must-not-commit".into(),
-            })
+        let error = register_native_task(&runtime, "must-not-commit")
             .await
             .expect_err("foreign read-back must fail closed");
 
@@ -5830,17 +5702,7 @@ mod tests {
         store.fail_before_commit.store(3, Ordering::SeqCst);
         let runtime = RuntimeManager::with_store(store.clone());
 
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "retryable-task".into(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: PipelineKey::ShastaNative.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "retryable-task".into(),
-            })
+        register_native_task(&runtime, "retryable-task")
             .await
             .expect_err("three transient writes must exhaust the mutation retry");
 
@@ -5857,18 +5719,7 @@ mod tests {
     async fn precommit_transport_error_uses_generation_not_json_byte_order() -> Result<()> {
         let store = Arc::new(RuntimeStateProbeStore::new("state-reformatted-readback")?);
         let runtime = RuntimeManager::with_store(store.clone());
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: PipelineKey::ShastaNative.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-request".into(),
-            })
-            .await?;
+        register_native_task(&runtime, "root").await?;
         store.fail_before_commit.store(3, Ordering::SeqCst);
         store
             .rewrite_next_runtime_state_readback
@@ -5950,20 +5801,62 @@ mod tests {
         Ok(())
     }
 
+    /// A proposal task on `l1-l2`, with the pipeline's own route and one fingerprint per task id.
+    fn proposal_task(
+        task_id: &str,
+        pipeline_key: PipelineKey,
+        artifact_refs: &[&str],
+    ) -> TaskRegistration {
+        TaskRegistration {
+            task_id: task_id.into(),
+            pipeline_key,
+            route: pipeline_key.route(),
+            task_kind: "proposal".into(),
+            network_pair: "l1-l2".into(),
+            artifact_refs: artifact_refs.iter().map(|value| (*value).into()).collect(),
+            metadata: serde_json::json!({}),
+            request_fingerprint: format!("request-{task_id}"),
+        }
+    }
+
     async fn register_native_task(
         runtime: &RuntimeManager,
         task_id: &str,
     ) -> Result<RuntimeTaskRecord> {
         runtime
-            .register_task(TaskRegistration {
-                task_id: task_id.into(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: PipelineKey::ShastaNative.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: format!("request-{task_id}"),
+            .register_task(proposal_task(task_id, PipelineKey::ShastaNative, &[]))
+            .await
+    }
+
+    async fn checkpoint_proof(
+        runtime: &RuntimeManager,
+        pipeline_key: PipelineKey,
+        proof_ref: &str,
+        owner: uuid::Uuid,
+        bytes: &[u8],
+    ) -> Result<bool> {
+        let route = pipeline_key.route();
+        runtime
+            .checkpoint_pending_proof_publication(
+                "l1-l2",
+                pipeline_key,
+                route,
+                proof_ref,
+                &[owner],
+                bytes,
+            )
+            .await
+    }
+
+    /// Removes the task and clears every pending owner, so that retention may reclaim the proofs.
+    async fn orphan_pending_publications(runtime: &RuntimeManager, task_id: &str) -> Result<()> {
+        runtime
+            .mutate(|state| {
+                state.tasks.remove(task_id).context("orphaned task")?;
+                for pending in state.pending_publications.values_mut() {
+                    pending.owner_incarnations.clear();
+                }
+                Ok(())
             })
             .await
     }
@@ -5976,16 +5869,11 @@ mod tests {
         updated_at: i64,
     ) -> Result<RuntimeTaskRecord> {
         let record = runtime
-            .register_task(TaskRegistration {
-                task_id: task_id.into(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: PipelineKey::ShastaNative.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: artifact_refs.iter().map(|value| (*value).into()).collect(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: format!("request-{task_id}"),
-            })
+            .register_task(proposal_task(
+                task_id,
+                PipelineKey::ShastaNative,
+                artifact_refs,
+            ))
             .await?;
         runtime
             .mutate(|state| {
@@ -6068,16 +5956,14 @@ mod tests {
         )
         .await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    "referenced-proof",
-                    &[owner.incarnation_id],
-                    b"referenced-proof-bytes",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaNative,
+                "referenced-proof",
+                owner.incarnation_id,
+                b"referenced-proof-bytes"
+            )
+            .await?
         );
         runtime
             .mutate(|state| {
@@ -6361,16 +6247,14 @@ mod tests {
         )
         .await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    "pending-proof",
-                    &[running.incarnation_id],
-                    b"pending-proof-bytes",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaNative,
+                "pending-proof",
+                running.incarnation_id,
+                b"pending-proof-bytes"
+            )
+            .await?
         );
         runtime
             .mutate(|state| {
@@ -6438,16 +6322,14 @@ mod tests {
         )
         .await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[old_owner.incarnation_id],
-                    b"pending-proof",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                pipeline,
+                proof_ref,
+                old_owner.incarnation_id,
+                b"pending-proof"
+            )
+            .await?
         );
         runtime
             .mutate(|state| {
@@ -6494,16 +6376,14 @@ mod tests {
             let adoption_started = Arc::clone(&adoption_started);
             async move {
                 adoption_started.notify_one();
-                runtime
-                    .checkpoint_pending_proof_publication(
-                        "l1-l2",
-                        pipeline,
-                        route,
-                        proof_ref,
-                        &[new_owner.incarnation_id],
-                        b"pending-proof",
-                    )
-                    .await
+                checkpoint_proof(
+                    &runtime,
+                    pipeline,
+                    proof_ref,
+                    new_owner.incarnation_id,
+                    b"pending-proof",
+                )
+                .await
             }
         });
         adoption_started.notified().await;
@@ -6738,27 +6618,17 @@ mod tests {
             .try_object()
             .context("canonical proof object")?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    "pending-proof",
-                    &[owner.incarnation_id],
-                    b"pending-proof-bytes",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaNative,
+                "pending-proof",
+                owner.incarnation_id,
+                b"pending-proof-bytes"
+            )
+            .await?
         );
         assert!(runtime.list_proof_artifacts().await?.is_empty());
-        runtime
-            .mutate(|state| {
-                state.tasks.remove("pending-root");
-                for pending in state.pending_publications.values_mut() {
-                    pending.owner_incarnations.clear();
-                }
-                Ok(())
-            })
-            .await?;
+        orphan_pending_publications(&runtime, "pending-root").await?;
 
         let pending = runtime
             .list_reclaimable_pending_publications(None, 64)
@@ -6818,26 +6688,16 @@ mod tests {
         .await?;
         register_retention_artifact(&runtime, "pending-proof").await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    "pending-proof",
-                    &[owner.incarnation_id],
-                    b"pending-proof",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaNative,
+                "pending-proof",
+                owner.incarnation_id,
+                b"pending-proof"
+            )
+            .await?
         );
-        runtime
-            .mutate(|state| {
-                state.tasks.remove("pending-root");
-                for pending in state.pending_publications.values_mut() {
-                    pending.owner_incarnations.clear();
-                }
-                Ok(())
-            })
-            .await?;
+        orphan_pending_publications(&runtime, "pending-root").await?;
 
         let pending = runtime
             .list_reclaimable_pending_publications(None, 64)
@@ -6889,26 +6749,16 @@ mod tests {
             .try_object()
             .context("changed canonical proof")?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    "pending-proof",
-                    &[owner.incarnation_id],
-                    b"stale-pending-proof",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaNative,
+                "pending-proof",
+                owner.incarnation_id,
+                b"stale-pending-proof"
+            )
+            .await?
         );
-        runtime
-            .mutate(|state| {
-                state.tasks.remove("pending-root");
-                for pending in state.pending_publications.values_mut() {
-                    pending.owner_incarnations.clear();
-                }
-                Ok(())
-            })
-            .await?;
+        orphan_pending_publications(&runtime, "pending-root").await?;
 
         let pending = runtime
             .list_reclaimable_pending_publications(None, 64)
@@ -6933,16 +6783,14 @@ mod tests {
         )
         .await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    "live-proof",
-                    &[owner.incarnation_id],
-                    b"live-proof-bytes",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaNative,
+                "live-proof",
+                owner.incarnation_id,
+                b"live-proof-bytes"
+            )
+            .await?
         );
 
         assert!(
@@ -6967,26 +6815,16 @@ mod tests {
         )
         .await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    "shared-proof",
-                    &[old_owner.incarnation_id],
-                    b"old-proof-bytes",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaNative,
+                "shared-proof",
+                old_owner.incarnation_id,
+                b"old-proof-bytes"
+            )
+            .await?
         );
-        runtime
-            .mutate(|state| {
-                state.tasks.remove("old-root").context("old root")?;
-                for pending in state.pending_publications.values_mut() {
-                    pending.owner_incarnations.clear();
-                }
-                Ok(())
-            })
-            .await?;
+        orphan_pending_publications(&runtime, "old-root").await?;
         let selected = runtime
             .list_reclaimable_pending_publications(None, 64)
             .await?;
@@ -7001,16 +6839,14 @@ mod tests {
         )
         .await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    "shared-proof",
-                    &[new_owner.incarnation_id],
-                    b"new-proof-bytes",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaNative,
+                "shared-proof",
+                new_owner.incarnation_id,
+                b"new-proof-bytes"
+            )
+            .await?
         );
 
         assert!(
@@ -7051,16 +6887,14 @@ mod tests {
         )
         .await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    "pending-proof",
-                    &[owner.incarnation_id],
-                    b"old-pending-proof",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaNative,
+                "pending-proof",
+                owner.incarnation_id,
+                b"old-pending-proof"
+            )
+            .await?
         );
         runtime
             .mutate(|state| {
@@ -7180,16 +7014,7 @@ mod tests {
         )?);
         let first = RuntimeManager::with_store(store.clone());
         first
-            .register_task(TaskRegistration {
-                task_id: "task-a".into(),
-                pipeline_key: PipelineKey::ShastaSp1,
-                route: PipelineKey::ShastaSp1.route(),
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: Vec::new(),
-                metadata: serde_json::json!({}),
-                request_fingerprint: "task-a".into(),
-            })
+            .register_task(proposal_task("task-a", PipelineKey::ShastaSp1, &[]))
             .await?;
 
         let proof = b"pending-proof-payload-not-runtime-state";
@@ -7422,16 +7247,14 @@ mod tests {
         let old = publish_proof(&first, "l1-l2", pipeline_key, route, "proposal-1", proof).await?;
         first.upsert_proof_artifact(old.clone()).await?;
         assert!(
-            first
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline_key,
-                    route,
-                    "proposal-1",
-                    &[owner.incarnation_id],
-                    proof,
-                )
-                .await?
+            checkpoint_proof(
+                &first,
+                pipeline_key,
+                "proposal-1",
+                owner.incarnation_id,
+                proof
+            )
+            .await?
         );
         let state_key = artifact_record_key("l1-l2", pipeline_key, route, "proposal-1");
         first
@@ -7616,16 +7439,7 @@ mod tests {
     #[tokio::test]
     async fn pending_publication_cleanup_is_fenced_by_task_incarnation() -> Result<()> {
         let runtime = RuntimeManager::new_memory("test".into(), "outbox-incarnation".into())?;
-        let registration = TaskRegistration {
-            task_id: "root".into(),
-            pipeline_key: PipelineKey::ShastaSp1,
-            route: PipelineKey::ShastaSp1.route(),
-            task_kind: "proposal".into(),
-            network_pair: "l1-l2".into(),
-            artifact_refs: vec!["proposal-1".into()],
-            metadata: serde_json::json!({}),
-            request_fingerprint: "same-request".into(),
-        };
+        let registration = proposal_task("root", PipelineKey::ShastaSp1, &["proposal-1"]);
         let first = match runtime
             .register_task_if_absent(registration.clone())
             .await?
@@ -7643,16 +7457,14 @@ mod tests {
             )
             .await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaSp1,
-                    PipelineKey::ShastaSp1.route(),
-                    "proposal-1",
-                    &[first.incarnation_id],
-                    b"proof",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaSp1,
+                "proposal-1",
+                first.incarnation_id,
+                b"proof"
+            )
+            .await?
         );
         remove_task(&runtime, "root").await?;
         let second = match runtime.register_task_if_absent(registration).await? {
@@ -7661,16 +7473,14 @@ mod tests {
         };
         assert_ne!(first.incarnation_id, second.incarnation_id);
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaSp1,
-                    PipelineKey::ShastaSp1.route(),
-                    "proposal-1",
-                    &[second.incarnation_id],
-                    b"proof",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaSp1,
+                "proposal-1",
+                second.incarnation_id,
+                b"proof"
+            )
+            .await?
         );
 
         assert!(
@@ -7713,28 +7523,17 @@ mod tests {
         let pipeline = PipelineKey::ShastaSp1;
         let route = pipeline.route();
         let proof_ref = "proposal-1";
-        let registration = TaskRegistration {
-            task_id: "root".into(),
-            pipeline_key: pipeline,
-            route,
-            task_kind: "proposal".into(),
-            network_pair: "l1-l2".into(),
-            artifact_refs: vec![proof_ref.into()],
-            metadata: serde_json::json!({}),
-            request_fingerprint: "same-request".into(),
-        };
+        let registration = proposal_task("root", pipeline, &[proof_ref]);
         let first = runtime.register_task(registration.clone()).await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[first.incarnation_id],
-                    b"old-proof",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                pipeline,
+                proof_ref,
+                first.incarnation_id,
+                b"old-proof"
+            )
+            .await?
         );
         runtime
             .publish_proof_artifact_bytes("l1-l2", pipeline, route, proof_ref, b"old-proof")
@@ -7781,14 +7580,8 @@ mod tests {
         let proof_ref = "shared-ref";
         let root = runtime
             .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
                 network_pair: "network-a".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "request".into(),
+                ..proposal_task("root", pipeline, &[proof_ref])
             })
             .await?;
 
@@ -7879,14 +7672,8 @@ mod tests {
 
         let failed = match runtime
             .register_task_if_absent(TaskRegistration {
-                task_id: "failed-root".into(),
-                pipeline_key: pipeline,
-                route,
                 task_kind: "aggregate".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![etna_input_ref(1)],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "failed-request".into(),
+                ..proposal_task("failed-root", pipeline, &[&etna_input_ref(1)])
             })
             .await?
         {
@@ -7897,14 +7684,8 @@ mod tests {
 
         let completed = match runtime
             .register_task_if_absent(TaskRegistration {
-                task_id: "completed-root".into(),
-                pipeline_key: pipeline,
-                route,
                 task_kind: "aggregate".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![etna_input_ref(2)],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "completed-request".into(),
+                ..proposal_task("completed-root", pipeline, &[&etna_input_ref(2)])
             })
             .await?
         {
@@ -7948,28 +7729,10 @@ mod tests {
         let route = pipeline.route();
         let proof_ref = "proposal-1";
         let root = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "request".into(),
-            })
+            .register_task(proposal_task("root", pipeline, &[proof_ref]))
             .await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[root.incarnation_id],
-                    b"proof",
-                )
-                .await?
+            checkpoint_proof(&runtime, pipeline, proof_ref, root.incarnation_id, b"proof").await?
         );
         let registration =
             publish_proof(&runtime, "l1-l2", pipeline, route, proof_ref, b"proof").await?;
@@ -8026,40 +7789,20 @@ mod tests {
         let route = pipeline.route();
         let proof_ref = "proposal-1";
         let first = runtime
-            .register_task(TaskRegistration {
-                task_id: "root-a".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "request-a".into(),
-            })
+            .register_task(proposal_task("root-a", pipeline, &[proof_ref]))
             .await?;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[first.incarnation_id],
-                    b"proof",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                pipeline,
+                proof_ref,
+                first.incarnation_id,
+                b"proof"
+            )
+            .await?
         );
         let second = runtime
-            .register_task(TaskRegistration {
-                task_id: "root-b".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "request-b".into(),
-            })
+            .register_task(proposal_task("root-b", pipeline, &[proof_ref]))
             .await?;
         let registration =
             publish_proof(&runtime, "l1-l2", pipeline, route, proof_ref, b"proof").await?;
@@ -8101,14 +7844,8 @@ mod tests {
         let proof_ref = etna_input_ref(1);
         let owner = runtime
             .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
                 task_kind: "aggregate".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.clone()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "request".into(),
+                ..proposal_task("root", pipeline, &[&proof_ref])
             })
             .await?
             .incarnation_id;
@@ -8180,30 +7917,10 @@ mod tests {
         let proof_ref = "proposal-publication";
         let proof = br#"{"proof":"0x01"}"#;
         let owner = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "request".into(),
-            })
+            .register_task(proposal_task("root", pipeline, &[proof_ref]))
             .await?
             .incarnation_id;
-        assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[owner],
-                    proof,
-                )
-                .await?
-        );
+        assert!(checkpoint_proof(&runtime, pipeline, proof_ref, owner, proof).await?);
 
         store.block_next_artifact_put.store(true, Ordering::SeqCst);
         let publication = tokio::spawn({
@@ -8260,30 +7977,10 @@ mod tests {
         let proof_ref = "proposal-republication";
         let proof = br#"{"proof":"0x01"}"#;
         let owner = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "request".into(),
-            })
+            .register_task(proposal_task("root", pipeline, &[proof_ref]))
             .await?
             .incarnation_id;
-        assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[owner],
-                    proof,
-                )
-                .await?
-        );
+        assert!(checkpoint_proof(&runtime, pipeline, proof_ref, owner, proof).await?);
         let old = publish_proof(&runtime, "l1-l2", pipeline, route, proof_ref, proof).await?;
         runtime.upsert_proof_artifact(old.clone()).await?;
         let state_key = artifact_record_key("l1-l2", pipeline, route, proof_ref);
@@ -8370,17 +8067,12 @@ mod tests {
         let proof_ref = &etna_input_ref(1);
         let owner = match runtime
             .register_task_if_absent(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
                 task_kind: "aggregate".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
                 metadata: serde_json::json!({
                     "network_pair": "l1-l2",
                     "aggregate_input_artifacts": [{ "proof_ref": proof_ref }],
                 }),
-                request_fingerprint: "request".into(),
+                ..proposal_task("root", pipeline, &[proof_ref])
             })
             .await?
         {
@@ -8437,16 +8129,7 @@ mod tests {
         let route = pipeline.route();
         let proof_ref = "proposal-conflict";
         let root = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "request".into(),
-            })
+            .register_task(proposal_task("root", pipeline, &[proof_ref]))
             .await?;
         let canonical_bytes = br#"{"proof":"0xcanonical"}"#;
         let registration = publish_proof(
@@ -8461,16 +8144,14 @@ mod tests {
         runtime.upsert_proof_artifact(registration.clone()).await?;
         let conflicting_bytes = br#"{"proof":"0xlate"}"#;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[root.incarnation_id],
-                    conflicting_bytes,
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                pipeline,
+                proof_ref,
+                root.incarnation_id,
+                conflicting_bytes
+            )
+            .await?
         );
 
         let publication = runtime
@@ -8533,17 +8214,16 @@ mod tests {
         let proof_ref = "external-input-0";
         runtime
             .register_task(TaskRegistration {
-                task_id: "external-aggregate-root".into(),
-                pipeline_key: pipeline,
-                route: pipeline.route(),
                 task_kind: "aggregate".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec!["aggregate-output".into(), proof_ref.into()],
                 metadata: serde_json::json!({
                     "network_pair": "l1-l2",
                     "aggregate_input_artifacts": [{ "proof_ref": proof_ref }],
                 }),
-                request_fingerprint: "external-aggregate-request".into(),
+                ..proposal_task(
+                    "external-aggregate-root",
+                    pipeline,
+                    &["aggregate-output", proof_ref],
+                )
             })
             .await?;
 
@@ -8565,32 +8245,16 @@ mod tests {
         let proof_ref = "external-input-0";
         let owner = runtime
             .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
                 task_kind: "aggregate".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
                 metadata: serde_json::json!({
                     "network_pair": "l1-l2",
                     "aggregate_input_artifacts": [{ "proof_ref": proof_ref }],
                 }),
-                request_fingerprint: "request".into(),
+                ..proposal_task("root", pipeline, &[proof_ref])
             })
             .await?
             .incarnation_id;
-        assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[owner],
-                    b"expected",
-                )
-                .await?
-        );
+        assert!(checkpoint_proof(&runtime, pipeline, proof_ref, owner, b"expected").await?);
 
         let key = RuntimeManager::pending_artifact_key("l1-l2", pipeline, route, proof_ref);
         let original = store.get(&key).await?.context("pending object")?;
@@ -8618,14 +8282,9 @@ mod tests {
         for (task_id, network_pair) in [("root-a", "pair-a"), ("root-b", "pair-b")] {
             runtime
                 .register_task(TaskRegistration {
-                    task_id: task_id.into(),
-                    pipeline_key: pipeline,
-                    route,
-                    task_kind: "proposal".into(),
                     network_pair: network_pair.into(),
-                    artifact_refs: vec![proof_ref.into()],
                     metadata: serde_json::json!({ "network_pair": network_pair }),
-                    request_fingerprint: format!("request-{task_id}"),
+                    ..proposal_task(task_id, pipeline, &[proof_ref])
                 })
                 .await?;
         }
@@ -8678,32 +8337,21 @@ mod tests {
             "test".into(),
             "removed-owner-restart".into(),
         )?);
-        let registration = TaskRegistration {
-            task_id: "root".into(),
-            pipeline_key: PipelineKey::ShastaSp1,
-            route: PipelineKey::ShastaSp1.route(),
-            task_kind: "proposal".into(),
-            network_pair: "l1-l2".into(),
-            artifact_refs: vec!["proposal-1".into()],
-            metadata: serde_json::json!({}),
-            request_fingerprint: "same-request".into(),
-        };
+        let registration = proposal_task("root", PipelineKey::ShastaSp1, &["proposal-1"]);
         let first = RuntimeManager::with_store(store.clone());
         let first_owner = first
             .register_task(registration.clone())
             .await?
             .incarnation_id;
         assert!(
-            first
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaSp1,
-                    PipelineKey::ShastaSp1.route(),
-                    "proposal-1",
-                    &[first_owner],
-                    b"first-proof",
-                )
-                .await?
+            checkpoint_proof(
+                &first,
+                PipelineKey::ShastaSp1,
+                "proposal-1",
+                first_owner,
+                b"first-proof"
+            )
+            .await?
         );
         remove_task(&first, "root").await?;
         drop(first);
@@ -8715,16 +8363,14 @@ mod tests {
             .await?
             .incarnation_id;
         assert!(
-            replacement
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaSp1,
-                    PipelineKey::ShastaSp1.route(),
-                    "proposal-1",
-                    &[replacement_owner],
-                    b"different-replacement-proof",
-                )
-                .await?
+            checkpoint_proof(
+                &replacement,
+                PipelineKey::ShastaSp1,
+                "proposal-1",
+                replacement_owner,
+                b"different-replacement-proof"
+            )
+            .await?
         );
         let pending = replacement
             .get_recoverable_pending_proof_publication(
@@ -8748,29 +8394,12 @@ mod tests {
         let route = pipeline.route();
         let proof_ref = "proposal-1";
         let owner = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-request".into(),
-            })
+            .register_task(proposal_task("root", pipeline, &[proof_ref]))
             .await?
             .incarnation_id;
         store.fail_before_commit.store(3, Ordering::SeqCst);
 
-        runtime
-            .checkpoint_pending_proof_publication(
-                "l1-l2",
-                pipeline,
-                route,
-                proof_ref,
-                &[owner],
-                b"proof",
-            )
+        checkpoint_proof(&runtime, pipeline, proof_ref, owner, b"proof")
             .await
             .expect_err("publication intent persistence must precede the pending object write");
 
@@ -8797,29 +8426,12 @@ mod tests {
         let route = pipeline.route();
         let proof_ref = "proposal-1";
         let owner = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-request".into(),
-            })
+            .register_task(proposal_task("root", pipeline, &[proof_ref]))
             .await?
             .incarnation_id;
         store.fail_next_artifact_put.store(true, Ordering::SeqCst);
 
-        runtime
-            .checkpoint_pending_proof_publication(
-                "l1-l2",
-                pipeline,
-                route,
-                proof_ref,
-                &[owner],
-                b"proof",
-            )
+        checkpoint_proof(&runtime, pipeline, proof_ref, owner, b"proof")
             .await
             .expect_err("pending object materialization failure must retain the intent");
         assert_eq!(runtime.state.read().await.pending_publications.len(), 1);
@@ -8833,18 +8445,7 @@ mod tests {
 
         let recovered = RuntimeManager::with_store(store);
         recovered.initialize().await?;
-        assert!(
-            recovered
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[owner],
-                    b"proof",
-                )
-                .await?
-        );
+        assert!(checkpoint_proof(&recovered, pipeline, proof_ref, owner, b"proof").await?);
         let pending = recovered
             .get_recoverable_pending_proof_publication("l1-l2", pipeline, route, proof_ref)
             .await?
@@ -8861,40 +8462,12 @@ mod tests {
         let route = pipeline.route();
         let proof_ref = "proposal-1";
         let owner = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-request".into(),
-            })
+            .register_task(proposal_task("root", pipeline, &[proof_ref]))
             .await?
             .incarnation_id;
-        assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[owner],
-                    b"first-proof",
-                )
-                .await?
-        );
+        assert!(checkpoint_proof(&runtime, pipeline, proof_ref, owner, b"first-proof").await?);
 
-        runtime
-            .checkpoint_pending_proof_publication(
-                "l1-l2",
-                pipeline,
-                route,
-                proof_ref,
-                &[owner],
-                b"different-proof",
-            )
+        checkpoint_proof(&runtime, pipeline, proof_ref, owner, b"different-proof")
             .await
             .expect_err("a live materialized intent must not be replaced");
 
@@ -8917,16 +8490,7 @@ mod tests {
         for task_id in ["root-a", "root-b"] {
             owners.push(
                 runtime
-                    .register_task(TaskRegistration {
-                        task_id: task_id.into(),
-                        pipeline_key: pipeline,
-                        route,
-                        task_kind: "proposal".into(),
-                        network_pair: "l1-l2".into(),
-                        artifact_refs: vec![proof_ref.into()],
-                        metadata: serde_json::json!({}),
-                        request_fingerprint: format!("request-{task_id}"),
-                    })
+                    .register_task(proposal_task(task_id, pipeline, &[proof_ref]))
                     .await?
                     .incarnation_id,
             );
@@ -8934,16 +8498,7 @@ mod tests {
 
         for owner in &owners {
             assert!(
-                runtime
-                    .checkpoint_pending_proof_publication(
-                        "l1-l2",
-                        pipeline,
-                        route,
-                        proof_ref,
-                        &[*owner],
-                        b"shared-proof",
-                    )
-                    .await?
+                checkpoint_proof(&runtime, pipeline, proof_ref, *owner, b"shared-proof").await?
             );
         }
 
@@ -8966,40 +8521,15 @@ mod tests {
         let route = pipeline.route();
         let proof_ref = "proposal-1";
         let owner = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-request".into(),
-            })
+            .register_task(proposal_task("root", pipeline, &[proof_ref]))
             .await?
             .incarnation_id;
         store.fail_next_artifact_put.store(true, Ordering::SeqCst);
-        runtime
-            .checkpoint_pending_proof_publication(
-                "l1-l2",
-                pipeline,
-                route,
-                proof_ref,
-                &[owner],
-                b"first-proof",
-            )
+        checkpoint_proof(&runtime, pipeline, proof_ref, owner, b"first-proof")
             .await
             .expect_err("injected object write failure must leave the first intent durable");
 
-        runtime
-            .checkpoint_pending_proof_publication(
-                "l1-l2",
-                pipeline,
-                route,
-                proof_ref,
-                &[owner],
-                b"different-proof",
-            )
+        checkpoint_proof(&runtime, pipeline, proof_ref, owner, b"different-proof")
             .await
             .expect_err("a live durable intent must not be replaced before materialization");
         assert!(
@@ -9031,30 +8561,10 @@ mod tests {
         let route = pipeline.route();
         let proof_ref = "proposal-1";
         let owner = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: "l1-l2".into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-request".into(),
-            })
+            .register_task(proposal_task("root", pipeline, &[proof_ref]))
             .await?
             .incarnation_id;
-        assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[owner],
-                    b"proof",
-                )
-                .await?
-        );
+        assert!(checkpoint_proof(&runtime, pipeline, proof_ref, owner, b"proof").await?);
         cancel_test_task(&runtime, "root").await?;
 
         store
@@ -9095,30 +8605,10 @@ mod tests {
         let network_pair = "l1-l2";
         let proof_ref = "proposal-1";
         let owner = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: network_pair.into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-request".into(),
-            })
+            .register_task(proposal_task("root", pipeline, &[proof_ref]))
             .await?
             .incarnation_id;
-        assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    network_pair,
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[owner],
-                    b"proof",
-                )
-                .await?
-        );
+        assert!(checkpoint_proof(&runtime, pipeline, proof_ref, owner, b"proof").await?);
         runtime
             .publish_proof_artifact_bytes(network_pair, pipeline, route, proof_ref, b"proof")
             .await?
@@ -9163,30 +8653,10 @@ mod tests {
         let network_pair = "l1-l2";
         let proof_ref = "proposal-dangling";
         let owner = runtime
-            .register_task(TaskRegistration {
-                task_id: "root-dangling".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: network_pair.into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-dangling-request".into(),
-            })
+            .register_task(proposal_task("root-dangling", pipeline, &[proof_ref]))
             .await?
             .incarnation_id;
-        assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    network_pair,
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[owner],
-                    b"proof",
-                )
-                .await?
-        );
+        assert!(checkpoint_proof(&runtime, pipeline, proof_ref, owner, b"proof").await?);
         runtime
             .publish_proof_artifact_bytes(network_pair, pipeline, route, proof_ref, b"proof")
             .await?
@@ -9226,30 +8696,10 @@ mod tests {
         let network_pair = "l1-l2";
         let proof_ref = "proposal-1";
         let owner = runtime
-            .register_task(TaskRegistration {
-                task_id: "root".into(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "proposal".into(),
-                network_pair: network_pair.into(),
-                artifact_refs: vec![proof_ref.into()],
-                metadata: serde_json::json!({}),
-                request_fingerprint: "root-request".into(),
-            })
+            .register_task(proposal_task("root", pipeline, &[proof_ref]))
             .await?
             .incarnation_id;
-        assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    network_pair,
-                    pipeline,
-                    route,
-                    proof_ref,
-                    &[owner],
-                    b"proof",
-                )
-                .await?
-        );
+        assert!(checkpoint_proof(&runtime, pipeline, proof_ref, owner, b"proof").await?);
         let registration =
             publish_proof(&runtime, network_pair, pipeline, route, proof_ref, b"proof").await?;
         assert_eq!(
@@ -9304,16 +8754,7 @@ mod tests {
     async fn cancelled_owner_cleans_outbox_that_finishes_put_late() -> Result<()> {
         let store = Arc::new(RuntimeStateProbeStore::new("cancel-during-outbox-put")?);
         let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
-        let registration = TaskRegistration {
-            task_id: "root".into(),
-            pipeline_key: PipelineKey::ShastaSp1,
-            route: PipelineKey::ShastaSp1.route(),
-            task_kind: "proposal".into(),
-            network_pair: "l1-l2".into(),
-            artifact_refs: vec!["proposal-1".into()],
-            metadata: serde_json::json!({}),
-            request_fingerprint: "root-request".into(),
-        };
+        let registration = proposal_task("root", PipelineKey::ShastaSp1, &["proposal-1"]);
         runtime.register_task(registration.clone()).await?;
         let owner = runtime
             .get_task("root")
@@ -9324,16 +8765,14 @@ mod tests {
         let checkpoint = tokio::spawn({
             let runtime = Arc::clone(&runtime);
             async move {
-                runtime
-                    .checkpoint_pending_proof_publication(
-                        "l1-l2",
-                        PipelineKey::ShastaSp1,
-                        PipelineKey::ShastaSp1.route(),
-                        "proposal-1",
-                        &[owner],
-                        b"late-proof",
-                    )
-                    .await
+                checkpoint_proof(
+                    &runtime,
+                    PipelineKey::ShastaSp1,
+                    "proposal-1",
+                    owner,
+                    b"late-proof",
+                )
+                .await
             }
         });
         store.artifact_put_entered.notified().await;
@@ -9376,16 +8815,14 @@ mod tests {
             .context("replacement owner")?
             .incarnation_id;
         assert!(
-            runtime
-                .checkpoint_pending_proof_publication(
-                    "l1-l2",
-                    PipelineKey::ShastaSp1,
-                    PipelineKey::ShastaSp1.route(),
-                    "proposal-1",
-                    &[replacement],
-                    b"replacement-proof",
-                )
-                .await?
+            checkpoint_proof(
+                &runtime,
+                PipelineKey::ShastaSp1,
+                "proposal-1",
+                replacement,
+                b"replacement-proof"
+            )
+            .await?
         );
         Ok(())
     }

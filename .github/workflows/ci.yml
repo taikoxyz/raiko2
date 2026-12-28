@@ -376,9 +376,6 @@ jobs:
           # Compilation errors and zero matching tests are not a killed behavioral mutant.
           grep -E '^test result: FAILED\. 0 passed; 1 failed;' "${RUNNER_TEMP}/etna-anchor-mutant.log"
           grep -F 'next validator hash mismatch at height 2' "${RUNNER_TEMP}/etna-anchor-mutant.log"
-          cp "${etna_original}" "${etna_consensus_source}"
-          trap - EXIT
-          git diff --exit-code -- "${etna_consensus_source}"
 
   # Keep prover and guest-launcher unit tests in the PR gate.
   rust-test-prover:

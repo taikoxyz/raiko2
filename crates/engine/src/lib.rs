@@ -4048,7 +4048,7 @@ mod tests {
     async fn validate_requires_preflight_output_stage() -> Result<(), Box<dyn std::error::Error>> {
         use crate::tasks::{EngineTask, EngineTaskId, EngineTaskKey};
         use raiko2_pipeline::{PipelineStage, PipelineStageResult};
-        use raiko2_queue::NewTask;
+        use raiko2_queue::{ExecutionGraph, ExecutionNode, NewTask};
 
         let engine = Engine::with_store_and_scheduler_config(
             TestSpec::new(MockProver),
@@ -4064,19 +4064,22 @@ mod tests {
             request: request.clone(),
         });
 
-        // Manually submit and complete a preflight task with WRONG stage output (e.g., Validation)
-        engine
-            .inner
-            .scheduler
-            .submit(
-                preflight_id.clone(),
-                NewTask {
-                    priority: PROPOSAL_TASK_PRIORITY,
-                    payload: EngineTask::Preflight {
-                        request: request.clone(),
-                    },
+        // Manually attach and complete a preflight task with WRONG stage output (e.g., Validation)
+        let node = ExecutionNode {
+            id: preflight_id.clone(),
+            task: NewTask {
+                priority: PROPOSAL_TASK_PRIORITY,
+                payload: EngineTask::Preflight {
+                    request: request.clone(),
                 },
-                vec![],
+            },
+            dependencies: vec![],
+            execution_policy: engine.externally_stateful_stage_execution_policy(),
+        };
+        engine
+            .attach_execution(
+                RootOwner::new("wrong-preflight-stage", uuid::Uuid::new_v4()),
+                ExecutionGraph::new(vec![node]),
             )
             .await?;
 
@@ -4127,7 +4130,7 @@ mod tests {
     async fn encode_requires_validated_guest_input() -> Result<(), Box<dyn std::error::Error>> {
         use crate::tasks::{EngineTask, EngineTaskId, EngineTaskKey};
         use raiko2_pipeline::{PipelineStage, PipelineStageResult};
-        use raiko2_queue::NewTask;
+        use raiko2_queue::{ExecutionGraph, ExecutionNode, NewTask};
 
         let engine = Engine::with_store_and_scheduler_config(
             TestSpec::new(MockProver),
@@ -4143,23 +4146,26 @@ mod tests {
             request: request.clone(),
         });
 
-        // Manually submit and complete a validation task with WRONG stage output (e.g., Preflight)
-        engine
-            .inner
-            .scheduler
-            .submit(
-                validation_id.clone(),
-                NewTask {
-                    priority: PROPOSAL_TASK_PRIORITY,
-                    payload: EngineTask::Validate {
+        // Manually attach and complete a validation task with WRONG stage output (e.g., Preflight)
+        let node = ExecutionNode {
+            id: validation_id.clone(),
+            task: NewTask {
+                priority: PROPOSAL_TASK_PRIORITY,
+                payload: EngineTask::Validate {
+                    request: request.clone(),
+                    preflight_task: EngineTaskId::new(EngineTaskKey::Proposal {
+                        pipeline: raiko2_pipeline::PipelineKey::ShastaNative,
                         request: request.clone(),
-                        preflight_task: EngineTaskId::new(EngineTaskKey::Proposal {
-                            pipeline: raiko2_pipeline::PipelineKey::ShastaNative,
-                            request: request.clone(),
-                        }),
-                    },
+                    }),
                 },
-                vec![],
+            },
+            dependencies: vec![],
+            execution_policy: engine.externally_stateful_stage_execution_policy(),
+        };
+        engine
+            .attach_execution(
+                RootOwner::new("wrong-validation-stage", uuid::Uuid::new_v4()),
+                ExecutionGraph::new(vec![node]),
             )
             .await?;
 

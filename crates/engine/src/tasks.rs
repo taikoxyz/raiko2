@@ -263,7 +263,24 @@ mod tests {
     use raiko2_pipeline::{PipelineKey, PipelineStage, PipelineStageResult};
     use raiko2_primitives::Proof;
     use raiko2_primitives_shasta::GuestInput;
-    use raiko2_queue::{MemoryStore, NewTask, Priority, Scheduler, StoreResult, TaskStoreError};
+    use raiko2_queue::{
+        ExecutionGraph, ExecutionNode, MemoryStore, NewTask, Priority, RootOwner, Scheduler,
+        SchedulerConfig, StoreResult, TaskStoreError,
+    };
+
+    fn node(
+        id: &EngineTaskId,
+        priority: Priority,
+        payload: EngineTask,
+        dependencies: Vec<EngineTaskId>,
+    ) -> ExecutionNode<EngineTask, EngineTaskKey> {
+        ExecutionNode {
+            id: id.clone(),
+            task: NewTask { priority, payload },
+            dependencies,
+            execution_policy: SchedulerConfig::default().execution_policy(),
+        }
+    }
 
     fn proposal_task_id(pipeline: PipelineKey, request: ProposalTaskRequest) -> EngineTaskId {
         TaskId::new(EngineTaskKey::Proposal { pipeline, request })
@@ -397,62 +414,53 @@ mod tests {
         let sched: Scheduler<EngineTask, EngineOutput<GuestInput>, EngineTaskKey> =
             Scheduler::new(MemoryStore::new());
 
-        let a1 = sched
-            .submit(
-                proposal_task_id(PipelineKey::ShastaNative, proposal_request(1)),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: EngineTask::Proposal {
-                        request: proposal_request(1),
-                    },
+        let a1 = proposal_task_id(PipelineKey::ShastaNative, proposal_request(1));
+        let a2 = proposal_task_id(PipelineKey::ShastaNative, proposal_request(2));
+        let request = AggregationTaskRequest {
+            request_id: "agg-1".to_string(),
+            proposal_ids: vec![1, 2],
+            prover_config: ProverTaskConfig::default(),
+        };
+        let b = TaskId::new(EngineTaskKey::Aggregate {
+            pipeline: PipelineKey::ShastaNative,
+            request: request.clone(),
+        });
+        let source = AggregationSource::Inputs(vec![
+            AggregateProofInput::PendingProofArtifact {
+                artifact: proof_artifact("a1"),
+                dependency: Box::new(a1.clone()),
+            },
+            AggregateProofInput::PendingProofArtifact {
+                artifact: proof_artifact("a2"),
+                dependency: Box::new(a2.clone()),
+            },
+        ]);
+        let graph = ExecutionGraph::new(vec![
+            node(
+                &a1,
+                Priority::Medium,
+                EngineTask::Proposal {
+                    request: proposal_request(1),
                 },
                 vec![],
-            )
-            .await?;
-        let a2 = sched
-            .submit(
-                proposal_task_id(PipelineKey::ShastaNative, proposal_request(2)),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: EngineTask::Proposal {
-                        request: proposal_request(2),
-                    },
+            ),
+            node(
+                &a2,
+                Priority::Medium,
+                EngineTask::Proposal {
+                    request: proposal_request(2),
                 },
                 vec![],
-            )
-            .await?;
-        let b = sched
-            .submit(
-                TaskId::new(EngineTaskKey::Aggregate {
-                    pipeline: PipelineKey::ShastaNative,
-                    request: AggregationTaskRequest {
-                        request_id: "agg-1".to_string(),
-                        proposal_ids: vec![1, 2],
-                        prover_config: ProverTaskConfig::default(),
-                    },
-                }),
-                NewTask {
-                    priority: Priority::High,
-                    payload: EngineTask::Aggregate {
-                        request: AggregationTaskRequest {
-                            request_id: "agg-1".to_string(),
-                            proposal_ids: vec![1, 2],
-                            prover_config: ProverTaskConfig::default(),
-                        },
-                        source: AggregationSource::Inputs(vec![
-                            AggregateProofInput::PendingProofArtifact {
-                                artifact: proof_artifact("a1"),
-                                dependency: Box::new(a1.clone()),
-                            },
-                            AggregateProofInput::PendingProofArtifact {
-                                artifact: proof_artifact("a2"),
-                                dependency: Box::new(a2.clone()),
-                            },
-                        ]),
-                    },
-                },
-                vec![a1, a2],
-            )
+            ),
+            node(
+                &b,
+                Priority::High,
+                EngineTask::Aggregate { request, source },
+                vec![a1.clone(), a2.clone()],
+            ),
+        ]);
+        sched
+            .attach(RootOwner::new("root", uuid::Uuid::new_v4()), graph)
             .await?;
 
         let t1 = sched
@@ -486,43 +494,37 @@ mod tests {
         let sched: Scheduler<EngineTask, EngineOutput<GuestInput>, EngineTaskKey> =
             Scheduler::new(MemoryStore::new());
 
-        let proposal = sched
-            .submit(
-                proposal_task_id(PipelineKey::ShastaNative, proposal_request(1)),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: EngineTask::Proposal {
-                        request: proposal_request(1),
-                    },
+        let proposal = proposal_task_id(PipelineKey::ShastaNative, proposal_request(1));
+        let request = AggregationTaskRequest {
+            request_id: "agg-2".to_string(),
+            proposal_ids: vec![2],
+            prover_config: ProverTaskConfig::default(),
+        };
+        let aggregate = TaskId::new(EngineTaskKey::Aggregate {
+            pipeline: PipelineKey::ShastaNative,
+            request: request.clone(),
+        });
+        let source = AggregationSource::Inputs(vec![AggregateProofInput::ProofArtifact(
+            proof_artifact("agg-2-input"),
+        )]);
+        let graph = ExecutionGraph::new(vec![
+            node(
+                &proposal,
+                Priority::Medium,
+                EngineTask::Proposal {
+                    request: proposal_request(1),
                 },
                 vec![],
-            )
-            .await?;
-        let aggregate = sched
-            .submit(
-                TaskId::new(EngineTaskKey::Aggregate {
-                    pipeline: PipelineKey::ShastaNative,
-                    request: AggregationTaskRequest {
-                        request_id: "agg-2".to_string(),
-                        proposal_ids: vec![2],
-                        prover_config: ProverTaskConfig::default(),
-                    },
-                }),
-                NewTask {
-                    priority: Priority::High,
-                    payload: EngineTask::Aggregate {
-                        request: AggregationTaskRequest {
-                            request_id: "agg-2".to_string(),
-                            proposal_ids: vec![2],
-                            prover_config: ProverTaskConfig::default(),
-                        },
-                        source: AggregationSource::Inputs(vec![
-                            AggregateProofInput::ProofArtifact(proof_artifact("agg-2-input")),
-                        ]),
-                    },
-                },
+            ),
+            node(
+                &aggregate,
+                Priority::High,
+                EngineTask::Aggregate { request, source },
                 vec![],
-            )
+            ),
+        ]);
+        sched
+            .attach(RootOwner::new("root", uuid::Uuid::new_v4()), graph)
             .await?;
 
         let first = sched

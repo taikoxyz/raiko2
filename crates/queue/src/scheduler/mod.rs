@@ -586,27 +586,14 @@ mod projection_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MemoryStore;
-    use crate::Priority;
-    use crate::StoreResult;
-    use crate::TaskState;
-    use crate::TaskStoreError;
-    use std::time::Duration;
+    use crate::{MemoryStore, StoreResult, TaskState};
 
     type TestId = u64;
     type TestTaskId = TaskId<TestId>;
+    type TestScheduler = Scheduler<&'static str, &'static str, TestId>;
 
     fn test_id(value: u64) -> TestTaskId {
         TaskId::new(value)
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-    struct EqualSortId(u64);
-
-    impl crate::ReadyQueueSort for EqualSortId {
-        fn ready_queue_sort_prefix(&self) -> [u8; 16] {
-            [0u8; 16]
-        }
     }
 
     struct BuggyTakeStore<P, O> {
@@ -822,552 +809,260 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn next_ready_orders_by_priority_before_sort_prefix() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::new(MemoryStore::new());
+    /// One task of a test graph: id, priority, payload and dependencies.
+    type TestTask<'a> = (TestId, Priority, &'static str, &'a [TestId]);
 
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Low,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
-        let b = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "b",
-                },
-                vec![],
-            )
-            .await?;
-
-        let first = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected first ready task"))?;
-        assert_eq!(first.id, b);
-        let second = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected second ready task"))?;
-        assert_eq!(second.id, a);
-        Ok(())
+    fn short_lease_scheduler() -> TestScheduler {
+        Scheduler::with_config(
+            MemoryStore::with_lease(Duration::from_millis(1)),
+            SchedulerConfig {
+                lease_duration: Duration::from_millis(1),
+                retry: RetryPolicy::None,
+            },
+        )
     }
 
-    #[tokio::test]
-    async fn next_ready_uses_priority_when_memory_sort_prefix_matches() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, (), EqualSortId> = Scheduler::new(MemoryStore::new());
-
-        let a = sched
-            .submit(
-                TaskId::new(EqualSortId(1)),
-                NewTask {
-                    priority: Priority::Low,
-                    payload: "a",
-                },
-                vec![],
-            )
+    /// Attaches `tasks` as one graph under a new root owner.
+    async fn attach(sched: &TestScheduler, tasks: &[TestTask<'_>]) -> StoreResult<RootOwner> {
+        let owner = RootOwner::new("root", uuid::Uuid::new_v4());
+        let nodes = tasks
+            .iter()
+            .map(|&(id, priority, payload, dependencies)| ExecutionNode {
+                id: test_id(id),
+                task: NewTask { priority, payload },
+                dependencies: dependencies.iter().copied().map(test_id).collect(),
+                execution_policy: sched.config().execution_policy(),
+            })
+            .collect();
+        let outcome = sched
+            .attach(owner.clone(), ExecutionGraph::new(nodes))
             .await?;
-        let b = sched
-            .submit(
-                TaskId::new(EqualSortId(2)),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "b",
-                },
-                vec![],
-            )
-            .await?;
+        assert_eq!(outcome, AttachOutcome::Attached);
+        Ok(owner)
+    }
 
-        let first = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected first ready task"))?;
-        assert_eq!(first.id, b);
-        let second = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected second ready task"))?;
-        assert_eq!(second.id, a);
-        Ok(())
+    async fn lease(
+        sched: &TestScheduler,
+        worker: &str,
+    ) -> StoreResult<TaskLease<&'static str, TestId>> {
+        sched.next_ready(worker).await?.ok_or_else(|| {
+            TaskStoreError::corrupt_msg(format!("expected a ready task for worker {worker}"))
+        })
+    }
+
+    async fn state(
+        sched: &TestScheduler,
+        id: TestId,
+    ) -> StoreResult<TaskState<&'static str, TestId>> {
+        let view = sched.get(test_id(id)).await?;
+        view.map(|view| view.state)
+            .ok_or_else(|| TaskStoreError::corrupt_msg(format!("expected a view of task {id}")))
+    }
+
+    async fn tick_ten_seconds_later(sched: &TestScheduler) -> StoreResult<usize> {
+        sched
+            .maintenance_tick_at(super::now_millis().saturating_add(10_000))
+            .await
     }
 
     #[tokio::test]
     async fn next_ready_uses_atomic_store_take_when_available() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::new(BuggyTakeStore {
+        let sched: TestScheduler = Scheduler::new(BuggyTakeStore {
             inner: MemoryStore::new(),
         });
-
-        let _ = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
+        attach(&sched, &[(1, Priority::Medium, "a", &[])]).await?;
 
         assert!(sched.next_ready("w").await?.is_some());
         Ok(())
     }
 
     #[tokio::test]
+    async fn next_ready_orders_by_priority_before_sort_prefix() -> StoreResult<()> {
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        attach(
+            &sched,
+            &[(1, Priority::Low, "a", &[]), (2, Priority::High, "b", &[])],
+        )
+        .await?;
+
+        assert_eq!(lease(&sched, "w").await?.id, test_id(2));
+        assert_eq!(lease(&sched, "w").await?.id, test_id(1));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn duplicate_dependencies_do_not_block_dependents() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, &'static str, TestId> =
-            Scheduler::new(MemoryStore::new());
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        attach(
+            &sched,
+            &[
+                (1, Priority::Medium, "a", &[]),
+                (2, Priority::High, "b", &[1, 1]),
+            ],
+        )
+        .await?;
 
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
-        let b = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "b",
-                },
-                vec![a.clone(), a.clone()],
-            )
-            .await?;
+        let dependency = lease(&sched, "w").await?;
+        assert_eq!(dependency.id, test_id(1));
+        sched.complete(dependency, Ok("ok")).await?;
 
-        let lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready lease"))?;
-        assert_eq!(lease.id, a);
-        sched.complete(lease, Ok("ok")).await?;
-
-        let dependent = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected dependent lease"))?;
-        assert_eq!(dependent.id, b);
+        assert_eq!(lease(&sched, "w").await?.id, test_id(2));
         Ok(())
     }
 
     #[tokio::test]
     async fn dependent_enters_ready_after_all_deps_complete() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, &'static str, TestId> =
-            Scheduler::new(MemoryStore::new());
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        attach(
+            &sched,
+            &[
+                (1, Priority::Medium, "a1", &[]),
+                (2, Priority::Medium, "a2", &[]),
+                (3, Priority::High, "b", &[1, 2]),
+            ],
+        )
+        .await?;
 
-        let a1 = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a1",
-                },
-                vec![],
-            )
-            .await?;
-        let a2 = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a2",
-                },
-                vec![],
-            )
-            .await?;
-
-        let b = sched
-            .submit(
-                test_id(3),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "b",
-                },
-                vec![a1, a2],
-            )
-            .await?;
-
-        let t1 = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected first ready lease"))?;
-        assert_ne!(t1.id, b);
-        let t2 = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected second ready lease"))?;
-        assert_ne!(t2.id, b);
+        let t1 = lease(&sched, "w").await?;
+        assert_ne!(t1.id, test_id(3));
+        let t2 = lease(&sched, "w").await?;
+        assert_ne!(t2.id, test_id(3));
         assert!(sched.next_ready("w").await?.is_none());
 
         sched.complete(t1, Ok("ok")).await?;
         assert!(sched.next_ready("w").await?.is_none());
 
         sched.complete(t2, Ok("ok")).await?;
-        let next = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected dependent lease"))?;
-        assert_eq!(next.id, b);
+        assert_eq!(lease(&sched, "w").await?.id, test_id(3));
         Ok(())
     }
 
     #[tokio::test]
-    async fn dependent_submitted_after_completed_dep_is_ready_immediately() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, &'static str, TestId> =
-            Scheduler::new(MemoryStore::new());
+    async fn dependent_attached_after_completed_dep_is_ready_immediately() -> StoreResult<()> {
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        attach(&sched, &[(1, Priority::Medium, "a", &[])]).await?;
 
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
+        let dependency = lease(&sched, "w").await?;
+        assert_eq!(dependency.id, test_id(1));
+        sched.complete(dependency, Ok("ok")).await?;
 
-        let lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready dependency"))?;
-        assert_eq!(lease.id, a);
-        sched.complete(lease, Ok("ok")).await?;
-
-        let b = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "b",
-                },
-                vec![a],
-            )
-            .await?;
-
-        let ready = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected dependent to be ready"))?;
-        assert_eq!(ready.id, b);
+        attach(
+            &sched,
+            &[
+                (1, Priority::Medium, "a", &[]),
+                (2, Priority::High, "b", &[1]),
+            ],
+        )
+        .await?;
+        assert_eq!(lease(&sched, "w").await?.id, test_id(2));
         Ok(())
     }
 
     #[tokio::test]
-    async fn dependent_submitted_after_failed_dep_is_failed_immediately() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, &'static str, TestId> =
-            Scheduler::new(MemoryStore::new());
+    async fn dependent_attached_after_failed_dep_is_failed_immediately() -> StoreResult<()> {
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        attach(&sched, &[(1, Priority::Medium, "a", &[])]).await?;
 
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
+        let dependency = lease(&sched, "w").await?;
+        assert_eq!(dependency.id, test_id(1));
+        sched.complete(dependency, Err("boom".to_string())).await?;
 
-        let lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready dependency"))?;
-        assert_eq!(lease.id, a);
-        sched.complete(lease, Err("boom".to_string())).await?;
-
-        let b = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "b",
-                },
-                vec![a],
-            )
-            .await?;
-
-        let state = sched
-            .get(b)
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected failed dependent"))?
-            .state;
-        assert!(matches!(state, TaskState::Failed { .. }));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn failure_propagates_to_dependents() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::new(MemoryStore::new());
-
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
-        let b = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "b",
-                },
-                vec![a.clone()],
-            )
-            .await?;
-
-        let lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready lease"))?;
-        assert_eq!(lease.id, a);
-        sched.complete(lease, Err("boom".to_string())).await?;
-
-        let b_state = sched
-            .get(b)
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected dependent task view"))?
-            .state;
-        assert!(matches!(b_state, TaskState::Failed { .. }));
+        attach(
+            &sched,
+            &[
+                (1, Priority::Medium, "a", &[]),
+                (2, Priority::High, "b", &[1]),
+            ],
+        )
+        .await?;
+        assert!(matches!(state(&sched, 2).await?, TaskState::Failed { .. }));
         Ok(())
     }
 
     #[tokio::test]
     async fn failure_propagates_transitively() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::new(MemoryStore::new());
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        attach(
+            &sched,
+            &[
+                (1, Priority::Low, "a", &[]),
+                (2, Priority::Medium, "b", &[1]),
+                (3, Priority::High, "c", &[2]),
+            ],
+        )
+        .await?;
 
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Low,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
-        let b = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "b",
-                },
-                vec![a.clone()],
-            )
-            .await?;
-        let c = sched
-            .submit(
-                test_id(3),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "c",
-                },
-                vec![b.clone()],
-            )
-            .await?;
+        let root = lease(&sched, "w").await?;
+        assert_eq!(root.id, test_id(1));
+        sched.complete(root, Err("boom".to_string())).await?;
 
-        let lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready lease"))?;
-        assert_eq!(lease.id, a);
-        sched.complete(lease, Err("boom".to_string())).await?;
-
-        assert!(matches!(
-            sched
-                .get(b)
-                .await?
-                .ok_or_else(|| TaskStoreError::corrupt_msg("expected task view for b"))?
-                .state,
-            TaskState::Failed { .. }
-        ));
-        assert!(matches!(
-            sched
-                .get(c)
-                .await?
-                .ok_or_else(|| TaskStoreError::corrupt_msg("expected task view for c"))?
-                .state,
-            TaskState::Failed { .. }
-        ));
+        assert!(matches!(state(&sched, 2).await?, TaskState::Failed { .. }));
+        assert!(matches!(state(&sched, 3).await?, TaskState::Failed { .. }));
         Ok(())
     }
 
     #[tokio::test]
     async fn cancel_propagates_to_dependents() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::new(MemoryStore::new());
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        let owner = attach(
+            &sched,
+            &[
+                (1, Priority::Low, "a", &[]),
+                (2, Priority::Medium, "b", &[1]),
+            ],
+        )
+        .await?;
 
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Low,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
-        let b = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "b",
-                },
-                vec![a.clone()],
-            )
-            .await?;
-
-        sched.cancel(a.clone()).await?;
-        assert!(matches!(
-            sched
-                .get(b)
-                .await?
-                .ok_or_else(|| TaskStoreError::corrupt_msg("expected task view for b"))?
-                .state,
-            TaskState::Failed { .. }
-        ));
+        sched.detach(&owner, DetachMode::Cancel).await?;
+        assert!(matches!(state(&sched, 2).await?, TaskState::Failed { .. }));
         Ok(())
     }
 
     #[tokio::test]
     async fn cancel_is_terminal_even_if_worker_completes_late() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, &'static str, TestId> =
-            Scheduler::new(MemoryStore::new());
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        let owner = attach(&sched, &[(1, Priority::Medium, "a", &[])]).await?;
+        let running = lease(&sched, "w").await?;
+        assert_eq!(running.id, test_id(1));
 
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
+        sched.detach(&owner, DetachMode::Cancel).await?;
+        sched.complete(running, Ok("late-ok")).await?;
 
-        let lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready lease"))?;
-        assert_eq!(lease.id, a);
-
-        sched.cancel(a.clone()).await?;
-        sched.complete(lease, Ok("late-ok")).await?;
-
-        assert!(matches!(
-            sched
-                .get(a)
-                .await?
-                .ok_or_else(|| TaskStoreError::corrupt_msg("expected task view for a"))?
-                .state,
-            TaskState::Cancelled
-        ));
+        assert!(matches!(state(&sched, 1).await?, TaskState::Cancelled));
         Ok(())
     }
 
     #[tokio::test]
     async fn cancel_after_success_is_noop() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, &'static str, TestId> =
-            Scheduler::new(MemoryStore::new());
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        let owner = attach(&sched, &[(1, Priority::Medium, "a", &[])]).await?;
+        let running = lease(&sched, "w").await?;
+        assert_eq!(running.id, test_id(1));
 
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
-
-        let lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready lease"))?;
-        assert_eq!(lease.id, a);
-
-        sched.complete(lease, Ok("ok")).await?;
-        sched.cancel(a.clone()).await?;
+        sched.complete(running, Ok("ok")).await?;
+        sched.detach(&owner, DetachMode::Cancel).await?;
 
         assert!(matches!(
-            sched
-                .get(a)
-                .await?
-                .ok_or_else(|| TaskStoreError::corrupt_msg("expected task view for a"))?
-                .state,
+            state(&sched, 1).await?,
             TaskState::Succeeded { .. }
         ));
         Ok(())
     }
 
     #[tokio::test]
-    async fn cancel_ready_then_resubmit_same_high_id_removes_stale_entry() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, &'static str, TestId> =
-            Scheduler::new(MemoryStore::new());
+    async fn cancel_ready_then_reattach_same_high_id_removes_stale_entry() -> StoreResult<()> {
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        let owner = attach(&sched, &[(1, Priority::High, "a", &[])]).await?;
+        sched.detach(&owner, DetachMode::Cancel).await?;
 
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "a1",
-                },
-                vec![],
-            )
-            .await?;
-        sched.cancel(a.clone()).await?;
+        attach(&sched, &[(2, Priority::High, "b", &[])]).await?;
+        attach(&sched, &[(1, Priority::High, "a", &[])]).await?;
 
-        let b = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "b",
-                },
-                vec![],
-            )
-            .await?;
-        let resubmitted = sched
-            .submit(
-                a.clone(),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "a2",
-                },
-                vec![],
-            )
-            .await?;
-        assert_eq!(resubmitted, a);
-
-        let first = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected first high task"))?;
-        assert_eq!(first.id, a);
-        assert_eq!(first.payload, "a2");
-
-        let second = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected resubmitted high task"))?;
-        assert_eq!(second.id, b);
+        let first = lease(&sched, "w").await?;
+        assert_eq!(first.id, test_id(1));
+        assert_eq!(first.payload, "a");
+        let second = lease(&sched, "w").await?;
+        assert_eq!(second.id, test_id(2));
         assert_eq!(second.payload, "b");
         assert!(sched.next_ready("w").await?.is_none());
         Ok(())
@@ -1375,198 +1070,80 @@ mod tests {
 
     #[tokio::test]
     async fn memory_store_requeues_task_after_lease_expires() -> StoreResult<()> {
-        let store = MemoryStore::with_lease(Duration::from_millis(1));
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::with_config(
-            store,
-            SchedulerConfig {
-                lease_duration: Duration::from_millis(1),
-                retry: RetryPolicy::None,
-            },
-        );
+        let sched = short_lease_scheduler();
+        attach(&sched, &[(1, Priority::Medium, "a", &[])]).await?;
 
-        let id = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
-
-        let lease1 = sched
-            .next_ready("w1")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready lease"))?;
-        assert_eq!(lease1.id, id);
+        let lease1 = lease(&sched, "w1").await?;
+        assert_eq!(lease1.id, test_id(1));
         assert_eq!(lease1.attempt, 1);
 
-        sched
-            .maintenance_tick_at(super::now_millis().saturating_add(10_000))
-            .await?;
+        tick_ten_seconds_later(&sched).await?;
 
-        let lease2 = sched
-            .next_ready("w2")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected requeued lease"))?;
-        assert_eq!(lease2.id, id);
+        let lease2 = lease(&sched, "w2").await?;
+        assert_eq!(lease2.id, test_id(1));
         assert_eq!(lease2.attempt, 2);
         Ok(())
     }
 
     #[tokio::test]
     async fn checkpointed_payload_survives_lease_expiry() -> StoreResult<()> {
-        let store = MemoryStore::with_lease(Duration::from_millis(1));
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::with_config(
-            store,
-            SchedulerConfig {
-                lease_duration: Duration::from_millis(1),
-                retry: RetryPolicy::None,
-            },
-        );
-        let id = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "prove",
-                },
-                vec![],
-            )
-            .await?;
-        let lease = sched
-            .next_ready("w1")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready lease"))?;
+        let sched = short_lease_scheduler();
+        attach(&sched, &[(1, Priority::Medium, "prove", &[])]).await?;
+        let running = lease(&sched, "w1").await?;
 
         assert!(
             sched
-                .checkpoint_payload(&lease, "publish", lease.execution_policy.clone())
+                .checkpoint_payload(&running, "publish", running.execution_policy.clone())
                 .await?
         );
-        sched
-            .maintenance_tick_at(super::now_millis().saturating_add(10_000))
-            .await?;
+        tick_ten_seconds_later(&sched).await?;
 
-        let recovered = sched
-            .next_ready("w2")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected checkpointed lease"))?;
-        assert_eq!(recovered.id, id);
+        let recovered = lease(&sched, "w2").await?;
+        assert_eq!(recovered.id, test_id(1));
         assert_eq!(recovered.payload, "publish");
         Ok(())
     }
 
     #[tokio::test]
     async fn expired_high_leases_requeue_in_lease_order() -> StoreResult<()> {
-        let store = MemoryStore::with_lease(Duration::from_millis(1));
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::with_config(
-            store,
-            SchedulerConfig {
-                lease_duration: Duration::from_millis(1),
-                retry: RetryPolicy::None,
-            },
-        );
+        let sched = short_lease_scheduler();
+        attach(
+            &sched,
+            &[(1, Priority::High, "a", &[]), (2, Priority::High, "b", &[])],
+        )
+        .await?;
 
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
-        let b = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "b",
-                },
-                vec![],
-            )
-            .await?;
+        assert_eq!(lease(&sched, "w1").await?.id, test_id(1));
+        assert_eq!(lease(&sched, "w2").await?.id, test_id(2));
 
-        let first = sched
-            .next_ready("w1")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected first lease"))?;
-        assert_eq!(first.id, a);
-        let second = sched
-            .next_ready("w2")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected second lease"))?;
-        assert_eq!(second.id, b);
+        tick_ten_seconds_later(&sched).await?;
 
-        sched
-            .maintenance_tick_at(super::now_millis().saturating_add(10_000))
-            .await?;
-
-        let requeued_first = sched
-            .next_ready("w3")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected first requeued lease"))?;
-        assert_eq!(requeued_first.id, a);
-        let requeued_second = sched
-            .next_ready("w4")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected second requeued lease"))?;
-        assert_eq!(requeued_second.id, b);
+        assert_eq!(lease(&sched, "w3").await?.id, test_id(1));
+        assert_eq!(lease(&sched, "w4").await?.id, test_id(2));
         Ok(())
     }
 
     #[tokio::test]
     async fn stale_completion_is_ignored_after_task_is_reacquired() -> StoreResult<()> {
-        let store = MemoryStore::with_lease(Duration::from_millis(1));
-        let sched: Scheduler<&'static str, &'static str, TestId> = Scheduler::with_config(
-            store,
-            SchedulerConfig {
-                lease_duration: Duration::from_millis(1),
-                retry: RetryPolicy::None,
-            },
-        );
+        let sched = short_lease_scheduler();
+        attach(
+            &sched,
+            &[
+                (1, Priority::Medium, "a", &[]),
+                (2, Priority::High, "dependent", &[1]),
+            ],
+        )
+        .await?;
 
-        let id = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
-        let dependent = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "dependent",
-                },
-                vec![id.clone()],
-            )
-            .await?;
-
-        let lease1 = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready lease"))?;
-        assert_eq!(lease1.id, id);
+        let lease1 = lease(&sched, "w").await?;
+        assert_eq!(lease1.id, test_id(1));
         assert_eq!(lease1.attempt, 1);
 
         // Force the lease to expire and requeue the task.
-        sched
-            .maintenance_tick_at(super::now_millis().saturating_add(10_000))
-            .await?;
+        tick_ten_seconds_later(&sched).await?;
 
-        let lease2 = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected requeued lease"))?;
-        assert_eq!(lease2.id, id);
+        let lease2 = lease(&sched, "w").await?;
+        assert_eq!(lease2.id, test_id(1));
         assert_eq!(lease2.attempt, 2);
 
         // Complete in the wrong order: the stale lease completes after the task was
@@ -1578,29 +1155,17 @@ mod tests {
         let completed = sched.complete(lease2, Ok("new")).await?;
         assert!(completed);
 
-        let view = sched
-            .get(id)
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected task view"))?;
-        match view.state {
-            TaskState::Succeeded { output } => assert_eq!(output, "new"),
-            other => {
-                return Err(TaskStoreError::corrupt_msg(format!(
-                    "unexpected task state: {other:?}"
-                )));
-            }
-        }
-        let dependent_lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected dependent after valid success"))?;
-        assert_eq!(dependent_lease.id, dependent);
+        assert_eq!(
+            state(&sched, 1).await?,
+            TaskState::Succeeded { output: "new" }
+        );
+        assert_eq!(lease(&sched, "w").await?.id, test_id(2));
         Ok(())
     }
 
     #[tokio::test]
     async fn retry_defers_dependent_failure_until_exhausted() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::with_config(
+        let sched: TestScheduler = Scheduler::with_config(
             MemoryStore::new(),
             SchedulerConfig {
                 lease_duration: Duration::from_secs(60),
@@ -1610,37 +1175,21 @@ mod tests {
                 },
             },
         );
-
-        let a = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "a",
-                },
-                vec![],
-            )
-            .await?;
-        let b = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "b",
-                },
-                vec![a.clone()],
-            )
-            .await?;
+        attach(
+            &sched,
+            &[
+                (1, Priority::Medium, "a", &[]),
+                (2, Priority::High, "b", &[1]),
+            ],
+        )
+        .await?;
 
         for attempt in 1..=3 {
-            let lease = sched
-                .next_ready("w")
-                .await?
-                .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready lease"))?;
-            assert_eq!(lease.id, a);
-            assert_eq!(lease.attempt, attempt);
+            let running = lease(&sched, "w").await?;
+            assert_eq!(running.id, test_id(1));
+            assert_eq!(running.attempt, attempt);
             let disposition = sched
-                .complete_with_disposition(lease, Err("boom".to_string()))
+                .complete_with_disposition(running, Err("boom".to_string()))
                 .await?;
             assert_eq!(
                 disposition,
@@ -1652,28 +1201,14 @@ mod tests {
             );
         }
 
-        assert!(matches!(
-            sched
-                .get(a)
-                .await?
-                .ok_or_else(|| TaskStoreError::corrupt_msg("expected task view for a"))?
-                .state,
-            TaskState::Failed { .. }
-        ));
-        assert!(matches!(
-            sched
-                .get(b)
-                .await?
-                .ok_or_else(|| TaskStoreError::corrupt_msg("expected task view for b"))?
-                .state,
-            TaskState::Failed { .. }
-        ));
+        assert!(matches!(state(&sched, 1).await?, TaskState::Failed { .. }));
+        assert!(matches!(state(&sched, 2).await?, TaskState::Failed { .. }));
         Ok(())
     }
 
     #[tokio::test]
     async fn task_execution_policy_overrides_default_retry_behavior() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::with_config(
+        let sched: TestScheduler = Scheduler::with_config(
             MemoryStore::new(),
             SchedulerConfig {
                 lease_duration: Duration::from_secs(60),
@@ -1688,124 +1223,59 @@ mod tests {
             lease_duration: Duration::from_secs(600),
             retry: RetryPolicy::None,
         };
+        let node = ExecutionNode {
+            id: test_id(9),
+            task: NewTask {
+                priority: Priority::Medium,
+                payload: "custom",
+            },
+            dependencies: vec![],
+            execution_policy: execution_policy.clone(),
+        };
+        let owner = RootOwner::new("root", uuid::Uuid::new_v4());
+        sched.attach(owner, ExecutionGraph::new(vec![node])).await?;
 
-        let id = sched
-            .submit_with_execution_policy(
-                test_id(9),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "custom",
-                },
-                vec![],
-                execution_policy.clone(),
-            )
-            .await?;
+        let running = lease(&sched, "w").await?;
+        assert_eq!(running.id, test_id(9));
+        assert_eq!(running.execution_policy, execution_policy);
+        sched.complete(running, Err("boom".to_string())).await?;
 
-        let lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready lease"))?;
-        assert_eq!(lease.id, id);
-        assert_eq!(lease.execution_policy, execution_policy);
-        sched.complete(lease, Err("boom".to_string())).await?;
-
-        let view = sched
-            .get(id)
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected task view"))?;
-        assert!(matches!(view.state, TaskState::Failed { .. }));
+        assert!(matches!(state(&sched, 9).await?, TaskState::Failed { .. }));
         Ok(())
     }
 
     #[tokio::test]
-    async fn resubmit_failed_task_requeues_same_id() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, &'static str, TestId> =
-            Scheduler::new(MemoryStore::new());
+    async fn reattach_unowned_failed_task_requeues_same_id() -> StoreResult<()> {
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        let owner = attach(&sched, &[(1, Priority::High, "a", &[])]).await?;
 
-        let id = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "first",
-                },
-                vec![],
-            )
-            .await?;
+        let failed = lease(&sched, "w").await?;
+        assert_eq!(failed.id, test_id(1));
+        sched.complete(failed, Err("boom".to_string())).await?;
+        assert!(matches!(state(&sched, 1).await?, TaskState::Failed { .. }));
 
-        let lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready lease"))?;
-        assert_eq!(lease.id, id);
-        sched.complete(lease, Err("boom".to_string())).await?;
+        sched.detach(&owner, DetachMode::Cancel).await?;
+        attach(&sched, &[(1, Priority::High, "a", &[])]).await?;
 
-        assert!(matches!(
-            sched
-                .get(id.clone())
-                .await?
-                .ok_or_else(|| TaskStoreError::corrupt_msg("expected task view"))?
-                .state,
-            TaskState::Failed { .. }
-        ));
-
-        let id2 = sched
-            .submit(
-                id.clone(),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "second",
-                },
-                vec![],
-            )
-            .await?;
-        assert_eq!(id2, id);
-
-        let lease2 = sched
-            .next_ready("w2")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected requeued lease"))?;
-        assert_eq!(lease2.id, id);
-        assert_eq!(lease2.priority, Priority::High);
-        assert_eq!(lease2.payload, "second");
-        assert_eq!(lease2.attempt, 1);
+        let requeued = lease(&sched, "w2").await?;
+        assert_eq!(requeued.id, test_id(1));
+        assert_eq!(requeued.priority, Priority::High);
+        assert_eq!(requeued.payload, "a");
+        assert_eq!(requeued.attempt, 1);
         Ok(())
     }
 
     #[tokio::test]
     async fn stale_lease_cannot_complete_removed_and_recreated_task() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, &'static str, TestId> =
-            Scheduler::new(MemoryStore::new());
-        let id = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "first",
-                },
-                vec![],
-            )
-            .await?;
-        let stale = sched
-            .next_ready("same-worker")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected stale lease"))?;
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        let owner = attach(&sched, &[(1, Priority::Medium, "first", &[])]).await?;
+        let stale = lease(&sched, "same-worker").await?;
 
-        sched.remove(id.clone()).await?;
-        sched
-            .submit(
-                id.clone(),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "replacement",
-                },
-                vec![],
-            )
-            .await?;
-        let replacement = sched
-            .next_ready("same-worker")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected replacement lease"))?;
+        sched.detach(&owner, DetachMode::Remove).await?;
+        attach(&sched, &[(1, Priority::High, "replacement", &[])]).await?;
+        let replacement = lease(&sched, "same-worker").await?;
+        assert_eq!(replacement.priority, Priority::High);
+        assert_eq!(replacement.payload, "replacement");
         assert_ne!(stale.lease_token, replacement.lease_token);
 
         assert_eq!(
@@ -1814,11 +1284,7 @@ mod tests {
                 .await?,
             TaskCompletionDisposition::Stale
         );
-        let view = sched
-            .get(id.clone())
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected replacement task"))?;
-        assert!(matches!(view.state, TaskState::Running { .. }));
+        assert!(matches!(state(&sched, 1).await?, TaskState::Running { .. }));
 
         assert_eq!(
             sched
@@ -1830,153 +1296,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resubmit_failed_task_rebuilds_dependency_edges() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, &'static str, TestId> =
-            Scheduler::new(MemoryStore::new());
+    async fn reattach_unowned_failed_task_rebuilds_dependency_edges() -> StoreResult<()> {
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        let graph: &[TestTask<'_>] = &[
+            (1, Priority::Medium, "failed-dep", &[]),
+            (2, Priority::Medium, "other-dep", &[]),
+            (3, Priority::High, "task", &[1, 2]),
+        ];
+        let owner = attach(&sched, graph).await?;
 
-        let failed_dep = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "failed-dep",
-                },
-                vec![],
-            )
-            .await?;
-        let task = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "first",
-                },
-                vec![failed_dep.clone()],
-            )
-            .await?;
+        let failed_dep = lease(&sched, "w").await?;
+        assert_eq!(failed_dep.id, test_id(1));
+        sched.complete(failed_dep, Err("boom".to_string())).await?;
+        assert!(matches!(state(&sched, 3).await?, TaskState::Failed { .. }));
 
-        let lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected ready dependency"))?;
-        assert_eq!(lease.id, failed_dep);
-        sched.complete(lease, Err("boom".to_string())).await?;
-        assert!(matches!(
-            sched
-                .get(task.clone())
-                .await?
-                .ok_or_else(|| TaskStoreError::corrupt_msg("expected failed task"))?
-                .state,
-            TaskState::Failed { .. }
-        ));
+        sched.detach(&owner, DetachMode::Cancel).await?;
+        attach(&sched, graph).await?;
 
-        let new_dep = sched
-            .submit(
-                test_id(3),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "new-dep",
-                },
-                vec![],
-            )
-            .await?;
-        let resubmitted = sched
-            .submit(
-                task.clone(),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "second",
-                },
-                vec![new_dep.clone()],
-            )
-            .await?;
-        assert_eq!(resubmitted, task);
-        let new_dep_lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected new dependency"))?;
-        assert_eq!(new_dep_lease.id, new_dep);
+        // An edge left over from the first graph would count one completion twice.
+        let retried_dep = lease(&sched, "w").await?;
+        assert_eq!(retried_dep.id, test_id(1));
+        sched.complete(retried_dep, Ok("ok")).await?;
+        let other_dep = lease(&sched, "w").await?;
+        assert_eq!(other_dep.id, test_id(2));
         assert!(sched.next_ready("w").await?.is_none());
 
-        sched.complete(new_dep_lease, Ok("ok")).await?;
+        sched.complete(other_dep, Ok("ok")).await?;
 
-        let ready = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected resubmitted task"))?;
-        assert_eq!(ready.id, task);
-        assert_eq!(ready.payload, "second");
+        let ready = lease(&sched, "w").await?;
+        assert_eq!(ready.id, test_id(3));
+        assert_eq!(ready.payload, "task");
         Ok(())
     }
 
     #[tokio::test]
-    async fn resubmit_cancelled_task_removes_stale_dependency_edges() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, &'static str, TestId> =
-            Scheduler::new(MemoryStore::new());
+    async fn recreated_task_ignores_its_old_dependency_edges() -> StoreResult<()> {
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        attach(&sched, &[(1, Priority::Low, "old-dep", &[])]).await?;
+        let owner = attach(
+            &sched,
+            &[
+                (1, Priority::Low, "old-dep", &[]),
+                (2, Priority::High, "first", &[1]),
+            ],
+        )
+        .await?;
+        sched.detach(&owner, DetachMode::Remove).await?;
 
-        let old_dep = sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Low,
-                    payload: "old-dep",
-                },
-                vec![],
-            )
-            .await?;
-        let task = sched
-            .submit(
-                test_id(2),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "first",
-                },
-                vec![old_dep.clone()],
-            )
-            .await?;
-        sched.cancel(task.clone()).await?;
+        attach(
+            &sched,
+            &[
+                (3, Priority::Low, "new-dep", &[]),
+                (2, Priority::High, "second", &[3]),
+            ],
+        )
+        .await?;
 
-        let new_dep = sched
-            .submit(
-                test_id(3),
-                NewTask {
-                    priority: Priority::Low,
-                    payload: "new-dep",
-                },
-                vec![],
-            )
-            .await?;
-        sched
-            .submit(
-                task.clone(),
-                NewTask {
-                    priority: Priority::High,
-                    payload: "second",
-                },
-                vec![new_dep.clone()],
-            )
-            .await?;
-
-        let old_lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected old dependency"))?;
-        assert_eq!(old_lease.id, old_dep);
-        sched.complete(old_lease, Ok("old-ok")).await?;
-        let new_dep_lease = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected new dependency"))?;
-        assert_eq!(new_dep_lease.id, new_dep);
+        let old_dep = lease(&sched, "w").await?;
+        assert_eq!(old_dep.id, test_id(1));
+        sched.complete(old_dep, Ok("old-ok")).await?;
+        let new_dep = lease(&sched, "w").await?;
+        assert_eq!(new_dep.id, test_id(3));
         assert!(sched.next_ready("w").await?.is_none());
 
-        sched.complete(new_dep_lease, Ok("new-ok")).await?;
+        sched.complete(new_dep, Ok("new-ok")).await?;
 
-        let ready = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected resubmitted task"))?;
-        assert_eq!(ready.id, task);
+        let ready = lease(&sched, "w").await?;
+        assert_eq!(ready.id, test_id(2));
         assert_eq!(ready.payload, "second");
         Ok(())
     }
@@ -2060,7 +1446,7 @@ mod tests {
 
     #[tokio::test]
     async fn scheduled_promotion_does_not_broadcast_a_lease_change() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::with_config(
+        let sched: TestScheduler = Scheduler::with_config(
             MemoryStore::new(),
             SchedulerConfig {
                 lease_duration: Duration::from_mins(1),
@@ -2070,23 +1456,11 @@ mod tests {
                 },
             },
         );
-        sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "retry",
-                },
-                vec![],
-            )
-            .await?;
-        let lease = sched
-            .next_ready("worker")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected initial lease"))?;
+        attach(&sched, &[(1, Priority::Medium, "retry", &[])]).await?;
+        let running = lease(&sched, "worker").await?;
         assert_eq!(
             sched
-                .complete_with_disposition(lease, Err("retry later".to_string()))
+                .complete_with_disposition(running, Err("retry later".to_string()))
                 .await?,
             TaskCompletionDisposition::Retrying
         );
@@ -2096,12 +1470,7 @@ mod tests {
         tokio::pin!(lease_watcher);
         lease_watcher.as_mut().enable();
 
-        assert_eq!(
-            sched
-                .maintenance_tick_at(super::now_millis().saturating_add(10_000))
-                .await?,
-            1
-        );
+        assert_eq!(tick_ten_seconds_later(&sched).await?, 1);
         assert!(
             tokio::time::timeout(Duration::from_millis(10), &mut lease_watcher)
                 .await
@@ -2114,39 +1483,16 @@ mod tests {
 
     #[tokio::test]
     async fn expired_lease_maintenance_broadcasts_a_lease_change() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::with_config(
-            MemoryStore::with_lease(Duration::from_millis(1)),
-            SchedulerConfig {
-                lease_duration: Duration::from_millis(1),
-                ..SchedulerConfig::default()
-            },
-        );
-        sched
-            .submit(
-                test_id(1),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: "lease",
-                },
-                vec![],
-            )
-            .await?;
-        let _lease = sched
-            .next_ready("worker")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected initial lease"))?;
+        let sched = short_lease_scheduler();
+        attach(&sched, &[(1, Priority::Medium, "lease", &[])]).await?;
+        let _lease = lease(&sched, "worker").await?;
 
         let lease_notify = sched.lease_notifier();
         let lease_watcher = lease_notify.notified();
         tokio::pin!(lease_watcher);
         lease_watcher.as_mut().enable();
 
-        assert_eq!(
-            sched
-                .maintenance_tick_at(super::now_millis().saturating_add(10_000))
-                .await?,
-            1
-        );
+        assert_eq!(tick_ten_seconds_later(&sched).await?, 1);
         tokio::time::timeout(Duration::from_millis(100), &mut lease_watcher)
             .await
             .expect("expired lease maintenance should wake lease watchers");
@@ -2156,20 +1502,10 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_broadcasts_lease_change_without_waking_ready_workers() -> StoreResult<()> {
-        let sched: Scheduler<&'static str, (), TestId> = Scheduler::new(MemoryStore::new());
-        for value in [1, 2] {
-            sched
-                .submit(
-                    test_id(value),
-                    NewTask {
-                        priority: Priority::Medium,
-                        payload: "task",
-                    },
-                    vec![],
-                )
-                .await?;
-        }
-        // The ready notifications from the submissions coalesce into one stored permit; drain it
+        let sched: TestScheduler = Scheduler::new(MemoryStore::new());
+        let first_owner = attach(&sched, &[(1, Priority::Medium, "task", &[])]).await?;
+        attach(&sched, &[(2, Priority::Medium, "task", &[])]).await?;
+        // The ready notifications from both attaches coalesce into one stored permit; drain it
         // before registering the idle worker below so cancellation is the only possible wakeup.
         tokio::time::timeout(
             Duration::from_millis(100),
@@ -2177,14 +1513,8 @@ mod tests {
         )
         .await
         .map_err(|_| TaskStoreError::corrupt_msg("stored ready permit was missing"))?;
-        let first = sched
-            .next_ready("first")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected first lease"))?;
-        let _second = sched
-            .next_ready("second")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected second lease"))?;
+        assert_eq!(lease(&sched, "first").await?.id, test_id(1));
+        assert_eq!(lease(&sched, "second").await?.id, test_id(2));
 
         let lease_notify = sched.lease_notifier();
         let first_watcher = lease_notify.notified();
@@ -2198,7 +1528,7 @@ mod tests {
         tokio::pin!(ready_worker);
         ready_worker.as_mut().enable();
 
-        sched.cancel(first.id).await?;
+        sched.detach(&first_owner, DetachMode::Cancel).await?;
 
         tokio::time::timeout(Duration::from_millis(100), &mut first_watcher)
             .await

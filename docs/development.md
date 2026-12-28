@@ -161,31 +161,6 @@ finish with successful proof verification and the expected journal before record
 Keep that result separate from CPU prechecks and full-proposal regression results. It is not run as
 an automatic GPU test in the default CI suite.
 
-## Generate A Latest Proposal Request
-
-Use the legacy `xtask` helper to discover the latest onchain proposal and emit a
-`/v3/proof/batch/shasta` JSON body. The default server router no longer mounts v3 routes, so prefer
-v4 request construction for active clients.
-
-Print a mainnet request to stdout:
-
-```bash
-cargo run -r -p xtask -- latest-proposal-request --profile taiko-mainnet
-```
-
-Write a Hoodi request to a file with explicit RPC overrides:
-
-```bash
-cargo run -r -p xtask -- latest-proposal-request \
-  --profile taiko-hoodi \
-  --l1-rpc-url https://ethereum-hoodi-rpc.publicnode.com \
-  --l2-rpc-url http://<l2-rpc-host>:8545 \
-  -o target/latest-proposal/hoodi.json
-```
-
-The helper scans recent L1 `Proposed` logs to find the newest proposal, then scans recent L2 block
-headers to recover the contiguous `l2_block_numbers` range for that proposal.
-
 ## Check guest state collections
 
 SP1 and RISC0 use the [Alloy adapter](../guests/ordered-primitives/alloy/src/map.rs)

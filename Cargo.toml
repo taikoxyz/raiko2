@@ -68,7 +68,6 @@ raiko2-prover = { path = "./crates/prover" }
 raiko2-pipeline = { path = "./crates/pipeline" }
 raiko2-provider = { path = "./crates/provider" }
 raiko2-remote-poller = { path = "./crates/remote-poller" }
-raiko2-engine = { path = "./crates/engine" }
 raiko2-runtime = { path = "./crates/runtime" }
 raiko2-stateless = { path = "./crates/stateless" }
 raiko2-protocol = { path = "./crates/protocol" }
@@ -98,37 +97,23 @@ alethia-reth-chainspec = { git = "https://github.com/taikoxyz/alethia-reth", rev
 alethia-reth-consensus = { git = "https://github.com/taikoxyz/alethia-reth", rev = "f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b", default-features = false, features = [
     "full",
 ] }
-alethia-reth-evm = { git = "https://github.com/taikoxyz/alethia-reth", rev = "f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b", default-features = false }
 alethia-reth-primitives = { git = "https://github.com/taikoxyz/alethia-reth", rev = "f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b", default-features = false }
 
 # Reth (aligned with alethia-reth's upstream reth v2.12.1)
 reth-ethereum-primitives = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false, features = [
     "serde",
 ] }
-reth-primitives = { git = "https://github.com/paradigmxyz/reth", package = "reth-ethereum-primitives", tag = "v2.12.1", default-features = false }
 reth-primitives-traits = { version = "0.9.0", default-features = false }
-reth-engine-local = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
-reth-engine-primitives = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
-reth-ethereum-engine-primitives = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
-reth-ethereum-forks = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
 reth-trie-common = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
-reth-trie-sparse = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
 reth-errors = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
 reth-consensus = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
 reth-consensus-common = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
 reth-ethereum-consensus = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
 reth-execution-types = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
-reth-network-peers = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
-reth-payload-primitives = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
 evm2 = { version = "1.0.0", default-features = false, features = ["block", "portable"] }
 reth-evm-ethereum = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
 reth-evm = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
 reth-chainspec = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
-reth-provider = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1" }
-reth-rpc-eth-api = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1" }
-reth-storage-api = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
-reth-storage-errors = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1", default-features = false }
-reth-transaction-pool = { git = "https://github.com/paradigmxyz/reth", tag = "v2.12.1" }
 
 # Alloy
 alloy-rlp = { version = "0.3.4", default-features = false }
@@ -136,30 +121,14 @@ alloy-primitives = { version = "1.5.0", default-features = false }
 alloy-sol-types = { version = "1.5.0", default-features = false }
 alloy-trie = { version = "0.9", default-features = false }
 alloy-eips = { version = "2.0", default-features = false }
-alloy-genesis = { version = "2.0", default-features = false }
 alloy-hardforks = "0.4.13"
 alloy-consensus = { version = "2.0", default-features = false, features = [
     "serde",
     "serde-bincode-compat",
 ] }
-alloy-rpc-types-engine = { version = "2.0", default-features = false }
-alloy-network = { version = "2.0", default-features = false, features = [
-    "k256",
-] }
 alloy-json-rpc = { version = "2.0", default-features = false }
-alloy-rpc-types = { version = "2.0", default-features = false }
 alloy-rpc-types-debug = "2.0"
 alloy-rpc-types-eth = { version = "2.0", default-features = false }
-alloy-rpc-client = { version = "2.0", default-features = false, features = [
-    "reqwest",
-] }
-alloy-serde = { version = "2.0", default-features = false }
-alloy-provider = { version = "2.0", default-features = false, features = [
-    "reqwest",
-] }
-alloy-transport-http = { version = "2.0", default-features = false, features = [
-    "reqwest",
-] }
 alloy-signer-local = { version = "2.9.1" }
 
 # Async, server, http
@@ -173,8 +142,6 @@ bytes = "1"
 futures = "0.3"
 google-cloud-storage = "1.11.0"
 clap = { version = "4.5", features = ["derive", "env"] }
-auto_impl = "1"
-op-alloy-flz = { version = "0.13.1", default-features = false }
 
 # Serialization
 serde = { version = "1.0", default-features = false, features = [
@@ -206,7 +173,6 @@ thiserror = "2.0.17"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 # rpc-proxy dependencies
-actix-web = "4"
 # Default features bring the provider/contract/rpc-types essentials; list only
 # the extras this workspace actually uses (no ws/ipc/pubsub/anvil/trace APIs).
 alloy = { version = "2.0", features = ["consensus", "eips", "k256", "rlp", "serde"] }

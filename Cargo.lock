@@ -8662,7 +8662,6 @@ version = "0.1.0"
 name = "raiko2-pipeline"
 version = "0.1.0"
 dependencies = [
- "alethia-reth-block",
  "alethia-reth-chainspec",
  "alethia-reth-consensus",
  "alethia-reth-primitives",
@@ -8819,8 +8818,6 @@ dependencies = [
  "raiko2-pipeline",
  "raiko2-primitives",
  "raiko2-primitives-shasta",
- "raiko2-protocol",
- "raiko2-protocol-etna",
  "raiko2-protocol-shasta",
  "raiko2-provider",
  "raiko2-remote-poller",

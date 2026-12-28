@@ -999,7 +999,7 @@ mod tests {
     use async_trait::async_trait;
     use raiko2_engine::{EngineTaskId, EngineTaskKey, ProposalTaskRequest, ProverTaskConfig};
     use raiko2_pipeline::PipelineKey;
-    use raiko2_queue::{RootOwner, TaskStoreError, decode_task_id, encode_task_id};
+    use raiko2_queue::{RootOwner, TaskStoreError};
     use raiko2_runtime::{
         ExactDeleteResult, ProofArtifactDescriptor, ProofArtifactKey, ProofArtifactObject,
         ProofArtifactPutResult, ProofArtifactRegistration, RunnerStatus, RuntimeManager,
@@ -1551,7 +1551,7 @@ mod tests {
         {
             let present = self
                 .queue_task_ids
-                .contains(&encode_task_id(&id).expect("encode task id"));
+                .contains(&serde_json::to_string(&id).expect("encode task id"));
             Box::pin(async move {
                 Ok(present.then_some(EngineQueueTaskView {
                     state: EngineQueueTaskState::Running,
@@ -3037,9 +3037,8 @@ mod tests {
     }
 
     fn metadata_for_task_with_pair(proposal_task_id: &str, network_pair: &str) -> TaskMetadata {
-        let (pipeline_key, request) = match decode_task_id::<EngineTaskKey>(proposal_task_id)
+        let (pipeline_key, request) = match serde_json::from_str::<EngineTaskKey>(proposal_task_id)
             .expect("decode proposal task id")
-            .0
         {
             EngineTaskKey::Proposal { pipeline, request } => (pipeline, request),
             EngineTaskKey::Aggregate { .. } | EngineTaskKey::Etna { .. } => {
@@ -3101,7 +3100,7 @@ mod tests {
             prover_config: ProverTaskConfig::default(),
         };
         let task_id = proposal_task_id(pipeline_key, request);
-        encode_task_id(&task_id).context("encode proposal task id")
+        serde_json::to_string(&task_id).context("encode proposal task id")
     }
 
     fn unique_runtime_root(prefix: &str) -> std::path::PathBuf {

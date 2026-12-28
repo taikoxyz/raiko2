@@ -1,4 +1,5 @@
 use super::*;
+use crate::artifact_store::tests::publish;
 use alloy_primitives::B256;
 use raiko2_pipeline::PipelineKey;
 use raiko2_pipeline::forks::shasta::preflight_cache::{
@@ -664,12 +665,7 @@ async fn same_hash_publication_repairs_missing_content_through_gcs_seam() -> Res
     let store = store(Arc::clone(&transport))?;
     let key = key();
     let proof = br#"{"proof":"0x01"}"#;
-    let first = store
-        .put_if_absent(&key, proof)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let first = publish(&store, &key, proof).await?;
 
     transport.remove(&store.content_name(&key, &first.content_hash))?;
     let repaired = store.put_if_absent(&key, proof).await?;
@@ -792,12 +788,7 @@ async fn different_hash_conflicts_with_dangling_manifest_through_gcs_seam() -> R
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let first = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let first = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.remove(&store.content_name(&key, &first.content_hash))?;
 
     let conflict = store.put_if_absent(&key, br#"{"proof":"0x02"}"#).await?;
@@ -820,12 +811,7 @@ async fn descriptor_survives_missing_content_through_gcs_seam() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let first = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let first = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.remove(&store.content_name(&key, &first.content_hash))?;
 
     assert_eq!(store.get_descriptor(&key).await?, Some(first.descriptor()));
@@ -837,12 +823,7 @@ async fn proof_read_rejects_manifest_with_missing_content() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let object = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let object = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.remove(&store.content_name(&key, &object.content_hash))?;
 
     let error = store
@@ -862,12 +843,7 @@ async fn proof_read_rejects_corrupted_content() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let object = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let object = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.replace_bytes(
         &store.content_name(&key, &object.content_hash),
         br#"{"proof":"corrupt"}"#,
@@ -891,23 +867,13 @@ async fn exact_delete_allows_identical_republication() -> Result<()> {
     let store = store(transport)?;
     let key = key();
     let proof = br#"{"proof":"0x01"}"#;
-    let first = store
-        .put_if_absent(&key, proof)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let first = publish(&store, &key, proof).await?;
 
     assert_eq!(
         store.delete_exact(&key, &first.descriptor()).await?,
         ExactDeleteResult::Removed
     );
-    let second = store
-        .put_if_absent(&key, proof)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let second = publish(&store, &key, proof).await?;
 
     assert_ne!(first.generation, second.generation);
     assert_eq!(
@@ -931,12 +897,7 @@ async fn delete_reports_removed_then_missing_through_gcs_seam() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let object = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let object = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
 
     assert_eq!(
         store.delete_exact(&key, &object.descriptor()).await?,
@@ -954,12 +915,7 @@ async fn exact_delete_recovers_commit_then_error_by_readback() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let object = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let object = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.delete_failure.store(2, Ordering::SeqCst);
 
     assert_eq!(
@@ -975,12 +931,7 @@ async fn exact_delete_retries_failure_before_commit() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let object = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let object = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.delete_failure.store(1, Ordering::SeqCst);
 
     let error = store
@@ -1028,12 +979,7 @@ async fn proof_startup_cleanup_keeps_preflight_and_immutable_content() -> Result
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let proof_key = key();
-    let proof = store
-        .put_if_absent(&proof_key, b"proof")
-        .await?
-        .try_object()
-        .expect("proof publication")
-        .clone();
+    let proof = publish(&store, &proof_key, b"proof").await?;
     let preflight_key = canonical_preflight_key();
     store
         .put_canonical_preflight_if_absent(&preflight_key, b"preflight")
@@ -1068,12 +1014,7 @@ async fn preflight_startup_cleanup_keeps_runtime_and_proof() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let proof_key = key();
-    let proof = store
-        .put_if_absent(&proof_key, b"proof")
-        .await?
-        .try_object()
-        .expect("proof publication")
-        .clone();
+    let proof = publish(&store, &proof_key, b"proof").await?;
     let preflight_key = canonical_preflight_key();
     store
         .put_canonical_preflight_if_absent(&preflight_key, b"preflight")
@@ -1176,12 +1117,7 @@ async fn startup_cleanup_retry_is_idempotent_after_unknown_delete_outcome() -> R
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let proof_key = key();
-    let proof = store
-        .put_if_absent(&proof_key, b"proof")
-        .await?
-        .try_object()
-        .expect("proof publication")
-        .clone();
+    let proof = publish(&store, &proof_key, b"proof").await?;
     transport.delete_failure.store(2, Ordering::SeqCst);
 
     store

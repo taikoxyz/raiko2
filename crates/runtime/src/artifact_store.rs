@@ -611,6 +611,18 @@ mod tests {
         }
     }
 
+    pub(super) async fn publish(
+        store: &impl ProofObjectStore,
+        key: &ProofArtifactKey,
+        bytes: &[u8],
+    ) -> Result<ProofArtifactObject> {
+        let publication = store.put_if_absent(key, bytes).await?;
+        let object = publication.try_object();
+        Ok(object
+            .expect("proof publication should materialize content")
+            .clone())
+    }
+
     fn preflight_key() -> CanonicalPreflightKeyV1 {
         CanonicalPreflightKeyV1 {
             schema: CANONICAL_PREFLIGHT_SCHEMA_V2,
@@ -816,20 +828,10 @@ mod tests {
     async fn stale_delete_cannot_remove_new_manifest() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-a".into())?;
         let key = key();
-        let first = store
-            .put_if_absent(&key, b"proof-a")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let first = publish(&store, &key, b"proof-a").await?;
         store.delete_exact(&key, &first.descriptor()).await?;
 
-        let second = store
-            .put_if_absent(&key, b"proof-b")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let second = publish(&store, &key, b"proof-b").await?;
         assert_ne!(first.proof_uri, second.proof_uri);
         assert_eq!(
             store.delete_exact(&key, &first.descriptor()).await?,
@@ -843,12 +845,7 @@ mod tests {
     async fn delete_reports_removed_then_missing() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-delete-result".into())?;
         let key = key();
-        let object = store
-            .put_if_absent(&key, b"proof-a")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let object = publish(&store, &key, b"proof-a").await?;
 
         assert_eq!(
             store.delete_exact(&key, &object.descriptor()).await?,
@@ -865,12 +862,7 @@ mod tests {
     async fn different_content_does_not_replace_active_manifest() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-a".into())?;
         let key = key();
-        let first = store
-            .put_if_absent(&key, b"proof-a")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let first = publish(&store, &key, b"proof-a").await?;
         let conflict = store.put_if_absent(&key, b"proof-b").await?;
         assert!(matches!(conflict, ProofArtifactPutResult::Conflict(_)));
         assert_eq!(store.get(&key).await?, Some(first));
@@ -881,23 +873,13 @@ mod tests {
     async fn exact_delete_allows_identical_republication() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-a".into())?;
         let key = key();
-        let first = store
-            .put_if_absent(&key, b"deterministic-proof")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let first = publish(&store, &key, b"deterministic-proof").await?;
         assert_eq!(
             store.delete_exact(&key, &first.descriptor()).await?,
             ExactDeleteResult::Removed
         );
 
-        let second = store
-            .put_if_absent(&key, b"deterministic-proof")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let second = publish(&store, &key, b"deterministic-proof").await?;
         assert_ne!(first.generation, second.generation);
         assert_eq!(
             store.delete_exact(&key, &first.descriptor()).await?,
@@ -939,12 +921,7 @@ mod tests {
     async fn preflight_startup_cleanup_preserves_runtime_and_proof() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "cleanup-preflight".into())?;
         let proof_key = key();
-        let proof = store
-            .put_if_absent(&proof_key, b"proof")
-            .await?
-            .try_object()
-            .expect("proof publication")
-            .clone();
+        let proof = publish(&store, &proof_key, b"proof").await?;
         let preflight_key = preflight_key();
         CanonicalPreflightStore::put_canonical_preflight_if_absent(
             &store,

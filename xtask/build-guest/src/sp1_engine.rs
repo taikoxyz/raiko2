@@ -3,9 +3,10 @@
 //! Keep the same directory depth as guests/sp1 for its relative dependencies.
 use std::{
     collections::BTreeSet,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -16,20 +17,49 @@ use crate::{provenance::collect_files, util};
 pub(super) const STAGE: &str = "guests/.sp1-guest";
 const ALETHIA: &str = "951a55c40eb2063a83ab0b2ac1ad8e71fca2c933";
 
-pub(super) struct Sp1Guest(PathBuf);
+pub(super) struct Sp1Guest {
+    path: PathBuf,
+    _lock: fs::File,
+}
 
 impl Sp1Guest {
     fn acquire(root: &Path) -> Result<Self> {
         let path = root.join(STAGE);
+        let lock = fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))?;
+        lock.try_lock()
+            .with_context(|| format!("lock SP1 build directory {}", path.display()))?;
+
+        match fs::remove_dir_all(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied && path.is_dir() => {
+                let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+                let stale = path.with_extension(format!("stale-{stamp}"));
+                fs::rename(&path, &stale).with_context(|| {
+                    format!("move stale SP1 build directory {}", path.display())
+                })?;
+                eprintln!(
+                    "[WARN] Could not clean SP1 build directory ({err}). Moved it to {}",
+                    stale.display()
+                );
+            }
+            Err(err) => return Err(err).with_context(|| format!("clean {}", path.display())),
+        }
         fs::create_dir(&path)
             .with_context(|| format!("create SP1 build directory {}", path.display()))?;
-        Ok(Self(path))
+        Ok(Self { path, _lock: lock })
     }
 }
 
 impl Drop for Sp1Guest {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if let Err(err) = fs::remove_dir_all(&self.path) {
+            eprintln!("[WARN] Could not clean {}: {err}", self.path.display());
+        }
     }
 }
 
@@ -84,15 +114,15 @@ pub(super) fn prepare(root: &Path) -> Result<Sp1Guest> {
     let stage = Sp1Guest::acquire(root)?;
     copy_sources(
         &guest,
-        &stage.0,
+        &stage.path,
         &["Cargo.toml", "Cargo.lock", "src", "embedded-alloc"],
     )?;
     copy_sources(
         evm,
-        &stage.0.join("evm2"),
+        &stage.path.join("evm2"),
         &["Cargo.toml", "README.md", "build.rs", "src"],
     )?;
-    copy_sources(alethia, &stage.0.join("ale-evm"), &["Cargo.toml", "src"])?;
+    copy_sources(alethia, &stage.path.join("ale-evm"), &["Cargo.toml", "src"])?;
 
     let patches = guest.join("patches");
     let mut apply = Command::new("git");
@@ -105,11 +135,11 @@ pub(super) fn prepare(root: &Path) -> Result<Sp1Guest> {
     util::run(apply)?;
     fs::copy(
         patches.join("deferred.rs"),
-        stage.0.join("evm2/src/bytecode/deferred.rs"),
+        stage.path.join("evm2/src/bytecode/deferred.rs"),
     )?;
-    fs::create_dir(stage.0.join(".cargo"))?;
+    fs::create_dir(stage.path.join(".cargo"))?;
     fs::write(
-        stage.0.join(".cargo/config.toml"),
+        stage.path.join(".cargo/config.toml"),
         "paths = [\"evm2\", \"ale-evm\"]\n",
     )?;
     Ok(stage)
@@ -141,7 +171,7 @@ fn locked_sp1_guest_resolves_both_engine_overrides() -> Result<()> {
     let root = crate::repo_root();
     let stage = prepare(&root)?;
     let resolved = MetadataCommand::new()
-        .current_dir(&stage.0)
+        .current_dir(&stage.path)
         .other_options(vec!["--locked".into()])
         .exec()?;
     for (name, dir) in [("evm2", "evm2"), ("alethia-reth-evm", "ale-evm")] {
@@ -151,17 +181,17 @@ fn locked_sp1_guest_resolves_both_engine_overrides() -> Result<()> {
             .filter(|p| p.name == name)
             .map(|p| p.manifest_path.as_std_path())
             .collect::<Vec<_>>();
-        assert_eq!(paths, [stage.0.join(dir).join("Cargo.toml")]);
+        assert_eq!(paths, [stage.path.join(dir).join("Cargo.toml")]);
     }
     assert_eq!(
-        fs::read(stage.0.join("Cargo.lock"))?,
+        fs::read(stage.path.join("Cargo.lock"))?,
         fs::read(root.join("guests/sp1/Cargo.lock"))?
     );
 
     // The unpatched host and a tracing build both miss the SP1 cursor fast path.
     // Keep the stage alive and let Cargo resolve the same two path overrides here.
     let mut test = Command::new(env!("CARGO"));
-    test.current_dir(&stage.0)
+    test.current_dir(&stage.path)
         .env("EVM2_DISPATCH_BACKEND", "packed")
         .args(["test", "--locked", "--manifest-path"])
         .arg(root.join("crates/zk-gas-conformance/Cargo.toml"))

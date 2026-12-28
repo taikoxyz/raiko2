@@ -3,6 +3,8 @@
 .code
 /guests/**/target
 /guests/.sp1-guest/
+/guests/.sp1-guest.lock
+/guests/.sp1-guest.stale-*/
 /guests/Cargo.lock
 TODO.md
 .worktrees/

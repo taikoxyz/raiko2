@@ -834,7 +834,14 @@ fn build_sp1(root: &Path, bench: bool, sp1_docker_tag: Option<&str>) -> Result<(
     }
     let manifest_path = root.join("guests/sp1/Cargo.toml");
     let manifest = read_manifest(&manifest_path)?;
-    let export_dir = util::target_root(root).join("sp1-export");
+    let target_root = std::path::absolute(util::target_root(root))?;
+    let export_dir = target_root.join("sp1-export");
+    // cargo prove --docker only mounts the checkout.
+    let docker_target = if target_root.starts_with(root) {
+        target_root
+    } else {
+        root.join("target")
+    };
     let output_dir = root.join("crates/guests/elf");
     fs::create_dir_all(&export_dir)?;
     fs::create_dir_all(&output_dir)?;
@@ -847,7 +854,8 @@ fn build_sp1(root: &Path, bench: bool, sp1_docker_tag: Option<&str>) -> Result<(
 
     for (features, binaries) in sp1_build_groups(&manifest, bench) {
         let mut cmd = Command::new("cargo");
-        cmd.current_dir(root.join(sp1_engine::STAGE));
+        cmd.current_dir(root.join(sp1_engine::STAGE))
+            .env("CARGO_TARGET_DIR", &docker_target);
         clear_host_launcher_profile_overrides(&mut cmd);
         cmd.arg("prove")
             .arg("build")

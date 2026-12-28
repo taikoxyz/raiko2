@@ -12,7 +12,10 @@ use raiko2_runtime::RuntimeManager;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use super::{AppState, app, state::StaticPipelineFactory};
+use super::{
+    AppState, app,
+    state::{BoxFuture, StaticPipelineFactory, idle_engine_methods},
+};
 use crate::config::{Config, ServerAclFeature, ServerAclKey};
 
 fn empty_service(require_auth: bool) -> (Router, Arc<RuntimeManager>) {
@@ -25,10 +28,7 @@ fn empty_service(require_auth: bool) -> (Router, Arc<RuntimeManager>) {
             rate_limit_per_minute: None,
         });
     }
-    let runtime = Arc::new(
-        RuntimeManager::new_memory("independent-tests".into(), uuid::Uuid::new_v4().to_string())
-            .expect("memory runtime"),
-    );
+    let runtime = memory_runtime();
     let state = AppState::from_parts(
         Arc::new(config),
         Arc::new(StaticPipelineFactory::default()),
@@ -92,26 +92,32 @@ async fn post(app: Router, path: &str, body: String, key: Option<&str>) -> (Stat
     (status, payload)
 }
 
+async fn post_etna(app: Router, job: impl serde::Serialize) -> (StatusCode, Value) {
+    let request = json!({"proof_type":"sgx", "job":job}).to_string();
+    post(app, "/v4/proof/etna", request, None).await
+}
+
+async fn assert_nothing_stored(runtime: &RuntimeManager) {
+    assert!(runtime.list_tasks().await.expect("tasks").is_empty());
+    let artifacts = runtime.list_proof_artifacts().await.expect("artifacts");
+    assert!(artifacts.is_empty(), "{artifacts:?}");
+}
+
+async fn assert_nothing_admitted(runtime: &RuntimeManager, engine: &CapturingEngine) {
+    assert!(engine.plans.lock().expect("plans").is_empty());
+    assert_nothing_stored(runtime).await;
+}
+
 #[tokio::test]
 async fn independent_etna_rejects_unzen_shape_without_registering_task() {
-    let runtime = memory_runtime();
-    let engine = Arc::new(CapturingEngine::default());
-    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+    let (runtime, engine, app) = etna_service();
     let (status, response) = post(app, "/v4/proof/etna", proposal().to_string(), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
     assert_eq!(
         response["error"], "invalid_request",
         "enabled schema: {response}"
     );
-    assert!(engine.plans.lock().expect("plans").is_empty());
-    assert_eq!(
-        runtime.list_tasks().await.expect("tasks"),
-        [] as [raiko2_runtime::RuntimeTaskRecord; 0]
-    );
-    assert_eq!(
-        runtime.list_proof_artifacts().await.expect("artifacts"),
-        [] as [raiko2_runtime::ProofArtifactRecord; 0]
-    );
+    assert_nothing_admitted(&runtime, &engine).await;
 }
 
 #[tokio::test]
@@ -137,14 +143,7 @@ async fn independent_etna_auth_precedes_malformed_and_oversized_body() {
             let (app, runtime) = empty_service(true);
             let (status, response) = post(app, "/v4/proof/etna", body.clone(), key).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{response}");
-            assert!(runtime.list_tasks().await.expect("tasks").is_empty());
-            assert!(
-                runtime
-                    .list_proof_artifacts()
-                    .await
-                    .expect("artifacts")
-                    .is_empty()
-            );
+            assert_nothing_stored(&runtime).await;
         }
     }
 }
@@ -164,9 +163,7 @@ async fn independent_etna_rejects_request_selected_profile_and_fork_label() {
         ("l1_rpc", json!("http://127.0.0.1:1")),
         ("sgx_url", json!("http://127.0.0.1:1")),
     ] {
-        let runtime = memory_runtime();
-        let engine = Arc::new(CapturingEngine::default());
-        let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+        let (runtime, engine, app) = etna_service();
         let mut request = json!({"proof_type":"sgx", "job":compact_job()});
         request[field] = value;
         let (status, response) = post(app, "/v4/proof/etna", request.to_string(), None).await;
@@ -178,15 +175,7 @@ async fn independent_etna_rejects_request_selected_profile_and_fork_label() {
                 .is_some_and(|message| message.contains(field)),
             "{response}"
         );
-        assert!(engine.plans.lock().expect("plans").is_empty());
-        assert_eq!(
-            runtime.list_tasks().await.expect("tasks"),
-            [] as [raiko2_runtime::RuntimeTaskRecord; 0]
-        );
-        assert_eq!(
-            runtime.list_proof_artifacts().await.expect("artifacts"),
-            [] as [raiko2_runtime::ProofArtifactRecord; 0]
-        );
+        assert_nothing_admitted(&runtime, &engine).await;
     }
 }
 
@@ -208,18 +197,18 @@ async fn independent_legacy_proposal_limit_remains_one_mib() {
     assert!(runtime.list_tasks().await.expect("tasks").is_empty());
 }
 
-type TestFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
-
 #[derive(Default)]
 struct CapturingEngine {
     plans: std::sync::Mutex<Vec<raiko2_engine::EngineExecutionPlan>>,
 }
 
 impl super::state::EngineHandle for CapturingEngine {
+    idle_engine_methods!(get_task_state, detach_execution);
+
     fn get_status(
         &self,
         _: raiko2_engine::EngineTaskId,
-    ) -> TestFuture<'_, Result<Option<super::state::EngineStatusView>, raiko2_queue::TaskStoreError>>
+    ) -> BoxFuture<'_, Result<Option<super::state::EngineStatusView>, raiko2_queue::TaskStoreError>>
     {
         Box::pin(async {
             Ok(Some(super::state::EngineStatusView {
@@ -230,26 +219,17 @@ impl super::state::EngineHandle for CapturingEngine {
             }))
         })
     }
-    fn get_task_state(
-        &self,
-        _: raiko2_engine::EngineTaskId,
-    ) -> TestFuture<
-        '_,
-        Result<Option<super::state::EngineQueueTaskView>, raiko2_queue::TaskStoreError>,
-    > {
-        Box::pin(async { Ok(None) })
-    }
     fn has_active_execution(
         &self,
         _: raiko2_queue::RootOwner,
-    ) -> TestFuture<'_, Result<bool, raiko2_queue::TaskStoreError>> {
+    ) -> BoxFuture<'_, Result<bool, raiko2_queue::TaskStoreError>> {
         Box::pin(async { Ok(!self.plans.lock().expect("plans").is_empty()) })
     }
     fn attach_execution_plan(
         &self,
         _: raiko2_queue::RootOwner,
         plan: raiko2_engine::EngineExecutionPlan,
-    ) -> TestFuture<'_, Result<raiko2_queue::AttachOutcome, raiko2_queue::TaskStoreError>> {
+    ) -> BoxFuture<'_, Result<raiko2_queue::AttachOutcome, raiko2_queue::TaskStoreError>> {
         Box::pin(async move {
             assert!(
                 plan.proposals.is_empty(),
@@ -260,19 +240,6 @@ impl super::state::EngineHandle for CapturingEngine {
             self.plans.lock().expect("plans").push(plan);
             Ok(raiko2_queue::AttachOutcome::Attached)
         })
-    }
-    fn detach_execution(
-        &self,
-        _: raiko2_queue::RootOwner,
-        mode: raiko2_queue::DetachMode,
-    ) -> TestFuture<
-        '_,
-        Result<
-            raiko2_queue::DetachOutcome<raiko2_engine::EngineTaskKey>,
-            raiko2_queue::TaskStoreError,
-        >,
-    > {
-        Box::pin(async move { Ok(raiko2_queue::DetachOutcome::not_attached(mode)) })
     }
 }
 
@@ -320,6 +287,13 @@ fn memory_runtime() -> Arc<RuntimeManager> {
     )
 }
 
+fn etna_service() -> (Arc<RuntimeManager>, Arc<CapturingEngine>, Router) {
+    let runtime = memory_runtime();
+    let engine = Arc::new(CapturingEngine::default());
+    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+    (runtime, engine, app)
+}
+
 async fn get(app: Router, task: &str) -> (StatusCode, Value) {
     let response = app
         .oneshot(
@@ -336,9 +310,7 @@ async fn get(app: Router, task: &str) -> (StatusCode, Value) {
 
 #[tokio::test]
 async fn independent_etna_input_is_not_a_completed_proof_and_duplicate_is_idempotent() {
-    let runtime = memory_runtime();
-    let engine = Arc::new(CapturingEngine::default());
-    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+    let (runtime, engine, app) = etna_service();
     let job = compact_job();
     let request = json!({"proof_type":"sgx", "job":job}).to_string();
     let (status, first) = post(app.clone(), "/v4/proof/etna", request.clone(), None).await;
@@ -385,9 +357,7 @@ async fn independent_etna_input_is_not_a_completed_proof_and_duplicate_is_idempo
 
 #[tokio::test]
 async fn independent_etna_six_blob_request_exceeds_legacy_cap_but_is_accepted() {
-    let runtime = memory_runtime();
-    let engine = Arc::new(CapturingEngine::default());
-    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+    let (_, engine, app) = etna_service();
     let mut job: EtnaHostRequest = serde_json::from_value(compact_job()).expect("job");
     job.original_blobs = vec![job.original_blobs[0].clone(); 6];
     job.statement.blob_hashes = vec![job.statement.blob_hashes[0]; 6];
@@ -402,32 +372,18 @@ async fn independent_etna_six_blob_request_exceeds_legacy_cap_but_is_accepted() 
 
 #[tokio::test]
 async fn independent_etna_oversize_authenticated_input_never_registers() {
-    let runtime = memory_runtime();
-    let app = configured_service(
-        Arc::clone(&runtime),
-        Arc::new(CapturingEngine::default()),
-        0x44,
-    );
+    let (runtime, _, app) = etna_service();
     let mut body = json!({"proof_type":"sgx", "job":compact_job()}).to_string();
     body.push_str(&" ".repeat((2 << 20) + 1 - body.len()));
     let (status, response) = post(app, "/v4/proof/etna", body, None).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{response}");
-    assert!(runtime.list_tasks().await.expect("tasks").is_empty());
-    assert!(
-        runtime
-            .list_proof_artifacts()
-            .await
-            .expect("artifacts")
-            .is_empty()
-    );
+    assert_nothing_stored(&runtime).await;
 }
 
 #[tokio::test]
 async fn independent_etna_unsupported_proof_types_never_attach_or_register() {
     for proof_type in ["native", "sp1", "risc0", "sgxgeth"] {
-        let runtime = memory_runtime();
-        let engine = Arc::new(CapturingEngine::default());
-        let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+        let (runtime, engine, app) = etna_service();
         let (status, response) = post(
             app,
             "/v4/proof/etna",
@@ -437,16 +393,13 @@ async fn independent_etna_unsupported_proof_types_never_attach_or_register() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{proof_type}: {response}");
         assert_eq!(response["error"], "unsupported_proof_type", "{response}");
-        assert!(engine.plans.lock().expect("plans").is_empty());
-        assert!(runtime.list_tasks().await.expect("tasks").is_empty());
+        assert_nothing_admitted(&runtime, &engine).await;
     }
 }
 
 #[tokio::test]
 async fn independent_etna_reconstruction_repairs_projection_without_input_as_output() {
-    let runtime = memory_runtime();
-    let first_engine = Arc::new(CapturingEngine::default());
-    let first = configured_service(Arc::clone(&runtime), Arc::clone(&first_engine), 0x44);
+    let (runtime, _, first) = etna_service();
     let request = json!({"proof_type":"sgx", "job":compact_job()}).to_string();
     let (status, admitted) = post(first, "/v4/proof/etna", request.clone(), None).await;
     assert_eq!(status, StatusCode::OK, "{admitted}");
@@ -467,17 +420,9 @@ async fn independent_etna_reconstruction_repairs_projection_without_input_as_out
 
 #[tokio::test]
 async fn independent_etna_identity_binds_actual_blob_bytes_and_operator_child() {
-    let runtime = memory_runtime();
-    let first_engine = Arc::new(CapturingEngine::default());
-    let first = configured_service(Arc::clone(&runtime), Arc::clone(&first_engine), 0x44);
+    let (runtime, _, first) = etna_service();
     let job = compact_job();
-    let (status, baseline) = post(
-        first.clone(),
-        "/v4/proof/etna",
-        json!({"proof_type":"sgx", "job":job}).to_string(),
-        None,
-    )
-    .await;
+    let (status, baseline) = post_etna(first.clone(), &job).await;
     assert_eq!(status, StatusCode::OK, "{baseline}");
     let mut changed = job.clone();
     let mut blob = changed["original_blobs"][0]
@@ -486,13 +431,7 @@ async fn independent_etna_identity_binds_actual_blob_bytes_and_operator_child() 
         .to_owned();
     blob.replace_range(3..4, "1");
     changed["original_blobs"][0] = json!(blob);
-    let (status, changed_blob) = post(
-        first,
-        "/v4/proof/etna",
-        json!({"proof_type":"sgx", "job":changed}).to_string(),
-        None,
-    )
-    .await;
+    let (status, changed_blob) = post_etna(first, &changed).await;
     assert_eq!(
         status,
         StatusCode::OK,
@@ -501,13 +440,7 @@ async fn independent_etna_identity_binds_actual_blob_bytes_and_operator_child() 
     assert_ne!(changed_blob["data"]["task_id"], baseline["data"]["task_id"]);
     let child_engine = Arc::new(CapturingEngine::default());
     let changed_child = configured_service(Arc::clone(&runtime), Arc::clone(&child_engine), 0x55);
-    let (status, child) = post(
-        changed_child,
-        "/v4/proof/etna",
-        json!({"proof_type":"sgx", "job":job}).to_string(),
-        None,
-    )
-    .await;
+    let (status, child) = post_etna(changed_child, &job).await;
     assert_eq!(status, StatusCode::OK, "{child}");
     assert_ne!(child["data"]["task_id"], baseline["data"]["task_id"]);
     assert_eq!(runtime.list_tasks().await.expect("tasks").len(), 3);
@@ -519,18 +452,10 @@ async fn independent_etna_rejects_legacy_cursor_fields_before_admission() {
         ("/statement", "forced_inclusion_head_before"),
         ("/statement/input", "forced_inclusion_head"),
     ] {
-        let runtime = memory_runtime();
-        let engine = Arc::new(CapturingEngine::default());
-        let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+        let (runtime, engine, app) = etna_service();
         let mut job = compact_job();
         job.pointer_mut(path).expect("job field")[field] = json!("0x0");
-        let (status, response) = post(
-            app,
-            "/v4/proof/etna",
-            json!({"proof_type":"sgx", "job":job}).to_string(),
-            None,
-        )
-        .await;
+        let (status, response) = post_etna(app, &job).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {response}");
         assert_eq!(response["error"], "invalid_request", "{response}");
         assert!(
@@ -539,17 +464,14 @@ async fn independent_etna_rejects_legacy_cursor_fields_before_admission() {
                 .is_some_and(|s| s.contains(field)),
             "{response}"
         );
-        assert!(engine.plans.lock().expect("plans").is_empty());
-        assert!(runtime.list_tasks().await.expect("tasks").is_empty());
+        assert_nothing_admitted(&runtime, &engine).await;
     }
 }
 
 #[tokio::test]
 async fn independent_etna_configured_profile_rejects_rehashed_wrong_chain_or_inbox() {
     for field in ["l1_chain_id", "l2_chain_id", "inbox"] {
-        let runtime = memory_runtime();
-        let engine = Arc::new(CapturingEngine::default());
-        let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+        let (runtime, engine, app) = etna_service();
         let mut value = compact_job();
         match field {
             "inbox" => value["statement"][field] = json!(format!("0x{}", "aa".repeat(20))),
@@ -563,13 +485,7 @@ async fn independent_etna_configured_profile_rejects_rehashed_wrong_chain_or_inb
             .expect("fresh digest");
         job.validate(64)
             .expect("shape and digest valid; profile must reject independently");
-        let (status, response) = post(
-            app,
-            "/v4/proof/etna",
-            json!({"proof_type":"sgx", "job":job}).to_string(),
-            None,
-        )
-        .await;
+        let (status, response) = post_etna(app, &job).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {response}");
         assert!(
             response["message"]
@@ -577,8 +493,7 @@ async fn independent_etna_configured_profile_rejects_rehashed_wrong_chain_or_inb
                 .is_some_and(|text| text.contains("profile")),
             "{field}: {response}"
         );
-        assert!(engine.plans.lock().expect("plans").is_empty());
-        assert!(runtime.list_tasks().await.expect("tasks").is_empty());
+        assert_nothing_admitted(&runtime, &engine).await;
     }
 }
 
@@ -667,9 +582,7 @@ async fn etna_capacity_survives_an_interrupted_poll_and_exact_repost() -> anyhow
 
 #[tokio::test]
 async fn independent_etna_failed_exact_resubmit_recovers_and_fences_old_owner() {
-    let runtime = memory_runtime();
-    let engine = Arc::new(CapturingEngine::default());
-    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+    let (runtime, engine, app) = etna_service();
     let request = json!({"proof_type":"sgx", "job":compact_job()}).to_string();
     let (status, admitted) = post(app.clone(), "/v4/proof/etna", request.clone(), None).await;
     assert_eq!(status, StatusCode::OK, "{admitted}");
@@ -719,9 +632,7 @@ async fn independent_etna_failed_exact_resubmit_recovers_and_fences_old_owner() 
 
 #[tokio::test]
 async fn independent_etna_cancelled_root_cannot_publish_or_silently_restart() {
-    let runtime = memory_runtime();
-    let engine = Arc::new(CapturingEngine::default());
-    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+    let (runtime, engine, app) = etna_service();
     let request = json!({"proof_type":"sgx", "job":compact_job()}).to_string();
     let (status, admitted) = post(app.clone(), "/v4/proof/etna", request.clone(), None).await;
     assert_eq!(status, StatusCode::OK, "{admitted}");
@@ -768,18 +679,10 @@ async fn independent_etna_cancelled_root_cannot_publish_or_silently_restart() {
 
 #[tokio::test]
 async fn independent_typed_etna_input_does_not_weaken_canonical_proof_or_owner_guards() {
-    let runtime = memory_runtime();
-    let engine = Arc::new(CapturingEngine::default());
-    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+    let (runtime, engine, app) = etna_service();
     let job = compact_job();
     let bytes = serde_json::to_vec(&job).expect("compact bytes");
-    let (status, admitted) = post(
-        app.clone(),
-        "/v4/proof/etna",
-        json!({"proof_type":"sgx", "job":job}).to_string(),
-        None,
-    )
-    .await;
+    let (status, admitted) = post_etna(app.clone(), &job).await;
     assert_eq!(status, StatusCode::OK, "{admitted}");
     let task = admitted["data"]["task_id"].as_str().expect("task ID");
     let record = runtime.get_task(task).await.expect("task").expect("record");
@@ -845,9 +748,7 @@ async fn independent_typed_etna_input_does_not_weaken_canonical_proof_or_owner_g
 
 #[tokio::test]
 async fn independent_etna_crash_after_raw_input_write_reclaims_typed_input_on_repost() {
-    let source = memory_runtime();
-    let source_engine = Arc::new(CapturingEngine::default());
-    let app = configured_service(Arc::clone(&source), Arc::clone(&source_engine), 0x44);
+    let (source, source_engine, app) = etna_service();
     let request = json!({"proof_type":"sgx", "job":compact_job()}).to_string();
     let (status, admitted) = post(app, "/v4/proof/etna", request.clone(), None).await;
     assert_eq!(status, StatusCode::OK, "{admitted}");
@@ -989,13 +890,7 @@ async fn independent_explicit_native_override_rejects_etna_without_reclassifying
         Arc::new(factory),
         Arc::clone(&runtime),
     ));
-    let (status, response) = post(
-        app.clone(),
-        "/v4/proof/etna",
-        json!({"proof_type":"sgx", "job":compact_job()}).to_string(),
-        None,
-    )
-    .await;
+    let (status, response) = post_etna(app.clone(), compact_job()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
     assert_eq!(response["status"], "error");
     assert_eq!(response["error"], "unsupported_proof_type");
@@ -1014,22 +909,12 @@ async fn independent_explicit_native_override_rejects_etna_without_reclassifying
             .is_some_and(|text| text.contains("Etna")),
         "pair must still reject legacy derivation: {response}"
     );
-    assert!(engine.plans.lock().expect("plans").is_empty());
-    assert!(runtime.list_tasks().await.expect("tasks").is_empty());
-    assert!(
-        runtime
-            .list_proof_artifacts()
-            .await
-            .expect("artifacts")
-            .is_empty()
-    );
+    assert_nothing_admitted(&runtime, &engine).await;
 }
 
 #[tokio::test]
 async fn independent_rehashed_wrong_deployment_commitment_is_rejected_before_persistence() {
-    let runtime = memory_runtime();
-    let engine = Arc::new(CapturingEngine::default());
-    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+    let (runtime, engine, app) = etna_service();
     let mut job: EtnaHostRequest = serde_json::from_value(compact_job()).expect("job");
     job.statement.config_hash = alloy_primitives::B256::repeat_byte(0x91);
     job.expected_statement_hash = job
@@ -1039,13 +924,7 @@ async fn independent_rehashed_wrong_deployment_commitment_is_rejected_before_per
         .expect("new digest");
     job.validate(64)
         .expect("shape and digest valid; operator commitment must reject");
-    let (status, response) = post(
-        app,
-        "/v4/proof/etna",
-        json!({"proof_type":"sgx", "job":job}).to_string(),
-        None,
-    )
-    .await;
+    let (status, response) = post_etna(app, &job).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
     assert!(
         response["message"]
@@ -1053,15 +932,7 @@ async fn independent_rehashed_wrong_deployment_commitment_is_rejected_before_per
             .is_some_and(|text| text.contains("configuration hash")),
         "{response}"
     );
-    assert!(engine.plans.lock().expect("plans").is_empty());
-    assert!(runtime.list_tasks().await.expect("tasks").is_empty());
-    assert!(
-        runtime
-            .list_proof_artifacts()
-            .await
-            .expect("artifacts")
-            .is_empty()
-    );
+    assert_nothing_admitted(&runtime, &engine).await;
 }
 
 #[test]
@@ -1193,35 +1064,17 @@ async fn independent_disabled_etna_router_keeps_acl_and_rate_limit_before_body_a
             assert_eq!(response["error"], error, "{response}");
             assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 0);
         }
-        assert!(engine.plans.lock().expect("plans").is_empty());
-        assert_eq!(
-            runtime.list_tasks().await.expect("tasks"),
-            [] as [raiko2_runtime::RuntimeTaskRecord; 0]
-        );
-        assert_eq!(
-            runtime.list_proof_artifacts().await.expect("artifacts"),
-            [] as [raiko2_runtime::ProofArtifactRecord; 0]
-        );
+        assert_nothing_admitted(&runtime, &engine).await;
     }
 }
 
 #[tokio::test]
 async fn independent_enabled_etna_router_still_polls_and_rejects_malformed_body() {
-    let runtime = memory_runtime();
-    let engine = Arc::new(CapturingEngine::default());
-    let app = configured_service(Arc::clone(&runtime), Arc::clone(&engine), 0x44);
+    let (runtime, engine, app) = etna_service();
     let (body, polls) = guarded_body(false, false);
     let (status, response) = post_guarded_body(app, body, None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
     assert_eq!(response["error"], "invalid_request", "{response}");
     assert!(polls.load(std::sync::atomic::Ordering::SeqCst) > 0);
-    assert!(engine.plans.lock().expect("plans").is_empty());
-    assert_eq!(
-        runtime.list_tasks().await.expect("tasks"),
-        [] as [raiko2_runtime::RuntimeTaskRecord; 0]
-    );
-    assert_eq!(
-        runtime.list_proof_artifacts().await.expect("artifacts"),
-        [] as [raiko2_runtime::ProofArtifactRecord; 0]
-    );
+    assert_nothing_admitted(&runtime, &engine).await;
 }

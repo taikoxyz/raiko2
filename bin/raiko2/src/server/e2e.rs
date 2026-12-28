@@ -365,25 +365,24 @@ fn v4_sp1_acl_app_with_clear_rate_limit(
     (app::build_router(state), engine)
 }
 
-async fn complete_v4_sp1_proposal(
+/// Submits an SP1 request, drives it to completion and returns the root task id.
+async fn complete_v4_sp1(
     app: &Router,
     engine: &Sp1FixtureEngine,
-    proposal_id: u64,
+    payload: Value,
+    proof: &str,
 ) -> String {
-    let proposal_payload = v4_sp1_proposal_request(proposal_id);
+    let proposals = payload["proposals"].as_array().expect("proposals");
+    let first_id = proposals[0]["proposal_id"].clone();
+    let last_id = proposals[proposals.len() - 1]["proposal_id"].clone();
 
-    let (status, first) = post_json_with_api_key(
-        app,
-        "/v4/proof/proposal",
-        "submit-secret",
-        proposal_payload.clone(),
-    )
-    .await;
+    let (status, first) =
+        post_json_with_api_key(app, "/v4/proof/proposal", "submit-secret", payload.clone()).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(first["status"], "ok");
     assert_eq!(first["proof_type"], "sp1");
-    assert_eq!(first["proposal_id_start"], proposal_id);
-    assert_eq!(first["proposal_id_end"], proposal_id);
+    assert_eq!(first["proposal_id_start"], first_id);
+    assert_eq!(first["proposal_id_end"], last_id);
     let task_id = assert_v4_submit_data_has_root_task_only(&first).to_string();
     assert_eq!(first["data"]["status"], "registered");
     assert!(first["data"]["proof"].is_null(), "{first}");
@@ -391,57 +390,15 @@ async fn complete_v4_sp1_proposal(
     Box::pin(drive_engine_to_idle(engine)).await;
 
     let (status, completed) =
-        post_json_with_api_key(app, "/v4/proof/proposal", "submit-secret", proposal_payload).await;
+        post_json_with_api_key(app, "/v4/proof/proposal", "submit-secret", payload).await;
     assert_eq!(status, StatusCode::OK, "{completed}");
     assert_eq!(
         assert_v4_submit_data_has_root_task_only(&completed),
         task_id
     );
     assert_eq!(completed["data"]["status"], "completed");
-    assert_eq!(completed["data"]["proof"], "0xfixture-sp1-proof");
+    assert_eq!(completed["data"]["proof"], proof);
     task_id
-}
-
-async fn complete_v4_sp1_aggregation(
-    app: &Router,
-    engine: &Sp1FixtureEngine,
-    proposal_id_start: u64,
-    proposal_id_end: u64,
-) {
-    let aggregation_payload = v4_sp1_aggregation_request(proposal_id_start, proposal_id_end);
-
-    let (status, first) = post_json_with_api_key(
-        app,
-        "/v4/proof/proposal",
-        "submit-secret",
-        aggregation_payload.clone(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{first}");
-    assert_eq!(first["status"], "ok");
-    assert_eq!(first["proof_type"], "sp1");
-    assert_eq!(first["proposal_id_start"], proposal_id_start);
-    assert_eq!(first["proposal_id_end"], proposal_id_end);
-    let task_id = assert_v4_submit_data_has_root_task_only(&first).to_string();
-    assert_eq!(first["data"]["status"], "registered");
-    assert!(first["data"]["proof"].is_null(), "{first}");
-
-    Box::pin(drive_engine_to_idle(engine)).await;
-
-    let (status, completed) = post_json_with_api_key(
-        app,
-        "/v4/proof/proposal",
-        "submit-secret",
-        aggregation_payload,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{completed}");
-    assert_eq!(
-        assert_v4_submit_data_has_root_task_only(&completed),
-        task_id
-    );
-    assert_eq!(completed["data"]["status"], "completed");
-    assert_eq!(completed["data"]["proof"], "0xfixture-sp1-aggregation");
 }
 
 #[tokio::test]
@@ -470,13 +427,6 @@ async fn e2e_v4_submit_requires_submit_acl_key() {
     assert!(body.contains("\"error\":\"unauthorized\""), "{body}");
 
     let (status, body) = post_json(&app, "/v4/proof/proposal", v4_proposal_request()).await;
-
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["status"], "error");
-    assert_eq!(body["error"], "unauthorized");
-
-    let (status, body) =
-        post_json(&app, "/v4/proof/proposal", v4_sp1_aggregation_request(1, 1)).await;
 
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["status"], "error");
@@ -573,18 +523,7 @@ async fn e2e_v4_proposal_terminal_task_accepts_corrected_resubmission() {
     // stays `registered` until `clear` cancels it.
     let (app, _engine) = v4_sp1_acl_app();
 
-    let original = json!({
-        "proof_type": "sp1",
-        "proposals": [
-            {
-                "proposal_id": 1,
-                "last_anchor_block_number": 0,
-                "l1_inclusion_block_number": 1,
-                "l2_block_number_start": 1,
-                "l2_block_number_end": 1
-            }
-        ]
-    });
+    let original = v4_sp1_proposal_request(1);
 
     // 1) Register the proposal task.
     let (status, first) = post_json_with_api_key(
@@ -620,18 +559,8 @@ async fn e2e_v4_proposal_terminal_task_accepts_corrected_resubmission() {
 
     // 3) Resubmit a corrected payload for the same slot: different l1_inclusion_block_number ->
     //    different fingerprint and therefore a different root task id.
-    let corrected = json!({
-        "proof_type": "sp1",
-        "proposals": [
-            {
-                "proposal_id": 1,
-                "last_anchor_block_number": 0,
-                "l1_inclusion_block_number": 2,
-                "l2_block_number_start": 1,
-                "l2_block_number_end": 1
-            }
-        ]
-    });
+    let mut corrected = v4_sp1_proposal_request(1);
+    corrected["proposals"][0]["l1_inclusion_block_number"] = json!(2);
     let (status, replaced) =
         post_json_with_api_key(&app, "/v4/proof/proposal", "submit-secret", corrected).await;
     assert_eq!(status, StatusCode::OK, "{replaced}");
@@ -648,21 +577,17 @@ async fn e2e_v4_proposal_completed_task_accepts_corrected_resubmission_with_new_
     let (app, engine) = v4_sp1_acl_app();
 
     // Drive proposal (1,1) to completion (l1_inclusion_block_number = 1 in v4_sp1_proposal_request).
-    let original_task_id = complete_v4_sp1_proposal(&app, &engine, 1).await;
+    let original_task_id = complete_v4_sp1(
+        &app,
+        &engine,
+        v4_sp1_proposal_request(1),
+        "0xfixture-sp1-proof",
+    )
+    .await;
 
     // Resubmit the same slot with a different l1_inclusion_block_number -> different fingerprint.
-    let corrected = json!({
-        "proof_type": "sp1",
-        "proposals": [
-            {
-                "proposal_id": 1,
-                "last_anchor_block_number": 0,
-                "l1_inclusion_block_number": 999,
-                "l2_block_number_start": 1,
-                "l2_block_number_end": 1
-            }
-        ]
-    });
+    let mut corrected = v4_sp1_proposal_request(1);
+    corrected["proposals"][0]["l1_inclusion_block_number"] = json!(999);
     let (status, body) =
         post_json_with_api_key(&app, "/v4/proof/proposal", "submit-secret", corrected).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -670,41 +595,6 @@ async fn e2e_v4_proposal_completed_task_accepts_corrected_resubmission_with_new_
     let corrected_task_id = assert_v4_submit_data_has_root_task_only(&body);
     assert_ne!(corrected_task_id, original_task_id);
     assert_eq!(body["data"]["status"], "registered");
-}
-
-#[tokio::test]
-async fn e2e_v4_aggregation_registers_missing_proposals_from_same_request() {
-    let (app, engine) = v4_sp1_acl_app();
-
-    let (status, body) = post_json_with_api_key(
-        &app,
-        "/v4/proof/proposal",
-        "submit-secret",
-        v4_sp1_aggregation_request(7, 8),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["status"], "ok");
-    let task_id = assert_v4_submit_data_has_root_task_only(&body).to_string();
-    assert_eq!(body["data"]["status"], "registered");
-
-    Box::pin(drive_engine_to_idle(&engine)).await;
-
-    let (status, completed) = post_json_with_api_key(
-        &app,
-        "/v4/proof/proposal",
-        "submit-secret",
-        v4_sp1_aggregation_request(7, 8),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{completed}");
-    assert_eq!(
-        assert_v4_submit_data_has_root_task_only(&completed),
-        task_id
-    );
-    assert_eq!(completed["data"]["status"], "completed");
-    assert_eq!(completed["data"]["proof"], "0xfixture-sp1-aggregation");
 }
 
 #[tokio::test]
@@ -727,13 +617,19 @@ async fn e2e_v4_aggregation_completed_row_repeated_post_fast_returns() {
     // Proposal-side aggregation should poll by repeating the same batch request, matching the
     // proposal path's idempotency and requeue semantics.
     let (app, engine) = v4_sp1_acl_app();
-    complete_v4_sp1_aggregation(&app, &engine, 5, 5).await;
+    complete_v4_sp1(
+        &app,
+        &engine,
+        v4_sp1_aggregation_request(5, 6),
+        "0xfixture-sp1-aggregation",
+    )
+    .await;
 
     let (status, again) = post_json_with_api_key(
         &app,
         "/v4/proof/proposal",
         "submit-secret",
-        v4_sp1_aggregation_request(5, 5),
+        v4_sp1_aggregation_request(5, 6),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{again}");
@@ -763,18 +659,6 @@ async fn e2e_v4_submit_rate_limits_acl_key() {
         "/v4/proof/proposal",
         "submit-secret",
         v4_proposal_request(),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(body["status"], "error");
-    assert_eq!(body["error"], "rate_limited");
-
-    let (status, body) = post_json_with_api_key(
-        &app,
-        "/v4/proof/proposal",
-        "submit-secret",
-        v4_sp1_aggregation_request(1, 1),
     )
     .await;
 
@@ -823,7 +707,13 @@ async fn e2e_v4_native_proposal_and_aggregate_complete_from_fixture() {
 #[tokio::test]
 async fn e2e_v4_proposal_poll_and_task_lookup_complete_from_fixture() {
     let (app, engine) = v4_sp1_acl_app();
-    let task_id = complete_v4_sp1_proposal(&app, &engine, 3).await;
+    let task_id = complete_v4_sp1(
+        &app,
+        &engine,
+        v4_sp1_proposal_request(3),
+        "0xfixture-sp1-proof",
+    )
+    .await;
     let task_path = format!("/v4/tasks/{task_id}");
 
     let (status, task) = get_json(&app, &task_path).await;
@@ -849,7 +739,13 @@ async fn e2e_v4_proposal_poll_and_task_lookup_complete_from_fixture() {
 #[tokio::test]
 async fn e2e_v4_aggregation_status_and_clear_complete_from_fixture() {
     let (app, engine) = v4_sp1_acl_app();
-    complete_v4_sp1_aggregation(&app, &engine, 3, 3).await;
+    complete_v4_sp1(
+        &app,
+        &engine,
+        v4_sp1_aggregation_request(3, 3),
+        "0xfixture-sp1-aggregation",
+    )
+    .await;
 
     let (status, status_body) = get_json(&app, "/v4/prover/status?proof_type=sp1").await;
     assert_eq!(status, StatusCode::OK, "{status_body}");

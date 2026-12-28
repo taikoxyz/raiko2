@@ -1431,7 +1431,7 @@ mod tests {
                 &contents,
                 alethia_rev(&workspace_revs).context("missing Alethia pin")?,
             )
-            .with_context(|| format!("check Alethia replacements in {}", lock_path.display()))?;
+            .with_context(|| format!("check Alethia pins in {}", lock_path.display()))?;
             check_upstream_reth_lock(&contents)
                 .with_context(|| format!("check upstream reth pins in {}", lock_path.display()))?;
             if relative == "Cargo.lock" {
@@ -1498,33 +1498,19 @@ mod tests {
         Ok(())
     }
 
-    // A replacement leaves the original package in Cargo.lock. Only its target is compiled.
     fn check_alethia_lock(contents: &str, rev: &str) -> Result<()> {
         let lock: GuestLock = toml::from_str(contents)?;
-        let target = format!("git+{ALETHIA_RETH_REPO}?rev={rev}");
-        let source = format!("{target}#{rev}");
+        let source = format!("git+{ALETHIA_RETH_REPO}?rev={rev}#{rev}");
         for pkg in lock
             .package
             .iter()
             .filter(|p| p.name.starts_with("alethia-reth-"))
         {
-            if let Some(replacement) = &pkg.replace {
-                ensure!(
-                    replacement == &format!("{} {} ({target})", pkg.name, pkg.version)
-                        && lock.package.iter().any(|p| p.name == pkg.name
-                            && p.version == pkg.version
-                            && p.source.as_deref() == Some(&source)
-                            && p.replace.is_none()),
-                    "{} must be replaced by the workspace revision {rev}",
-                    pkg.name
-                );
-            } else {
-                ensure!(
-                    pkg.source.as_deref() == Some(&source),
-                    "{} must resolve to {rev}",
-                    pkg.name
-                );
-            }
+            ensure!(
+                pkg.source.as_deref() == Some(&source) && pkg.replace.is_none(),
+                "{} must resolve directly to {rev}",
+                pkg.name
+            );
         }
         Ok(())
     }
@@ -1826,8 +1812,9 @@ mod tests {
         }
     }
 
+    const TEST_ALETHIA_REV: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
     fn pin_fixture() -> PinFixture {
-        const REV: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1840,7 +1827,7 @@ mod tests {
         }
         let workspace = format!(
             "{}\nreth-ethereum-primitives = {{ git = \"{RETH_REPO}\", tag = \"{RETH_TAG}\" }}\n",
-            TEST_WORKSPACE_PINS.replace("alethia-rev", REV)
+            TEST_WORKSPACE_PINS.replace("alethia-rev", TEST_ALETHIA_REV)
         );
         fs::write(fixture.0.join("Cargo.toml"), workspace).unwrap();
         fs::write(
@@ -1853,7 +1840,7 @@ mod tests {
             format!(
                 r#"
 [dependencies]
-alethia-reth-evm = {{ git = "{ALETHIA_RETH_REPO}", rev = "{REV}" }}
+alethia-reth-evm = {{ git = "{ALETHIA_RETH_REPO}", rev = "{TEST_ALETHIA_REV}" }}
 reth-ethereum-primitives.workspace = true
 "#
             ),
@@ -1868,25 +1855,20 @@ dependencies = ["alethia-reth-block", "protocol", "reth-ethereum-primitives"]
 [[package]]
 name = "xtask"
 version = "0.1.0"
-dependencies = ["alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev={REV})", "reth-ethereum-primitives"]
+dependencies = ["alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev={TEST_ALETHIA_REV})", "reth-ethereum-primitives"]
 [[package]]
 name = "alethia-reth-block"
 version = "1.0.0"
-source = "git+{ALETHIA_RETH_REPO}?rev={REV}#{REV}"
+source = "git+{ALETHIA_RETH_REPO}?rev={TEST_ALETHIA_REV}#{TEST_ALETHIA_REV}"
 [[package]]
 name = "alethia-reth-evm"
 version = "1.0.0"
-source = "git+{ALETHIA_RETH_REPO}?rev={REV}#{REV}"
-[[package]]
-name = "alethia-reth-evm"
-version = "1.0.0"
-source = "git+{ALETHIA_RETH_REPO}?rev=older#0000"
-replace = "alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev={REV})"
+source = "git+{ALETHIA_RETH_REPO}?rev={TEST_ALETHIA_REV}#{TEST_ALETHIA_REV}"
 [[package]]
 name = "protocol"
 version = "1.0.0"
 source = "git+{TAIKO_MONO_REPO}?rev=protocol-rev#0000"
-dependencies = ["alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev=older)"]
+dependencies = ["alethia-reth-evm"]
 [[package]]
 name = "reth-ethereum-primitives"
 version = "1.0.0"
@@ -1904,21 +1886,21 @@ source = "git+{RETH_REPO}?tag={RETH_TAG}#{RETH_SHA}"
     }
 
     #[test]
-    fn pin_guard_rejects_unreplaced_and_misdirected_protocol_dependencies() {
+    fn pin_guard_rejects_a_second_alethia_revision_even_if_replaced() {
         let fixture = pin_fixture();
         let path = fixture.0.join("guests/sp1/Cargo.lock");
         let original = fs::read_to_string(&path).unwrap();
-        let replacement = original
-            .lines()
-            .find(|line| line.starts_with("replace ="))
-            .unwrap();
-        for invalid in [
-            String::new(),
-            replacement.replace("alethia-reth-evm", "alethia-reth-block"),
-        ] {
-            fs::write(&path, original.replace(replacement, &invalid)).unwrap();
-            assert!(check_repository_git_pins(&fixture.0).is_err());
-        }
+        let stale = format!(
+            r#"{original}
+[[package]]
+name = "alethia-reth-evm"
+version = "1.0.0"
+source = "git+{ALETHIA_RETH_REPO}?rev=older#0000"
+replace = "alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev={TEST_ALETHIA_REV})"
+"#
+        );
+        fs::write(path, stale).unwrap();
+        assert!(check_repository_git_pins(&fixture.0).is_err());
     }
 
     #[test]
@@ -2017,20 +1999,14 @@ source = "git+{RETH_REPO}?tag={RETH_TAG}#{RETH_SHA}"
         let original = fs::read_to_string(&path).unwrap();
         fs::write(
             &path,
-            original.replace(
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            ),
+            original.replace(TEST_ALETHIA_REV, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
         )
         .unwrap();
         assert!(check_repository_git_pins(&fixture.0).is_err());
         fs::write(path, original).unwrap();
         let path = fixture.0.join("Cargo.lock");
         let original = fs::read_to_string(&path).unwrap();
-        let wrong_edge = original.replace(
-            "?rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)",
-            "?rev=older)",
-        );
+        let wrong_edge = original.replace(&format!("?rev={TEST_ALETHIA_REV})"), "?rev=older)");
         fs::write(&path, wrong_edge).unwrap();
         assert!(check_repository_git_pins(&fixture.0).is_err());
         fs::write(
@@ -2042,26 +2018,16 @@ source = "git+{RETH_REPO}?tag={RETH_TAG}#{RETH_SHA}"
     }
 
     #[test]
-    fn pin_guard_checks_xtask_precise_fragment_despite_valid_transitive_copy() {
+    fn pin_guard_checks_xtask_precise_fragment() {
         let fixture = pin_fixture();
         let contents = fs::read_to_string(fixture.0.join("Cargo.lock")).unwrap();
-        let pins = BTreeMap::from([(
-            (ALETHIA_RETH_REPO, "alethia-reth-evm"),
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        )]);
+        let pins = BTreeMap::from([((ALETHIA_RETH_REPO, "alethia-reth-evm"), TEST_ALETHIA_REV)]);
         check_owner_lock_revs(&contents, "xtask", &pins).unwrap();
-        let mut table: toml::Table = toml::from_str(&contents).unwrap();
-        for package in table.get_mut("package").unwrap().as_array_mut().unwrap() {
-            if package["name"].as_str() == Some("alethia-reth-evm")
-                && package["source"]
-                    .as_str()
-                    .unwrap()
-                    .contains("?rev=aaaaaaaa")
-            {
-                package.as_table_mut().unwrap().insert("source".into(), toml::Value::String(format!("git+{ALETHIA_RETH_REPO}?rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")));
-            }
-        }
-        assert!(check_owner_lock_revs(&toml::to_string(&table).unwrap(), "xtask", &pins).is_err());
+        let wrong = contents.replace(
+            &format!("#{TEST_ALETHIA_REV}"),
+            "#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        );
+        assert!(check_owner_lock_revs(&wrong, "xtask", &pins).is_err());
     }
 
     const TEST_WORKSPACE_PINS: &str = r#"

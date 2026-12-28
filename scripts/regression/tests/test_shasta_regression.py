@@ -78,6 +78,16 @@ class TestExtradataParsing(unittest.TestCase):
         # 0x + 1 byte config + 6 bytes proposal id (uint48, big-endian)
         extradata = "0x4b000000000005"
         self.assertEqual(extract_proposal_id_from_extradata(extradata), 5)
+        self.assertIsNone(extract_proposal_id_from_extradata("0x"))
+
+    def test_block_without_extradata_is_an_error(self):
+        from shasta_regression import proposal_id_for_block
+
+        with (
+            mock.patch("shasta_regression.get_l2_block", return_value={"number": "0x1"}),
+            self.assertRaises(KeyError),
+        ):
+            proposal_id_for_block("http://rpc", 1, timeout=1)
 
 
 class TestProposalSpanDiscovery(unittest.TestCase):

@@ -69,36 +69,16 @@ def group_for_aggregation(proofs: List[Path], size: int) -> List[List[Path]]:
 
 
 def extract_proposal_id_from_extradata(extradata: str) -> Optional[int]:
-    if not extradata:
-        return None
-    data = extradata[2:] if extradata.startswith("0x") else extradata
-    if len(data) < 14:
-        return None
-    try:
-        proposal_hex = data[2:14]
-        return int(proposal_hex, 16)
-    except ValueError:
-        return None
-
-
-def block_number_from_rpc_block(block: Dict) -> Optional[int]:
-    raw_number = block.get("number")
-    if isinstance(raw_number, int):
-        return raw_number
-    if isinstance(raw_number, str):
-        try:
-            return int(raw_number, 16) if raw_number.startswith("0x") else int(raw_number)
-        except ValueError:
-            return None
-    return None
+    data = extradata.removeprefix("0x")
+    return int(data[2:14], 16) if len(data) >= 14 else None
 
 
 def discover_proposal_spans_from_blocks(blocks: Iterable[Dict]) -> List[Dict[str, int]]:
     spans: List[Dict[str, int]] = []
     for block in blocks:
-        number = block_number_from_rpc_block(block)
-        proposal_id = extract_proposal_id_from_extradata(block.get("extraData", ""))
-        if proposal_id is None or number is None:
+        number = int(block["number"], 16)
+        proposal_id = extract_proposal_id_from_extradata(block["extraData"])
+        if proposal_id is None:
             continue
         if not spans or spans[-1]["proposal_id"] != proposal_id:
             spans.append(
@@ -482,7 +462,7 @@ def proposal_id_for_block(
     rpc_url: str, block_number: int, timeout: int
 ) -> Optional[int]:
     block = get_l2_block(rpc_url, block_number, timeout)
-    return extract_proposal_id_from_extradata(block.get("extraData", ""))
+    return extract_proposal_id_from_extradata(block["extraData"])
 
 
 def main() -> int:

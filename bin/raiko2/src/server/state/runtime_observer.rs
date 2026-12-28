@@ -2140,7 +2140,6 @@ mod tests {
     use async_trait::async_trait;
     use raiko2_engine::{AggregationTaskRequest, ProposalTaskRequest};
     use raiko2_pipeline::PipelineKey;
-    use raiko2_primitives::ProofType;
     use raiko2_prover::{Sp1FulfillmentStrategy, Sp1NetworkMode, Sp1NetworkSubmissionProgress};
     use raiko2_runtime::test_support::{
         MemoryProofArtifactStore, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
@@ -2181,17 +2180,6 @@ mod tests {
         task: &EngineTask,
     ) -> std::result::Result<TaskExecutionPermit, EngineObserverError> {
         EngineObserver::acquire_task_execution_permit(observer, id, task).await
-    }
-
-    async fn engine_checkpoint_proof(
-        observer: &RuntimeObserver,
-        id: &EngineTaskId,
-        task: &EngineTask,
-        proof: &raiko2_primitives::Proof,
-    ) -> std::result::Result<ProofCompletionPermit, EngineObserverError> {
-        let execution_permit = engine_execution_permit(observer, id, task).await?;
-        EngineObserver::checkpoint_completed_proof(observer, id, task, proof, &execution_permit)
-            .await
     }
 
     async fn drive_engine_success(
@@ -2275,12 +2263,12 @@ mod tests {
         .await
     }
 
-    async fn load_checkpoint_payload<T: serde::de::DeserializeOwned>(
+    async fn load_sp1_checkpoint(
         observer: &RuntimeObserver,
         id: &EngineTaskId,
         task: &EngineTask,
-        backend: NetworkProverBackend,
-    ) -> Result<Option<T>> {
+    ) -> Result<Option<Sp1NetworkSubmissionProgress>> {
+        let backend = NetworkProverBackend::Sp1;
         EngineObserver::load_pending_proof_checkpoint(observer, id, task, backend)
             .await?
             .map(|checkpoint| checkpoint.decode_payload_for(backend).map_err(Into::into))
@@ -2290,16 +2278,8 @@ mod tests {
     #[test]
     fn newer_sp1_checkpoint_cannot_replace_a_different_same_attempt_submission() {
         let mut progress = Sp1NetworkSubmissionProgress {
-            provider_request_id: "request-a".to_string(),
             submitted_at: 100,
-            network_mode: Sp1NetworkMode::Reserved,
-            fulfillment_strategy: Sp1FulfillmentStrategy::Reserved,
-            skip_simulation: true,
-            cycle_limit: 1_000_000,
-            timeout_secs: 3_600,
-            attempt: 1,
-            max_price_per_pgu: None,
-            auction_timeout_secs: None,
+            ..sp1_progress("request-a")
         };
         let selected = PendingProofCheckpoint::from_payload(
             NetworkProverBackend::Sp1,
@@ -2339,6 +2319,17 @@ mod tests {
         block_next_put: AtomicBool,
         put_entered: tokio::sync::Notify,
         allow_put: tokio::sync::Notify,
+    }
+
+    impl BlocksCanonicalPutStore {
+        fn new() -> Result<Self> {
+            Ok(Self {
+                inner: MemoryProofArtifactStore::new("test".into(), "blocked-put".into())?,
+                block_next_put: AtomicBool::new(true),
+                put_entered: tokio::sync::Notify::new(),
+                allow_put: tokio::sync::Notify::new(),
+            })
+        }
     }
 
     impl RuntimeStoreScope for BlocksCanonicalPutStore {
@@ -2563,167 +2554,236 @@ mod tests {
         }
     }
 
-    async fn checkpoint_proof_fixture(
-        observer: &RuntimeObserver,
-        id: &EngineTaskId,
-        task: &EngineTask,
-    ) -> Result<()> {
-        engine_checkpoint_proof(observer, id, task, &proof_fixture())
-            .await
-            .map(|_| ())
-            .map_err(|error| anyhow::anyhow!(error.to_string()))
+    fn proposal_id(pipeline: PipelineKey, request: ProposalTaskRequest) -> EngineTaskId {
+        EngineTaskId::new(EngineTaskKey::Proposal { pipeline, request })
     }
 
-    async fn register_observer_task(
-        runtime: &RuntimeManager,
-        task_id: &str,
+    fn proposal_parts(id: &EngineTaskId) -> (PipelineKey, ProposalTaskRequest) {
+        let EngineTaskKey::Proposal { pipeline, request } = &id.0 else {
+            panic!("expected a proposal task id");
+        };
+        (*pipeline, request.clone())
+    }
+
+    fn prove_task(id: &EngineTaskId) -> EngineTask {
+        EngineTask::ProveProposal {
+            request: proposal_parts(id).1,
+            input_task: id.clone(),
+        }
+    }
+
+    fn preflight_task(id: &EngineTaskId) -> EngineTask {
+        EngineTask::Preflight {
+            request: proposal_parts(id).1,
+        }
+    }
+
+    /// An observer of `network_pair` and the id of proposal 42, which has no root yet.
+    fn observed_proposal_on(
+        runtime: &Arc<RuntimeManager>,
         network_pair: &str,
         pipeline: PipelineKey,
-        request: &ProposalTaskRequest,
-        runner_status: RunnerStatus,
-    ) -> Result<()> {
-        let task_ref = proposal_task_ref(pipeline, request);
+    ) -> (RuntimeObserver, EngineTaskId) {
         let route = if pipeline == PipelineKey::ShastaSp1 {
-            "sp1/network"
-                .parse::<PipelineRoute>()
-                .expect("parse SP1 network route")
+            "sp1/network".parse().expect("parse SP1 network route")
         } else {
             pipeline.route()
         };
-        let (network, l1_network) = network_pair
-            .split_once('/')
-            .unwrap_or((network_pair, "ethereum"));
-        runtime
+        (
+            RuntimeObserver::new(Arc::clone(runtime), network_pair.to_string(), route),
+            proposal_id(pipeline, proposal_request()),
+        )
+    }
+
+    fn observed_proposal(
+        pipeline: PipelineKey,
+    ) -> Result<(Arc<RuntimeManager>, RuntimeObserver, EngineTaskId)> {
+        let runtime = Arc::new(RuntimeManager::new("runtime-observer")?);
+        let (observer, id) = observed_proposal_on(&runtime, "taiko_dev/ethereum", pipeline);
+        Ok((runtime, observer, id))
+    }
+
+    fn root_metadata(
+        observer: &RuntimeObserver,
+        pipeline: PipelineKey,
+        requests: &[ProposalTaskRequest],
+    ) -> TaskMetadata {
+        let (network, l1_network) = observer.network_pair.split_once('/').expect("network pair");
+        TaskMetadata {
+            etna: None,
+            network_pair: observer.network_pair.clone(),
+            network: network.to_string(),
+            l1_network: l1_network.to_string(),
+            proof_type: pipeline.proof_type(),
+            requested_proof_type: None,
+            prover_type: None,
+            aggregate_requested: false,
+            proposals: requests
+                .iter()
+                .map(|request| proposal_metadata_task(pipeline, request))
+                .collect(),
+            aggregate_task_id: None,
+            aggregate_request: None,
+            runtime: RuntimeMetadata::default(),
+        }
+    }
+
+    fn aggregate_metadata(
+        observer: &RuntimeObserver,
+        pipeline: PipelineKey,
+        request: &AggregationTaskRequest,
+    ) -> TaskMetadata {
+        let proposals = request
+            .proposal_ids
+            .iter()
+            .copied()
+            .map(proposal_request_with_id)
+            .collect::<Vec<_>>();
+        TaskMetadata {
+            aggregate_requested: true,
+            aggregate_task_id: Some(aggregate_task_ref(pipeline, request)),
+            aggregate_request: Some(request.clone()),
+            ..root_metadata(observer, pipeline, &proposals)
+        }
+    }
+
+    async fn register_root(
+        observer: &RuntimeObserver,
+        pipeline: PipelineKey,
+        task_id: &str,
+        metadata: &TaskMetadata,
+    ) -> Result<RuntimeTaskRecord> {
+        observer
+            .runtime
             .register_task(TaskRegistration {
                 task_id: task_id.to_string(),
                 pipeline_key: pipeline,
-                route,
+                route: observer.route,
                 task_kind: "hoodi_batch".to_string(),
-                network_pair: network_pair.to_string(),
-                artifact_refs: vec![task_ref.clone()],
-                metadata: serde_json::to_value(TaskMetadata {
-                    etna: None,
-                    network_pair: network_pair.to_string(),
-                    network: network.to_string(),
-                    l1_network: l1_network.to_string(),
-                    proof_type: pipeline.proof_type(),
-                    requested_proof_type: None,
-                    prover_type: None,
-                    aggregate_requested: false,
-                    proposals: vec![proposal_metadata_task(pipeline, request)],
-                    aggregate_task_id: None,
-                    aggregate_request: None,
-                    runtime: RuntimeMetadata::default(),
-                })?,
+                network_pair: observer.network_pair.clone(),
+                artifact_refs: publication_proof_artifact_refs(metadata, pipeline),
+                metadata: serde_json::to_value(metadata)?,
                 request_fingerprint: format!("request-{task_id}"),
             })
-            .await?;
-        let mut record = runtime.get_task(task_id).await?.expect("runtime task");
-        record.runner_status = runner_status;
-        runtime.upsert_task(&record).await?;
+            .await
+    }
+
+    /// Registers a root that owns only the proposal `id`.
+    async fn add_root(
+        observer: &RuntimeObserver,
+        id: &EngineTaskId,
+        task_id: &str,
+        status: RunnerStatus,
+    ) -> Result<RuntimeTaskRecord> {
+        let (pipeline, request) = proposal_parts(id);
+        let metadata = root_metadata(observer, pipeline, &[request]);
+        let mut record = register_root(observer, pipeline, task_id, &metadata).await?;
+        record.runner_status = status;
+        observer.runtime.upsert_task(&record).await?;
+        Ok(record)
+    }
+
+    fn proof_success(proof: raiko2_primitives::Proof) -> EngineTaskSuccess {
+        EngineTaskSuccess::Proof {
+            stage: raiko2_pipeline::PipelineStage::Prove,
+            proof,
+        }
+    }
+
+    async fn prove_proposal(
+        observer: &RuntimeObserver,
+        id: &EngineTaskId,
+        proof: raiko2_primitives::Proof,
+    ) -> std::result::Result<(), EngineObserverError> {
+        drive_engine_success(observer, id, &prove_task(id), &proof_success(proof)).await
+    }
+
+    async fn checkpoint_proposal(
+        observer: &RuntimeObserver,
+        id: &EngineTaskId,
+        proof: &raiko2_primitives::Proof,
+        permit: &TaskExecutionPermit,
+    ) -> std::result::Result<ProofCompletionPermit, EngineObserverError> {
+        EngineObserver::checkpoint_completed_proof(observer, id, &prove_task(id), proof, permit)
+            .await
+    }
+
+    async fn store_proof_checkpoint(
+        observer: &RuntimeObserver,
+        id: &EngineTaskId,
+        proof: &raiko2_primitives::Proof,
+    ) -> std::result::Result<(), EngineObserverError> {
+        let permit = engine_execution_permit(observer, id, &prove_task(id)).await?;
+        checkpoint_proposal(observer, id, proof, &permit).await?;
         Ok(())
     }
 
+    async fn complete_proposal(
+        observer: &RuntimeObserver,
+        id: &EngineTaskId,
+        proof: raiko2_primitives::Proof,
+        completion_permit: &ProofCompletionPermit,
+        execution_permit: &TaskExecutionPermit,
+    ) -> std::result::Result<(), EngineObserverError> {
+        EngineObserver::on_task_succeeded(
+            observer,
+            id,
+            &prove_task(id),
+            &proof_success(proof),
+            Some(completion_permit),
+            execution_permit,
+        )
+        .await
+    }
+
+    async fn load_proposal_proof(
+        observer: &RuntimeObserver,
+        id: &EngineTaskId,
+    ) -> Result<Option<raiko2_primitives::Proof>> {
+        let request = proposal_parts(id).1;
+        observer
+            .load_completed_proof(id, &EngineTask::Proposal { request })
+            .await
+            .map_err(anyhow::Error::msg)
+    }
+
+    fn sp1_progress(provider_request_id: &str) -> Sp1NetworkSubmissionProgress {
+        Sp1NetworkSubmissionProgress {
+            attempt: 1,
+            provider_request_id: provider_request_id.to_string(),
+            submitted_at: now_secs(),
+            network_mode: Sp1NetworkMode::Reserved,
+            fulfillment_strategy: Sp1FulfillmentStrategy::Reserved,
+            skip_simulation: true,
+            cycle_limit: 1_000_000,
+            timeout_secs: 3_600,
+            max_price_per_pgu: None,
+            auction_timeout_secs: None,
+        }
+    }
+
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
     async fn runtime_observer_keeps_aggregate_root_allocated_after_proposal_proof() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-aggregate-pending")?);
-        let pipeline = PipelineKey::ShastaSp1;
-        let route = "sp1/network"
-            .parse::<PipelineRoute>()
-            .expect("parse SP1 network route");
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let proposal_ref = proposal_task_ref(pipeline, &request);
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaSp1)?;
+        let proposal_ref = RuntimeObserver::root_task_ref(&task_id);
         let aggregate_request = AggregationTaskRequest {
             request_id: "agg-42".to_string(),
             proposal_ids: vec![42],
             prover_config: ProverTaskConfig::default(),
         };
-        let aggregate_ref = aggregate_task_ref(pipeline, &aggregate_request);
-        let metadata = TaskMetadata {
-            etna: None,
-            network_pair: "taiko_dev/ethereum".to_string(),
-            network: "taiko_dev".to_string(),
-            l1_network: "ethereum".to_string(),
-            proof_type: ProofType::Sp1,
-            requested_proof_type: None,
-            prover_type: None,
-            aggregate_requested: true,
-            proposals: vec![proposal_metadata_task(pipeline, &request)],
-            aggregate_task_id: Some(aggregate_ref),
-            aggregate_request: Some(aggregate_request),
-            runtime: RuntimeMetadata::default(),
-        };
-        let artifact_refs = publication_proof_artifact_refs(&metadata, pipeline);
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "task_public_aggregate_pending".to_string(),
-                pipeline_key: PipelineKey::ShastaSp1,
-                route,
-                task_kind: "hoodi_batch".to_string(),
-                network_pair: "taiko_dev/ethereum".into(),
-                artifact_refs,
-                metadata: serde_json::to_value(metadata)?,
-                request_fingerprint: "task-public-aggregate-pending".into(),
-            })
-            .await?;
-
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            route,
-        );
+        let metadata = aggregate_metadata(&observer, PipelineKey::ShastaSp1, &aggregate_request);
+        register_root(&observer, PipelineKey::ShastaSp1, "root", &metadata).await?;
         let proof = compressed_sp1_proof_fixture();
-        engine_checkpoint_proof(
-            &observer,
-            &proposal_task_id,
-            &EngineTask::ProveProposal {
-                request: request.clone(),
-                input_task: proposal_task_id.clone(),
-            },
-            &proof,
-        )
-        .await?;
+        store_proof_checkpoint(&observer, &task_id, &proof).await?;
         assert_eq!(
-            observer
-                .load_completed_proof(
-                    &proposal_task_id,
-                    &EngineTask::Proposal {
-                        request: request.clone(),
-                    },
-                )
-                .await
-                .map_err(anyhow::Error::msg)?,
+            load_proposal_proof(&observer, &task_id).await?,
             Some(proof.clone())
         );
-        drive_engine_success(
-            &observer,
-            &proposal_task_id,
-            &EngineTask::ProveProposal {
-                request: request.clone(),
-                input_task: proposal_task_id.clone(),
-            },
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof: proof.clone(),
-            },
-        )
-        .await
-        .map_err(anyhow::Error::msg)?;
-        assert_eq!(
-            observer
-                .load_completed_proof(&proposal_task_id, &EngineTask::Proposal { request })
-                .await
-                .map_err(anyhow::Error::msg)?,
-            Some(proof)
-        );
+        prove_proposal(&observer, &task_id, proof.clone()).await?;
+        assert_eq!(load_proposal_proof(&observer, &task_id).await?, Some(proof));
 
         let record = runtime
-            .get_task("task_public_aggregate_pending")
+            .get_task("root")
             .await?
             .expect("runtime task exists");
         let metadata: TaskMetadata = serde_json::from_value(record.metadata)?;
@@ -2734,12 +2794,22 @@ mod tests {
             Some("stage_completed")
         );
         runtime
-            .get_proof_artifact("taiko_dev/ethereum", pipeline, route, &proposal_ref)
+            .get_proof_artifact(
+                &observer.network_pair,
+                PipelineKey::ShastaSp1,
+                observer.route,
+                &proposal_ref,
+            )
             .await?
             .expect("proposal proof artifact");
         assert!(
             runtime
-                .read_proof_artifact_bytes("taiko_dev/ethereum", pipeline, route, &proposal_ref,)
+                .read_proof_artifact_bytes(
+                    &observer.network_pair,
+                    PipelineKey::ShastaSp1,
+                    observer.route,
+                    &proposal_ref,
+                )
                 .await?
                 .is_some()
         );
@@ -2747,90 +2817,36 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
     async fn compressed_sp1_proposal_remains_valid_when_standalone_owner_joins_late() -> Result<()>
     {
-        let runtime = Arc::new(RuntimeManager::new(
-            "runtime-observer-late-standalone-owner",
-        )?);
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaSp1)?;
         let pipeline = PipelineKey::ShastaSp1;
-        let route = "sp1/network"
-            .parse::<PipelineRoute>()
-            .expect("parse SP1 network route");
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let task = EngineTask::ProveProposal {
-            request: request.clone(),
-            input_task: proposal_task_id.clone(),
-        };
+        let route = observer.route;
+        let task = prove_task(&task_id);
         let aggregate_request = AggregationTaskRequest {
             request_id: "agg-late-owner".to_string(),
             proposal_ids: vec![42],
             prover_config: ProverTaskConfig::default(),
         };
-        let aggregate_metadata = TaskMetadata {
-            etna: None,
-            network_pair: "taiko_dev/ethereum".to_string(),
-            network: "taiko_dev".to_string(),
-            l1_network: "ethereum".to_string(),
-            proof_type: ProofType::Sp1,
-            requested_proof_type: None,
-            prover_type: None,
-            aggregate_requested: true,
-            proposals: vec![proposal_metadata_task(pipeline, &request)],
-            aggregate_task_id: Some(aggregate_task_ref(pipeline, &aggregate_request)),
-            aggregate_request: Some(aggregate_request),
-            runtime: RuntimeMetadata::default(),
-        };
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "aggregate-root".to_string(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "hoodi_batch".to_string(),
-                network_pair: "taiko_dev/ethereum".to_string(),
-                artifact_refs: publication_proof_artifact_refs(&aggregate_metadata, pipeline),
-                metadata: serde_json::to_value(aggregate_metadata)?,
-                request_fingerprint: "aggregate-root".to_string(),
-            })
-            .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            route,
-        );
-        let execution_permit = engine_execution_permit(&observer, &proposal_task_id, &task).await?;
+        let aggregate_metadata = aggregate_metadata(&observer, pipeline, &aggregate_request);
+        register_root(&observer, pipeline, "aggregate-root", &aggregate_metadata).await?;
+        let execution_permit = engine_execution_permit(&observer, &task_id, &task).await?;
         let proof = compressed_sp1_proof_fixture();
-        let completion_permit = EngineObserver::checkpoint_completed_proof(
-            &observer,
-            &proposal_task_id,
-            &task,
-            &proof,
-            &execution_permit,
-        )
-        .await?;
+        let completion_permit =
+            checkpoint_proposal(&observer, &task_id, &proof, &execution_permit).await?;
 
-        register_observer_task(
-            runtime.as_ref(),
+        add_root(
+            &observer,
+            &task_id,
             "standalone-root",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
             RunnerStatus::Allocated,
         )
         .await?;
-        EngineObserver::on_task_succeeded(
+        complete_proposal(
             &observer,
-            &proposal_task_id,
-            &task,
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof: proof.clone(),
-            },
-            Some(&completion_permit),
+            &task_id,
+            proof.clone(),
+            &completion_permit,
             &execution_permit,
         )
         .await?;
@@ -2859,7 +2875,7 @@ mod tests {
         }
         assert_eq!(standalone.runner_status, RunnerStatus::Completed);
 
-        let proof_ref = proposal_task_ref(pipeline, &request);
+        let proof_ref = RuntimeObserver::root_task_ref(&task_id);
         let proposal_artifact = crate::server::proof_artifact::load_proof_artifact_material(
             runtime.as_ref(),
             "taiko_dev/ethereum",
@@ -2889,102 +2905,29 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_publishes_compressed_sp1_root_artifact() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-compressed-sp1-root")?);
-        let pipeline = PipelineKey::ShastaSp1;
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        register_observer_task(
-            runtime.as_ref(),
-            "task_compressed_sp1_root",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            "sp1/network"
-                .parse::<PipelineRoute>()
-                .expect("parse SP1 network route"),
-        );
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaSp1)?;
+        add_root(&observer, &task_id, "root", RunnerStatus::Running).await?;
         let proof = compressed_sp1_proof_fixture();
 
-        drive_engine_success(
-            &observer,
-            &task_id,
-            &EngineTask::ProveProposal {
-                request: request.clone(),
-                input_task: task_id.clone(),
-            },
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof: proof.clone(),
-            },
-        )
-        .await
-        .map_err(anyhow::Error::msg)?;
+        prove_proposal(&observer, &task_id, proof.clone()).await?;
 
         let record = runtime
-            .get_task("task_compressed_sp1_root")
+            .get_task("root")
             .await?
             .expect("runtime task exists");
         assert_eq!(record.runner_status, RunnerStatus::Completed);
-        assert_eq!(
-            observer
-                .load_completed_proof(&task_id, &EngineTask::Proposal { request })
-                .await
-                .map_err(anyhow::Error::msg)?,
-            Some(proof)
-        );
+        assert_eq!(load_proposal_proof(&observer, &task_id).await?, Some(proof));
         Ok(())
     }
 
     #[tokio::test]
     async fn runtime_observer_loads_do_not_reuse_an_invalidated_artifact() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(
-            "runtime-observer-invalidated-read-fence",
-        )?);
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
         let pipeline = PipelineKey::ShastaNative;
-        let route = pipeline.route();
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
+        let route = observer.route;
         let proof_ref = RuntimeObserver::root_task_ref(&task_id);
-        register_observer_task(
-            runtime.as_ref(),
-            "task_invalidated_read_fence",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            route,
-        );
-        drive_engine_success(
-            &observer,
-            &task_id,
-            &EngineTask::ProveProposal {
-                request: request.clone(),
-                input_task: task_id.clone(),
-            },
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof: proof_fixture(),
-            },
-        )
-        .await
-        .map_err(anyhow::Error::msg)?;
+        add_root(&observer, &task_id, "root", RunnerStatus::Running).await?;
+        prove_proposal(&observer, &task_id, proof_fixture()).await?;
 
         let (_, invalidated, _) = runtime
             .update_tasks_and_invalidate_artifact(
@@ -3002,18 +2945,7 @@ mod tests {
             .await?;
         assert!(invalidated);
 
-        assert!(
-            observer
-                .load_completed_proof(
-                    &task_id,
-                    &EngineTask::Proposal {
-                        request: request.clone(),
-                    },
-                )
-                .await
-                .map_err(anyhow::Error::msg)?
-                .is_none()
-        );
+        assert!(load_proposal_proof(&observer, &task_id).await?.is_none());
         assert!(
             observer
                 .load_proof_artifact(&ProofArtifactRef {
@@ -3031,46 +2963,14 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_rejects_incomplete_sp1_root_artifact() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-incomplete-sp1-root")?);
-        let pipeline = PipelineKey::ShastaSp1;
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        register_observer_task(
-            runtime.as_ref(),
-            "task_incomplete_sp1_root",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            runtime,
-            "taiko_dev/ethereum".to_string(),
-            "sp1/network"
-                .parse::<PipelineRoute>()
-                .expect("parse SP1 network route"),
-        );
+        let (_, observer, task_id) = observed_proposal(PipelineKey::ShastaSp1)?;
+        add_root(&observer, &task_id, "root", RunnerStatus::Running).await?;
         let mut proof = compressed_sp1_proof_fixture();
         proof.input = None;
 
-        let error = drive_engine_success(
-            &observer,
-            &task_id,
-            &EngineTask::ProveProposal {
-                request,
-                input_task: task_id.clone(),
-            },
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof,
-            },
-        )
-        .await
-        .expect_err("incomplete SP1 root proof must be rejected");
+        let error = prove_proposal(&observer, &task_id, proof)
+            .await
+            .expect_err("incomplete SP1 root proof must be rejected");
 
         assert!(
             error
@@ -3082,43 +2982,23 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_rejects_publication_without_active_runtime_row() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(
-            "runtime-observer-detached-publication",
-        )?);
-        let pipeline = PipelineKey::ShastaNative;
-        let route = pipeline.route();
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let proof_ref = proposal_task_ref(pipeline, &request);
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            route,
-        );
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
+        let proof_ref = RuntimeObserver::root_task_ref(&task_id);
 
-        let error = drive_engine_success(
-            &observer,
-            &task_id,
-            &EngineTask::ProveProposal {
-                request,
-                input_task: task_id.clone(),
-            },
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof: proof_fixture(),
-            },
-        )
-        .await
-        .expect_err("detached publication must be rejected");
+        let error = prove_proposal(&observer, &task_id, proof_fixture())
+            .await
+            .expect_err("detached publication must be rejected");
 
         assert!(matches!(error, EngineObserverError::ProofInvalidated(_)));
         assert!(runtime.list_tasks().await?.is_empty());
         assert!(
             runtime
-                .read_proof_artifact_bytes("taiko_dev/ethereum", pipeline, route, &proof_ref,)
+                .read_proof_artifact_bytes(
+                    &observer.network_pair,
+                    PipelineKey::ShastaNative,
+                    observer.route,
+                    &proof_ref,
+                )
                 .await?
                 .is_none()
         );
@@ -3127,18 +3007,11 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_cleanup_pending_keeps_root_nonterminal() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(
-            "runtime-observer-proposal-cleanup-pending",
-        )?);
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
         let network_pair = "taiko_dev/ethereum";
         let pipeline = PipelineKey::ShastaNative;
-        let route = pipeline.route();
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let proof_ref = proposal_task_ref(pipeline, &request);
+        let route = observer.route;
+        let proof_ref = RuntimeObserver::root_task_ref(&task_id);
         install_cleanup_pending_artifact(
             runtime.as_ref(),
             network_pair,
@@ -3147,35 +3020,15 @@ mod tests {
             &proof_ref,
         )
         .await?;
-        register_observer_task(
-            runtime.as_ref(),
-            "task_proposal_cleanup_pending",
-            network_pair,
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(Arc::clone(&runtime), network_pair.to_string(), route);
+        add_root(&observer, &task_id, "root", RunnerStatus::Running).await?;
 
-        let error = drive_engine_success(
-            &observer,
-            &task_id,
-            &EngineTask::ProveProposal {
-                request,
-                input_task: task_id.clone(),
-            },
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof: proof_fixture(),
-            },
-        )
-        .await
-        .expect_err("cleanup-pending proposal publication must retry");
+        let error = prove_proposal(&observer, &task_id, proof_fixture())
+            .await
+            .expect_err("cleanup-pending proposal publication must retry");
 
         assert!(matches!(error, EngineObserverError::ProofPublication(_)));
         let record = runtime
-            .get_task("task_proposal_cleanup_pending")
+            .get_task("root")
             .await?
             .context("proposal cleanup-pending root")?;
         assert_eq!(record.runner_status, RunnerStatus::Allocated);
@@ -3184,12 +3037,8 @@ mod tests {
 
     #[tokio::test]
     async fn aggregate_cleanup_pending_keeps_root_nonterminal() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(
-            "runtime-observer-aggregate-cleanup-pending",
-        )?);
-        let network_pair = "taiko_dev/ethereum";
         let pipeline = PipelineKey::ShastaNative;
-        let route = pipeline.route();
+        let (runtime, observer, _) = observed_proposal(pipeline)?;
         let request = AggregationTaskRequest {
             request_id: "cleanup-pending-aggregate".to_string(),
             proposal_ids: vec![42, 43],
@@ -3198,42 +3047,14 @@ mod tests {
         let proof_ref = aggregate_task_ref(pipeline, &request);
         install_cleanup_pending_artifact(
             runtime.as_ref(),
-            network_pair,
+            &observer.network_pair,
             pipeline,
-            route,
+            observer.route,
             &proof_ref,
         )
         .await?;
-        let metadata = TaskMetadata {
-            etna: None,
-            network_pair: network_pair.to_string(),
-            network: "taiko_dev".to_string(),
-            l1_network: "ethereum".to_string(),
-            proof_type: ProofType::Native,
-            requested_proof_type: None,
-            prover_type: None,
-            aggregate_requested: true,
-            proposals: vec![
-                proposal_metadata_task(pipeline, &proposal_request_with_id(42)),
-                proposal_metadata_task(pipeline, &proposal_request_with_id(43)),
-            ],
-            aggregate_task_id: Some(proof_ref.clone()),
-            aggregate_request: Some(request.clone()),
-            runtime: RuntimeMetadata::default(),
-        };
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "task_aggregate_cleanup_pending".to_string(),
-                pipeline_key: pipeline,
-                route,
-                task_kind: "hoodi_batch".to_string(),
-                network_pair: network_pair.to_string(),
-                artifact_refs: publication_proof_artifact_refs(&metadata, pipeline),
-                metadata: serde_json::to_value(metadata)?,
-                request_fingerprint: "aggregate-cleanup-pending".to_string(),
-            })
-            .await?;
-        let observer = RuntimeObserver::new(Arc::clone(&runtime), network_pair.to_string(), route);
+        let metadata = aggregate_metadata(&observer, pipeline, &request);
+        register_root(&observer, pipeline, "root", &metadata).await?;
         let task_id = EngineTaskId::new(EngineTaskKey::Aggregate {
             pipeline,
             request: request.clone(),
@@ -3259,7 +3080,7 @@ mod tests {
             "{error:?}"
         );
         let record = runtime
-            .get_task("task_aggregate_cleanup_pending")
+            .get_task("root")
             .await?
             .context("aggregate cleanup-pending root")?;
         assert_eq!(record.runner_status, RunnerStatus::Allocated);
@@ -3268,178 +3089,83 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_recovers_pending_publication_outbox() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-publication-outbox")?);
-        let pipeline = PipelineKey::ShastaNative;
-        let route = pipeline.route();
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
+        let (_, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
         let proof = proof_fixture();
-        register_observer_task(
-            runtime.as_ref(),
-            "task_publication_outbox",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            route,
-        );
-        checkpoint_proof_fixture(
-            &observer,
-            &task_id,
-            &EngineTask::ProveProposal {
-                request: request.clone(),
-                input_task: task_id.clone(),
-            },
-        )
-        .await?;
+        add_root(&observer, &task_id, "root", RunnerStatus::Running).await?;
+        store_proof_checkpoint(&observer, &task_id, &proof_fixture()).await?;
 
-        assert_eq!(
-            observer
-                .load_completed_proof(&task_id, &EngineTask::Proposal { request })
-                .await
-                .map_err(anyhow::Error::msg)?,
-            Some(proof)
-        );
+        assert_eq!(load_proposal_proof(&observer, &task_id).await?, Some(proof));
         Ok(())
     }
 
     #[tokio::test]
     async fn publication_retry_can_finish_after_root_sync_completed() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(
-            "runtime-observer-completed-publication-retry",
-        )?);
-        let pipeline = PipelineKey::ShastaNative;
-        let route = pipeline.route();
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        register_observer_task(
-            runtime.as_ref(),
-            "task_completed_publication_retry",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Completed,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            route,
-        );
-        let source = EngineTask::ProveProposal {
-            request,
-            input_task: task_id.clone(),
-        };
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
+        add_root(&observer, &task_id, "root", RunnerStatus::Completed).await?;
+        let source = prove_task(&task_id);
         let proof = proof_fixture();
         let publication_task = source.clone().with_pending_publication(proof.clone());
 
         let execution_permit =
-            EngineObserver::acquire_task_execution_permit(&observer, &task_id, &publication_task)
-                .await?;
-        let completion_permit = EngineObserver::checkpoint_completed_proof(
+            engine_execution_permit(&observer, &task_id, &publication_task).await?;
+        let completion_permit =
+            checkpoint_proposal(&observer, &task_id, &proof, &execution_permit).await?;
+        complete_proposal(
             &observer,
             &task_id,
-            &source,
-            &proof,
-            &execution_permit,
-        )
-        .await?;
-        EngineObserver::on_task_succeeded(
-            &observer,
-            &task_id,
-            &source,
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof,
-            },
-            Some(&completion_permit),
+            proof,
+            &completion_permit,
             &execution_permit,
         )
         .await?;
 
         let completed = runtime
-            .get_task("task_completed_publication_retry")
+            .get_task("root")
             .await?
             .expect("completed runtime task");
         assert_eq!(completed.runner_status, RunnerStatus::Completed);
         assert!(completed.proof_uri.is_some());
+        let proof_ref = RuntimeObserver::root_task_ref(&task_id);
+        assert!(
+            runtime
+                .read_proof_artifact_bytes(
+                    &observer.network_pair,
+                    PipelineKey::ShastaNative,
+                    observer.route,
+                    &proof_ref,
+                )
+                .await?
+                .is_some(),
+            "publication retry invalidated the completed root artifact"
+        );
+        assert!(
+            runtime
+                .get_pending_proof_publication(
+                    &observer.network_pair,
+                    PipelineKey::ShastaNative,
+                    observer.route,
+                    &proof_ref,
+                )
+                .await?
+                .is_none(),
+            "successful retry left a pending publication checkpoint"
+        );
         Ok(())
     }
 
     #[tokio::test]
     async fn transient_success_sync_failure_stays_in_publication_retry_loop() -> Result<()> {
-        let store = Arc::new(BlocksCanonicalPutStore {
-            inner: MemoryProofArtifactStore::new(
-                "shared-environment".to_string(),
-                "runtime-observer-sync-retry-artifacts".to_string(),
-            )?,
-            block_next_put: AtomicBool::new(true),
-            put_entered: tokio::sync::Notify::new(),
-            allow_put: tokio::sync::Notify::new(),
-        });
+        let store = Arc::new(BlocksCanonicalPutStore::new()?);
         let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
-        let pipeline = PipelineKey::ShastaNative;
-        let route = pipeline.route();
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        register_observer_task(
-            runtime.as_ref(),
-            "task_sync_retry",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            route,
-        );
-        checkpoint_proof_fixture(
-            &observer,
-            &task_id,
-            &EngineTask::ProveProposal {
-                request: request.clone(),
-                input_task: task_id.clone(),
-            },
-        )
-        .await?;
-        let publication = tokio::spawn(async move {
-            drive_engine_success(
-                &observer,
-                &task_id,
-                &EngineTask::ProveProposal {
-                    request,
-                    input_task: task_id.clone(),
-                },
-                &EngineTaskSuccess::Proof {
-                    stage: raiko2_pipeline::PipelineStage::Prove,
-                    proof: proof_fixture(),
-                },
-            )
-            .await
-        });
+        let (observer, task_id) =
+            observed_proposal_on(&runtime, "taiko_dev/ethereum", PipelineKey::ShastaNative);
+        add_root(&observer, &task_id, "root", RunnerStatus::Running).await?;
+        store_proof_checkpoint(&observer, &task_id, &proof_fixture()).await?;
+        let publication =
+            tokio::spawn(async move { prove_proposal(&observer, &task_id, proof_fixture()).await });
 
         store.put_entered.notified().await;
-        let mut record = runtime
-            .get_task("task_sync_retry")
-            .await?
-            .expect("runtime task");
+        let mut record = runtime.get_task("root").await?.expect("runtime task");
         let valid_metadata = record.metadata.clone();
         record.metadata = serde_json::json!({"invalid": true});
         runtime.upsert_task(&record).await?;
@@ -3448,11 +3174,9 @@ mod tests {
         record.metadata = valid_metadata;
         runtime.upsert_task(&record).await?;
 
-        publication
-            .await?
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        publication.await??;
         let completed = runtime
-            .get_task("task_sync_retry")
+            .get_task("root")
             .await?
             .expect("completed runtime task");
         assert_eq!(completed.runner_status, RunnerStatus::Completed);
@@ -3462,59 +3186,20 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_before_canonical_put_invalidates_late_publication() -> Result<()> {
-        let store = Arc::new(BlocksCanonicalPutStore {
-            inner: MemoryProofArtifactStore::new(
-                "shared-environment".to_string(),
-                "runtime-observer-cancel-before-put-artifacts".to_string(),
-            )?,
-            block_next_put: AtomicBool::new(true),
-            put_entered: tokio::sync::Notify::new(),
-            allow_put: tokio::sync::Notify::new(),
-        });
+        let store = Arc::new(BlocksCanonicalPutStore::new()?);
         let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
+        let (observer, task_id) =
+            observed_proposal_on(&runtime, "taiko_dev/ethereum", PipelineKey::ShastaNative);
         let pipeline = PipelineKey::ShastaNative;
-        let route = pipeline.route();
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let proof_ref = proposal_task_ref(pipeline, &request);
-        register_observer_task(
-            runtime.as_ref(),
-            "task_cancel_before_put",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = Arc::new(RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            route,
-        ));
-        let publishing_observer = Arc::clone(&observer);
-        let publishing_id = task_id.clone();
-        let publication = tokio::spawn(async move {
-            drive_engine_success(
-                publishing_observer.as_ref(),
-                &publishing_id,
-                &EngineTask::ProveProposal {
-                    request,
-                    input_task: publishing_id.clone(),
-                },
-                &EngineTaskSuccess::Proof {
-                    stage: raiko2_pipeline::PipelineStage::Prove,
-                    proof: proof_fixture(),
-                },
-            )
-            .await
-        });
+        let route = observer.route;
+        let proof_ref = RuntimeObserver::root_task_ref(&task_id);
+        add_root(&observer, &task_id, "root", RunnerStatus::Running).await?;
+        let publication =
+            tokio::spawn(async move { prove_proposal(&observer, &task_id, proof_fixture()).await });
 
         store.put_entered.notified().await;
         let root = runtime
-            .get_task("task_cancel_before_put")
+            .get_task("root")
             .await?
             .expect("running runtime task");
         runtime
@@ -3533,7 +3218,7 @@ mod tests {
                 .is_none()
         );
         let cancelled = runtime
-            .get_task("task_cancel_before_put")
+            .get_task("root")
             .await?
             .expect("cancelled runtime task");
         assert_eq!(cancelled.runner_status, RunnerStatus::Cancelled);
@@ -3543,15 +3228,7 @@ mod tests {
 
     #[tokio::test]
     async fn global_drain_waits_for_inflight_external_store_write() -> Result<()> {
-        let store = Arc::new(BlocksCanonicalPutStore {
-            inner: MemoryProofArtifactStore::new(
-                "test".to_string(),
-                "global-drain-store-write".to_string(),
-            )?,
-            block_next_put: AtomicBool::new(true),
-            put_entered: tokio::sync::Notify::new(),
-            allow_put: tokio::sync::Notify::new(),
-        });
+        let store = Arc::new(BlocksCanonicalPutStore::new()?);
         let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
         let publishing_runtime = Arc::clone(&runtime);
         let publication = tokio::spawn(async move {
@@ -3586,44 +3263,27 @@ mod tests {
     }
     #[tokio::test]
     async fn runtime_observer_filters_matching_task_refs_by_network_pair() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-network-pair")?);
-        let pipeline = PipelineKey::ShastaNative;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let task = EngineTask::Preflight {
-            request: request.clone(),
-        };
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
+        let (other_observer, _) =
+            observed_proposal_on(&runtime, "taiko_alt/ethereum", PipelineKey::ShastaNative);
+        let task = preflight_task(&task_id);
 
-        register_observer_task(
-            runtime.as_ref(),
+        add_root(
+            &observer,
+            &task_id,
             "task_current_pair",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
             RunnerStatus::Allocated,
         )
         .await?;
-        register_observer_task(
-            runtime.as_ref(),
+        add_root(
+            &other_observer,
+            &task_id,
             "task_other_pair",
-            "taiko_alt/ethereum",
-            pipeline,
-            &request,
             RunnerStatus::Allocated,
         )
         .await?;
 
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            PipelineKey::ShastaNative.route(),
-        );
-        drive_engine_start(&observer, &proposal_task_id, &task, "worker-a")
-            .await
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        drive_engine_start(&observer, &task_id, &task, "worker-a").await?;
 
         let current = runtime
             .get_task("task_current_pair")
@@ -3646,47 +3306,19 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_observer_retry_start_does_not_reopen_failed_root() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-retry-start")?);
-        let pipeline = PipelineKey::ShastaNative;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let task = EngineTask::Preflight {
-            request: request.clone(),
-        };
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
+        let task = preflight_task(&task_id);
 
-        register_observer_task(
-            runtime.as_ref(),
-            "task_failed_retry",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Failed,
-        )
-        .await?;
-        let mut record = runtime
-            .get_task("task_failed_retry")
-            .await?
-            .expect("failed task");
+        let mut record = add_root(&observer, &task_id, "root", RunnerStatus::Failed).await?;
         record.error = Some("transient preflight failure".to_string());
         runtime.upsert_task(&record).await?;
 
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            PipelineKey::ShastaNative.route(),
-        );
-        let error = drive_engine_start(&observer, &proposal_task_id, &task, "worker-a")
+        let error = drive_engine_start(&observer, &task_id, &task, "worker-a")
             .await
             .expect_err("a failed root cannot acquire an execution permit");
         assert!(matches!(error, EngineObserverError::ProofInvalidated(_)));
 
-        let record = runtime
-            .get_task("task_failed_retry")
-            .await?
-            .expect("failed task");
+        let record = runtime.get_task("root").await?.expect("failed task");
         let metadata: TaskMetadata = serde_json::from_value(record.metadata)?;
         assert_eq!(record.runner_status, RunnerStatus::Failed);
         assert_eq!(record.error.as_deref(), Some("transient preflight failure"));
@@ -3696,87 +3328,30 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
     async fn runtime_observer_completes_non_aggregate_root_after_all_proofs() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("runtime-observer-multi-proposal")?);
         let pipeline = PipelineKey::ShastaSp1;
         let first_request = proposal_request_with_id(42);
         let second_request = proposal_request_with_id(43);
-        let first_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: first_request.clone(),
-        });
-        let second_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: second_request.clone(),
-        });
-        let first_ref = proposal_task_ref(pipeline, &first_request);
-        let second_ref = proposal_task_ref(pipeline, &second_request);
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "task_public_multi_proposal".to_string(),
-                pipeline_key: PipelineKey::ShastaSp1,
-                route: "sp1/local".parse::<PipelineRoute>().expect("parse route"),
-                task_kind: "hoodi_batch".to_string(),
-                network_pair: "taiko_dev/ethereum".into(),
-                artifact_refs: vec![first_ref.clone(), second_ref.clone()],
-                metadata: serde_json::to_value(TaskMetadata {
-                    etna: None,
-                    network_pair: "taiko_dev/ethereum".to_string(),
-                    network: "taiko_dev".to_string(),
-                    l1_network: "ethereum".to_string(),
-                    proof_type: ProofType::Sp1,
-                    requested_proof_type: None,
-                    prover_type: None,
-                    aggregate_requested: false,
-                    proposals: vec![
-                        proposal_metadata_task(pipeline, &first_request),
-                        proposal_metadata_task(pipeline, &second_request),
-                    ],
-                    aggregate_task_id: None,
-                    aggregate_request: None,
-                    runtime: RuntimeMetadata::default(),
-                })?,
-                request_fingerprint: "task-public-multi-proposal".into(),
-            })
-            .await?;
-
+        let first_task_id = proposal_id(pipeline, first_request.clone());
+        let second_task_id = proposal_id(pipeline, second_request.clone());
         let observer = RuntimeObserver::new(
             Arc::clone(&runtime),
             "taiko_dev/ethereum".to_string(),
-            PipelineKey::ShastaSp1.route(),
+            pipeline.route(),
         );
-        checkpoint_proof_fixture(
-            &observer,
-            &first_task_id,
-            &EngineTask::ProveProposal {
-                request: first_request.clone(),
-                input_task: first_task_id.clone(),
-            },
-        )
-        .await?;
-        drive_engine_success(
-            &observer,
-            &first_task_id,
-            &EngineTask::ProveProposal {
-                request: first_request.clone(),
-                input_task: first_task_id.clone(),
-            },
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof: proof_fixture(),
-            },
-        )
-        .await
-        .map_err(anyhow::Error::msg)?;
+        let metadata = root_metadata(&observer, pipeline, &[first_request, second_request]);
+        register_root(&observer, pipeline, "root", &metadata).await?;
+        store_proof_checkpoint(&observer, &first_task_id, &proof_fixture()).await?;
+        prove_proposal(&observer, &first_task_id, proof_fixture()).await?;
 
         let record = runtime
-            .get_task("task_public_multi_proposal")
+            .get_task("root")
             .await?
             .expect("runtime task exists");
         assert_eq!(record.runner_status, RunnerStatus::Allocated);
         assert_eq!(record.proof_uri, None);
-        let first_ref = proposal_task_ref(pipeline, &first_request);
+        let first_ref = RuntimeObserver::root_task_ref(&first_task_id);
         runtime
             .get_proof_artifact("taiko_dev/ethereum", pipeline, pipeline.route(), &first_ref)
             .await?
@@ -3793,32 +3368,11 @@ mod tests {
                 .is_some()
         );
 
-        checkpoint_proof_fixture(
-            &observer,
-            &second_task_id,
-            &EngineTask::ProveProposal {
-                request: second_request.clone(),
-                input_task: second_task_id.clone(),
-            },
-        )
-        .await?;
-        drive_engine_success(
-            &observer,
-            &second_task_id,
-            &EngineTask::ProveProposal {
-                request: second_request,
-                input_task: second_task_id.clone(),
-            },
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof: proof_fixture(),
-            },
-        )
-        .await
-        .map_err(anyhow::Error::msg)?;
+        store_proof_checkpoint(&observer, &second_task_id, &proof_fixture()).await?;
+        prove_proposal(&observer, &second_task_id, proof_fixture()).await?;
 
         let record = runtime
-            .get_task("task_public_multi_proposal")
+            .get_task("root")
             .await?
             .expect("runtime task exists");
         let metadata: TaskMetadata = serde_json::from_value(record.metadata)?;
@@ -3841,60 +3395,14 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
     async fn runtime_observer_records_sp1_network_submission_metadata() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-sp1")?);
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline: PipelineKey::ShastaSp1,
-            request: proposal_request(),
-        });
-        let task_ref = proposal_task_ref(PipelineKey::ShastaSp1, &proposal_request());
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "task_public_sp1".to_string(),
-                pipeline_key: PipelineKey::ShastaSp1,
-                route: "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-                task_kind: "hoodi_batch".to_string(),
-                network_pair: "taiko_dev/ethereum".into(),
-                artifact_refs: vec![task_ref.clone()],
-                metadata: serde_json::to_value(TaskMetadata {
-                    etna: None,
-                    network_pair: "taiko_dev/ethereum".to_string(),
-                    network: "taiko_dev".to_string(),
-                    l1_network: "ethereum".to_string(),
-                    proof_type: ProofType::Sp1,
-                    requested_proof_type: None,
-                    prover_type: None,
-                    aggregate_requested: false,
-                    proposals: vec![ProposalTask {
-                        proposal_id: 42,
-                        checkpoint: None,
-                        l1_inclusion_block_number: 1,
-                        l2_block_numbers: vec![42],
-                        last_anchor_block_number: 0,
-                        task_id: task_ref.clone(),
-                        request: proposal_request(),
-                    }],
-                    aggregate_task_id: None,
-                    aggregate_request: None,
-                    runtime: RuntimeMetadata::default(),
-                })?,
-                request_fingerprint: "task-public-sp1".into(),
-            })
-            .await?;
-
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-        );
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaSp1)?;
+        let task_ref = RuntimeObserver::root_task_ref(&task_id);
+        add_root(&observer, &task_id, "root", RunnerStatus::Allocated).await?;
         drive_engine_progress(
             &observer,
-            &proposal_task_id,
-            &EngineTask::ProveProposal {
-                request: proposal_request(),
-                input_task: proposal_task_id.clone(),
-            },
+            &task_id,
+            &prove_task(&task_id),
             &ProverProgress::Sp1NetworkSubmission(Sp1NetworkSubmissionProgress {
                 attempt: 1,
                 provider_request_id: "0xsp1".to_string(),
@@ -3913,7 +3421,7 @@ mod tests {
         .expect("persist SP1 submission progress");
 
         let record = runtime
-            .get_task("task_public_sp1")
+            .get_task("root")
             .await?
             .expect("runtime task exists");
         let metadata: TaskMetadata = serde_json::from_value(record.metadata)?;
@@ -3935,21 +3443,12 @@ mod tests {
         assert_eq!(runtime_entry.sp1_max_price_per_pgu, Some(42));
         assert_eq!(runtime_entry.sp1_auction_timeout_secs, Some(120));
         let mut record = runtime
-            .get_task("task_public_sp1")
+            .get_task("root")
             .await?
             .expect("runtime task exists");
         record.runner_status = RunnerStatus::Allocated;
         runtime.upsert_task(&record).await?;
-        let resumed = load_checkpoint_payload::<Sp1NetworkSubmissionProgress>(
-            &observer,
-            &proposal_task_id,
-            &EngineTask::ProveProposal {
-                request: proposal_request(),
-                input_task: proposal_task_id.clone(),
-            },
-            NetworkProverBackend::Sp1,
-        )
-        .await?;
+        let resumed = load_sp1_checkpoint(&observer, &task_id, &prove_task(&task_id)).await?;
         assert_eq!(
             resumed
                 .as_ref()
@@ -3962,45 +3461,14 @@ mod tests {
     #[tokio::test]
     async fn runtime_observer_counts_replayed_external_submission_once() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("runtime-observer-submission-metrics")?);
-        let pipeline = PipelineKey::ShastaSp1;
-        let request = proposal_request_with_id(9_901);
-        let id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let network_pair = "submission_metrics/ethereum";
-        register_observer_task(
-            runtime.as_ref(),
-            "task_submission_metrics",
-            network_pair,
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            network_pair.to_string(),
-            "sp1/network"
-                .parse::<PipelineRoute>()
-                .expect("parse SP1 network route"),
+        let (observer, id) = observed_proposal_on(
+            &runtime,
+            "submission_metrics/ethereum",
+            PipelineKey::ShastaSp1,
         );
-        let task = EngineTask::ProveProposal {
-            request,
-            input_task: id.clone(),
-        };
-        let progress = ProverProgress::Sp1NetworkSubmission(Sp1NetworkSubmissionProgress {
-            attempt: 1,
-            provider_request_id: "0xmetric-submission".to_string(),
-            submitted_at: now_secs(),
-            network_mode: Sp1NetworkMode::Reserved,
-            fulfillment_strategy: Sp1FulfillmentStrategy::Reserved,
-            skip_simulation: true,
-            cycle_limit: 1_000_000,
-            timeout_secs: 3_600,
-            max_price_per_pgu: None,
-            auction_timeout_secs: None,
-        });
+        add_root(&observer, &id, "root", RunnerStatus::Running).await?;
+        let task = prove_task(&id);
+        let progress = ProverProgress::Sp1NetworkSubmission(sp1_progress("0xmetric-submission"));
         let permit = checkpoint_permit(&runtime);
 
         drive_engine_progress(&observer, &id, &task, &progress, &permit).await?;
@@ -4028,18 +3496,12 @@ mod tests {
             "progress-conflict".into(),
         )?);
         let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
-        let pipeline = PipelineKey::ShastaSp1;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        register_observer_task(
-            runtime.as_ref(),
+        let (observer, task_id) =
+            observed_proposal_on(&runtime, "taiko_dev/ethereum", PipelineKey::ShastaSp1);
+        add_root(
+            &observer,
+            &task_id,
             "task_progress_conflict",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
             RunnerStatus::Running,
         )
         .await?;
@@ -4060,30 +3522,11 @@ mod tests {
             })
             .await?;
 
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-        );
         let error = drive_engine_progress(
             &observer,
-            &proposal_task_id,
-            &EngineTask::ProveProposal {
-                request,
-                input_task: proposal_task_id.clone(),
-            },
-            &ProverProgress::Sp1NetworkSubmission(Sp1NetworkSubmissionProgress {
-                attempt: 1,
-                provider_request_id: "0xaccepted".to_string(),
-                submitted_at: now_secs(),
-                network_mode: Sp1NetworkMode::Reserved,
-                fulfillment_strategy: Sp1FulfillmentStrategy::Reserved,
-                skip_simulation: true,
-                cycle_limit: 1_000_000,
-                timeout_secs: 3_600,
-                max_price_per_pgu: None,
-                auction_timeout_secs: None,
-            }),
+            &task_id,
+            &prove_task(&task_id),
+            &ProverProgress::Sp1NetworkSubmission(sp1_progress("0xaccepted")),
             &permit,
         )
         .await
@@ -4098,74 +3541,32 @@ mod tests {
 
     #[tokio::test]
     async fn provider_checkpoint_includes_a_root_joined_after_execution_admission() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-late-provider-owner")?);
-        let pipeline = PipelineKey::ShastaSp1;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let task = EngineTask::ProveProposal {
-            request: request.clone(),
-            input_task: proposal_task_id.clone(),
-        };
-        register_observer_task(
-            runtime.as_ref(),
-            "root-a",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-        );
-        let execution_permit = engine_execution_permit(&observer, &proposal_task_id, &task).await?;
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaSp1)?;
+        let task = prove_task(&task_id);
+        add_root(&observer, &task_id, "root-a", RunnerStatus::Running).await?;
+        let execution_permit = engine_execution_permit(&observer, &task_id, &task).await?;
 
-        register_observer_task(
-            runtime.as_ref(),
-            "root-b",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Allocated,
-        )
-        .await?;
-        let progress = Sp1NetworkSubmissionProgress {
-            attempt: 1,
-            provider_request_id: "0xshared".to_string(),
-            submitted_at: now_secs(),
-            network_mode: Sp1NetworkMode::Reserved,
-            fulfillment_strategy: Sp1FulfillmentStrategy::Reserved,
-            skip_simulation: true,
-            cycle_limit: 1_000_000,
-            timeout_secs: 3_600,
-            max_price_per_pgu: None,
-            auction_timeout_secs: None,
-        };
+        add_root(&observer, &task_id, "root-b", RunnerStatus::Allocated).await?;
+        let progress = sp1_progress("0xshared");
         EngineObserver::on_task_progress(
             &observer,
-            &proposal_task_id,
+            &task_id,
             &task,
             &ProverProgress::Sp1NetworkSubmission(progress),
             &checkpoint_permit(&runtime),
             &execution_permit,
         )
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        .await?;
 
-        for task_id in ["root-a", "root-b"] {
-            let record = runtime.get_task(task_id).await?.expect("shared root");
+        for root in ["root-a", "root-b"] {
+            let record = runtime.get_task(root).await?.expect("shared root");
             let metadata = TaskMetadata::decode_for_record(&record)?;
             assert_eq!(
                 metadata
-                    .proposal_runtime(&RuntimeObserver::root_task_ref(&proposal_task_id))
+                    .proposal_runtime(&RuntimeObserver::root_task_ref(&task_id))
                     .and_then(|runtime| runtime.provider_request_id.as_deref()),
                 Some("0xshared"),
-                "{task_id}"
+                "{root}"
             );
         }
 
@@ -4176,63 +3577,23 @@ mod tests {
                 .await?,
             raiko2_runtime::RuntimeMutationOutcome::Applied
         );
-        let resumed = load_checkpoint_payload::<Sp1NetworkSubmissionProgress>(
-            &observer,
-            &proposal_task_id,
-            &task,
-            NetworkProverBackend::Sp1,
-        )
-        .await?
-        .expect("remaining owner must retain the shared provider checkpoint");
+        let resumed = load_sp1_checkpoint(&observer, &task_id, &task)
+            .await?
+            .expect("remaining owner must retain the shared provider checkpoint");
         assert_eq!(resumed.provider_request_id, "0xshared");
         Ok(())
     }
 
     #[tokio::test]
     async fn same_attempt_provider_identity_drift_is_permanently_rejected() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(
-            "runtime-observer-provider-identity-drift",
-        )?);
-        let pipeline = PipelineKey::ShastaSp1;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let task = EngineTask::ProveProposal {
-            request: request.clone(),
-            input_task: proposal_task_id.clone(),
-        };
-        register_observer_task(
-            runtime.as_ref(),
-            "root-a",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-        );
-        let execution_permit = engine_execution_permit(&observer, &proposal_task_id, &task).await?;
-        let mut progress = Sp1NetworkSubmissionProgress {
-            attempt: 1,
-            provider_request_id: "0xoriginal".to_string(),
-            submitted_at: now_secs(),
-            network_mode: Sp1NetworkMode::Reserved,
-            fulfillment_strategy: Sp1FulfillmentStrategy::Reserved,
-            skip_simulation: true,
-            cycle_limit: 1_000_000,
-            timeout_secs: 3_600,
-            max_price_per_pgu: None,
-            auction_timeout_secs: None,
-        };
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaSp1)?;
+        let task = prove_task(&task_id);
+        add_root(&observer, &task_id, "root", RunnerStatus::Running).await?;
+        let execution_permit = engine_execution_permit(&observer, &task_id, &task).await?;
+        let mut progress = sp1_progress("0xoriginal");
         EngineObserver::on_task_progress(
             &observer,
-            &proposal_task_id,
+            &task_id,
             &task,
             &ProverProgress::Sp1NetworkSubmission(progress.clone()),
             &checkpoint_permit(&runtime),
@@ -4244,7 +3605,7 @@ mod tests {
         progress.provider_request_id = "0xconflict".to_string();
         let error = EngineObserver::on_task_progress(
             &observer,
-            &proposal_task_id,
+            &task_id,
             &task,
             &ProverProgress::Sp1NetworkSubmission(progress),
             &checkpoint_permit(&runtime),
@@ -4254,154 +3615,69 @@ mod tests {
         .expect_err("one attempt cannot replace its provider identity");
         assert!(matches!(error, EngineObserverError::ProgressRejected(_)));
 
-        let resumed = load_checkpoint_payload::<Sp1NetworkSubmissionProgress>(
-            &observer,
-            &proposal_task_id,
-            &task,
-            NetworkProverBackend::Sp1,
-        )
-        .await?
-        .expect("original checkpoint remains durable");
+        let resumed = load_sp1_checkpoint(&observer, &task_id, &task)
+            .await?
+            .expect("original checkpoint remains durable");
         assert_eq!(resumed.provider_request_id, "0xoriginal");
         Ok(())
     }
 
     #[tokio::test]
     async fn late_owner_recovers_checkpoint_from_a_cancelled_shared_owner() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(
-            "runtime-observer-post-checkpoint-owner",
-        )?);
-        let pipeline = PipelineKey::ShastaSp1;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let task = EngineTask::ProveProposal {
-            request: request.clone(),
-            input_task: proposal_task_id.clone(),
-        };
-        register_observer_task(
-            runtime.as_ref(),
-            "root-a",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-        );
-        let execution_permit = engine_execution_permit(&observer, &proposal_task_id, &task).await?;
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaSp1)?;
+        let task = prove_task(&task_id);
+        add_root(&observer, &task_id, "root-a", RunnerStatus::Running).await?;
+        let execution_permit = engine_execution_permit(&observer, &task_id, &task).await?;
         EngineObserver::on_task_progress(
             &observer,
-            &proposal_task_id,
+            &task_id,
             &task,
-            &ProverProgress::Sp1NetworkSubmission(Sp1NetworkSubmissionProgress {
-                attempt: 1,
-                provider_request_id: "0xoriginal".to_string(),
-                submitted_at: now_secs(),
-                network_mode: Sp1NetworkMode::Reserved,
-                fulfillment_strategy: Sp1FulfillmentStrategy::Reserved,
-                skip_simulation: true,
-                cycle_limit: 1_000_000,
-                timeout_secs: 3_600,
-                max_price_per_pgu: None,
-                auction_timeout_secs: None,
-            }),
+            &ProverProgress::Sp1NetworkSubmission(sp1_progress("0xoriginal")),
             &checkpoint_permit(&runtime),
             &execution_permit,
         )
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-
-        register_observer_task(
-            runtime.as_ref(),
-            "root-b",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Allocated,
-        )
         .await?;
+
+        add_root(&observer, &task_id, "root-b", RunnerStatus::Allocated).await?;
         let root_a = runtime.get_task("root-a").await?.expect("root a");
         runtime
             .cancel_task_if_current(&root_a.lifetime(), None)
             .await?;
 
-        let resumed = load_checkpoint_payload::<Sp1NetworkSubmissionProgress>(
-            &observer,
-            &proposal_task_id,
-            &task,
-            NetworkProverBackend::Sp1,
-        )
-        .await?
-        .expect("late owner must reuse the shared request after restart");
+        let resumed = load_sp1_checkpoint(&observer, &task_id, &task)
+            .await?
+            .expect("late owner must reuse the shared request after restart");
         assert_eq!(resumed.provider_request_id, "0xoriginal");
         EngineObserver::on_task_progress(
             &observer,
-            &proposal_task_id,
+            &task_id,
             &task,
             &ProverProgress::Sp1NetworkSubmission(resumed.clone()),
             &checkpoint_permit(&runtime),
             &execution_permit,
         )
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        .await?;
         let root_b = runtime.get_task("root-b").await?.expect("root b");
         let root_b_metadata = TaskMetadata::decode_for_record(&root_b)?;
         let root_b_checkpoint = root_b_metadata
-            .proposal_runtime(&RuntimeObserver::root_task_ref(&proposal_task_id))
+            .proposal_runtime(&RuntimeObserver::root_task_ref(&task_id))
             .expect("resumed owner receives the durable checkpoint");
         assert_eq!(root_b_checkpoint.submitted_at, Some(resumed.submitted_at));
-        let reloaded = load_checkpoint_payload::<Sp1NetworkSubmissionProgress>(
-            &observer,
-            &proposal_task_id,
-            &task,
-            NetworkProverBackend::Sp1,
-        )
-        .await?
-        .expect("reprojected checkpoint remains canonical across owners");
+        let reloaded = load_sp1_checkpoint(&observer, &task_id, &task)
+            .await?
+            .expect("reprojected checkpoint remains canonical across owners");
         assert_eq!(reloaded, resumed);
         Ok(())
     }
 
     #[tokio::test]
     async fn cancelled_root_rejects_a_late_provider_checkpoint() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-cancelled-progress")?);
-        let pipeline = PipelineKey::ShastaSp1;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        register_observer_task(
-            runtime.as_ref(),
-            "task_progress_cancelled",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-        );
-        let task = EngineTask::ProveProposal {
-            request,
-            input_task: proposal_task_id.clone(),
-        };
-        let execution_permit = engine_execution_permit(&observer, &proposal_task_id, &task).await?;
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaSp1)?;
+        add_root(&observer, &task_id, "root", RunnerStatus::Running).await?;
+        let task = prove_task(&task_id);
+        let execution_permit = engine_execution_permit(&observer, &task_id, &task).await?;
         let checkpoint_permit = checkpoint_permit(&runtime);
-        let record = runtime
-            .get_task("task_progress_cancelled")
-            .await?
-            .expect("runtime task");
+        let record = runtime.get_task("root").await?.expect("runtime task");
         assert_eq!(
             runtime
                 .cancel_task_if_current(&record.lifetime(), None)
@@ -4411,20 +3687,9 @@ mod tests {
 
         let error = EngineObserver::on_task_progress(
             &observer,
-            &proposal_task_id,
+            &task_id,
             &task,
-            &ProverProgress::Sp1NetworkSubmission(Sp1NetworkSubmissionProgress {
-                attempt: 1,
-                provider_request_id: "0xlate".to_string(),
-                submitted_at: now_secs(),
-                network_mode: Sp1NetworkMode::Reserved,
-                fulfillment_strategy: Sp1FulfillmentStrategy::Reserved,
-                skip_simulation: true,
-                cycle_limit: 1_000_000,
-                timeout_secs: 3_600,
-                max_price_per_pgu: None,
-                auction_timeout_secs: None,
-            }),
+            &ProverProgress::Sp1NetworkSubmission(sp1_progress("0xlate")),
             &checkpoint_permit,
             &execution_permit,
         )
@@ -4432,15 +3697,12 @@ mod tests {
         .expect_err("cancelled root must close provider checkpoint admission");
 
         assert!(matches!(error, EngineObserverError::RuntimeInactive(_)));
-        let cancelled = runtime
-            .get_task("task_progress_cancelled")
-            .await?
-            .expect("runtime task");
+        let cancelled = runtime.get_task("root").await?.expect("runtime task");
         assert_eq!(cancelled.runner_status, RunnerStatus::Cancelled);
         let metadata = TaskMetadata::decode_for_record(&cancelled)?;
         assert!(
             metadata
-                .proposal_runtime(&RuntimeObserver::root_task_ref(&proposal_task_id))
+                .proposal_runtime(&RuntimeObserver::root_task_ref(&task_id))
                 .is_none_or(|runtime| runtime.provider_request_id.is_none())
         );
         Ok(())
@@ -4448,51 +3710,18 @@ mod tests {
 
     #[tokio::test]
     async fn draining_lifecycle_allows_pre_admitted_checkpoint() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-progress-draining")?);
-        let pipeline = PipelineKey::ShastaSp1;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        register_observer_task(
-            runtime.as_ref(),
-            "task_progress_draining",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-        );
-        let task = EngineTask::ProveProposal {
-            request,
-            input_task: proposal_task_id.clone(),
-        };
-        let execution_permit = engine_execution_permit(&observer, &proposal_task_id, &task).await?;
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaSp1)?;
+        add_root(&observer, &task_id, "root", RunnerStatus::Running).await?;
+        let task = prove_task(&task_id);
+        let execution_permit = engine_execution_permit(&observer, &task_id, &task).await?;
         let permit = checkpoint_permit(&runtime);
         runtime.start_draining();
 
         EngineObserver::on_task_progress(
             &observer,
-            &proposal_task_id,
+            &task_id,
             &task,
-            &ProverProgress::Sp1NetworkSubmission(Sp1NetworkSubmissionProgress {
-                attempt: 1,
-                provider_request_id: "0xaccepted".to_string(),
-                submitted_at: now_secs(),
-                network_mode: Sp1NetworkMode::Reserved,
-                fulfillment_strategy: Sp1FulfillmentStrategy::Reserved,
-                skip_simulation: true,
-                cycle_limit: 1_000_000,
-                timeout_secs: 3_600,
-                max_price_per_pgu: None,
-                auction_timeout_secs: None,
-            }),
+            &ProverProgress::Sp1NetworkSubmission(sp1_progress("0xaccepted")),
             &permit,
             &execution_permit,
         )
@@ -4506,104 +3735,24 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
     async fn runtime_observer_loads_proposal_request_id_from_task_metadata_only() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-sp1-load-proposal")?);
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline: PipelineKey::ShastaSp1,
-            request: proposal_request(),
-        });
-        let other_request = proposal_request_with_id(43);
-        let other_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline: PipelineKey::ShastaSp1,
-            request: other_request.clone(),
-        });
-        let task_ref = proposal_task_ref(PipelineKey::ShastaSp1, &proposal_request());
-        let other_task_ref = proposal_task_ref(PipelineKey::ShastaSp1, &other_request);
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "task_public_sp1_load".to_string(),
-                pipeline_key: PipelineKey::ShastaSp1,
-                route: "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-                task_kind: "hoodi_batch".to_string(),
-                network_pair: "taiko_dev/ethereum".into(),
-                artifact_refs: vec![task_ref.clone(), other_task_ref.clone()],
-                metadata: serde_json::to_value(TaskMetadata {
-                    etna: None,
-                    network_pair: "taiko_dev/ethereum".to_string(),
-                    network: "taiko_dev".to_string(),
-                    l1_network: "ethereum".to_string(),
-                    proof_type: ProofType::Sp1,
-                    requested_proof_type: None,
-                    prover_type: None,
-                    aggregate_requested: false,
-                    proposals: vec![
-                        ProposalTask {
-                            proposal_id: 42,
-                            checkpoint: None,
-                            l1_inclusion_block_number: 1,
-                            l2_block_numbers: vec![42],
-                            last_anchor_block_number: 0,
-                            task_id: task_ref.clone(),
-                            request: proposal_request(),
-                        },
-                        ProposalTask {
-                            proposal_id: 43,
-                            checkpoint: None,
-                            l1_inclusion_block_number: 1,
-                            l2_block_numbers: vec![43],
-                            last_anchor_block_number: 0,
-                            task_id: other_task_ref.clone(),
-                            request: other_request.clone(),
-                        },
-                    ],
-                    aggregate_task_id: None,
-                    aggregate_request: None,
-                    runtime: RuntimeMetadata::default(),
-                })?,
-                request_fingerprint: "task-public-sp1-load".into(),
-            })
-            .await?;
-
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-        );
+        let pipeline = PipelineKey::ShastaSp1;
+        let (runtime, observer, task_id) = observed_proposal(pipeline)?;
+        let requests = [proposal_request(), proposal_request_with_id(43)];
+        let other_task_id = proposal_id(pipeline, requests[1].clone());
+        let metadata = root_metadata(&observer, pipeline, &requests);
+        register_root(&observer, pipeline, "root", &metadata).await?;
         drive_engine_progress(
             &observer,
-            &proposal_task_id,
-            &EngineTask::ProveProposal {
-                request: proposal_request(),
-                input_task: proposal_task_id.clone(),
-            },
-            &ProverProgress::Sp1NetworkSubmission(Sp1NetworkSubmissionProgress {
-                attempt: 1,
-                provider_request_id: "0xsp1-proposal".to_string(),
-                submitted_at: now_secs(),
-                network_mode: Sp1NetworkMode::Reserved,
-                fulfillment_strategy: Sp1FulfillmentStrategy::Reserved,
-                skip_simulation: true,
-                cycle_limit: 1_000_000_000_000,
-                timeout_secs: 3_600,
-                max_price_per_pgu: Some(42),
-                auction_timeout_secs: Some(120),
-            }),
+            &task_id,
+            &prove_task(&task_id),
+            &ProverProgress::Sp1NetworkSubmission(sp1_progress("0xsp1-proposal")),
             &checkpoint_permit(&runtime),
         )
         .await
         .expect("persist proposal SP1 submission progress");
 
-        let resumed = load_checkpoint_payload::<Sp1NetworkSubmissionProgress>(
-            &observer,
-            &proposal_task_id,
-            &EngineTask::ProveProposal {
-                request: proposal_request(),
-                input_task: proposal_task_id.clone(),
-            },
-            NetworkProverBackend::Sp1,
-        )
-        .await?;
+        let resumed = load_sp1_checkpoint(&observer, &task_id, &prove_task(&task_id)).await?;
         assert_eq!(
             resumed
                 .as_ref()
@@ -4611,17 +3760,9 @@ mod tests {
             Some("0xsp1-proposal")
         );
         assert!(
-            load_checkpoint_payload::<Sp1NetworkSubmissionProgress>(
-                &observer,
-                &other_task_id,
-                &EngineTask::ProveProposal {
-                    request: other_request,
-                    input_task: other_task_id.clone(),
-                },
-                NetworkProverBackend::Sp1,
-            )
-            .await?
-            .is_none()
+            load_sp1_checkpoint(&observer, &other_task_id, &prove_task(&other_task_id),)
+                .await?
+                .is_none()
         );
         Ok(())
     }
@@ -4629,61 +3770,27 @@ mod tests {
     #[tokio::test]
     async fn runtime_observer_loads_aggregate_request_id_from_aggregate_metadata_only() -> Result<()>
     {
-        let runtime = Arc::new(RuntimeManager::new("runtime-observer-sp1-load-aggregate")?);
+        let pipeline = PipelineKey::ShastaSp1;
+        let (runtime, observer, _) = observed_proposal(pipeline)?;
         let aggregate_request = AggregationTaskRequest {
             request_id: "agg-42".to_string(),
             proposal_ids: vec![42, 43],
             prover_config: ProverTaskConfig::default(),
         };
         let aggregate_task_id = EngineTaskId::new(EngineTaskKey::Aggregate {
-            pipeline: PipelineKey::ShastaSp1,
+            pipeline,
             request: aggregate_request.clone(),
         });
-        let pipeline = PipelineKey::ShastaSp1;
-        let metadata = TaskMetadata {
-            etna: None,
-            network_pair: "taiko_dev/ethereum".to_string(),
-            network: "taiko_dev".to_string(),
-            l1_network: "ethereum".to_string(),
-            proof_type: ProofType::Sp1,
-            requested_proof_type: None,
-            prover_type: None,
-            aggregate_requested: true,
-            proposals: vec![
-                proposal_metadata_task(pipeline, &proposal_request_with_id(42)),
-                proposal_metadata_task(pipeline, &proposal_request_with_id(43)),
-            ],
-            aggregate_task_id: Some(aggregate_task_ref(pipeline, &aggregate_request)),
-            aggregate_request: Some(aggregate_request.clone()),
-            runtime: RuntimeMetadata::default(),
-        };
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "task_public_sp1_aggregate".to_string(),
-                pipeline_key: pipeline,
-                route: "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-                task_kind: "hoodi_batch".to_string(),
-                network_pair: "taiko_dev/ethereum".into(),
-                artifact_refs: publication_proof_artifact_refs(&metadata, pipeline),
-                metadata: serde_json::to_value(metadata)?,
-                request_fingerprint: "task-public-sp1-aggregate".into(),
-            })
-            .await?;
-
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            "sp1/network".parse::<PipelineRoute>().expect("parse route"),
-        );
+        let metadata = aggregate_metadata(&observer, pipeline, &aggregate_request);
+        register_root(&observer, pipeline, "root", &metadata).await?;
         assert!(
-            load_checkpoint_payload::<Sp1NetworkSubmissionProgress>(
+            load_sp1_checkpoint(
                 &observer,
                 &aggregate_task_id,
                 &EngineTask::Aggregate {
                     request: aggregate_request.clone(),
                     inputs: vec![],
                 },
-                NetworkProverBackend::Sp1,
             )
             .await?
             .is_none()
@@ -4696,31 +3803,19 @@ mod tests {
                 request: aggregate_request.clone(),
                 inputs: vec![],
             },
-            &ProverProgress::Sp1NetworkSubmission(Sp1NetworkSubmissionProgress {
-                attempt: 1,
-                provider_request_id: "0xsp1-aggregate".to_string(),
-                submitted_at: now_secs(),
-                network_mode: Sp1NetworkMode::Reserved,
-                fulfillment_strategy: Sp1FulfillmentStrategy::Reserved,
-                skip_simulation: true,
-                cycle_limit: 1_000_000_000_000,
-                timeout_secs: 3_600,
-                max_price_per_pgu: Some(42),
-                auction_timeout_secs: Some(120),
-            }),
+            &ProverProgress::Sp1NetworkSubmission(sp1_progress("0xsp1-aggregate")),
             &checkpoint_permit(&runtime),
         )
         .await
         .expect("persist aggregate SP1 submission progress");
 
-        let resumed = load_checkpoint_payload::<Sp1NetworkSubmissionProgress>(
+        let resumed = load_sp1_checkpoint(
             &observer,
             &aggregate_task_id,
             &EngineTask::Aggregate {
                 request: aggregate_request,
                 inputs: vec![],
             },
-            NetworkProverBackend::Sp1,
         )
         .await?;
         assert_eq!(
@@ -4733,68 +3828,21 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
     async fn runtime_observer_does_not_decrement_inflight_after_process_restart() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("runtime-observer-no-negative-gauge")?);
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline: PipelineKey::ShastaNative,
-            request: proposal_request(),
-        });
-        let proposal_ref = proposal_task_ref(PipelineKey::ShastaNative, &proposal_request());
-        let preflight_ref = stage_task_ref(&proposal_task_id);
-        let mut metadata = TaskMetadata {
-            etna: None,
-            network_pair: "telemetry_restart/ethereum".to_string(),
-            network: "telemetry_restart".to_string(),
-            l1_network: "ethereum".to_string(),
-            proof_type: ProofType::Native,
-            requested_proof_type: None,
-            prover_type: None,
-            aggregate_requested: false,
-            proposals: vec![ProposalTask {
-                proposal_id: 42,
-                checkpoint: None,
-                l1_inclusion_block_number: 1,
-                l2_block_numbers: vec![42],
-                last_anchor_block_number: 0,
-                task_id: proposal_ref.clone(),
-                request: proposal_request(),
-            }],
-            aggregate_task_id: None,
-            aggregate_request: None,
-            runtime: RuntimeMetadata::default(),
-        };
-        metadata.mark_stage_started(&preflight_ref, "preflight", now_ms() - 1_000);
-        runtime
-            .register_task(TaskRegistration {
-                task_id: "task_public_restart".to_string(),
-                pipeline_key: PipelineKey::ShastaNative,
-                route: "native/local"
-                    .parse::<PipelineRoute>()
-                    .expect("parse route"),
-                task_kind: "hoodi_batch".to_string(),
-                network_pair: metadata.network_pair.clone(),
-                artifact_refs: vec![proposal_ref.clone()],
-                metadata: serde_json::to_value(metadata)?,
-                request_fingerprint: "task-public-restart".into(),
-            })
-            .await?;
-
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "telemetry_restart/ethereum".to_string(),
-            PipelineKey::ShastaNative.route(),
-        );
+        let pipeline = PipelineKey::ShastaNative;
+        let (observer, task_id) =
+            observed_proposal_on(&runtime, "telemetry_restart/ethereum", pipeline);
+        let mut metadata = root_metadata(&observer, pipeline, &[proposal_request()]);
+        metadata.mark_stage_started(&stage_task_ref(&task_id), "preflight", now_ms() - 1_000);
+        register_root(&observer, pipeline, "root", &metadata).await?;
         let projection = drive_engine_failure(
             &observer,
-            &proposal_task_id,
-            &EngineTask::Preflight {
-                request: proposal_request(),
-            },
+            &task_id,
+            &preflight_task(&task_id),
             "fixture failed",
         )
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        .await?;
         drop(projection);
 
         let (_, body) = telemetry::render().expect("render telemetry");
@@ -4811,36 +3859,17 @@ mod tests {
     #[tokio::test]
     async fn runtime_observer_decrements_inflight_for_completed_root() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("runtime-observer-terminal-metrics")?);
-        let pipeline = PipelineKey::ShastaNative;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let task = EngineTask::Preflight {
-            request: request.clone(),
-        };
-        let network_pair = "terminal_metrics/ethereum";
-        register_observer_task(
-            runtime.as_ref(),
-            "task_terminal_metrics",
-            network_pair,
-            pipeline,
-            &request,
-            RunnerStatus::Allocated,
-        )
-        .await?;
-
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            network_pair.to_string(),
-            pipeline.route(),
+        let (observer, task_id) = observed_proposal_on(
+            &runtime,
+            "terminal_metrics/ethereum",
+            PipelineKey::ShastaNative,
         );
-        drive_engine_start(&observer, &proposal_task_id, &task, "worker-a")
-            .await
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let task = preflight_task(&task_id);
+        add_root(&observer, &task_id, "root", RunnerStatus::Allocated).await?;
+
+        drive_engine_start(&observer, &task_id, &task, "worker-a").await?;
         let mut root = runtime
-            .get_task("task_terminal_metrics")
+            .get_task("root")
             .await?
             .context("runtime root should exist")?;
         root.runner_status = RunnerStatus::Completed;
@@ -4848,8 +3877,8 @@ mod tests {
 
         observer
             .observe_stage_terminal_metrics(
-                &proposal_task_id,
-                &RuntimeObserver::timing_key_for_task(&proposal_task_id, &task),
+                &task_id,
+                &RuntimeObserver::timing_key_for_task(&task_id, &task),
                 "preflight",
                 "completed",
                 now_ms(),
@@ -4871,42 +3900,23 @@ mod tests {
     #[tokio::test]
     async fn runtime_observer_decrements_inflight_when_last_owner_is_cancelled() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("runtime-observer-cancelled-metrics")?);
-        let pipeline = PipelineKey::ShastaNative;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let task = EngineTask::Preflight {
-            request: request.clone(),
-        };
-        let network_pair = "cancelled_metrics/ethereum";
-        register_observer_task(
-            runtime.as_ref(),
-            "task_cancelled_metrics",
-            network_pair,
-            pipeline,
-            &request,
-            RunnerStatus::Allocated,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            network_pair.to_string(),
-            pipeline.route(),
+        let (observer, task_id) = observed_proposal_on(
+            &runtime,
+            "cancelled_metrics/ethereum",
+            PipelineKey::ShastaNative,
         );
-        drive_engine_start(&observer, &proposal_task_id, &task, "worker-a")
-            .await
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let task = preflight_task(&task_id);
+        add_root(&observer, &task_id, "root", RunnerStatus::Allocated).await?;
+        drive_engine_start(&observer, &task_id, &task, "worker-a").await?;
         let root = runtime
-            .get_task("task_cancelled_metrics")
+            .get_task("root")
             .await?
             .context("runtime root should exist")?;
         runtime
             .cancel_task_if_current(&root.lifetime(), None)
             .await?;
 
-        EngineObserver::on_task_cancelled(&observer, &proposal_task_id).await;
+        EngineObserver::on_task_cancelled(&observer, &task_id).await;
 
         let (_, body) = telemetry::render().expect("render telemetry");
         let body = String::from_utf8(body).expect("utf8 telemetry");
@@ -4928,39 +3938,21 @@ mod tests {
     #[tokio::test]
     async fn runtime_observer_records_failure_kind_metrics() -> Result<()> {
         let runtime = Arc::new(RuntimeManager::new("runtime-observer-failure-kind")?);
-        let pipeline = PipelineKey::ShastaNative;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-
-        register_observer_task(
-            runtime.as_ref(),
-            "task_failure_kind",
+        let (observer, task_id) = observed_proposal_on(
+            &runtime,
             "metrics_failure_kind/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Allocated,
-        )
-        .await?;
-
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "metrics_failure_kind/ethereum".to_string(),
-            PipelineKey::ShastaNative.route(),
+            PipelineKey::ShastaNative,
         );
+
+        add_root(&observer, &task_id, "root", RunnerStatus::Allocated).await?;
+
         let projection = drive_engine_failure(
             &observer,
-            &proposal_task_id,
-            &EngineTask::ProveProposal {
-                request,
-                input_task: proposal_task_id.clone(),
-            },
+            &task_id,
+            &prove_task(&task_id),
             "sgx INVALID_REQUEST: aggregate proof 0 SGX instance id mismatch: got 4 expected 5",
         )
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        .await?;
         drop(projection);
 
         let (_, body) = telemetry::render().expect("render telemetry");
@@ -4979,37 +3971,17 @@ mod tests {
         let runtime = Arc::new(RuntimeManager::new(
             "runtime-observer-terminal-failure-projection",
         )?);
-        let pipeline = PipelineKey::ShastaNative;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let task = EngineTask::Preflight {
-            request: request.clone(),
-        };
-        register_observer_task(
-            runtime.as_ref(),
-            "task_terminal_failure_projection",
+        let (observer, task_id) = observed_proposal_on(
+            &runtime,
             "terminal_failure_projection/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Allocated,
-        )
-        .await?;
-        let registered = runtime
-            .get_task("task_terminal_failure_projection")
-            .await?
-            .expect("registered runtime root");
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "terminal_failure_projection/ethereum".to_string(),
-            pipeline.route(),
+            PipelineKey::ShastaNative,
         );
-        let execution_permit = engine_execution_permit(&observer, &proposal_task_id, &task).await?;
+        let task = preflight_task(&task_id);
+        let registered = add_root(&observer, &task_id, "root", RunnerStatus::Allocated).await?;
+        let execution_permit = engine_execution_permit(&observer, &task_id, &task).await?;
         let terminal_permit = EngineObserver::acquire_terminal_failure_permit(
             &observer,
-            &proposal_task_id,
+            &task_id,
             &task,
             &execution_permit,
         )
@@ -5017,7 +3989,7 @@ mod tests {
 
         let projection = EngineObserver::on_task_failed(
             &observer,
-            &proposal_task_id,
+            &task_id,
             &task,
             &raiko2_engine::TaskFailure::Other("terminal failure".to_owned()),
             terminal_permit,
@@ -5032,7 +4004,7 @@ mod tests {
             )]
         );
         let failed = runtime
-            .get_task("task_terminal_failure_projection")
+            .get_task("root")
             .await?
             .expect("failed runtime root");
         assert_eq!(failed.runner_status, RunnerStatus::Failed);
@@ -5045,43 +4017,17 @@ mod tests {
     async fn runtime_observer_fails_closed_when_outbox_checkpoint_cannot_persist() -> Result<()> {
         let store = Arc::new(FailingArtifactStore::default());
         let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
-        let pipeline = PipelineKey::ShastaNative;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        let network_pair = "metrics_proof_persistence/ethereum";
-
-        register_observer_task(
-            runtime.as_ref(),
-            "task_proof_persistence_failure",
-            network_pair,
-            pipeline,
-            &request,
-            RunnerStatus::Allocated,
-        )
-        .await?;
-
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            network_pair.to_string(),
-            PipelineKey::ShastaNative.route(),
+        let (observer, task_id) = observed_proposal_on(
+            &runtime,
+            "metrics_proof_persistence/ethereum",
+            PipelineKey::ShastaNative,
         );
-        let error = drive_engine_success(
-            &observer,
-            &proposal_task_id,
-            &EngineTask::ProveProposal {
-                request,
-                input_task: proposal_task_id.clone(),
-            },
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof: proof_fixture(),
-            },
-        )
-        .await
-        .expect_err("publication must fail");
+
+        add_root(&observer, &task_id, "root", RunnerStatus::Allocated).await?;
+
+        let error = prove_proposal(&observer, &task_id, proof_fixture())
+            .await
+            .expect_err("publication must fail");
         assert!(
             matches!(error, EngineObserverError::ProofPublication(_)),
             "{error}"
@@ -5089,7 +4035,7 @@ mod tests {
         assert_eq!(store.attempts.load(Ordering::SeqCst), 1);
 
         let record = runtime
-            .get_task("task_proof_persistence_failure")
+            .get_task("root")
             .await?
             .expect("runtime task exists");
         assert_eq!(record.runner_status, RunnerStatus::Allocated);

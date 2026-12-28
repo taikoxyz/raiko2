@@ -39,8 +39,8 @@ use super::task_metadata::{
     publication_proof_artifact_refs,
 };
 use crate::config::{Config, ServerAclFeature, ServerAclKey};
-use raiko2_runtime::test_support::{MemoryProofArtifactStore, RuntimeStore};
-use raiko2_runtime::{ProofArtifactRegistration, RuntimeManager};
+use raiko2_runtime::RuntimeManager;
+use raiko2_runtime::test_support::{MemoryProofArtifactStore, RuntimeStore, publish_proof};
 
 async fn read_json(res: axum::response::Response) -> (StatusCode, Value) {
     let status = res.status();
@@ -171,34 +171,23 @@ async fn write_e2e_proof_artifact(
     route: PipelineRoute,
     proof: &Proof,
 ) -> String {
-    let publication = state
-        .runtime
-        .publish_proof_artifact_bytes(
-            network_pair,
-            pipeline_key,
-            route,
-            proof_ref,
-            &serde_json::to_vec(proof).expect("serialize proof"),
-        )
-        .await
-        .expect("write proof artifact");
-    let artifact = publication
-        .try_object()
-        .expect("proof publication should materialize content");
+    let bytes = serde_json::to_vec(proof).expect("serialize proof");
+    let artifact = publish_proof(
+        &state.runtime,
+        network_pair,
+        pipeline_key,
+        route,
+        proof_ref,
+        &bytes,
+    )
+    .await
+    .expect("write proof artifact");
     state
         .runtime
-        .upsert_proof_artifact(ProofArtifactRegistration {
-            network_pair: network_pair.to_string(),
-            proof_ref: proof_ref.to_string(),
-            pipeline_key,
-            route,
-            proof_uri: artifact.proof_uri.clone(),
-            content_hash: artifact.content_hash.clone(),
-            generation: artifact.generation,
-        })
+        .upsert_proof_artifact(artifact.clone())
         .await
         .expect("register proof artifact");
-    artifact.proof_uri.clone()
+    artifact.proof_uri
 }
 
 fn set_prover_routes(config: &mut Config, routes: &str) {

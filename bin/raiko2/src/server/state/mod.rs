@@ -776,9 +776,8 @@ mod tests {
     use raiko2_primitives::ChainSpec;
     use raiko2_provider::L2ProviderKind;
     use raiko2_runtime::{
-        ExactDeleteResult, ProofArtifactKey, ProofArtifactRegistration, StartupCleanupScope,
-        TaskRegistration,
-        test_support::{MemoryProofArtifactStore, ProofObjectStore, RuntimeStore},
+        ExactDeleteResult, ProofArtifactKey, StartupCleanupScope, TaskRegistration,
+        test_support::{MemoryProofArtifactStore, ProofObjectStore, RuntimeStore, publish_proof},
     };
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -984,29 +983,16 @@ mod tests {
         let pipeline_key = PipelineKey::ShastaNative;
         let route = pipeline_key.route();
         let proof_ref = "startup-invalidated-proof";
-        let object = previous
-            .publish_proof_artifact_bytes(
-                "l1-l2",
-                pipeline_key,
-                route,
-                proof_ref,
-                br#"{"proof":"0x01"}"#,
-            )
-            .await?
-            .try_object()
-            .context("published proof")?
-            .clone();
-        previous
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "l1-l2".into(),
-                proof_ref: proof_ref.into(),
-                pipeline_key,
-                route,
-                proof_uri: object.proof_uri,
-                content_hash: object.content_hash,
-                generation: object.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            &previous,
+            "l1-l2",
+            pipeline_key,
+            route,
+            proof_ref,
+            br#"{"proof":"0x01"}"#,
+        )
+        .await?;
+        previous.upsert_proof_artifact(artifact).await?;
         let record = previous
             .get_proof_artifact("l1-l2", pipeline_key, route, proof_ref)
             .await?
@@ -1044,29 +1030,16 @@ mod tests {
         let pipeline_key = PipelineKey::ShastaNative;
         let route = pipeline_key.route();
         let proof_ref = "stale-proof";
-        let first = previous
-            .publish_proof_artifact_bytes(
-                "l1-l2",
-                pipeline_key,
-                route,
-                proof_ref,
-                b"identical-proof-bytes",
-            )
-            .await?
-            .try_object()
-            .context("first canonical proof")?
-            .clone();
-        previous
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "l1-l2".into(),
-                proof_ref: proof_ref.into(),
-                pipeline_key,
-                route,
-                proof_uri: first.proof_uri.clone(),
-                content_hash: first.content_hash.clone(),
-                generation: first.generation,
-            })
-            .await?;
+        let first = publish_proof(
+            &previous,
+            "l1-l2",
+            pipeline_key,
+            route,
+            proof_ref,
+            b"identical-proof-bytes",
+        )
+        .await?;
+        previous.upsert_proof_artifact(first.clone()).await?;
         let record = previous
             .get_proof_artifact_including_invalidated("l1-l2", pipeline_key, route, proof_ref)
             .await?

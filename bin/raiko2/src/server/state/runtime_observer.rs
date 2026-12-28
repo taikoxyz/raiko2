@@ -2144,11 +2144,11 @@ mod tests {
     use raiko2_prover::{Sp1FulfillmentStrategy, Sp1NetworkMode, Sp1NetworkSubmissionProgress};
     use raiko2_runtime::test_support::{
         MemoryProofArtifactStore, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
-        RuntimeStateWriteResult, RuntimeStoreScope, remove_task,
+        RuntimeStateWriteResult, RuntimeStoreScope, publish_proof, remove_task,
     };
     use raiko2_runtime::{
         ExactDeleteResult, ProofArtifactDescriptor, ProofArtifactKey, ProofArtifactObject,
-        ProofArtifactPutResult, ProofArtifactRegistration, TaskRegistration,
+        ProofArtifactPutResult, TaskRegistration,
     };
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -2533,30 +2533,16 @@ mod tests {
         route: PipelineRoute,
         proof_ref: &str,
     ) -> Result<()> {
-        let publication = runtime
-            .publish_proof_artifact_bytes(
-                network_pair,
-                pipeline,
-                route,
-                proof_ref,
-                br#"{"proof":"0xstale"}"#,
-            )
-            .await?;
-        let object = publication
-            .try_object()
-            .context("published cleanup-pending proof")?
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: network_pair.to_string(),
-                proof_ref: proof_ref.to_string(),
-                pipeline_key: pipeline,
-                route,
-                proof_uri: object.proof_uri,
-                content_hash: object.content_hash,
-                generation: object.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            runtime,
+            network_pair,
+            pipeline,
+            route,
+            proof_ref,
+            br#"{"proof":"0xstale"}"#,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(artifact).await?;
         let record = runtime
             .get_proof_artifact(network_pair, pipeline, route, proof_ref)
             .await?

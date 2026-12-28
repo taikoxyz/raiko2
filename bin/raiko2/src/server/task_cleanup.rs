@@ -970,7 +970,7 @@ mod tests {
         TaskRegistration, TaskRetentionState, now_ts,
         test_support::{
             MemoryProofArtifactStore, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
-            RuntimeStateWriteResult, RuntimeStoreScope, remove_task,
+            RuntimeStateWriteResult, RuntimeStoreScope, publish_proof, remove_task,
         },
     };
     use std::collections::HashSet;
@@ -1807,29 +1807,16 @@ mod tests {
         .await?;
         let metadata = metadata_for_task(&encoded_proposal_ref);
         let proof_ref = proposal_task_ref(PipelineKey::ShastaRisc0, &metadata.proposals[0].request);
-        let artifact = runtime
-            .publish_proof_artifact_bytes(
-                "taiko_dev/ethereum",
-                PipelineKey::ShastaRisc0,
-                PipelineKey::ShastaRisc0.route(),
-                &proof_ref,
-                br#"{"proof":"0xcomplete"}"#,
-            )
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "taiko_dev/ethereum".to_string(),
-                proof_ref: proof_ref.clone(),
-                pipeline_key: PipelineKey::ShastaRisc0,
-                route: PipelineKey::ShastaRisc0.route(),
-                proof_uri: artifact.proof_uri,
-                content_hash: artifact.content_hash,
-                generation: artifact.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            &runtime,
+            "taiko_dev/ethereum",
+            PipelineKey::ShastaRisc0,
+            PipelineKey::ShastaRisc0.route(),
+            &proof_ref,
+            br#"{"proof":"0xcomplete"}"#,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(artifact).await?;
 
         let mut cleanup_state = RuntimeCleanupLoopState::default();
         let stats = run_runtime_cleanup_pass(
@@ -1875,29 +1862,16 @@ mod tests {
             extra_data: Some(serde_json::json!({ "shasta": {} })),
             ..raiko2_primitives::Proof::default()
         };
-        let artifact = runtime
-            .publish_proof_artifact_bytes(
-                &record.network_pair,
-                record.pipeline_key,
-                record.route,
-                &proof_ref,
-                &serde_json::to_vec(&proof)?,
-            )
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: record.network_pair.clone(),
-                proof_ref,
-                pipeline_key: record.pipeline_key,
-                route: record.route,
-                proof_uri: artifact.proof_uri,
-                content_hash: artifact.content_hash,
-                generation: artifact.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            &runtime,
+            &record.network_pair,
+            record.pipeline_key,
+            record.route,
+            &proof_ref,
+            &serde_json::to_vec(&proof)?,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(artifact).await?;
 
         let proof_uri = super::reconcile_runtime_task_from_artifacts(&runtime, &record, &metadata)
             .await?
@@ -2879,27 +2853,15 @@ mod tests {
         record: &raiko2_runtime::RuntimeTaskRecord,
         proof_ref: &str,
     ) -> Result<ProofArtifactRegistration> {
-        let object = runtime
-            .publish_proof_artifact_bytes(
-                &record.network_pair,
-                record.pipeline_key,
-                record.route,
-                proof_ref,
-                proof_ref.as_bytes(),
-            )
-            .await?
-            .try_object()
-            .context("runtime cleanup proof artifact")?
-            .clone();
-        let registration = ProofArtifactRegistration {
-            network_pair: record.network_pair.clone(),
-            proof_ref: proof_ref.to_string(),
-            pipeline_key: record.pipeline_key,
-            route: record.route,
-            proof_uri: object.proof_uri,
-            content_hash: object.content_hash,
-            generation: object.generation,
-        };
+        let registration = publish_proof(
+            runtime,
+            &record.network_pair,
+            record.pipeline_key,
+            record.route,
+            proof_ref,
+            proof_ref.as_bytes(),
+        )
+        .await?;
         runtime.upsert_proof_artifact(registration.clone()).await?;
         Ok(registration)
     }
@@ -2910,27 +2872,15 @@ mod tests {
     ) -> Result<ProofArtifactRegistration> {
         let pipeline_key = PipelineKey::ShastaRisc0;
         let route = pipeline_key.route();
-        let object = runtime
-            .publish_proof_artifact_bytes(
-                "taiko_dev/ethereum",
-                pipeline_key,
-                route,
-                proof_ref,
-                proof_ref.as_bytes(),
-            )
-            .await?
-            .try_object()
-            .context("unowned runtime artifact")?
-            .clone();
-        let registration = ProofArtifactRegistration {
-            network_pair: "taiko_dev/ethereum".into(),
-            proof_ref: proof_ref.into(),
+        let registration = publish_proof(
+            runtime,
+            "taiko_dev/ethereum",
             pipeline_key,
             route,
-            proof_uri: object.proof_uri,
-            content_hash: object.content_hash,
-            generation: object.generation,
-        };
+            proof_ref,
+            proof_ref.as_bytes(),
+        )
+        .await?;
         runtime.upsert_proof_artifact(registration.clone()).await?;
         Ok(registration)
     }

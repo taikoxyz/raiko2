@@ -96,11 +96,10 @@ mod tests {
     use async_trait::async_trait;
     use raiko2_runtime::test_support::{
         MemoryProofArtifactStore, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
-        RuntimeStateWriteResult, RuntimeStoreScope,
+        RuntimeStateWriteResult, RuntimeStoreScope, publish_proof,
     };
     use raiko2_runtime::{
         ExactDeleteResult, ProofArtifactKey, ProofArtifactObject, ProofArtifactPutResult,
-        ProofArtifactRegistration,
     };
     use std::sync::{
         Arc,
@@ -143,29 +142,16 @@ mod tests {
             proof: Some("0x01".to_string()),
             ..Proof::default()
         })?;
-        let object = runtime
-            .publish_proof_artifact_bytes(
-                network_pair,
-                pipeline_key,
-                route,
-                proof_ref,
-                &proof_bytes,
-            )
-            .await?
-            .try_object()
-            .context("proof publication")?
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: network_pair.to_string(),
-                proof_ref: proof_ref.to_string(),
-                pipeline_key,
-                route,
-                proof_uri: object.proof_uri,
-                content_hash: object.content_hash,
-                generation: object.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            &runtime,
+            network_pair,
+            pipeline_key,
+            route,
+            proof_ref,
+            &proof_bytes,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(artifact).await?;
         let record = runtime
             .get_proof_artifact(network_pair, pipeline_key, route, proof_ref)
             .await?
@@ -289,23 +275,16 @@ mod tests {
             proof: Some("0x01".to_string()),
             ..Proof::default()
         })?;
-        let old = runtime
-            .publish_proof_artifact_bytes(network_pair, pipeline_key, route, proof_ref, &old_bytes)
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: network_pair.to_string(),
-                proof_ref: proof_ref.to_string(),
-                pipeline_key,
-                route,
-                proof_uri: old.proof_uri.clone(),
-                content_hash: old.content_hash.clone(),
-                generation: old.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            &runtime,
+            network_pair,
+            pipeline_key,
+            route,
+            proof_ref,
+            &old_bytes,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(artifact).await?;
 
         let loading_runtime = Arc::clone(&runtime);
         let loading = tokio::spawn(async move {
@@ -340,23 +319,16 @@ mod tests {
             proof: Some("0x02".to_string()),
             ..Proof::default()
         })?;
-        let replacement = runtime
-            .publish_proof_artifact_bytes(network_pair, pipeline_key, route, proof_ref, &new_bytes)
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: network_pair.to_string(),
-                proof_ref: proof_ref.to_string(),
-                pipeline_key,
-                route,
-                proof_uri: replacement.proof_uri.clone(),
-                content_hash: replacement.content_hash.clone(),
-                generation: replacement.generation,
-            })
-            .await?;
+        let replacement = publish_proof(
+            &runtime,
+            network_pair,
+            pipeline_key,
+            route,
+            proof_ref,
+            &new_bytes,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(replacement.clone()).await?;
 
         store.allow_return.notify_one();
         assert!(loading.await??.is_none());

@@ -652,8 +652,8 @@ mod tests {
     use raiko2_primitives_shasta::instance::SHASTA_PROPOSAL_ID_MAX;
     use raiko2_queue::TaskStoreError;
     use raiko2_runtime::{
-        ProofArtifactRegistration, RunnerStatus as RuntimeTaskRunnerStatus, RuntimeManager,
-        TaskRegistration,
+        RunnerStatus as RuntimeTaskRunnerStatus, RuntimeManager, TaskRegistration,
+        test_support::publish_proof,
     };
     use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -1329,23 +1329,11 @@ mod tests {
         proof: &Proof,
     ) {
         let bytes = serde_json::to_vec(proof).expect("serialize proof");
-        let publication = runtime
-            .publish_proof_artifact_bytes(network_pair, pipeline, route, proof_ref, &bytes)
+        let artifact = publish_proof(runtime, network_pair, pipeline, route, proof_ref, &bytes)
             .await
             .expect("publish proof artifact");
-        let artifact = publication
-            .try_object()
-            .expect("proof publication should materialize content");
         runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: network_pair.to_string(),
-                proof_ref: proof_ref.to_string(),
-                pipeline_key: pipeline,
-                route,
-                proof_uri: artifact.proof_uri.clone(),
-                content_hash: artifact.content_hash.clone(),
-                generation: artifact.generation,
-            })
+            .upsert_proof_artifact(artifact)
             .await
             .expect("register proof artifact");
     }

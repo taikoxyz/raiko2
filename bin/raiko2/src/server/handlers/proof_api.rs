@@ -2101,8 +2101,8 @@ mod tests {
     use raiko2_primitives::SupportedChainSpecs;
     use raiko2_queue::TaskStoreError;
     use raiko2_runtime::{
-        ProofArtifactRegistration, RunnerStatus as RuntimeRunnerStatus, RuntimeManager,
-        RuntimeTaskRecord, test_support::remove_task,
+        RunnerStatus as RuntimeRunnerStatus, RuntimeManager, RuntimeTaskRecord,
+        test_support::{publish_proof, remove_task},
     };
     use std::future::Future;
     use std::pin::Pin;
@@ -2620,30 +2620,16 @@ mod tests {
         proof_ref: &str,
         proof: &Proof,
     ) -> Result<()> {
-        let publication = runtime
-            .publish_proof_artifact_bytes(
-                network_pair,
-                pipeline_key,
-                route,
-                proof_ref,
-                &serde_json::to_vec(proof)?,
-            )
-            .await?;
-        let artifact = publication
-            .try_object()
-            .expect("proof publication should materialize content");
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: network_pair.to_string(),
-                proof_ref: proof_ref.to_string(),
-                pipeline_key,
-                route,
-                proof_uri: artifact.proof_uri.clone(),
-                content_hash: artifact.content_hash.clone(),
-                generation: artifact.generation,
-            })
-            .await?;
-        Ok(())
+        let artifact = publish_proof(
+            runtime,
+            network_pair,
+            pipeline_key,
+            route,
+            proof_ref,
+            &serde_json::to_vec(proof)?,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(artifact).await
     }
 
     fn test_state(runtime: Arc<RuntimeManager>, engine: Arc<dyn EngineHandle>) -> AppState {
@@ -5279,29 +5265,18 @@ mod tests {
             prover_config: ProverTaskConfig::default(),
         };
         let proof_ref = proposal_task_ref(PipelineKey::ShastaNative, &request);
-        let publication = runtime
-            .publish_proof_artifact_bytes(
-                &submission.pair.key,
-                PipelineKey::ShastaNative,
-                PipelineKey::ShastaNative.route(),
-                &proof_ref,
-                b"{bad-json",
-            )
-            .await
-            .expect("write corrupt artifact");
-        let artifact = publication
-            .try_object()
-            .expect("proof publication should materialize content");
+        let artifact = publish_proof(
+            &runtime,
+            &submission.pair.key,
+            PipelineKey::ShastaNative,
+            PipelineKey::ShastaNative.route(),
+            &proof_ref,
+            b"{bad-json",
+        )
+        .await
+        .expect("publish proof artifact");
         runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: submission.pair.key.clone(),
-                proof_ref,
-                pipeline_key: PipelineKey::ShastaNative,
-                route: "native/local".parse().expect("route"),
-                proof_uri: artifact.proof_uri.clone(),
-                content_hash: artifact.content_hash.clone(),
-                generation: artifact.generation,
-            })
+            .upsert_proof_artifact(artifact)
             .await
             .expect("register corrupt artifact");
 

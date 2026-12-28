@@ -682,7 +682,7 @@ mod tests {
     use raiko2_engine::{EngineTaskId, EngineTaskKey};
     use raiko2_pipeline::PipelineKey;
     use raiko2_queue::{AttachOutcome, TaskStoreError};
-    use raiko2_runtime::{ProofArtifactRegistration, TaskRegistration};
+    use raiko2_runtime::{TaskRegistration, test_support::publish_proof};
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -698,29 +698,16 @@ mod tests {
         )?);
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
-        let object = runtime
-            .publish_proof_artifact_bytes(
-                "taiko_dev/ethereum",
-                pipeline,
-                route,
-                "proof-ref",
-                br#"{"proof":"0x01"}"#,
-            )
-            .await?
-            .try_object()
-            .expect("proof publication")
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "taiko_dev/ethereum".into(),
-                proof_ref: "proof-ref".into(),
-                pipeline_key: pipeline,
-                route,
-                proof_uri: object.proof_uri,
-                content_hash: object.content_hash,
-                generation: object.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            &runtime,
+            "taiko_dev/ethereum",
+            pipeline,
+            route,
+            "proof-ref",
+            br#"{"proof":"0x01"}"#,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(artifact).await?;
         let active = runtime
             .get_proof_artifact("taiko_dev/ethereum", pipeline, route, "proof-ref")
             .await?

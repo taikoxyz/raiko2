@@ -167,27 +167,9 @@
         }
         let proof_ref = proposal_task_ref(pipeline, &request);
         let proof_bytes = serde_json::to_vec(&proof_fixture())?;
-        let publication = runtime
-            .publish_proof_artifact_bytes(
-                network_pair,
-                pipeline,
-                route,
-                &proof_ref,
-                &proof_bytes,
-            )
-            .await?;
-        let artifact = publication.try_object().expect("proof publication should materialize content");
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: network_pair.to_string(),
-                proof_ref: proof_ref.clone(),
-                pipeline_key: pipeline,
-                route,
-                proof_uri: artifact.proof_uri.clone(),
-                content_hash: artifact.content_hash.clone(),
-                generation: artifact.generation,
-            })
-            .await?;
+        let artifact =
+            publish_proof(&runtime, network_pair, pipeline, route, &proof_ref, &proof_bytes).await?;
+        runtime.upsert_proof_artifact(artifact.clone()).await?;
         let mut completed = runtime
             .get_task("task_completed")
             .await?

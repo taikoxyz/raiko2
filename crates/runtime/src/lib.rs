@@ -4183,7 +4183,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
-    use test_support::remove_task;
+    use test_support::{publish_proof, remove_task};
 
     fn canonical_preflight_test_key(proposal_id: u64) -> CanonicalPreflightKeyV1 {
         CanonicalPreflightKeyV1 {
@@ -6006,29 +6006,16 @@ mod tests {
     ) -> Result<ProofArtifactRecord> {
         let pipeline_key = PipelineKey::ShastaNative;
         let route = pipeline_key.route();
-        let object = runtime
-            .publish_proof_artifact_bytes(
-                "l1-l2",
-                pipeline_key,
-                route,
-                proof_ref,
-                proof_ref.as_bytes(),
-            )
-            .await?
-            .try_object()
-            .context("retention artifact object")?
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "l1-l2".into(),
-                proof_ref: proof_ref.into(),
-                pipeline_key,
-                route,
-                proof_uri: object.proof_uri,
-                content_hash: object.content_hash,
-                generation: object.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            runtime,
+            "l1-l2",
+            pipeline_key,
+            route,
+            proof_ref,
+            proof_ref.as_bytes(),
+        )
+        .await?;
+        runtime.upsert_proof_artifact(artifact).await?;
         runtime
             .get_proof_artifact_including_invalidated("l1-l2", pipeline_key, route, proof_ref)
             .await?
@@ -7166,29 +7153,16 @@ mod tests {
     ) -> Result<ProofArtifactPrecondition> {
         let pipeline_key = PipelineKey::ShastaNative;
         let route = pipeline_key.route();
-        let object = runtime
-            .publish_proof_artifact_bytes(
-                "taiko_dev/ethereum",
-                pipeline_key,
-                route,
-                proof_ref,
-                br#"{"proof":"0x01"}"#,
-            )
-            .await?
-            .try_object()
-            .context("expected proof artifact object")?
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "taiko_dev/ethereum".into(),
-                proof_ref: proof_ref.into(),
-                pipeline_key,
-                route,
-                proof_uri: object.proof_uri.clone(),
-                content_hash: object.content_hash.clone(),
-                generation: object.generation,
-            })
-            .await?;
+        let object = publish_proof(
+            runtime,
+            "taiko_dev/ethereum",
+            pipeline_key,
+            route,
+            proof_ref,
+            br#"{"proof":"0x01"}"#,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(object.clone()).await?;
         Ok(ProofArtifactPrecondition {
             network_pair: "taiko_dev/ethereum".into(),
             proof_ref: proof_ref.into(),
@@ -7308,27 +7282,15 @@ mod tests {
             "restart-invalidation".into(),
         )?);
         let first = RuntimeManager::with_store(store.clone());
-        let publication = first
-            .publish_proof_artifact_bytes(
-                "l1-l2",
-                PipelineKey::ShastaSp1,
-                PipelineKey::ShastaSp1.route(),
-                "proposal-1",
-                b"proof",
-            )
-            .await?;
-        let object = publication
-            .try_object()
-            .expect("proof publication should materialize content");
-        let registration = ProofArtifactRegistration {
-            network_pair: "l1-l2".into(),
-            proof_ref: "proposal-1".into(),
-            pipeline_key: PipelineKey::ShastaSp1,
-            route: PipelineKey::ShastaSp1.route(),
-            proof_uri: object.proof_uri.clone(),
-            content_hash: object.content_hash.clone(),
-            generation: object.generation,
-        };
+        let registration = publish_proof(
+            &first,
+            "l1-l2",
+            PipelineKey::ShastaSp1,
+            PipelineKey::ShastaSp1.route(),
+            "proposal-1",
+            b"proof",
+        )
+        .await?;
         first.upsert_proof_artifact(registration.clone()).await?;
         let key = artifact_record_key(
             &registration.network_pair,
@@ -7404,28 +7366,17 @@ mod tests {
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
         for proof_ref in ["proof-a", "proof-b"] {
-            let object = runtime
-                .publish_proof_artifact_bytes(
-                    "l1-l2",
-                    pipeline,
-                    route,
-                    proof_ref,
-                    proof_ref.as_bytes(),
-                )
-                .await?
-                .try_object()
-                .context("invalidated proof object")?
-                .clone();
+            let artifact = publish_proof(
+                &runtime,
+                "l1-l2",
+                pipeline,
+                route,
+                proof_ref,
+                proof_ref.as_bytes(),
+            )
+            .await?;
             runtime
-                .register_invalidated_proof_artifact(ProofArtifactRegistration {
-                    network_pair: "l1-l2".into(),
-                    proof_ref: proof_ref.into(),
-                    pipeline_key: pipeline,
-                    route,
-                    proof_uri: object.proof_uri,
-                    content_hash: object.content_hash,
-                    generation: object.generation,
-                })
+                .register_invalidated_proof_artifact(artifact)
                 .await?;
         }
 
@@ -7468,23 +7419,8 @@ mod tests {
         let pipeline_key = PipelineKey::ShastaNative;
         let route = pipeline_key.route();
         let proof = b"identical-proof";
-        let old = first
-            .publish_proof_artifact_bytes("l1-l2", pipeline_key, route, "proposal-1", proof)
-            .await?
-            .try_object()
-            .context("old canonical proof")?
-            .clone();
-        first
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "l1-l2".into(),
-                proof_ref: "proposal-1".into(),
-                pipeline_key,
-                route,
-                proof_uri: old.proof_uri.clone(),
-                content_hash: old.content_hash.clone(),
-                generation: old.generation,
-            })
-            .await?;
+        let old = publish_proof(&first, "l1-l2", pipeline_key, route, "proposal-1", proof).await?;
+        first.upsert_proof_artifact(old.clone()).await?;
         assert!(
             first
                 .checkpoint_pending_proof_publication(
@@ -7598,29 +7534,16 @@ mod tests {
         let pipeline_key = PipelineKey::ShastaNative;
         let route = pipeline_key.route();
         let proof_ref = "orphan-proof";
-        let old = first
-            .publish_proof_artifact_bytes(
-                "l1-l2",
-                pipeline_key,
-                route,
-                proof_ref,
-                b"identical-proof",
-            )
-            .await?
-            .try_object()
-            .context("old orphan proof")?
-            .clone();
-        first
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "l1-l2".into(),
-                proof_ref: proof_ref.into(),
-                pipeline_key,
-                route,
-                proof_uri: old.proof_uri.clone(),
-                content_hash: old.content_hash.clone(),
-                generation: old.generation,
-            })
-            .await?;
+        let old = publish_proof(
+            &first,
+            "l1-l2",
+            pipeline_key,
+            route,
+            proof_ref,
+            b"identical-proof",
+        )
+        .await?;
+        first.upsert_proof_artifact(old.clone()).await?;
         let active = first
             .get_proof_artifact_including_invalidated("l1-l2", pipeline_key, route, proof_ref)
             .await?
@@ -8048,21 +7971,8 @@ mod tests {
                 )
                 .await?
         );
-        let object = runtime
-            .publish_proof_artifact_bytes("l1-l2", pipeline, route, proof_ref, b"proof")
-            .await?
-            .try_object()
-            .context("published proof")?
-            .clone();
-        let registration = ProofArtifactRegistration {
-            network_pair: "l1-l2".into(),
-            proof_ref: proof_ref.into(),
-            pipeline_key: pipeline,
-            route,
-            proof_uri: object.proof_uri,
-            content_hash: object.content_hash,
-            generation: object.generation,
-        };
+        let registration =
+            publish_proof(&runtime, "l1-l2", pipeline, route, proof_ref, b"proof").await?;
         assert_eq!(
             runtime
                 .register_pending_proof_artifact(registration.clone())
@@ -8151,21 +8061,8 @@ mod tests {
                 request_fingerprint: "request-b".into(),
             })
             .await?;
-        let object = runtime
-            .publish_proof_artifact_bytes("l1-l2", pipeline, route, proof_ref, b"proof")
-            .await?
-            .try_object()
-            .context("published proof")?
-            .clone();
-        let registration = ProofArtifactRegistration {
-            network_pair: "l1-l2".into(),
-            proof_ref: proof_ref.into(),
-            pipeline_key: pipeline,
-            route,
-            proof_uri: object.proof_uri,
-            content_hash: object.content_hash,
-            generation: object.generation,
-        };
+        let registration =
+            publish_proof(&runtime, "l1-l2", pipeline, route, proof_ref, b"proof").await?;
         assert_eq!(
             runtime
                 .register_pending_proof_artifact(registration.clone())
@@ -8387,23 +8284,8 @@ mod tests {
                 )
                 .await?
         );
-        let old = runtime
-            .publish_proof_artifact_bytes("l1-l2", pipeline, route, proof_ref, proof)
-            .await?
-            .try_object()
-            .context("old canonical proof")?
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "l1-l2".into(),
-                proof_ref: proof_ref.into(),
-                pipeline_key: pipeline,
-                route,
-                proof_uri: old.proof_uri.clone(),
-                content_hash: old.content_hash.clone(),
-                generation: old.generation,
-            })
-            .await?;
+        let old = publish_proof(&runtime, "l1-l2", pipeline, route, proof_ref, proof).await?;
+        runtime.upsert_proof_artifact(old.clone()).await?;
         let state_key = artifact_record_key("l1-l2", pipeline, route, proof_ref);
         runtime
             .mutate(move |state| {
@@ -8567,21 +8449,15 @@ mod tests {
             })
             .await?;
         let canonical_bytes = br#"{"proof":"0xcanonical"}"#;
-        let canonical = runtime
-            .publish_proof_artifact_bytes("l1-l2", pipeline, route, proof_ref, canonical_bytes)
-            .await?
-            .try_object()
-            .context("canonical proof object")?
-            .clone();
-        let registration = ProofArtifactRegistration {
-            network_pair: "l1-l2".into(),
-            proof_ref: proof_ref.into(),
-            pipeline_key: pipeline,
+        let registration = publish_proof(
+            &runtime,
+            "l1-l2",
+            pipeline,
             route,
-            proof_uri: canonical.proof_uri.clone(),
-            content_hash: canonical.content_hash.clone(),
-            generation: canonical.generation,
-        };
+            proof_ref,
+            canonical_bytes,
+        )
+        .await?;
         runtime.upsert_proof_artifact(registration.clone()).await?;
         let conflicting_bytes = br#"{"proof":"0xlate"}"#;
         assert!(
@@ -8611,7 +8487,7 @@ mod tests {
             runtime
                 .activate_proof_artifact_with_tasks(
                     proof_ref,
-                    registration,
+                    registration.clone(),
                     &[root.incarnation_id],
                     |records| {
                         let record = records
@@ -8619,7 +8495,7 @@ mod tests {
                             .find(|record| record.incarnation_id == root.incarnation_id)
                             .context("active publication owner")?;
                         record.runner_status = RunnerStatus::Completed;
-                        record.proof_uri = Some(canonical.proof_uri.clone());
+                        record.proof_uri = Some(registration.proof_uri.clone());
                         Ok(Some(()))
                     },
                 )
@@ -8736,23 +8612,9 @@ mod tests {
         let pipeline = PipelineKey::ShastaSp1;
         let route = pipeline.route();
         let proof_ref = "shared-proof-ref";
-        let object = runtime
-            .publish_proof_artifact_bytes("pair-a", pipeline, route, proof_ref, b"proof-a")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "pair-a".into(),
-                proof_ref: proof_ref.into(),
-                pipeline_key: pipeline,
-                route,
-                proof_uri: object.proof_uri.clone(),
-                content_hash: object.content_hash.clone(),
-                generation: object.generation,
-            })
-            .await?;
+        let artifact =
+            publish_proof(&runtime, "pair-a", pipeline, route, proof_ref, b"proof-a").await?;
+        runtime.upsert_proof_artifact(artifact).await?;
         for (task_id, network_pair) in [("root-a", "pair-a"), ("root-b", "pair-b")] {
             runtime
                 .register_task(TaskRegistration {
@@ -9388,21 +9250,8 @@ mod tests {
                 )
                 .await?
         );
-        let object = runtime
-            .publish_proof_artifact_bytes(network_pair, pipeline, route, proof_ref, b"proof")
-            .await?
-            .try_object()
-            .context("canonical proof object")?
-            .clone();
-        let registration = ProofArtifactRegistration {
-            network_pair: network_pair.into(),
-            proof_ref: proof_ref.into(),
-            pipeline_key: pipeline,
-            route,
-            proof_uri: object.proof_uri.clone(),
-            content_hash: object.content_hash.clone(),
-            generation: object.generation,
-        };
+        let registration =
+            publish_proof(&runtime, network_pair, pipeline, route, proof_ref, b"proof").await?;
         assert_eq!(
             runtime
                 .register_pending_proof_artifact(registration.clone())
@@ -9411,15 +9260,20 @@ mod tests {
         );
         assert!(
             runtime
-                .activate_proof_artifact_with_tasks(proof_ref, registration, &[owner], |records| {
-                    let record = records
-                        .iter_mut()
-                        .find(|record| record.incarnation_id == owner)
-                        .context("runtime owner")?;
-                    record.runner_status = RunnerStatus::Completed;
-                    record.proof_uri = Some(object.proof_uri.clone());
-                    Ok(Some(()))
-                },)
+                .activate_proof_artifact_with_tasks(
+                    proof_ref,
+                    registration.clone(),
+                    &[owner],
+                    |records| {
+                        let record = records
+                            .iter_mut()
+                            .find(|record| record.incarnation_id == owner)
+                            .context("runtime owner")?;
+                        record.runner_status = RunnerStatus::Completed;
+                        record.proof_uri = Some(registration.proof_uri.clone());
+                        Ok(Some(()))
+                    },
+                )
                 .await?
                 .is_some()
         );

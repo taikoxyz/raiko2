@@ -1434,6 +1434,7 @@ impl RuntimeManager {
         payload.validate(bytes)?;
         let pipeline = PipelineKey::EtnaSgx;
         let route = pipeline.route();
+        let owners = [owner_incarnation];
         anyhow::ensure!(
             self.has_active_artifact_owner(
                 network_pair,
@@ -1451,7 +1452,7 @@ impl RuntimeManager {
                 pipeline,
                 route,
                 input_ref,
-                &[owner_incarnation],
+                &owners,
                 bytes,
             )
             .await?,
@@ -1498,12 +1499,7 @@ impl RuntimeManager {
             generation: artifact.generation,
         };
         let activated = self
-            .activate_proof_artifact_with_tasks(
-                input_ref,
-                registration,
-                &[owner_incarnation],
-                |_| Ok(Some(())),
-            )
+            .activate_proof_artifact_with_tasks(input_ref, registration, &owners, |_| Ok(Some(())))
             .await?;
         if activated.is_none() {
             anyhow::ensure!(
@@ -3641,6 +3637,7 @@ fn artifact_record_key(
     key
 }
 
+#[must_use]
 pub fn proof_artifact_key(record: &ProofArtifactRecord) -> ProofArtifactKey {
     ProofArtifactKey {
         network_pair: record.network_pair.clone(),
@@ -4156,6 +4153,7 @@ fn encoded_runtime_state_len(state: &RuntimeState) -> usize {
 }
 
 /// Current Unix time in seconds, as runtime records store it.
+#[must_use]
 pub fn now_ts() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4192,7 +4190,7 @@ mod tests {
     }
 
     /// Returns a valid compact Etna request. Requests with different `hash_byte` values differ.
-    pub(crate) fn etna_input_bytes(hash_byte: u8) -> Result<Vec<u8>> {
+    pub fn etna_input_bytes(hash_byte: u8) -> Result<Vec<u8>> {
         let hash = alloy_primitives::B256::repeat_byte(hash_byte);
         let mut job: raiko2_pipeline::forks::etna::EtnaHostRequest =
             serde_json::from_value(serde_json::json!({

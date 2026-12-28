@@ -162,7 +162,6 @@ cargo run -r -p preflight -- \
   --l2-start 12556056 \
   --l2-end 12556247 \
   --proof-type native \
-  --validate \
   --output /tmp/proposal-41455.json
 ```
 
@@ -202,8 +201,8 @@ curl -sS \
   "${RAIKO2_REMOTE_SGX_BASE_URL:-http://127.0.0.1:9090}/prove/shasta"
 ```
 
-SGX checks still require the SGX prover stack or a remote SGX prover. `preflight` only builds and
-optionally validates the `GuestInput`; it does not launch SGX by itself.
+SGX checks still require the SGX prover stack or a remote SGX prover. `preflight` builds and
+validates the `GuestInput`; it does not launch SGX by itself.
 
 ## Outputs
 

@@ -68,7 +68,6 @@ cargo run -r -p preflight -- \
   --l2-start "$L2_START" \
   --l2-end "$L2_END" \
   --proof-type native \
-  --validate \
   --output "$WORK_DIR/guest-input.json"
 ```
 

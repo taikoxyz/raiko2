@@ -93,10 +93,6 @@ pub(crate) struct BenchGuestArgs {
     #[arg(long)]
     pub(crate) graffiti: Option<String>,
 
-    /// Validate the guest input after preflight.
-    #[arg(long)]
-    pub(crate) validate: bool,
-
     /// Pretty-print the generated JSON input.
     #[arg(long)]
     pub(crate) pretty: bool,
@@ -611,9 +607,6 @@ fn build_preflight_command(root: &Path, args: &BenchGuestArgs, output: &Path) ->
         .arg("-o")
         .arg(output);
 
-    if args.validate {
-        cmd.arg("--validate");
-    }
     if args.pretty {
         cmd.arg("--pretty");
     }
@@ -971,7 +964,6 @@ mod tests {
             proof_type: "sp1".to_string(),
             prover: None,
             graffiti: None,
-            validate: false,
             pretty: true,
             skip_build_guest: true,
             sp1_docker_tag: None,

@@ -19,8 +19,8 @@ use raiko2_protocol_shasta::shasta::ProofCarryData;
 use raiko2_prover::Prover;
 use raiko2_prover::native::NativeProver;
 use raiko2_prover::sp1::{
-    ProverMode as Sp1ProverMode, Sp1Config, Sp1ExecutionMetadata, Sp1FulfillmentStrategy,
-    Sp1NetworkMode, Sp1Prover,
+    ProverMode as Sp1ProverMode, Sp1Config, Sp1CountMetadata, Sp1CycleMetadata,
+    Sp1ExecutionMetadata, Sp1FulfillmentStrategy, Sp1NetworkMode, Sp1Prover,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use sp1_sdk::utils::setup_logger;
@@ -127,12 +127,6 @@ enum CliSp1FulfillmentStrategy {
     Auction,
 }
 
-#[derive(Debug, Serialize)]
-struct BenchCycleEntry {
-    label: String,
-    cycles: u64,
-}
-
 #[derive(Clone, Debug, Serialize)]
 struct BenchCountEntry {
     label: String,
@@ -166,10 +160,10 @@ struct BenchReport {
     risc0_padded_cycles: Option<u64>,
     risc0_segment_count: Option<u64>,
     risc0_po2_counts: Vec<BenchCountEntry>,
-    cycle_tracker: Vec<BenchCycleEntry>,
-    invocation_tracker: Vec<BenchCountEntry>,
-    opcode_counts: Vec<BenchCountEntry>,
-    syscall_counts: Vec<BenchCountEntry>,
+    cycle_tracker: Vec<Sp1CycleMetadata>,
+    invocation_tracker: Vec<Sp1CountMetadata>,
+    opcode_counts: Vec<Sp1CountMetadata>,
+    syscall_counts: Vec<Sp1CountMetadata>,
     memory_snapshots: Vec<BenchMemoryEntry>,
 }
 
@@ -366,38 +360,10 @@ fn apply_sp1_metadata(report: &mut BenchReport, metadata: &Sp1ExecutionMetadata)
     if let Some(gas) = metadata.gas {
         report.set_primary_workload_metric("prover_gas", gas);
     }
-    report.cycle_tracker = metadata
-        .cycle_tracker
-        .iter()
-        .map(|entry| BenchCycleEntry {
-            label: entry.label.clone(),
-            cycles: entry.cycles,
-        })
-        .collect();
-    report.invocation_tracker = metadata
-        .invocation_tracker
-        .iter()
-        .map(|entry| BenchCountEntry {
-            label: entry.label.clone(),
-            count: entry.count,
-        })
-        .collect();
-    report.opcode_counts = metadata
-        .opcode_counts
-        .iter()
-        .map(|entry| BenchCountEntry {
-            label: entry.label.clone(),
-            count: entry.count,
-        })
-        .collect();
-    report.syscall_counts = metadata
-        .syscall_counts
-        .iter()
-        .map(|entry| BenchCountEntry {
-            label: entry.label.clone(),
-            count: entry.count,
-        })
-        .collect();
+    report.cycle_tracker = metadata.cycle_tracker.clone();
+    report.invocation_tracker = metadata.invocation_tracker.clone();
+    report.opcode_counts = metadata.opcode_counts.clone();
+    report.syscall_counts = metadata.syscall_counts.clone();
 }
 
 #[tokio::main]

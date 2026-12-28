@@ -15,7 +15,7 @@ pub use crate::sp1_config::{
 };
 #[cfg(feature = "cuda")]
 pub use cuda::{cuda_device_failures, shutdown_cuda_devices, validate_cuda_server_binary};
-pub use types::{Sp1ExecutionMetadata, Sp1Response};
+pub use types::{Sp1CountMetadata, Sp1CycleMetadata, Sp1ExecutionMetadata, Sp1Response};
 
 use alloy::{providers::ProviderBuilder, sol};
 use alloy_primitives::{Address, B256, Bytes};

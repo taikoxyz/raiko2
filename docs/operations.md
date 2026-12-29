@@ -1585,29 +1585,16 @@ commitment, or a response that omits a requested versioned hash is a determinist
 content-validation failure and fails the task with a `Preflight` error. Upgrade or reconfigure the
 endpoint, then retry any failed task.
 
-`rpc.pairs[*].l2_rpc` should ideally point to a witness-capable endpoint that supports
-`debug_executionWitness` for the best latency envelope.
-
-`rpc.pairs[*].l2_provider` selects the L2 execution-client family. It defaults to `reth`, whose
-`debug_executionWitness` response carries RLP-encoded headers. Use `geth` for geth's native
-`debug_executionWitness` response, where headers are JSON objects.
-
-Use `geth_local_witness` for a regular geth L2 endpoint when `raiko2` should always build witnesses
-locally from RPC state instead of calling `debug_executionWitness`.
-
-For geth witness endpoints, run a version that includes the upstream `debug_executionWitness`
-corruption fix from geth v1.17.2 or newer.
-
 `rpc.pairs[*].l2_witness_rpc` is optional. When set, witness/debug traffic uses that endpoint
-while canonical chain data still comes from `rpc.pairs[*].l2_rpc`.
+while canonical chain data still comes from `rpc.pairs[*].l2_rpc`. The endpoint that serves
+witnesses must be an alethia-reth node with `debug_executionWitnessForTxList` and proof history for
+the proposal blocks. See the [tx-list witness runbook](hoodi-txlist-witness-rollout.md). Geth cannot
+serve this method, so startup rejects `l2_provider = "geth"` and `"geth_local_witness"`.
 
 `rpc.pairs[*].sp1_verifier_rpc_url` and `rpc.pairs[*].sp1_verifier_address` are optional pair
 settings for hosted SP1 network verification. They point to the verifier-chain RPC and deployed
 Succinct verifier contract used after a network proof is fulfilled. This is separate from the Taiko
 Proposal verifier address used for proof registration and chain-spec data carried in proofs.
-
-For supported Taiko chain specs, `raiko2` can fall back to on-the-spot witness construction when
-the endpoint does not expose `debug_executionWitness`, but that path is materially slower.
 
 ## Preflight Concurrency
 
@@ -1617,19 +1604,15 @@ Preflight defaults are aligned with the old raiko hosted deployment shape:
   concurrency.
 - `PREFLIGHT_CHUNK_SIZE=8` splits proposal blocks into moderate batches.
 - `PREFLIGHT_CHUNK_CONCURRENCY=6` limits the number of chunks fetched at the same time.
-- `WITNESS_BATCH_SIZE=2` limits locally assembled geth witnesses inside each chunk.
 
 `PREFETCH_CHUNK_SIZE` is still accepted as an alias for old-raiko deployment compatibility.
 Increase these values only when the L2 RPC can sustain the additional concurrent state and witness
 traffic.
 
 Preflight retries retryable provider/RPC/IO failures inside the stage with exponential backoff.
-Invalid request/configuration errors and deterministic validation failures fail fast. The queue task
-timeout remains the outer deadline for all preflight attempts.
-
-If the upstream L2 does not expose that method and you need predictable proving latency, place
-[`zeth-rpc-proxy`](../bin/rpc-proxy) in front of it and point `rpc.pairs[*].l2_witness_rpc` at
-the proxy. If `l2_witness_rpc` is unset, the server falls back to `l2_rpc`.
+Invalid request/configuration errors and deterministic validation failures fail fast. This includes
+a proposal event that is missing from the requested L1 inclusion block. An inclusion block that the
+L1 node does not have yet is retried. There is no outer deadline for the attempts.
 
 ## Health and Readiness
 

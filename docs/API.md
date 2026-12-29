@@ -962,10 +962,8 @@ This key storage policy belongs to the standalone `raiko2-sgx-prover`, rather th
   preflight content-validation error. Prysm operators must deploy v7.1.8 or later before using this
   path.
 - `rpc.pairs[*].l2_rpc` is the canonical read/state RPC used for blocks and account/state proofs.
-- `rpc.pairs[*].l2_provider` selects the L2 execution-client family. It defaults to `reth`;
-  set it to `geth` when `l2_rpc`/`l2_witness_rpc` points at a geth endpoint with native
-  `debug_executionWitness`, or `geth_local_witness` when blocks and accounts come from a regular
-  geth endpoint and witnesses must always be assembled locally.
+- `rpc.pairs[*].l2_provider` defaults to `reth`, the only value the server accepts. Startup rejects
+  `geth` and `geth_local_witness` because geth cannot build witnesses for Shasta transaction lists.
 - `rpc.pairs[*].l2_witness_rpc` is optional. When set, witness/debug traffic uses that endpoint
   while the rest of the provider keeps using `l2_rpc`.
 - `prover.sp1.cycle_limit` is the default SP1 network request cycle limit. Optional
@@ -988,8 +986,6 @@ This key storage policy belongs to the standalone `raiko2-sgx-prover`, rather th
   chunks concurrently. Operators may override those values with `PREFLIGHT_CHUNK_SIZE`
   (`PREFETCH_CHUNK_SIZE` is accepted for old-raiko compatibility) and
   `PREFLIGHT_CHUNK_CONCURRENCY`.
-- On-the-spot local witness construction uses `WITNESS_BATCH_SIZE`, defaulting to `2` block
-  witnesses at a time per preflight chunk, to keep regular geth RPC endpoints from being flooded.
 - `queue.workers` defaults to `6`, aligned with the old raiko hosted proving concurrency. Each
   worker runs one queue task at a time; preflight chunk concurrency is controlled separately.
 - Preflight retries retryable provider/RPC/IO failures inside the preflight stage with
@@ -1001,14 +997,5 @@ This key storage policy belongs to the standalone `raiko2-sgx-prover`, rather th
   proving. This verifier is separate from the Taiko proposal verifier address in the chain spec.
 - Queue tasks use a renewable lease for worker ownership but no global wall-clock timeout. SP1
   network routes retry failed root tasks up to twenty times with a fixed five-minute delay.
-- `rpc.pairs[*].l2_witness_rpc` should ideally point to a witness-capable endpoint that supports
-  `debug_executionWitness`.
-- `l2_provider = "reth"` expects `debug_executionWitness` headers as RLP-encoded bytes.
-  `l2_provider = "geth"` expects geth's native witness response with JSON header objects.
-  `l2_provider = "geth_local_witness"` does not call `debug_executionWitness`; it executes the
-  block locally against RPC-backed state to build the witness.
-- Geth witness endpoints should run geth v1.17.2 or newer to include the upstream
-  `debug_executionWitness` corruption fix.
-- If the upstream L2 does not expose `debug_executionWitness` and predictable latency matters,
-  deploy `zeth-rpc-proxy` as a compatibility layer and point `rpc.pairs[*].l2_witness_rpc` at
-  that proxy.
+- `rpc.pairs[*].l2_witness_rpc`, or `l2_rpc` when it is unset, must be an alethia-reth node that
+  serves `debug_executionWitnessForTxList` for the proposal blocks. There is no fallback.

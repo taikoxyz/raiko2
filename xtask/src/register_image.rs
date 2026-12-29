@@ -416,7 +416,12 @@ fn read_verifier(
     // Prefer the active fork. Networks without an Unzen entry still use the Shasta verifiers.
     let (fork, verifiers) = ["UNZEN", "SHASTA"]
         .into_iter()
-        .find_map(|fork| Some((fork, spec.pointer(&format!("/verifier_address_forks/{fork}"))?)))
+        .find_map(|fork| {
+            Some((
+                fork,
+                spec.pointer(&format!("/verifier_address_forks/{fork}"))?,
+            ))
+        })
         .with_context(|| format!("missing {taiko_chain_spec} verifiers"))?;
     let address = verifiers
         .get(proof_type)

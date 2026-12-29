@@ -482,18 +482,16 @@ fn check_sp1_prover(config: &Config) -> Result<()> {
     let sp1 = &config.prover.sp1;
 
     if sp1_network_credentials_required(config) {
-        if matches!(sp1.mode, Sp1ExecutionMode::Prove) && sp1.verify {
-            for pair in config.rpc.resolved_pairs()? {
-                if sp1_effective_pair_config(sp1, &pair)
-                    .remote_verify
-                    .is_none()
-                {
-                    bail!(
-                        "sp1 network verification is not enabled for network pair {}",
-                        pair.key
-                    );
-                }
-            }
+        // Proposal requests, the only SP1 requests, always use the first pair.
+        if matches!(sp1.mode, Sp1ExecutionMode::Prove)
+            && sp1.verify
+            && let Some(pair) = config.rpc.resolved_pairs()?.first()
+            && sp1_effective_pair_config(sp1, pair).remote_verify.is_none()
+        {
+            bail!(
+                "sp1 network verification is not enabled for network pair {}",
+                pair.key
+            );
         }
         let private_key = std::env::var("NETWORK_PRIVATE_KEY")
             .context("NETWORK_PRIVATE_KEY must be set for sp1.prover=network")?;
@@ -889,5 +887,31 @@ mod tests {
             .as_deref(),
             Some("sp1-gpu-server unavailable (device 0: socket closed; device 1: start failed)")
         );
+    }
+
+    #[test]
+    fn only_the_pair_that_serves_proposals_needs_an_sp1_verifier() {
+        let mut config = Config::default();
+        set_routes(&mut config, "sp1/network");
+        let mut other = config.rpc.pairs[0].clone();
+        other.network = "taiko_dev".to_string();
+        other.l1_network = "taiko_dev_l1".to_string();
+        config.rpc.pairs[0].sp1_verifier_rpc_url = Some("https://verifier.example.com".to_string());
+        config.rpc.pairs[0].sp1_verifier_address =
+            Some("0x0000000000000000000000000000000000000001".to_string());
+        config.rpc.pairs.push(other);
+
+        // NETWORK_PRIVATE_KEY is checked after the verifier and can be unset here.
+        let verifier_error = |config: &Config| {
+            check_prover(config)
+                .err()
+                .map(|err| format_error_chain(&err))
+                .filter(|error| error.contains("sp1 network verification is not enabled"))
+        };
+        assert_eq!(verifier_error(&config), None);
+
+        config.rpc.pairs.reverse();
+        let error = verifier_error(&config).expect("the first pair has no verifier");
+        assert!(error.contains("taiko_dev/taiko_dev_l1"), "{error}");
     }
 }

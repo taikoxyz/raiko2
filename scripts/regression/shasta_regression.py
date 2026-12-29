@@ -33,17 +33,25 @@ def resolve_rpc_from_specs(specs: List[Dict], chain_name: str) -> Optional[str]:
     return None
 
 
-def preflight_chain_args(config: Dict) -> List[str]:
-    """Select each chain by its explicit ID, or by its name when the config has no ID."""
-    args = []
-    for chain, id_flag, name_flag in (
-        ("l2_chain", "--l2-chain-id", "--network"),
-        ("l1_chain", "--l1-chain-id", "--l1-network"),
-    ):
-        if config.get(f"{chain}_id"):
-            args += [id_flag, str(config[f"{chain}_id"])]
-        elif config.get(chain):
-            args += [name_flag, config[chain]]
+def resolve_chain_id_from_specs(specs: List[Dict], chain_name: str) -> Optional[int]:
+    for entry in specs:
+        if entry.get("name") == chain_name:
+            return entry.get("chain_id")
+    return None
+
+
+def preflight_chain_args(
+    l2_chain: Optional[str],
+    l2_chain_id: Optional[int],
+    l1_chain: Optional[str],
+    l1_chain_id: Optional[int],
+) -> List[str]:
+    """Select each chain by ID, or by name when neither the config nor its specs have an ID."""
+    args = ["--l2-chain-id", str(l2_chain_id)] if l2_chain_id else ["--network", l2_chain]
+    if l1_chain_id:
+        args += ["--l1-chain-id", str(l1_chain_id)]
+    elif l1_chain:
+        args += ["--l1-network", l1_chain]
     return args
 
 
@@ -521,6 +529,8 @@ def main() -> int:
     l2_chain = config.get("l2_chain")
     l1_rpc = config.get("l1_rpc")
     l2_rpc = config.get("l2_rpc")
+    l1_chain_id = config.get("l1_chain_id")
+    l2_chain_id = config.get("l2_chain_id")
     specs = None
     if chain_spec_list:
         try:
@@ -533,6 +543,10 @@ def main() -> int:
             l1_rpc = resolve_rpc_from_specs(specs, l1_chain)
         if l2_chain and not l2_rpc:
             l2_rpc = resolve_rpc_from_specs(specs, l2_chain)
+        if l1_chain and not l1_chain_id:
+            l1_chain_id = resolve_chain_id_from_specs(specs, l1_chain)
+        if l2_chain and not l2_chain_id:
+            l2_chain_id = resolve_chain_id_from_specs(specs, l2_chain)
     timeout = args.timeout or config.get("timeout_sec")
     proof_type = args.proof_type or config.get("proof_type") or "native"
 
@@ -635,7 +649,7 @@ def main() -> int:
     if not l1_rpc:
         logger.error("Missing l1_rpc in config or chain spec lookup.")
         return 2
-    if not (l2_chain or config.get("l2_chain_id")):
+    if not l2_chain_id and not l2_chain:
         logger.error("Missing l2_chain or l2_chain_id in config.")
         return 2
     incomplete_spans = [
@@ -683,7 +697,7 @@ def main() -> int:
             l2_end,
             preflight_l2_rpc,
             l1_rpc,
-            preflight_chain_args(config),
+            preflight_chain_args(l2_chain, l2_chain_id, l1_chain, l1_chain_id),
             proof_type,
         )
         if preflight.returncode != 0:

@@ -187,7 +187,7 @@ class TestPreflightCommand(unittest.TestCase):
 
 
 class TestPreflightChains(unittest.TestCase):
-    def preflight_command(self, config_path):
+    def chain_args(self, config_path):
         import shasta_regression
 
         proposal = {
@@ -210,30 +210,49 @@ class TestPreflightChains(unittest.TestCase):
                 contextlib.chdir(REGRESSION_DIR.parents[1]),
             ):
                 self.assertEqual(shasta_regression.main(), 0)
-            return run.call_args_list[0].args[0]
+            cmd = run.call_args_list[0].args[0]
+            flags = ("--network", "--l2-chain-id", "--l1-network", "--l1-chain-id")
+            return {flag: value for flag, value in zip(cmd, cmd[1:]) if flag in flags}
 
-    def test_checked_in_configs_select_the_chains_by_name(self):
+    def test_checked_in_configs_select_both_chains(self):
+        expected = {
+            "shasta_regression_devnet.json": {
+                "--network": "taiko_dev",
+                "--l1-chain-id": "32382",
+            },
+            "shasta_regression_hoodi.json": {
+                "--network": "taiko_hoodi",
+                "--l1-network": "hoodi",
+            },
+        }
         for path in sorted((REGRESSION_DIR / "config").glob("*.json")):
             with self.subTest(config=path.name):
-                config = json.loads(path.read_text())
-                cmd = self.preflight_command(path)
-                self.assertEqual(cmd[cmd.index("--network") + 1], config["l2_chain"])
-                self.assertEqual(cmd[cmd.index("--l1-network") + 1], config["l1_chain"])
+                self.assertEqual(self.chain_args(path), expected[path.name])
 
-    def test_explicit_chain_ids_need_no_names(self):
-        config = {
-            "l1_rpc": "http://l1",
-            "l2_rpc": "http://l2",
-            "l1_chain_id": 560048,
-            "l2_chain_id": 167013,
-        }
+    def test_chain_ids_from_the_config_or_its_specs_replace_names(self):
+        rpcs = {"l1_rpc": "http://l1", "l2_rpc": "http://l2"}
+        specs = [
+            {"name": "l1-mirror", "chain_id": 560048},
+            {"name": "hoodi-mirror", "chain_id": 167013},
+        ]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
-            path.write_text(json.dumps(config))
-            cmd = self.preflight_command(path)
-        self.assertEqual(cmd[cmd.index("--l2-chain-id") + 1], "167013")
-        self.assertEqual(cmd[cmd.index("--l1-chain-id") + 1], "560048")
-        self.assertNotIn("--network", cmd)
+            spec_path = Path(tmp) / "specs.json"
+            spec_path.write_text(json.dumps(specs))
+            for chains in (
+                {"l1_chain_id": 560048, "l2_chain_id": 167013},
+                {
+                    "chain_spec_list": str(spec_path),
+                    "l1_chain": "l1-mirror",
+                    "l2_chain": "hoodi-mirror",
+                },
+            ):
+                with self.subTest(chains=chains):
+                    path.write_text(json.dumps(rpcs | chains))
+                    self.assertEqual(
+                        self.chain_args(path),
+                        {"--l2-chain-id": "167013", "--l1-chain-id": "560048"},
+                    )
 
 
 class TestPreflightRpc(unittest.TestCase):

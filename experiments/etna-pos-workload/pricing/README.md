@@ -11,7 +11,7 @@ Run from this directory with a Python 3.11+ environment. The small example shows
 model can put the heavy block first while underestimating its cost enough to miss an alert.
 
 ```sh
-python -B -m unittest -v test_evaluate
+python -B -m unittest discover -s ../tests -p test_pricing.py -v
 (
   demo=$(mktemp)
   trap 'rm -f "$demo"' EXIT
@@ -30,6 +30,7 @@ and estimate are unsigned decimal integers. Use block PGU from a pinned executio
 for actual and predictions in the same unit for estimate. Never pass raw EVM gas as PGU.
 Keep the network, input identities, guest and SDK fixed across the comparison.
 
+You can repeat `--models` to extend the comparison. Each name must appear exactly once.
 The reader checks row shape throughout the file. Within the selected split it rejects
 duplicate model/height keys, inconsistent labels or folds, and any requested model that
 does not cover the union of heights. Each height appears in one fold per split. The report

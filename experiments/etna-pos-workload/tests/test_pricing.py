@@ -1,11 +1,13 @@
 import hashlib
 import io
 import json
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pricing"))
 from evaluate import evaluate, main
 
 
@@ -14,6 +16,14 @@ PAIR = b"s,f,2,A,10,8\ns,f,2,B,10,12\n"
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_multiple_reviews_with_a_tie_at_the_cutoff(self):
+        data = HEADER + b"s,f,10,A,21,14\ns,f,9,A,7,16\ns,f,2,A,13,14\ns,f,12,A,4,1\n"
+        result = evaluate(data, "s", ["A"], 10, 2)["results"]["A"]
+        self.assertEqual(result["budget"], {
+            "high_captured": 1, "low_reviewed": 1, "missed": 1, "missed_excess_pgu": 11,
+        })
+        self.assertEqual(result["reviews_to_find_all"], 3)
+
     def test_threshold_and_review_are_distinct(self):
         data = HEADER + b"s,f,2,A,16,12\ns,f,3,A,13,11\ns,f,5,A,19,9\n"
         result = evaluate(data, "s", ["A"], 10, 1)["results"]["A"]
@@ -73,6 +83,23 @@ class EvaluationTests(unittest.TestCase):
                 evaluate(HEADER + rows, "s", ["A", "B"], 10, 1)
         with self.assertRaises(ValueError):
             evaluate(PAIR, "s", ["A", "B"], 10, 1)
+
+    def test_repeated_model_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "controls.csv"
+            path.write_bytes(HEADER + PAIR)
+            args = [str(path), "--split", "s", "--threshold", "10", "--review-count", "1"]
+            with redirect_stdout(io.StringIO()) as out:
+                main(args + ["--models", "A", "--models", "B"])
+            report = json.loads(out.getvalue())
+            self.assertEqual(report["models"], ["A", "B"])
+            self.assertEqual(set(report["results"]), {"A", "B"})
+            for first, message in [("B", "unique"), ("C", "C missing")]:
+                with self.subTest(first=first), redirect_stdout(io.StringIO()) as out, \
+                        redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                    main(args + ["--models", first, "--models", "B"])
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn(message, err.getvalue())
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as directory:

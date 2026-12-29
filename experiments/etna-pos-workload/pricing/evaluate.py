@@ -116,7 +116,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("controls", type=Path)
     parser.add_argument("--split", required=True)
-    parser.add_argument("--models", nargs="+", required=True)
+    parser.add_argument("--models", nargs="+", action="extend", required=True)
     parser.add_argument("--threshold", type=unsigned, required=True, help="PGU per block")
     parser.add_argument("--review-count", type=unsigned, required=True, help="blocks per split")
     args = parser.parse_args(argv)

@@ -5,22 +5,27 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "${repo_root}"
 
 zero_oid="0000000000000000000000000000000000000000"
-scan_args=()
+pushed=()
+
+while read -r _local_ref local_oid _remote_ref _remote_oid; do
+  if [[ "${local_oid}" != "${zero_oid}" ]]; then
+    pushed+=("${local_oid}")
+  fi
+done
+
+if [[ "${#pushed[@]}" -eq 0 ]]; then
+  exit 0
+fi
 
 # Git passes the URL of the destination as the second argument.
 # Skip only the commits that the destination has. Another remote may hold commits that it lacks.
+# A tip that was never fetched is not in this repository, so rev-list ignores it.
 destination_tips="$(git ls-remote "$2" | cut -f1 | sed 's/^/^/')"
+commits="$(git rev-list --ignore-missing --stdin "${pushed[@]}" <<<"${destination_tips}")"
 
-while read -r _local_ref local_oid _remote_ref _remote_oid; do
-  if [[ "${local_oid}" == "${zero_oid}" ]]; then
-    continue
-  fi
-
-  # A tip that was never fetched is not in this repository, so rev-list ignores it.
-  commits="$(git rev-list --ignore-missing --stdin "${local_oid}" <<<"${destination_tips}")"
-  for commit in ${commits}; do
-    scan_args+=(--git-commit "${commit}")
-  done
+scan_args=()
+for commit in ${commits}; do
+  scan_args+=(--git-commit "${commit}")
 done
 
 if [[ "${#scan_args[@]}" -eq 0 ]]; then

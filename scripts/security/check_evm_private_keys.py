@@ -275,11 +275,11 @@ def scan_worktree_files(
 
 
 def commit_paths(root: Path, commit: str) -> list[str]:
-    # -c lists the files of a merge commit that differ from every parent.
+    # -c lists the files of a merge commit that differ from every parent. A submodule is no file.
     result = git(
         root,
         ["diff-tree", "--root", "-c", "--diff-filter=d", "--no-commit-id"]
-        + ["--name-only", "-r", "-z", commit],
+        + ["--ignore-submodules=all", "--name-only", "-r", "-z", commit],
     )
     return [item.decode() for item in result.stdout.split(b"\0") if item]
 

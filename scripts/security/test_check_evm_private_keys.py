@@ -106,6 +106,15 @@ class KeyScanTests(unittest.TestCase):
         result = self.scan("--git-commit", "HEAD")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_skips_a_submodule_but_scans_the_other_files(self):
+        # The commit of a submodule is not in the repository that uses it.
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendor")
+        self.git("commit", "--quiet", "-m", "submodule")
+        self.assertEqual(self.scan("--git-commit", "HEAD").returncode, 0)
+
+        self.git("rm", "--quiet", "--cached", "vendor")
+        self.assert_key_found(self.scan("--git-commit", self.commit("vendor", self.key_line)))
+
     def test_accepts_an_empty_range_without_scanning_the_worktree(self):
         (self.work / "untracked").write_text(self.key_line, encoding="utf-8")
         result = self.scan("--git-rev-range", "HEAD..HEAD")
@@ -153,6 +162,10 @@ class KeyScanTests(unittest.TestCase):
         self.git("push", "--quiet", "--no-verify", "origin", "main")
         self.commit("file", "clean")
         self.git("push", "--quiet", "../remote.git", "HEAD:new")
+
+    def test_push_accepts_a_deleted_ref(self):
+        self.git("push", "--quiet", "origin", "HEAD:old")
+        self.git("push", "--quiet", "origin", ":old")
 
     def test_push_accepts_clean_commits_over_an_unknown_remote_tip(self):
         other = self.clone("other")

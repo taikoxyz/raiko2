@@ -229,7 +229,8 @@ read cache. The host and RISC0 builds use the original crates.
 The build includes the patches in the SP1 fingerprint and rejects a changed engine pin.
 When updating either dependency, review the patches and run
 `cargo test --locked -p xtask-build-guest locked_sp1_guest_resolves_both_engine_overrides`
-before rebuilding. Use the `just` or `xtask` entrypoints above for SP1 guest compilation.
+and `scripts/guests/test_sp1_evm2_patch.sh` before rebuilding. Use the `just` or `xtask`
+entrypoints above for SP1 guest compilation.
 
 Verify both checked-in guest families without invoking Docker:
 

@@ -12,11 +12,12 @@ manifest="$(
 stage="$(mktemp -d)"
 trap 'rm -rf "${stage}"' EXIT
 cp -R "$(dirname "${manifest}")" "${stage}/evm2"
-cd "${stage}"
-git apply "${patches}/evm2.patch"
-cp "${patches}/deferred.rs" evm2/src/bytecode/deferred.rs
+git -C "${stage}" apply "${patches}/evm2.patch"
+cp "${patches}/deferred.rs" "${stage}/evm2/src/bytecode/deferred.rs"
 
+# Run from the repository so that its rust-toolchain.toml selects the compiler.
+cd "${root}"
 # The default features add native crypto libraries that the guest does not link.
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${root}/guests/sp1/target}" \
-  cargo test --locked --manifest-path evm2/Cargo.toml --lib \
+  cargo test --locked --manifest-path "${stage}/evm2/Cargo.toml" --lib \
   --no-default-features --features std,map-foldhash,parse

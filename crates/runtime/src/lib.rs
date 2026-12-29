@@ -2338,6 +2338,7 @@ impl RuntimeManager {
     }
 
     /// Completes exact deletion and runtime finalization for invalidations committed before a crash.
+    /// A record that cannot be deleted stays invalidated, which keeps its proof unreadable.
     pub async fn reconcile_invalidated_proof_artifacts(&self) -> Result<usize> {
         let invalidated = self
             .state
@@ -2351,29 +2352,29 @@ impl RuntimeManager {
         let mut deletions = stream::iter(invalidated)
             .map(|record| async move {
                 let expectation = record.expectation();
-                match self
+                let result = self
                     .finalize_proof_artifact_invalidation(&expectation)
-                    .await?
-                {
-                    ExactDeleteResult::Removed | ExactDeleteResult::Missing => {
-                        Ok(Some(expectation))
-                    }
-                    ExactDeleteResult::Stale => {
-                        anyhow::ensure!(
-                            self.proof_artifact_invalidation_is_stale(&expectation)
-                                .await?,
-                            "canonical proof changed while its exact invalidation remains authoritative"
-                        );
-                        Ok(None)
-                    }
-                }
+                    .await;
+                (expectation, result)
             })
             .buffer_unordered(INVALIDATED_ARTIFACT_RECONCILIATION_CONCURRENCY);
         let mut finalized = Vec::new();
-        while let Some(expectation) = deletions.next().await {
-            if let Some(expectation) = expectation? {
-                finalized.push(expectation);
-            }
+        while let Some((expectation, result)) = deletions.next().await {
+            let reason = match result {
+                Ok(ExactDeleteResult::Removed | ExactDeleteResult::Missing) => {
+                    finalized.push(expectation);
+                    continue;
+                }
+                Ok(ExactDeleteResult::Stale) => "the stored proof changed".to_string(),
+                Err(error) => format!("{error:#}"),
+            };
+            warn!(
+                network_pair = %expectation.key.network_pair,
+                pipeline = %expectation.key.pipeline_key,
+                proof_ref = %expectation.key.proof_ref,
+                reason,
+                "kept an invalidated proof artifact for periodic cleanup"
+            );
         }
         let finalized_state = self
             .finalize_terminal_task_retention_batch(&[], &finalized, &[])

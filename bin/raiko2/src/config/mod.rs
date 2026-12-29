@@ -165,9 +165,8 @@ impl Config {
                     etna.serves(pair)
                         && pair.l1_chain_id() == deployment.l1_chain_id
                         && pair.l2_chain_id() == deployment.l2_chain_id
-                        && pair.l2_provider == raiko2_provider::L2ProviderKind::Reth
                 }),
-                "prover.etna requires the built-in {}/{} RPC pair with Reth witnesses",
+                "prover.etna requires the built-in {}/{} RPC pair",
                 deployment.network,
                 deployment.l1_network
             );
@@ -1077,19 +1076,16 @@ execution_po2 = 24
     }
 
     #[test]
-    fn test_config_file_accepts_geth_l2_providers() {
-        for (value, provider) in [
-            ("geth", L2ProviderKind::Geth),
-            ("geth_local_witness", L2ProviderKind::GethLocalWitness),
-        ] {
+    fn test_config_file_rejects_geth_l2_providers() {
+        for value in ["geth", "geth_local_witness"] {
             let pair_fields = format!("{LOCAL_RPCS}l2_provider = \"{value}\"");
-            let config = load_config_toml(&config_toml(&pair_fields, "")).expect("config load");
-            let pair = config
-                .rpc
-                .resolve_pair("taiko_hoodi", "hoodi")
-                .expect("resolved pair");
+            let err = load_config_toml(&config_toml(&pair_fields, ""))
+                .expect_err("geth cannot serve tx-list witnesses");
 
-            assert_eq!(pair.l2_provider, provider);
+            assert!(
+                format!("{err:#}").contains("debug_executionWitnessForTxList"),
+                "unexpected error: {err:#}"
+            );
         }
     }
 

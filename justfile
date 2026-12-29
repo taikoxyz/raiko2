@@ -5,7 +5,7 @@ install-git-hooks:
     git config core.hooksPath .githooks
 
 check-secrets *args:
-    uv run --with cryptography --with eth-utils python scripts/security/check_evm_private_keys.py {{args}}
+    uv run --with cryptography --with eth-utils --with "eth-hash[pycryptodome]" python scripts/security/check_evm_private_keys.py {{args}}
 
 build-guest backend="all" *args:
     CARGO_PROFILE_RELEASE_OPT_LEVEL=1 \

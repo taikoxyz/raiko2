@@ -142,6 +142,12 @@ impl RpcConfig {
             if !pair.l2_spec.is_taiko() {
                 bail!("rpc pair {} must target a Taiko L2 network", pair.key);
             }
+            if pair.l2_provider != L2ProviderKind::Reth {
+                bail!(
+                    "rpc pair {} must use l2_provider = \"reth\": geth has no debug_executionWitnessForTxList",
+                    pair.key
+                );
+            }
         }
         Ok(pairs)
     }

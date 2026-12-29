@@ -7,6 +7,7 @@ x-raiko2-sgx-common: &raiko2-sgx-common
     args:
       GRAMINE_LOG_LEVEL: ${GRAMINE_LOG_LEVEL:-error}
       SGX_EDMM_ENABLE: ${SGX_EDMM_ENABLE:-false}
+      GRAMINE_ENCLAVE_KEY_SHA256: ${GRAMINE_ENCLAVE_KEY_SHA256:-}
     secrets:
       - source: gramine_enclave_key
         target: gramine_enclave_key

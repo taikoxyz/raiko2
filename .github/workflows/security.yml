@@ -26,6 +26,14 @@ jobs:
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
+      - name: test the scanner and the pre-push hook
+        run: >
+          uv run
+          --with cryptography
+          --with eth-utils
+          --with "eth-hash[pycryptodome]"
+          python scripts/security/test_check_evm_private_keys.py
+
       - name: scan EVM private keys
         run: >
           uv run

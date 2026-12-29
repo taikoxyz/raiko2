@@ -7,4 +7,5 @@ cd "${repo_root}"
 exec uv run \
   --with cryptography \
   --with eth-utils \
+  --with "eth-hash[pycryptodome]" \
   python scripts/security/check_evm_private_keys.py

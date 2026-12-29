@@ -361,11 +361,16 @@ or pass that exact directory. The config directory contains public lifecycle met
 RAIKO2_SGX_MODE=tee /opt/raiko2-sgx/bin/entrypoint.sh bootstrap
 ```
 
+Bootstrap creates the instance key once and never replaces an existing `priv.key`. To create a new
+instance, use an empty secrets directory and register the new address.
+
 Check the lifecycle state:
 
 ```bash
 RAIKO2_SGX_MODE=tee /opt/raiko2-sgx/bin/entrypoint.sh check
 ```
+
+The check fails when `priv.key` cannot be read or is not the key that `bootstrap.json` describes.
 
 Run the SGX sign server:
 
@@ -419,7 +424,7 @@ Quickstart:
 
 ```bash
 cp docker/.env.sgx.sample docker/.env.sgx
-$EDITOR docker/.env.sgx
+$EDITOR docker/.env.sgx   # set the enclave signing key and its digest
 docker compose --env-file docker/.env.sgx -f docker/docker-compose.sgx.yml --profile init up raiko2-sgx-init
 docker compose --env-file docker/.env.sgx -f docker/docker-compose.sgx.yml up raiko2-sgx
 ```
@@ -451,7 +456,10 @@ Operator notes:
   claim the Taiko release `mr_signer`; official Taiko-signed provider images are built by the
   protected GitHub Actions release workflow, which fetches the signing key through Workload Identity
   Federation and GCP Secret Manager. Do not commit signing keys.
-- `raiko2-sgx-init` is a one-shot bootstrap job.
+- Set `GRAMINE_ENCLAVE_KEY_SHA256` to the `sha256sum` of that key. The image build rejects any other
+  key.
+- `raiko2-sgx-init` is a one-shot bootstrap job. It fails when the secrets directory already holds a
+  `priv.key`.
 - `raiko2-sgx` is the long-running sign server.
 - The SGX image is signed during `Dockerfile.sgx` build, and tee startup reuses the baked
   manifest/signature artifacts.
@@ -546,6 +554,7 @@ Bootstrap both tee services:
 
 ```bash
 cp docker/.env.sgx.regression.sample docker/.env.sgx.regression
+$EDITOR docker/.env.sgx.regression   # set the enclave signing key and its digest
 docker compose --env-file docker/.env.sgx.regression -f docker/docker-compose.sgx.regression.yml --profile init up raiko2-sgx-init gaiko2-sgxgeth-init
 ```
 
@@ -681,7 +690,7 @@ Recommended sequence:
      --name "tee-attestation-manifest-${TAG}" \
      --dir "${RELEASE_DIR}"
 
-   export TEE_MANIFEST="${RELEASE_DIR}/tee-attestation-manifest-${TAG}/tee-attestation-manifest-${TAG}.json"
+   export TEE_MANIFEST="${RELEASE_DIR}/tee-attestation-manifest-${TAG}.json"
    test -s "${TEE_MANIFEST}"
    ```
 
@@ -1208,43 +1217,18 @@ Guest builds and image releases do not update verifier trust lists automatically
 When a checked-in guest ELF changes, register the new digests explicitly with `xtask`:
 
 ```bash
-# Registration defaults to the chain spec's SHASTA verifier entry, which is wrong on every network
-# that has activated Unzen. Derive the UNZEN verifiers and pass them explicitly. `jq -er` exits
-# non-zero when a network has no UNZEN verifier entry, so that case fails here instead of silently
-# registering against the wrong contract.
-NETWORK=taiko_hoodi        # or taiko_mainnet
 PROFILE=hoodi-shasta       # or mainnet-shasta
-SPEC=config/chain_spec_list_default.json
-
-RISC0_VERIFIER=$(jq -er --arg n "$NETWORK" \
-  '.[] | select(.name == $n) | .verifier_address_forks.UNZEN.RISC0' "$SPEC")
-SP1_VERIFIER=$(jq -er --arg n "$NETWORK" \
-  '.[] | select(.name == $n) | .verifier_address_forks.UNZEN.SP1' "$SPEC")
-echo "RISC0=$RISC0_VERIFIER SP1=$SP1_VERIFIER"   # both must be 0x... before continuing
 
 # Dry run. Previews exactly what the apply below sends.
-cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all \
-  --risc0-verifier "$RISC0_VERIFIER" \
-  --sp1-verifier "$SP1_VERIFIER"
+cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all
 
 # Apply.
-PRIVATE_KEY=0x... cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all \
-  --risc0-verifier "$RISC0_VERIFIER" \
-  --sp1-verifier "$SP1_VERIFIER" \
-  --apply
+PRIVATE_KEY=0x... cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all --apply
 ```
 
-> **Why the overrides are mandatory.** `resolve_profile` obtains both defaults from
-> `load_shasta_verifiers_from_chain_spec`, reading `/verifier_address_forks/SHASTA/<proof_type>`,
-> and `--risc0-verifier` / `--sp1-verifier` are the only things that override it
-> (`xtask/src/register_image.rs:335-347`). Running any `hoodi-shasta` or `mainnet-shasta` command
-> without them registers the guest digests against the Shasta verifier contracts. On `taiko_hoodi`
-> those are different addresses from the live Unzen ones, so the registration silently lands on the
-> obsolete contracts while the active verifiers stay unchanged. `taiko_mainnet` currently carries
-> identical addresses under both forks, so it is unaffected today, but that is incidental — the
-> `SHASTA` path is hardcoded for every profile. Fixing that hardcode is a code change tracked
-> separately.
-
+The profile takes the verifier addresses from the `UNZEN` entry of the Taiko chain spec, or from
+`SHASTA` when the network has no `UNZEN` entry. Use `--risc0-verifier` and `--sp1-verifier` to
+register on other contracts.
 
 Current behavior:
 
@@ -1569,13 +1553,15 @@ This is enforced in two places:
 - config validation for the server default route
 - request validation for hosted `sp1` proposal and aggregate requests
 
-Hosted `sp1.prover = "network"` verification is enabled per RPC pair, not globally. Set both:
+Hosted `sp1.prover = "network"` verification is enabled per RPC pair. Set both:
 
 - `rpc.pairs[*].sp1_verifier_rpc_url`
 - `rpc.pairs[*].sp1_verifier_address`
 
-to turn on remote verifier-contract checks for that pair. Leave them unset to keep a line closed
-without changing the rest of the endpoint posture.
+to turn on remote verifier-contract checks for that pair. A pair without them uses
+`prover.sp1.remote_verify` when it is set. The first pair serves the proposal requests, so startup
+fails when it has no verifier while SP1 network proving with verification is enabled. Other pairs
+can omit both settings.
 
 `verify = false` is no longer a supported hosted-API posture for production operation.
 
@@ -1601,29 +1587,17 @@ commitment, or a response that omits a requested versioned hash is a determinist
 content-validation failure and fails the task with a `Preflight` error. Upgrade or reconfigure the
 endpoint, then retry any failed task.
 
-`rpc.pairs[*].l2_rpc` should ideally point to a witness-capable endpoint that supports
-`debug_executionWitness` for the best latency envelope.
-
-`rpc.pairs[*].l2_provider` selects the L2 execution-client family. It defaults to `reth`, whose
-`debug_executionWitness` response carries RLP-encoded headers. Use `geth` for geth's native
-`debug_executionWitness` response, where headers are JSON objects.
-
-Use `geth_local_witness` for a regular geth L2 endpoint when `raiko2` should always build witnesses
-locally from RPC state instead of calling `debug_executionWitness`.
-
-For geth witness endpoints, run a version that includes the upstream `debug_executionWitness`
-corruption fix from geth v1.17.2 or newer.
-
 `rpc.pairs[*].l2_witness_rpc` is optional. When set, witness/debug traffic uses that endpoint
-while canonical chain data still comes from `rpc.pairs[*].l2_rpc`.
+while canonical chain data still comes from `rpc.pairs[*].l2_rpc`. For Shasta proposals, the
+endpoint that serves witnesses must be an alethia-reth node with `debug_executionWitnessForTxList`
+and proof history for the proposal blocks. See the
+[tx-list witness runbook](hoodi-txlist-witness-rollout.md). Geth cannot serve this method, so
+startup rejects `l2_provider = "geth"` and `"geth_local_witness"`.
 
-`rpc.pairs[*].sp1_verifier_rpc_url` and `rpc.pairs[*].sp1_verifier_address` are optional pair
-settings for hosted SP1 network verification. They point to the verifier-chain RPC and deployed
+`rpc.pairs[*].sp1_verifier_rpc_url` and `rpc.pairs[*].sp1_verifier_address` are pair settings for
+hosted SP1 network verification. They point to the verifier-chain RPC and deployed
 Succinct verifier contract used after a network proof is fulfilled. This is separate from the Taiko
 Proposal verifier address used for proof registration and chain-spec data carried in proofs.
-
-For supported Taiko chain specs, `raiko2` can fall back to on-the-spot witness construction when
-the endpoint does not expose `debug_executionWitness`, but that path is materially slower.
 
 ## Preflight Concurrency
 
@@ -1633,19 +1607,16 @@ Preflight defaults are aligned with the old raiko hosted deployment shape:
   concurrency.
 - `PREFLIGHT_CHUNK_SIZE=8` splits proposal blocks into moderate batches.
 - `PREFLIGHT_CHUNK_CONCURRENCY=6` limits the number of chunks fetched at the same time.
-- `WITNESS_BATCH_SIZE=2` limits locally assembled geth witnesses inside each chunk.
+- `WITNESS_BATCH_SIZE=2` limits the number of block witnesses in one RPC batch.
 
 `PREFETCH_CHUNK_SIZE` is still accepted as an alias for old-raiko deployment compatibility.
 Increase these values only when the L2 RPC can sustain the additional concurrent state and witness
 traffic.
 
 Preflight retries retryable provider/RPC/IO failures inside the stage with exponential backoff.
-Invalid request/configuration errors and deterministic validation failures fail fast. The queue task
-timeout remains the outer deadline for all preflight attempts.
-
-If the upstream L2 does not expose that method and you need predictable proving latency, place
-[`zeth-rpc-proxy`](../bin/rpc-proxy) in front of it and point `rpc.pairs[*].l2_witness_rpc` at
-the proxy. If `l2_witness_rpc` is unset, the server falls back to `l2_rpc`.
+Invalid request/configuration errors and deterministic validation failures fail fast. This includes
+a proposal event that is missing from the requested L1 inclusion block. An inclusion block that the
+L1 node does not have yet is retried. There is no outer deadline for the attempts.
 
 ## Health and Readiness
 

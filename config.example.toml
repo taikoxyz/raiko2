@@ -29,20 +29,21 @@ port = 8080
 # Explicitly allowed (network, l1_network) combinations for the hoodi-compatible API.
 # Canonical configs should declare RPC endpoints here.
 pairs = [
-  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "https://ethereum-hoodi-rpc.publicnode.com", beacon_rpc = "https://ethereum-hoodi-beacon-api.publicnode.com", l2_rpc = "https://rpc.hoodi.taiko.xyz", l2_provider = "geth_local_witness" },
+  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "https://ethereum-hoodi-rpc.publicnode.com", beacon_rpc = "https://ethereum-hoodi-beacon-api.publicnode.com", l2_rpc = "https://rpc.hoodi.taiko.xyz", l2_witness_rpc = "http://localhost:8545", sp1_verifier_rpc_url = "https://ethereum-rpc.publicnode.com", sp1_verifier_address = "0x3B6041173B80E77f038f3F2C0f9744f04837185e" },
+  # For Shasta proposals, l2_witness_rpc must be an alethia-reth node that serves
+  # debug_executionWitnessForTxList.
+  # The public Hoodi endpoint does not. When omitted, raiko2 sends witness requests to l2_rpc.
   # Optional: set beacon_rpc to override the L1 beacon endpoint used for Shasta blobs.
   # Its path prefix is preserved; query parameters and fragments on the base URL are not.
   # The endpoint must support /eth/v1/beacon/blobs/{slot};
   # the deprecated blob_sidecars route is not used. Prysm must be v7.1.8 or later.
   # When omitted, raiko2 uses the built-in beacon RPC from the resolved L1 chain spec.
-  # Optional: route witness/debug traffic to a dedicated L2 endpoint.
-  # l2_provider defaults to "reth". Set l2_provider = "geth" for geth native debug_executionWitness.
-  # Set l2_provider = "geth_local_witness" for a regular geth endpoint with locally assembled witnesses.
-  # { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "https://ethereum-hoodi-rpc.publicnode.com", l2_rpc = "https://rpc.hoodi.taiko.xyz", l2_provider = "geth", l2_witness_rpc = "https://rpc.hoodi.taiko.xyz" },
-  # Optional: enable hosted SP1 network verification for a specific pair.
-  # sp1_verifier_address is the Succinct SP1 PLONK gateway on L1, not the Taiko Shasta verifier.
-  # Leave these fields unset to keep that line closed.
-  # { network = "taiko_mainnet", l1_network = "ethereum", l1_rpc = "https://ethereum-rpc.publicnode.com", l2_rpc = "https://rpc.mainnet.taiko.xyz", l2_witness_rpc = "https://rpc.mainnet.taiko.xyz", sp1_verifier_rpc_url = "https://ethereum-rpc.publicnode.com", sp1_verifier_address = "0x3B6041173B80E77f038f3F2C0f9744f04837185e" },
+  # sp1_verifier_address is the Succinct SP1 PLONK gateway, not the Taiko Shasta verifier. raiko2
+  # calls it through sp1_verifier_rpc_url to check the PLONK proofs from the network. The gateway
+  # above is on Ethereum, because Hoodi has no contract at this address.
+  # The first pair serves the proposal requests. With prover.sp1.prover = "network" and
+  # verify = true, startup fails when neither this pair nor prover.sp1.remote_verify has a verifier.
+  # { network = "taiko_mainnet", l1_network = "ethereum", l1_rpc = "https://ethereum-rpc.publicnode.com", l2_rpc = "https://rpc.mainnet.taiko.xyz", l2_witness_rpc = "http://localhost:8545", sp1_verifier_rpc_url = "https://ethereum-rpc.publicnode.com", sp1_verifier_address = "0x3B6041173B80E77f038f3F2C0f9744f04837185e" },
 ]
 
 [rpc.client]
@@ -139,7 +140,7 @@ base_url = "http://127.0.0.1:8090"
 timeout_ms = 300000
 
 # Optional compact /v4/proof/etna admission on the main listener. Add the network's pair
-# under [[rpc.pairs]]: taiko_dev/taiko_dev_l1 or taiko_hoodi_dev/hoodi. For a server with
+# to rpc.pairs above: taiko_dev/taiko_dev_l1 or taiko_hoodi_dev/hoodi. For a server with
 # both forks, keep the Unzen default first for /v4/proof/proposal.
 # Build with etna-host. Supply the deployment addresses from the operator environment.
 # On an Etna-only server, set enabled = false in all five unused legacy
@@ -147,11 +148,7 @@ timeout_ms = 300000
 # An explicit prover-routes override excluding sgx/remote disables the Etna
 # route while retaining the Etna fork designation for this RPC pair.
 #
-# [[rpc.pairs]]
-# network = "taiko_dev"
-# l1_network = "taiko_dev_l1"
-# l1_rpc = { env = "ETNA_L1_RPC" }
-# l2_rpc = { env = "ETNA_L2_RPC" }
+# { network = "taiko_dev", l1_network = "taiko_dev_l1", l1_rpc = { env = "ETNA_L1_RPC" }, l2_rpc = { env = "ETNA_L2_RPC" } },
 #
 # [prover.etna]
 # network = "taiko_dev"

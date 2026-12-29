@@ -15,7 +15,7 @@ pub use crate::sp1_config::{
 };
 #[cfg(feature = "cuda")]
 pub use cuda::{cuda_device_failures, shutdown_cuda_devices, validate_cuda_server_binary};
-pub use types::{Sp1ExecutionMetadata, Sp1Response};
+pub use types::{Sp1CountMetadata, Sp1CycleMetadata, Sp1ExecutionMetadata, Sp1Response};
 
 use alloy::{providers::ProviderBuilder, sol};
 use alloy_primitives::{Address, B256, Bytes};
@@ -55,7 +55,7 @@ use tracing::info;
 use url::Url;
 
 use crate::{
-    GuestInputCodec, ProverProgress, ProverProgressObserver, build_shasta_aggregation_input,
+    ProverProgress, ProverProgressObserver, build_shasta_aggregation_input,
     ensure_shasta_proposal_input_matches_carry, parse_shasta_aggregation_input_hash,
     parse_shasta_proposal_input_hash, with_shasta_extra_data,
 };
@@ -664,14 +664,6 @@ const fn sp1_stage_name(stage: ProofStage) -> &'static str {
     }
 }
 
-impl GuestInputCodec<GuestInput> for Sp1Prover {
-    fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-        let bytes = bincode::serialize(input)
-            .map_err(|e| RaikoError::Guest(format!("Failed to serialize input: {e}")))?;
-        Ok(Bytes::from(bytes))
-    }
-}
-
 #[async_trait::async_trait]
 impl<B> crate::Prover<B> for Sp1Prover
 where
@@ -679,8 +671,10 @@ where
 {
     type GuestInput = GuestInput;
 
-    fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-        GuestInputCodec::encode(self, input, config)
+    fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+        let bytes = bincode::serialize(input)
+            .map_err(|e| RaikoError::Guest(format!("Failed to serialize input: {e}")))?;
+        Ok(Bytes::from(bytes))
     }
 
     async fn prove_encoded(

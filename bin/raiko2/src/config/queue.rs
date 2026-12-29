@@ -1,29 +1,18 @@
 use anyhow::{Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-const fn default_queue_maintenance_interval_ms() -> u64 {
-    200
-}
-
-/// Queue configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct QueueConfig {
-    #[serde(default = "default_queue_workers")]
     pub workers: usize,
-    #[serde(default = "default_queue_maintenance_interval_ms")]
     pub maintenance_interval_ms: u64,
-}
-
-const fn default_queue_workers() -> usize {
-    6
 }
 
 impl Default for QueueConfig {
     fn default() -> Self {
         Self {
-            workers: default_queue_workers(),
-            maintenance_interval_ms: default_queue_maintenance_interval_ms(),
+            workers: 6,
+            maintenance_interval_ms: 200,
         }
     }
 }

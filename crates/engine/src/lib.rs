@@ -16,9 +16,9 @@ pub mod tasks;
 pub mod worker;
 
 pub use tasks::{
-    AggregateProofInput, AggregationSource, AggregationTaskRequest, EncodedGuestInput,
-    EngineAggregationPlan, EngineExecutionPlan, EngineTaskId, EngineTaskKey, EtnaTaskRequest,
-    ProofArtifactRef, ProposalStage, ProposalTaskRequest, ProverTaskConfig,
+    AggregateProofInput, AggregationTaskRequest, EngineAggregationPlan, EngineExecutionPlan,
+    EngineTaskId, EngineTaskKey, EtnaTaskRequest, ProofArtifactRef, ProposalStage,
+    ProposalTaskRequest, ProverTaskConfig,
 };
 
 use std::sync::{
@@ -63,7 +63,7 @@ where
     S: PipelineSpec,
 {
     spec: S,
-    scheduler: Scheduler<EngineTask, EngineOutput<S::GuestInput>, EngineTaskKey>,
+    scheduler: Scheduler<EngineTask, EngineOutput, EngineTaskKey>,
     context: ProofContext,
     observer: Option<Arc<dyn EngineObserver>>,
     last_maintenance_success_ms: AtomicU64,
@@ -229,7 +229,7 @@ const fn durability_retry_policy() -> RetryPolicy {
 fn apply_execution_failure_policy(
     lease: &mut TaskLease<EngineTask, EngineTaskKey>,
     payload: &EngineTask,
-    execution_result: &Result<EngineOutput<impl Sized>, TaskExecutionError>,
+    execution_result: &Result<EngineOutput, TaskExecutionError>,
 ) {
     match execution_result {
         Err(TaskExecutionError::ProofPublication { proof, .. }) => {
@@ -249,15 +249,15 @@ fn apply_execution_failure_policy(
     }
 }
 
-fn should_notify_queue_task<I>(
+fn should_notify_queue_task(
     payload: &EngineTask,
-    execution_result: &Result<EngineOutput<I>, TaskExecutionError>,
+    execution_result: &Result<EngineOutput, TaskExecutionError>,
     recovered_output: bool,
 ) -> bool {
     recovered_output
         || !matches!(payload.publication_source(), EngineTask::Proposal { .. })
         || matches!(execution_result, Err(TaskExecutionError::Stage { .. }))
-        || matches!(execution_result, Ok(EngineOutput::Proof(_)))
+        || execution_result.is_ok()
         || execution_result
             .as_ref()
             .err()
@@ -270,10 +270,10 @@ fn should_notify_queue_task<I>(
             == Some(task_lease_lost_error().as_str())
 }
 
-fn log_execution_failure<I>(
+fn log_execution_failure(
     worker: &str,
     task: &EngineTask,
-    result: &Result<EngineOutput<I>, TaskExecutionError>,
+    result: &Result<EngineOutput, TaskExecutionError>,
 ) {
     if let Err(error) = result {
         tracing::warn!(worker, task = ?task, %error, "engine task failed");
@@ -634,59 +634,13 @@ where
     S::Backend: ProverBackend,
     S::Provider: Provider,
 {
-    const fn default_scheduler_config() -> SchedulerConfig {
-        SchedulerConfig {
-            lease_duration: Duration::from_mins(1),
-            retry: RetryPolicy::None,
-        }
-    }
-
-    pub fn new(spec: S, context: ProofContext) -> Self {
-        Self::with_store_and_scheduler_config(
-            spec,
-            context,
-            MemoryStore::new(),
-            Self::default_scheduler_config(),
-        )
-    }
-
-    pub fn with_store<Store>(spec: S, context: ProofContext, store: Store) -> Self
-    where
-        Store: raiko2_queue::TaskStore<EngineTask, EngineOutput<S::GuestInput>, EngineTaskKey>
-            + 'static,
-    {
-        Self::with_store_and_scheduler_config(
-            spec,
-            context,
-            store,
-            Self::default_scheduler_config(),
-        )
-    }
-
-    pub fn with_store_and_scheduler_config<Store>(
+    pub fn with_store_scheduler_config_and_observer(
         spec: S,
         context: ProofContext,
-        store: Store,
-        scheduler_config: SchedulerConfig,
-    ) -> Self
-    where
-        Store: raiko2_queue::TaskStore<EngineTask, EngineOutput<S::GuestInput>, EngineTaskKey>
-            + 'static,
-    {
-        Self::with_store_scheduler_config_and_observer(spec, context, store, scheduler_config, None)
-    }
-
-    pub fn with_store_scheduler_config_and_observer<Store>(
-        spec: S,
-        context: ProofContext,
-        store: Store,
+        store: MemoryStore<EngineTask, EngineOutput, EngineTaskKey>,
         scheduler_config: SchedulerConfig,
         observer: Option<Arc<dyn EngineObserver>>,
-    ) -> Self
-    where
-        Store: raiko2_queue::TaskStore<EngineTask, EngineOutput<S::GuestInput>, EngineTaskKey>
-            + 'static,
-    {
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 spec,
@@ -863,9 +817,7 @@ where
             }
             let mut dependencies = Vec::new();
             for input in &aggregate.inputs {
-                let AggregateProofInput::PendingProofArtifact { dependency, .. } = input else {
-                    continue;
-                };
+                let dependency = &input.dependency;
                 match &dependency.0 {
                     EngineTaskKey::Proposal { pipeline, .. }
                         if *pipeline == self.inner.spec.pipeline_key()
@@ -893,7 +845,7 @@ where
                     priority: AGGREGATION_TASK_PRIORITY,
                     payload: EngineTask::Aggregate {
                         request: aggregate.request,
-                        source: AggregationSource::Inputs(aggregate.inputs),
+                        inputs: aggregate.inputs,
                     },
                 },
                 dependencies,
@@ -916,7 +868,7 @@ where
     pub async fn get(
         &self,
         id: EngineTaskId,
-    ) -> Result<Option<TaskView<EngineOutput<S::GuestInput>, EngineTaskKey>>, TaskStoreError> {
+    ) -> Result<Option<TaskView<EngineOutput, EngineTaskKey>>, TaskStoreError> {
         self.inner.scheduler.get(id).await
     }
 
@@ -928,13 +880,6 @@ where
         id: EngineTaskId,
     ) -> Result<Option<TaskViewState<EngineTaskKey>>, TaskStoreError> {
         self.inner.scheduler.get_state(id).await
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error if task store cannot list tasks.
-    pub async fn list_tasks(&self) -> Result<Vec<TaskViewState<EngineTaskKey>>, TaskStoreError> {
-        self.inner.scheduler.list().await
     }
 
     async fn attach_execution(
@@ -981,10 +926,10 @@ where
         lease: &mut TaskLease<EngineTask, EngineTaskKey>,
         payload: &EngineTask,
         terminal_observer_task: &mut EngineTask,
-        execution_result: &mut Result<EngineOutput<S::GuestInput>, TaskExecutionError>,
+        execution_result: &mut Result<EngineOutput, TaskExecutionError>,
         execution_permit: &TaskExecutionPermit,
     ) -> Result<Option<ProofCompletionPermit>, TaskStoreError> {
-        let Ok(EngineOutput::Proof(proof)) = execution_result else {
+        let Ok(proof) = execution_result else {
             return Ok(None);
         };
         *terminal_observer_task = proof_observer_task(&lease.id, payload);
@@ -1037,14 +982,17 @@ where
         &self,
         id: &EngineTaskId,
         task: &EngineTask,
-        execution_result: &mut Result<EngineOutput<S::GuestInput>, TaskExecutionError>,
+        execution_result: &mut Result<EngineOutput, TaskExecutionError>,
         permit: Option<&ProofCompletionPermit>,
         execution_permit: &TaskExecutionPermit,
     ) {
         let Ok(output) = execution_result else {
             return;
         };
-        let success = task_success_from_output(output);
+        let success = EngineTaskSuccess::Proof {
+            stage: output.stage,
+            proof: output.output.clone(),
+        };
         if let Err(error) = notify_stage_succeeded(
             self.inner.observer.as_ref(),
             id,
@@ -1055,24 +1003,19 @@ where
         )
         .await
         {
-            *execution_result = Err(match (success, error) {
-                (EngineTaskSuccess::Proof { .. }, EngineObserverError::ProofInvalidated(error)) => {
+            *execution_result = Err(match error {
+                EngineObserverError::ProofInvalidated(error) => {
                     TaskExecutionError::ProofInvalidated(error)
                 }
-                (
-                    EngineTaskSuccess::Proof { proof, .. },
-                    EngineObserverError::ProofPublication(error)
-                    | EngineObserverError::RuntimeSync(error)
-                    | EngineObserverError::RuntimeInactive(error)
-                    | EngineObserverError::ProgressRejected(error),
-                ) => TaskExecutionError::ProofPublication {
-                    error,
-                    proof: Box::new(proof),
-                },
-                (
-                    EngineTaskSuccess::GuestInput { .. } | EngineTaskSuccess::EncodedInput { .. },
-                    error,
-                ) => error.into(),
+                EngineObserverError::ProofPublication(error)
+                | EngineObserverError::RuntimeSync(error)
+                | EngineObserverError::RuntimeInactive(error)
+                | EngineObserverError::ProgressRejected(error) => {
+                    TaskExecutionError::ProofPublication {
+                        error,
+                        proof: Box::new(output.output.clone()),
+                    }
+                }
             });
         }
     }
@@ -1138,10 +1081,7 @@ where
         worker: &str,
         execution_permit: &Arc<TaskExecutionPermit>,
         permit_error: Option<EngineObserverError>,
-    ) -> (
-        Result<EngineOutput<S::GuestInput>, TaskExecutionError>,
-        bool,
-    ) {
+    ) -> (Result<EngineOutput, TaskExecutionError>, bool) {
         if let Some(error) = permit_error {
             return (Err(error.into()), false);
         }
@@ -1387,20 +1327,6 @@ where
         Ok(true)
     }
 
-    pub fn start_workers(&self, concurrency: usize)
-    where
-        S: 'static,
-        S::Prover: Prover<S::Backend, GuestInput = S::GuestInput> + 'static,
-        S::Backend: ProverBackend + 'static,
-        S::Provider: Provider + 'static,
-    {
-        let config = WorkerConfig {
-            concurrency,
-            ..WorkerConfig::default()
-        };
-        self.register_worker_group(crate::worker::spawn_workers(self.clone(), &config));
-    }
-
     pub fn start_workers_with_maintenance_interval(
         &self,
         concurrency: usize,
@@ -1466,49 +1392,13 @@ where
         groups.iter().all(|group| group.all_alive())
     }
 
-    async fn get_guest_input(
-        &self,
-        id: EngineTaskId,
-        expected_stage: PipelineStage,
-        task_name: &str,
-    ) -> Result<S::GuestInput, String> {
-        let view = self
-            .get_view_or_err(id, || format!("missing {task_name} task"))
-            .await?;
-
-        match view.state {
-            TaskState::Succeeded {
-                output: EngineOutput::GuestInput(input),
-            } => {
-                if input.stage == expected_stage {
-                    Ok(input.output)
-                } else {
-                    let err = match expected_stage {
-                        PipelineStage::Preflight => {
-                            "preflight task did not produce preflight output"
-                        }
-                        PipelineStage::Validation => {
-                            "input task did not produce validated GuestInput"
-                        }
-                        _ => "input task did not produce expected stage output",
-                    };
-                    Err(err.to_string())
-                }
-            }
-            TaskState::Succeeded { .. } => {
-                Err(format!("{task_name} task did not produce GuestInput"))
-            }
-            _ => Err(format!("{task_name} task not completed")),
-        }
-    }
-
     async fn execute_with_task_controls(
         &self,
         task_id: &EngineTaskId,
         lease: &raiko2_queue::TaskLease<EngineTask, EngineTaskKey>,
         payload: EngineTask,
         execution_permit: Arc<TaskExecutionPermit>,
-    ) -> Result<EngineOutput<S::GuestInput>, TaskExecutionError> {
+    ) -> Result<EngineOutput, TaskExecutionError> {
         #[cfg(feature = "etna-host")]
         if let EngineTask::Etna { request, .. } = payload {
             let blocking = Arc::new(tokio::sync::Mutex::new(()));
@@ -1539,10 +1429,8 @@ where
     async fn execute_under_lease(
         &self,
         lease: &TaskLease<EngineTask, EngineTaskKey>,
-        execute: impl std::future::Future<
-            Output = Result<EngineOutput<S::GuestInput>, TaskExecutionError>,
-        >,
-    ) -> Result<EngineOutput<S::GuestInput>, TaskExecutionError> {
+        execute: impl std::future::Future<Output = Result<EngineOutput, TaskExecutionError>>,
+    ) -> Result<EngineOutput, TaskExecutionError> {
         let interrupted =
             self.wait_lease_interruption(&lease.id, &lease.lease_token, lease.attempt);
         tokio::pin!(execute);
@@ -1564,7 +1452,7 @@ where
         &self,
         task_id: &EngineTaskId,
         task: &EngineTask,
-    ) -> Result<Option<EngineOutput<S::GuestInput>>, TaskExecutionError> {
+    ) -> Result<Option<EngineOutput>, TaskExecutionError> {
         let Some(observer) = &self.inner.observer else {
             return Ok(None);
         };
@@ -1579,9 +1467,7 @@ where
             EngineTask::Aggregate { .. } => PipelineStage::Aggregate,
             _ => PipelineStage::Prove,
         };
-        Ok(Some(EngineOutput::Proof(Box::new(
-            PipelineStageResult::new(stage, proof),
-        ))))
+        Ok(Some(PipelineStageResult::new(stage, proof)))
     }
 
     async fn wait_lease_interruption(
@@ -1613,74 +1499,16 @@ where
         }
     }
 
-    async fn get_view_or_err(
-        &self,
-        id: EngineTaskId,
-        missing_msg: impl FnOnce() -> String,
-    ) -> Result<TaskView<EngineOutput<S::GuestInput>, EngineTaskKey>, String> {
-        self.inner
-            .scheduler
-            .get(id)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(missing_msg)
-    }
-
-    async fn get_encoded_input(&self, id: EngineTaskId) -> Result<EncodedGuestInput, String> {
-        let view = self
-            .get_view_or_err(id, || "missing input task".to_string())
-            .await?;
-
-        match view.state {
-            TaskState::Succeeded {
-                output: EngineOutput::EncodedInput(input),
-            } => {
-                if input.stage == PipelineStage::Encode {
-                    Ok(input.output)
-                } else {
-                    Err("input task did not produce encoded GuestInput".to_string())
-                }
-            }
-            TaskState::Succeeded { .. } => {
-                Err("input task did not produce encoded input".to_string())
-            }
-            _ => Err("input task not completed".to_string()),
-        }
-    }
-
-    async fn get_proof_artifact(
-        &self,
-        artifact: ProofArtifactRef,
-    ) -> Result<raiko2_primitives::Proof, String> {
+    async fn get_proof_artifact(&self, artifact: &ProofArtifactRef) -> Result<Proof, String> {
         let observer = self
             .inner
             .observer
             .as_ref()
             .ok_or_else(|| "proof artifact resolver is not configured".to_string())?;
         observer
-            .load_proof_artifact(&artifact)
+            .load_proof_artifact(artifact)
             .await?
             .ok_or_else(|| format!("proof artifact {} is missing", artifact.proof_ref))
-    }
-
-    async fn resolve_aggregation_source(
-        &self,
-        source: AggregationSource,
-    ) -> Result<Vec<raiko2_primitives::Proof>, String> {
-        match source {
-            AggregationSource::Inputs(inputs) => {
-                let mut proofs = Vec::with_capacity(inputs.len());
-                for input in inputs {
-                    match input {
-                        AggregateProofInput::ProofArtifact(artifact)
-                        | AggregateProofInput::PendingProofArtifact { artifact, .. } => {
-                            proofs.push(self.get_proof_artifact(artifact).await?);
-                        }
-                    }
-                }
-                Ok(proofs)
-            }
-        }
     }
 
     async fn execute_input_stage<T>(
@@ -1733,7 +1561,7 @@ where
         request: ProposalTaskRequest,
         worker: &str,
         execution_permit: &Arc<TaskExecutionPermit>,
-    ) -> Result<EngineOutput<S::GuestInput>, TaskExecutionError> {
+    ) -> Result<EngineOutput, TaskExecutionError> {
         let ctx = self.context_for_proposal(&request);
         let pipeline = Pipeline::new(&self.inner.spec);
 
@@ -1812,62 +1640,21 @@ where
             Err(error) => return Err(TaskExecutionError::stage(error, encode_task)),
         };
 
-        self.prove_proposal_encoded(
-            task_id,
-            request,
-            task_id.clone(),
-            encoded.output,
-            worker,
-            execution_permit,
-        )
-        .await
-    }
-
-    async fn prove_proposal(
-        &self,
-        task_id: &EngineTaskId,
-        request: ProposalTaskRequest,
-        input_task: EngineTaskId,
-        execution_permit: &Arc<TaskExecutionPermit>,
-    ) -> Result<EngineOutput<S::GuestInput>, String> {
-        let progress_task = EngineTask::ProveProposal {
-            request: request.clone(),
-            input_task: input_task.clone(),
-        };
-        // Keep dependency output until downstream completes.
-        let encoded = self.get_encoded_input(input_task).await?;
-        let ctx = self.context_for_proposal(&request);
-
-        let proof = self
-            .inner
-            .spec
-            .prover()
-            .prove_encoded_with_observer(
-                encoded,
-                &ctx.config,
-                self.inner.spec.backend(),
-                self.progress_observer(task_id, &progress_task, execution_permit),
-            )
+        self.prove_proposal_encoded(task_id, request, encoded.output, worker, execution_permit)
             .await
-            .map_err(|e| e.to_string())?;
-        Ok(EngineOutput::Proof(Box::new(PipelineStageResult::new(
-            PipelineStage::Prove,
-            proof,
-        ))))
     }
 
     async fn prove_proposal_encoded(
         &self,
         task_id: &EngineTaskId,
         request: ProposalTaskRequest,
-        input_task: EngineTaskId,
-        encoded: EncodedGuestInput,
+        encoded: alloy_primitives::Bytes,
         worker: &str,
         execution_permit: &Arc<TaskExecutionPermit>,
-    ) -> Result<EngineOutput<S::GuestInput>, TaskExecutionError> {
+    ) -> Result<EngineOutput, TaskExecutionError> {
         let progress_task = EngineTask::ProveProposal {
             request: request.clone(),
-            input_task,
+            input_task: task_id.clone(),
         };
         notify_stage_started(
             self.inner.observer.as_ref(),
@@ -1894,10 +1681,7 @@ where
             Ok(proof) => proof,
             Err(error) => return Err(TaskExecutionError::stage(error, progress_task)),
         };
-        Ok(EngineOutput::Proof(Box::new(PipelineStageResult::new(
-            PipelineStage::Prove,
-            proof,
-        ))))
+        Ok(PipelineStageResult::new(PipelineStage::Prove, proof))
     }
 
     #[cfg(feature = "etna-host")]
@@ -1968,7 +1752,7 @@ where
         worker: &str,
         permit: &Arc<TaskExecutionPermit>,
         blocking: &Arc<tokio::sync::Mutex<()>>,
-    ) -> Result<EngineOutput<S::GuestInput>, TaskExecutionError> {
+    ) -> Result<EngineOutput, TaskExecutionError> {
         use raiko2_prover::remote_prover::ETNA_NATIVE_STACK_BYTES;
 
         let stage = |stage| EngineTask::Etna {
@@ -2061,10 +1845,7 @@ where
             .prove_etna_encoded(encoded.output)
             .await
             .map_err(|error| TaskExecutionError::etna(&error, &prove))?;
-        Ok(EngineOutput::Proof(Box::new(PipelineStageResult::new(
-            PipelineStage::Prove,
-            proof,
-        ))))
+        Ok(PipelineStageResult::new(PipelineStage::Prove, proof))
     }
 
     async fn execute(
@@ -2073,7 +1854,7 @@ where
         task: EngineTask,
         worker: &str,
         execution_permit: Arc<TaskExecutionPermit>,
-    ) -> Result<EngineOutput<S::GuestInput>, TaskExecutionError> {
+    ) -> Result<EngineOutput, TaskExecutionError> {
         match task {
             EngineTask::Etna { .. } => Err(TaskExecutionError::ProofInvalidated(
                 "Etna task requires the Etna worker path".to_owned(),
@@ -2082,64 +1863,19 @@ where
                 self.execute_proposal(task_id, request, worker, &execution_permit)
                     .await
             }
-            EngineTask::Preflight { request } => {
-                let ctx = self.context_for_proposal(&request);
-                let pipeline = Pipeline::new(&self.inner.spec);
-                pipeline
-                    .preflight(&ctx)
-                    .await
-                    .map(|input| EngineOutput::GuestInput(Box::new(input)))
-                    .map_err(|e| TaskExecutionError::from(e.to_string()))
-            }
-            EngineTask::Validate {
-                request,
-                preflight_task,
-            } => {
-                let preflight_input = self
-                    .get_guest_input(preflight_task, PipelineStage::Preflight, "preflight")
-                    .await?;
-
-                let ctx = self.context_for_proposal(&request);
-                let pipeline = Pipeline::new(&self.inner.spec);
-                let validated = pipeline
-                    .validate(&ctx, preflight_input)
-                    .map_err(|e| e.to_string())?;
-                Ok(EngineOutput::GuestInput(Box::new(validated)))
-            }
-            EngineTask::Encode {
-                request,
-                input_task,
-            } => {
-                let guest_input = self
-                    .get_guest_input(input_task, PipelineStage::Validation, "input")
-                    .await?;
-
-                let ctx = self.context_for_proposal(&request);
-                let encoded = self
-                    .inner
-                    .spec
-                    .prover()
-                    .encode(&guest_input, &ctx.config)
-                    .map_err(|e| e.to_string())?;
-
-                Ok(EngineOutput::EncodedInput(Box::new(
-                    PipelineStageResult::new(PipelineStage::Encode, encoded),
-                )))
-            }
-            EngineTask::ProveProposal {
-                request,
-                input_task,
-            } => self
-                .prove_proposal(task_id, request, input_task, &execution_permit)
-                .await
-                .map_err(TaskExecutionError::from),
-            EngineTask::Aggregate { request, source } => {
+            EngineTask::Preflight { .. }
+            | EngineTask::Validate { .. }
+            | EngineTask::Encode { .. }
+            | EngineTask::ProveProposal { .. } => Err(TaskExecutionError::ProofInvalidated(
+                "stage labels are not executable tasks".to_owned(),
+            )),
+            EngineTask::Aggregate { request, inputs } => {
                 let ctx = self.context_for_aggregation(&request);
-                let progress_task = EngineTask::Aggregate {
-                    request: request.clone(),
-                    source: source.clone(),
-                };
-                let proofs = self.resolve_aggregation_source(source).await?;
+                let mut proofs = Vec::with_capacity(inputs.len());
+                for input in &inputs {
+                    proofs.push(self.get_proof_artifact(&input.artifact).await?);
+                }
+                let progress_task = EngineTask::Aggregate { request, inputs };
                 let proof = self
                     .inner
                     .spec
@@ -2152,10 +1888,7 @@ where
                     )
                     .await
                     .map_err(|e| e.to_string())?;
-                Ok(EngineOutput::Proof(Box::new(PipelineStageResult::new(
-                    PipelineStage::Aggregate,
-                    proof,
-                ))))
+                Ok(PipelineStageResult::new(PipelineStage::Aggregate, proof))
             }
             EngineTask::PublishProof { proof, .. } => {
                 let stage = match &task_id.0 {
@@ -2164,22 +1897,9 @@ where
                     }
                     EngineTaskKey::Aggregate { .. } => PipelineStage::Aggregate,
                 };
-                Ok(EngineOutput::Proof(Box::new(PipelineStageResult::new(
-                    stage, *proof,
-                ))))
+                Ok(PipelineStageResult::new(stage, *proof))
             }
         }
-    }
-}
-
-fn task_success_from_output<I>(output: &EngineOutput<I>) -> EngineTaskSuccess {
-    match output {
-        EngineOutput::GuestInput(input) => EngineTaskSuccess::GuestInput { stage: input.stage },
-        EngineOutput::EncodedInput(input) => EngineTaskSuccess::EncodedInput { stage: input.stage },
-        EngineOutput::Proof(proof) => EngineTaskSuccess::Proof {
-            stage: proof.stage,
-            proof: proof.output.clone(),
-        },
     }
 }
 
@@ -2244,23 +1964,23 @@ mod tests {
 
     use alloy_primitives::Bytes;
     use raiko2_pipeline::{
-        NoopManifestBuilder, NoopValidation, PipelineKey, PipelineSpec, Preflight, ProofStage,
-        ProverBackend,
+        NoopValidation, PipelineKey, PipelineSpec, PipelineStage, PipelineStageResult, Preflight,
+        ProofStage, ProverBackend,
     };
     use raiko2_primitives::{
         AggregationGuestInput, Proof, ProofContext, ProofRequest, ProverConfig, RaikoError,
         RaikoResult,
     };
     use raiko2_primitives_shasta::GuestInput;
-    use raiko2_prover::{GuestInputCodec, Prover};
+    use raiko2_prover::Prover;
     use raiko2_provider::Provider;
     use raiko2_queue::{
-        AttachOutcome, DetachMode, RetryPolicy, RootOwner, SchedulerConfig, TaskState,
+        AttachOutcome, DetachMode, MemoryStore, RetryPolicy, RootOwner, SchedulerConfig, TaskState,
     };
 
     use crate::tasks::{
-        AggregateProofInput, AggregationTaskRequest, EngineOutput, ProofArtifactRef,
-        ProposalTaskRequest, ProverTaskConfig,
+        AggregateProofInput, AggregationTaskRequest, ProofArtifactRef, ProposalTaskRequest,
+        ProverTaskConfig,
     };
     use crate::{
         AbortOnDropTask, Engine, EngineAggregationPlan, EngineExecutionPlan, EngineObserver,
@@ -2550,18 +2270,12 @@ mod tests {
 
     struct MockProver;
 
-    impl GuestInputCodec<GuestInput> for MockProver {
-        fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
-        }
-    }
-
     #[async_trait::async_trait]
     impl Prover<TestBackend> for MockProver {
         type GuestInput = GuestInput;
 
-        fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-            GuestInputCodec::encode(self, input, config)
+        fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
         }
 
         async fn prove_encoded(
@@ -2603,18 +2317,12 @@ mod tests {
         proof_runs: Arc<AtomicUsize>,
     }
 
-    impl GuestInputCodec<GuestInput> for CountingProver {
-        fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
-        }
-    }
-
     #[async_trait::async_trait]
     impl Prover<TestBackend> for CountingProver {
         type GuestInput = GuestInput;
 
-        fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-            GuestInputCodec::encode(self, input, config)
+        fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
         }
 
         async fn prove_encoded(
@@ -2642,18 +2350,12 @@ mod tests {
 
     struct FailingProver;
 
-    impl GuestInputCodec<GuestInput> for FailingProver {
-        fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
-        }
-    }
-
     #[async_trait::async_trait]
     impl Prover<TestBackend> for FailingProver {
         type GuestInput = GuestInput;
 
-        fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-            GuestInputCodec::encode(self, input, config)
+        fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
         }
 
         async fn prove_encoded(
@@ -2675,58 +2377,16 @@ mod tests {
         }
     }
 
-    struct SlowProver;
-
-    impl GuestInputCodec<GuestInput> for SlowProver {
-        fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl Prover<TestBackend> for SlowProver {
-        type GuestInput = GuestInput;
-
-        fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-            GuestInputCodec::encode(self, input, config)
-        }
-
-        async fn prove_encoded(
-            &self,
-            _input: Bytes,
-            _config: &ProverConfig,
-            _backend: &TestBackend,
-        ) -> RaikoResult<Proof> {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            Ok(Proof::default())
-        }
-
-        async fn aggregate(
-            &self,
-            _input: AggregationGuestInput,
-            _config: &ProverConfig,
-            _backend: &TestBackend,
-        ) -> RaikoResult<Proof> {
-            Ok(Proof::default())
-        }
-    }
-
     struct SignalledSlowProver {
         started: tokio::sync::mpsc::UnboundedSender<u64>,
-    }
-
-    impl GuestInputCodec<GuestInput> for SignalledSlowProver {
-        fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
-        }
     }
 
     #[async_trait::async_trait]
     impl Prover<TestBackend> for SignalledSlowProver {
         type GuestInput = GuestInput;
 
-        fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-            GuestInputCodec::encode(self, input, config)
+        fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+            Ok(Bytes::from(input.taiko.proposal_id.to_le_bytes().to_vec()))
         }
 
         async fn prove_encoded(
@@ -2823,7 +2483,6 @@ mod tests {
         }
     }
     const NOOP_VALIDATION: NoopValidation<GuestInput> = NoopValidation::new();
-    const NOOP_MANIFEST: NoopManifestBuilder = NoopManifestBuilder;
 
     #[async_trait::async_trait]
     impl<Pv> Preflight for TestSpec<Pv>
@@ -2850,7 +2509,6 @@ mod tests {
         type GuestInput = GuestInput;
         type Preflight = Self;
         type Validation = NoopValidation<GuestInput>;
-        type ManifestBuilder = NoopManifestBuilder;
         type Prover = Pv;
         type Backend = TestBackend;
         type Provider = MockProvider;
@@ -2877,10 +2535,6 @@ mod tests {
 
         fn validation(&self) -> &Self::Validation {
             &NOOP_VALIDATION
-        }
-
-        fn manifest_builder(&self) -> &Self::ManifestBuilder {
-            &NOOP_MANIFEST
         }
     }
 
@@ -2944,18 +2598,14 @@ mod tests {
         }
     }
 
-    fn proof_artifact(proof_ref: &str) -> ProofArtifactRef {
-        ProofArtifactRef {
-            network_pair: "taiko_dev/ethereum".to_string(),
-            pipeline_key: PipelineKey::ShastaNative,
-            route: PipelineKey::ShastaNative.route(),
-            proof_ref: proof_ref.to_string(),
-        }
-    }
-
     fn pending_proof_input(proof_ref: &str, dependency: EngineTaskId) -> AggregateProofInput {
-        AggregateProofInput::PendingProofArtifact {
-            artifact: proof_artifact(proof_ref),
+        AggregateProofInput {
+            artifact: ProofArtifactRef {
+                network_pair: "taiko_dev/ethereum".to_string(),
+                pipeline_key: PipelineKey::ShastaNative,
+                route: PipelineKey::ShastaNative.route(),
+                proof_ref: proof_ref.to_string(),
+            },
             dependency: Box::new(dependency),
         }
     }
@@ -3001,13 +2651,30 @@ mod tests {
         }};
     }
 
-    fn network_test_engine(scheduler_config: SchedulerConfig) -> Engine<TestSpec<MockProver>> {
-        Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver).with_pipeline_key(PipelineKey::ShastaSp1),
+    const NO_RETRY: SchedulerConfig = SchedulerConfig {
+        lease_duration: Duration::from_mins(1),
+        retry: RetryPolicy::None,
+    };
+
+    fn test_engine<Pv>(
+        spec: TestSpec<Pv>,
+        config: SchedulerConfig,
+        observer: Option<Arc<dyn EngineObserver>>,
+    ) -> Engine<TestSpec<Pv>>
+    where
+        Pv: Prover<TestBackend, GuestInput = GuestInput> + 'static,
+    {
+        Engine::with_store_scheduler_config_and_observer(
+            spec,
             test_context(),
-            raiko2_queue::MemoryStore::new(),
-            scheduler_config,
+            MemoryStore::new(),
+            config,
+            observer,
         )
+    }
+
+    fn mock_engine() -> Engine<TestSpec<MockProver>> {
+        test_engine(TestSpec::new(MockProver), NO_RETRY, None)
     }
 
     #[cfg(feature = "etna-host")]
@@ -3057,7 +2724,6 @@ mod tests {
     async fn etna_reports_the_failed_preflight_stage_without_starting_a_wrapper_stage()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::ProposalStage;
-        use raiko2_queue::MemoryStore;
 
         #[derive(Default)]
         struct Observer {
@@ -3096,11 +2762,9 @@ mod tests {
         }
 
         let observer = Arc::new(Observer::default());
-        let engine = Engine::with_store_scheduler_config_and_observer(
+        let engine = test_engine(
             TestSpec::new(MockProver).with_pipeline_key(PipelineKey::EtnaSgx),
-            test_context(),
-            MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
+            NO_RETRY,
             Some(observer.clone()),
         );
         let request = etna_task_request();
@@ -3130,12 +2794,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_is_enqueued_as_one_task() -> Result<(), Box<dyn std::error::Error>> {
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
+        let engine = mock_engine();
         let request = proposal_request(1);
 
         let (_owner, task_id) = attach_proposal!(engine, "proposal-priority", request);
@@ -3151,12 +2810,7 @@ mod tests {
     #[tokio::test]
     async fn execution_plan_attaches_the_complete_root_graph_atomically()
     -> Result<(), Box<dyn std::error::Error>> {
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
+        let engine = mock_engine();
         let first = proposal_request(1);
         let second = proposal_request(2);
         let second_id = engine.proposal_task_id(second.clone());
@@ -3191,12 +2845,7 @@ mod tests {
     #[tokio::test]
     async fn attached_proposal_runs_dependency_pipeline() -> Result<(), Box<dyn std::error::Error>>
     {
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
+        let engine = mock_engine();
 
         let (_owner, job_id) = attach_proposal!(engine, "proposal-run", proposal_request(1));
 
@@ -3207,10 +2856,8 @@ mod tests {
             .await?
             .ok_or_else(|| std::io::Error::other("expected task view"))?;
         match view.state {
-            TaskState::Succeeded {
-                output: EngineOutput::Proof(proof),
-            } => {
-                assert_eq!(proof.output.proof.as_deref(), Some("mock-proof"));
+            TaskState::Succeeded { output } => {
+                assert_eq!(output.output.proof.as_deref(), Some("mock-proof"));
             }
             other => {
                 return Err(
@@ -3224,12 +2871,7 @@ mod tests {
     #[tokio::test]
     async fn attached_aggregate_enqueues_complete_execution_graph()
     -> Result<(), Box<dyn std::error::Error>> {
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
+        let engine = mock_engine();
 
         let first = engine.proposal_task_id(proposal_request(1));
         let second = engine.proposal_task_id(proposal_request(2));
@@ -3268,12 +2910,7 @@ mod tests {
     #[tokio::test]
     async fn attached_aggregate_accepts_single_proposal_task()
     -> Result<(), Box<dyn std::error::Error>> {
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
+        let engine = mock_engine();
 
         let proof_task = engine.proposal_task_id(proposal_request(1));
         let request = AggregationTaskRequest {
@@ -3306,12 +2943,7 @@ mod tests {
 
     #[tokio::test]
     async fn attached_aggregate_rejects_empty_input() -> Result<(), Box<dyn std::error::Error>> {
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
+        let engine = mock_engine();
 
         let err = engine
             .attach_execution_plan(
@@ -3337,12 +2969,7 @@ mod tests {
     #[tokio::test]
     async fn attached_aggregate_rejects_wrong_pipeline_proposal_task()
     -> Result<(), Box<dyn std::error::Error>> {
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
+        let engine = mock_engine();
 
         let other_pipeline_task = EngineTaskId::new(EngineTaskKey::Proposal {
             pipeline: raiko2_pipeline::PipelineKey::ShastaSp1,
@@ -3369,12 +2996,7 @@ mod tests {
     #[tokio::test]
     async fn shared_proposal_has_one_definition_across_batch_positions()
     -> Result<(), Box<dyn std::error::Error>> {
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
+        let engine = mock_engine();
 
         let shared_request = proposal_request(2);
         let shared_proposal = engine.proposal_task_id(shared_request.clone());
@@ -3417,16 +3039,7 @@ mod tests {
 
     #[tokio::test]
     async fn retry_policy_none_fails_task_immediately() -> Result<(), Box<dyn std::error::Error>> {
-        let scheduler_config = SchedulerConfig {
-            lease_duration: Duration::from_secs(60),
-            retry: RetryPolicy::None,
-        };
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(FailingProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            scheduler_config,
-        );
+        let engine = test_engine(TestSpec::new(FailingProver), NO_RETRY, None);
 
         let (_owner, job_id) = attach_proposal!(engine, "retry-none", proposal_request(1));
 
@@ -3450,14 +3063,24 @@ mod tests {
                 delay: Duration::from_millis(25),
             },
         };
-        let engine = network_test_engine(scheduler_config.clone());
+        let engine = test_engine(
+            TestSpec::new(MockProver).with_pipeline_key(PipelineKey::ShastaSp1),
+            scheduler_config.clone(),
+            None,
+        );
         let task_policy = raiko2_queue::TaskExecutionPolicy {
             lease_duration: scheduler_config.lease_duration,
             retry: scheduler_config.retry.clone(),
         };
         let request = proposal_request(9);
-        let (_proposal_owner, proposal_id) =
-            attach_proposal!(engine, "retry-policy-proposal", request.clone());
+        let proposal_id = engine.proposal_task_id(request.clone());
+        let (_owner, aggregate_id) = attach_aggregate!(
+            engine,
+            "retry-policy",
+            vec![request],
+            aggregation_request("agg"),
+            vec![pending_proof_input("proposal-9", proposal_id.clone())]
+        );
 
         let proposal = engine
             .inner
@@ -3468,15 +3091,9 @@ mod tests {
         assert_eq!(proposal.id, proposal_id);
         assert_eq!(proposal.execution_policy, task_policy);
 
-        let (_aggregate_owner, aggregate_id) = attach_aggregate!(
-            engine,
-            "retry-policy-aggregate",
-            vec![],
-            aggregation_request("agg"),
-            vec![AggregateProofInput::ProofArtifact(proof_artifact(
-                "aggregate-input"
-            ))]
-        );
+        let proof = PipelineStageResult::new(PipelineStage::Prove, Proof::default());
+        engine.inner.scheduler.complete(proposal, Ok(proof)).await?;
+
         let aggregate = engine
             .inner
             .scheduler
@@ -3498,12 +3115,7 @@ mod tests {
                 delay: Duration::from_millis(1),
             },
         };
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(FailingProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            scheduler_config,
-        );
+        let engine = test_engine(TestSpec::new(FailingProver), scheduler_config, None);
 
         let (_owner, job_id) = attach_proposal!(engine, "retry-failed-prove", proposal_request(1));
 
@@ -3521,16 +3133,7 @@ mod tests {
     async fn intermediate_runtime_sync_failure_retries_without_terminal_callback()
     -> Result<(), Box<dyn std::error::Error>> {
         let observer = Arc::new(RuntimeSyncFailingObserver::default());
-        let engine = Engine::with_store_scheduler_config_and_observer(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            SchedulerConfig {
-                lease_duration: Duration::from_secs(60),
-                retry: RetryPolicy::None,
-            },
-            Some(observer.clone()),
-        );
+        let engine = test_engine(TestSpec::new(MockProver), NO_RETRY, Some(observer.clone()));
         let (_owner, job_id) =
             attach_proposal!(engine, "intermediate-sync-retry", proposal_request(1));
 
@@ -3551,16 +3154,11 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let observer = Arc::new(PublicationFailingObserver::new(1));
         let proof_runs = Arc::new(AtomicUsize::new(0));
-        let engine = Engine::with_store_scheduler_config_and_observer(
+        let engine = test_engine(
             TestSpec::new(CountingProver {
                 proof_runs: Arc::clone(&proof_runs),
             }),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            SchedulerConfig {
-                lease_duration: Duration::from_secs(60),
-                retry: RetryPolicy::None,
-            },
+            NO_RETRY,
             Some(observer.clone()),
         );
         let (_owner, job_id) = attach_proposal!(engine, "publication-retry", proposal_request(1));
@@ -3601,16 +3199,7 @@ mod tests {
     async fn stale_lease_failure_does_not_overwrite_recreated_task_or_notify_observer()
     -> Result<(), Box<dyn std::error::Error>> {
         let observer = Arc::new(PublicationFailingObserver::new(0));
-        let engine = Engine::with_store_scheduler_config_and_observer(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            SchedulerConfig {
-                lease_duration: Duration::from_secs(60),
-                retry: RetryPolicy::None,
-            },
-            Some(observer.clone()),
-        );
+        let engine = test_engine(TestSpec::new(MockProver), NO_RETRY, Some(observer.clone()));
         let owner = RootOwner::new("stale-lease", uuid::Uuid::new_v4());
         let request = proposal_request(1);
         let job_id = engine.proposal_task_id(request.clone());
@@ -3676,12 +3265,7 @@ mod tests {
     #[tokio::test]
     async fn queue_maintenance_readiness_requires_a_fresh_successful_tick()
     -> Result<(), Box<dyn std::error::Error>> {
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
+        let engine = mock_engine();
 
         assert!(!engine.queue_maintenance_ready(Duration::from_secs(1)));
         crate::worker::Runnable::maintenance_tick(&engine)
@@ -3699,12 +3283,7 @@ mod tests {
 
     #[tokio::test]
     async fn workers_healthy_reports_false_after_shutdown() {
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
+        let engine = mock_engine();
 
         assert!(engine.workers_healthy(), "never-started engine is healthy");
         engine.start_workers_with_maintenance_interval(1, Duration::from_secs(60));
@@ -3718,13 +3297,11 @@ mod tests {
     #[tokio::test]
     async fn invalidated_proof_publication_is_terminal() -> Result<(), Box<dyn std::error::Error>> {
         let proof_runs = Arc::new(AtomicUsize::new(0));
-        let engine = Engine::with_store_scheduler_config_and_observer(
+        let engine = test_engine(
             TestSpec::new(CountingProver {
                 proof_runs: Arc::clone(&proof_runs),
             }),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<CountingProver>>::default_scheduler_config(),
+            NO_RETRY,
             Some(Arc::new(PublicationInvalidatingObserver)),
         );
         let (_owner, job_id) =
@@ -3750,13 +3327,11 @@ mod tests {
         let observer = Arc::new(TerminalFailureObserver {
             owner: owner.clone(),
         });
-        let engine = Engine::with_store_scheduler_config_and_observer(
+        let engine = test_engine(
             TestSpec::new(CountingProver {
                 proof_runs: Arc::clone(&proof_runs),
             }),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<CountingProver>>::default_scheduler_config(),
+            NO_RETRY,
             Some(observer),
         );
         let task_id = engine.proposal_task_id(request.clone());
@@ -3796,14 +3371,9 @@ mod tests {
             owner: owner.clone(),
             failures: AtomicUsize::new(0),
         });
-        let engine = Engine::with_store_scheduler_config_and_observer(
+        let engine = test_engine(
             TestSpec::new(FailingProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            SchedulerConfig {
-                lease_duration: Duration::from_secs(60),
-                retry: RetryPolicy::None,
-            },
+            NO_RETRY,
             Some(observer.clone()),
         );
         let request = proposal_request(1);
@@ -3844,13 +3414,11 @@ mod tests {
             proof_successes: AtomicUsize::new(0),
         });
         let proof_runs = Arc::new(AtomicUsize::new(0));
-        let engine = Engine::with_store_scheduler_config_and_observer(
+        let engine = test_engine(
             TestSpec::new(CountingProver {
                 proof_runs: Arc::clone(&proof_runs),
             }),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<CountingProver>>::default_scheduler_config(),
+            NO_RETRY,
             Some(observer.clone()),
         );
         let (_owner, job_id) = attach_proposal!(engine, "recovered-output", proposal_request(1));
@@ -3872,16 +3440,11 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let observer = Arc::new(VolatileArtifactObserver::default());
         let proof_runs = Arc::new(AtomicUsize::new(0));
-        let engine = Engine::with_store_scheduler_config_and_observer(
+        let engine = test_engine(
             TestSpec::new(CountingProver {
                 proof_runs: Arc::clone(&proof_runs),
             }),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            SchedulerConfig {
-                lease_duration: Duration::from_secs(60),
-                retry: RetryPolicy::None,
-            },
+            NO_RETRY,
             Some(observer.clone()),
         );
         let proposal = proposal_request(1);
@@ -3923,16 +3486,12 @@ mod tests {
     async fn attach_ready_work_wakes_idle_worker_without_interrupting_active_lease_watcher()
     -> Result<(), Box<dyn std::error::Error>> {
         let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
-        let engine = Engine::with_store_and_scheduler_config(
+        let engine = test_engine(
             TestSpec::new(SignalledSlowProver {
                 started: started_tx,
             }),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            SchedulerConfig {
-                lease_duration: Duration::from_secs(60),
-                retry: RetryPolicy::None,
-            },
+            NO_RETRY,
+            None,
         );
         let worker_config = crate::worker::WorkerConfig {
             concurrency: 1,
@@ -3980,21 +3539,22 @@ mod tests {
     #[tokio::test]
     async fn run_one_stops_running_task_after_root_detach() -> Result<(), Box<dyn std::error::Error>>
     {
-        let scheduler_config = SchedulerConfig {
-            lease_duration: Duration::from_secs(60),
-            retry: RetryPolicy::None,
-        };
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(SlowProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            scheduler_config,
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        let engine = test_engine(
+            TestSpec::new(SignalledSlowProver {
+                started: started_tx,
+            }),
+            NO_RETRY,
+            None,
         );
         let (owner, job_id) = attach_proposal!(engine, "detach-running", proposal_request(1));
 
         let worker_engine = engine.clone();
         let handle = tokio::spawn(async move { Box::pin(worker_engine.run_one("w1")).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), started_rx.recv()).await?,
+            Some(1)
+        );
         engine.detach_execution(&owner, DetachMode::Cancel).await?;
 
         let result = tokio::time::timeout(Duration::from_secs(1), handle)
@@ -4014,13 +3574,7 @@ mod tests {
     async fn shared_task_notifies_cancellation_only_after_its_last_owner_detaches()
     -> Result<(), Box<dyn std::error::Error>> {
         let observer = Arc::new(CancellationObserver::default());
-        let engine = Engine::with_store_scheduler_config_and_observer(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-            Some(observer.clone()),
-        );
+        let engine = test_engine(TestSpec::new(MockProver), NO_RETRY, Some(observer.clone()));
         let request = proposal_request(1);
         let plan = EngineExecutionPlan {
             etna: None,
@@ -4041,168 +3595,6 @@ mod tests {
         let second_outcome = engine.detach_execution(&second, DetachMode::Cancel).await?;
         assert_eq!(second_outcome.retired.len(), 1);
         assert_eq!(observer.retired_tasks.load(Ordering::SeqCst), 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn validate_requires_preflight_output_stage() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::tasks::{EngineTask, EngineTaskId, EngineTaskKey};
-        use raiko2_pipeline::{PipelineStage, PipelineStageResult};
-        use raiko2_queue::NewTask;
-
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
-
-        let proposal_id = 1;
-        let request = proposal_request(proposal_id);
-        let preflight_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline: raiko2_pipeline::PipelineKey::ShastaNative,
-            request: request.clone(),
-        });
-
-        // Manually submit and complete a preflight task with WRONG stage output (e.g., Validation)
-        engine
-            .inner
-            .scheduler
-            .submit(
-                preflight_id.clone(),
-                NewTask {
-                    priority: PROPOSAL_TASK_PRIORITY,
-                    payload: EngineTask::Preflight {
-                        request: request.clone(),
-                    },
-                },
-                vec![],
-            )
-            .await?;
-
-        let lease = engine
-            .inner
-            .scheduler
-            .next_ready("w1")
-            .await?
-            .ok_or_else(|| std::io::Error::other("expected ready lease"))?;
-
-        // Complete it with PipelineStage::Validation instead of PipelineStage::Preflight
-        let wrong_output = EngineOutput::GuestInput(Box::new(PipelineStageResult::new(
-            PipelineStage::Validation,
-            GuestInput::default(),
-        )));
-
-        engine
-            .inner
-            .scheduler
-            .complete(lease, Ok(wrong_output))
-            .await?;
-
-        // Run the validation task directly via engine.execute to check error
-        let result = engine
-            .execute(
-                &EngineTaskId::new(EngineTaskKey::Proposal {
-                    pipeline: raiko2_pipeline::PipelineKey::ShastaNative,
-                    request: request.clone(),
-                }),
-                EngineTask::Validate {
-                    request,
-                    preflight_task: preflight_id,
-                },
-                "w1",
-                Arc::new(crate::TaskExecutionPermit::untracked()),
-            )
-            .await;
-
-        assert!(result.is_err());
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            "preflight task did not produce preflight output"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn encode_requires_validated_guest_input() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::tasks::{EngineTask, EngineTaskId, EngineTaskKey};
-        use raiko2_pipeline::{PipelineStage, PipelineStageResult};
-        use raiko2_queue::NewTask;
-
-        let engine = Engine::with_store_and_scheduler_config(
-            TestSpec::new(MockProver),
-            test_context(),
-            raiko2_queue::MemoryStore::new(),
-            Engine::<TestSpec<MockProver>>::default_scheduler_config(),
-        );
-
-        let proposal_id = 1;
-        let request = proposal_request(proposal_id);
-        let validation_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline: raiko2_pipeline::PipelineKey::ShastaNative,
-            request: request.clone(),
-        });
-
-        // Manually submit and complete a validation task with WRONG stage output (e.g., Preflight)
-        engine
-            .inner
-            .scheduler
-            .submit(
-                validation_id.clone(),
-                NewTask {
-                    priority: PROPOSAL_TASK_PRIORITY,
-                    payload: EngineTask::Validate {
-                        request: request.clone(),
-                        preflight_task: EngineTaskId::new(EngineTaskKey::Proposal {
-                            pipeline: raiko2_pipeline::PipelineKey::ShastaNative,
-                            request: request.clone(),
-                        }),
-                    },
-                },
-                vec![],
-            )
-            .await?;
-
-        let lease = engine
-            .inner
-            .scheduler
-            .next_ready("w1")
-            .await?
-            .ok_or_else(|| std::io::Error::other("expected ready lease"))?;
-
-        // Complete it with PipelineStage::Preflight instead of PipelineStage::Validation
-        let wrong_output = EngineOutput::GuestInput(Box::new(PipelineStageResult::new(
-            PipelineStage::Preflight,
-            GuestInput::default(),
-        )));
-
-        engine
-            .inner
-            .scheduler
-            .complete(lease, Ok(wrong_output))
-            .await?;
-
-        // Run the encode task directly via engine.execute to check error
-        let result = engine
-            .execute(
-                &EngineTaskId::new(EngineTaskKey::Proposal {
-                    pipeline: raiko2_pipeline::PipelineKey::ShastaNative,
-                    request: request.clone(),
-                }),
-                EngineTask::Encode {
-                    request,
-                    input_task: validation_id,
-                },
-                "w1",
-                Arc::new(crate::TaskExecutionPermit::untracked()),
-            )
-            .await;
-
-        assert!(result.is_err());
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            "input task did not produce validated GuestInput"
-        );
         Ok(())
     }
 }

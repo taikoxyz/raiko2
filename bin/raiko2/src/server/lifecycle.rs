@@ -5,8 +5,8 @@ use raiko2_engine::EngineExecutionPlan;
 use raiko2_queue::{DetachMode, DetachOutcome, RootOwner};
 use raiko2_runtime::{
     ArtifactExpectation, ExactDeleteResult, PendingPublicationExpectation, ProofArtifactKey,
-    ProofArtifactPrecondition, ProofArtifactRecord, RunnerStatus, RuntimeManager,
-    RuntimeMutationOutcome, RuntimeTaskRecord, TaskLifetime, TaskRegistration,
+    ProofArtifactRecord, RunnerStatus, RuntimeManager, RuntimeMutationOutcome, RuntimeTaskRecord,
+    TaskLifetime, TaskRegistration,
 };
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -36,11 +36,7 @@ pub(crate) struct TerminalRetentionBatchOutcome {
     pub removed_roots: usize,
     pub retained_root_failures: usize,
     pub skipped_shared_children: usize,
-    pub invalidated_artifacts: usize,
-    pub removed_artifacts: usize,
-    pub retained_artifact_failures: usize,
     pub retry_roots: Vec<TaskLifetime>,
-    pub retry_artifacts: Vec<ProofArtifactKey>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -216,14 +212,12 @@ impl ProofLifecycle {
         &self,
         expected: &RuntimeTaskRecord,
         registration: TaskRegistration,
-        artifact_preconditions: &[ProofArtifactPrecondition],
         replacement_engine: &Arc<dyn EngineHandle>,
         replacement_plan: EngineExecutionPlan,
     ) -> Result<Option<RuntimeTaskRecord>> {
         self.replace_root(
             expected,
             registration,
-            artifact_preconditions,
             Some((replacement_engine, replacement_plan)),
         )
         .await
@@ -236,14 +230,13 @@ impl ProofLifecycle {
         expected: &RuntimeTaskRecord,
         registration: TaskRegistration,
     ) -> Result<Option<RuntimeTaskRecord>> {
-        self.replace_root(expected, registration, &[], None).await
+        self.replace_root(expected, registration, None).await
     }
 
     async fn replace_root(
         &self,
         expected: &RuntimeTaskRecord,
         registration: TaskRegistration,
-        artifact_preconditions: &[ProofArtifactPrecondition],
         execution: Option<(&Arc<dyn EngineHandle>, EngineExecutionPlan)>,
     ) -> Result<Option<RuntimeTaskRecord>> {
         let previous_engine = self
@@ -253,11 +246,7 @@ impl ProofLifecycle {
         let gate_guard = gate.lock().await;
         let Some(replacement) = self
             .runtime
-            .replace_task_if_unchanged_with_artifact_preconditions(
-                expected,
-                registration,
-                artifact_preconditions,
-            )
+            .replace_task_if_unchanged(expected, registration)
             .await?
         else {
             return Ok(None);
@@ -381,8 +370,8 @@ impl ProofLifecycle {
         Ok(outcome)
     }
 
-    /// Retires and detaches one bounded terminal-retention batch under the process-local execution
-    /// lifecycle gate, then finalizes exact external artifacts without blocking other lifecycles.
+    /// Retires, detaches and removes one bounded terminal-retention batch under the process-local
+    /// execution lifecycle gate. The artifact lane reclaims the proofs that this leaves unowned.
     pub(crate) async fn remove_terminal_retention_batch(
         &self,
         records: &[RuntimeTaskRecord],
@@ -392,7 +381,7 @@ impl ProofLifecycle {
         }
 
         let lifecycle_gate = self.runtime.execution_lifecycle_gate();
-        let lifecycle_gate_guard = lifecycle_gate.lock().await;
+        let _lifecycle_gate_guard = lifecycle_gate.lock().await;
         let prepared = self
             .runtime
             .prepare_terminal_task_retention_batch(records)
@@ -400,7 +389,6 @@ impl ProofLifecycle {
         let mut outcome = TerminalRetentionBatchOutcome {
             retired_roots: prepared.retired_tasks.len(),
             skipped_roots: prepared.skipped_tasks,
-            invalidated_artifacts: prepared.artifact_invalidations.len(),
             ..TerminalRetentionBatchOutcome::default()
         };
 
@@ -458,28 +446,6 @@ impl ProofLifecycle {
         outcome.retained_root_failures = outcome
             .retained_root_failures
             .saturating_add(finalized_roots.skipped_tasks);
-        drop(lifecycle_gate_guard);
-
-        let artifact_batch = finalize_terminal_retention_artifacts(
-            Arc::clone(&self.runtime),
-            prepared.artifact_invalidations,
-        )
-        .await;
-        outcome.retained_artifact_failures = artifact_batch.failures;
-        outcome.retry_artifacts = artifact_batch.retry_artifacts;
-
-        let removable_artifacts = artifact_batch.finalized;
-        if removable_artifacts.is_empty() {
-            return Ok(outcome);
-        }
-        let finalized = self
-            .runtime
-            .finalize_terminal_task_retention_batch(&[], &removable_artifacts, &[])
-            .await?;
-        outcome.removed_artifacts = finalized.removed_artifacts.len();
-        outcome.retained_artifact_failures = outcome
-            .retained_artifact_failures
-            .saturating_add(finalized.skipped_artifacts);
         Ok(outcome)
     }
 
@@ -543,51 +509,6 @@ impl ProofLifecycle {
             .retained_pending_publication_failures
             .saturating_add(finalized.skipped_pending_publications);
         Ok(outcome)
-    }
-
-    /// Removes one unchanged root and its exact queue projection as one lifecycle transition.
-    pub(crate) async fn remove(
-        &self,
-        record: &RuntimeTaskRecord,
-        mode: DetachMode,
-    ) -> Result<(
-        RuntimeMutationOutcome,
-        DetachOutcome<raiko2_engine::EngineTaskKey>,
-    )> {
-        let engine = self
-            .pipelines
-            .get(&record.network_pair, record.pipeline_key);
-        let gate = self.runtime.execution_lifecycle_gate();
-        let gate = gate.lock().await;
-        let outcome = self.runtime.retire_task_if_unchanged(record, None).await?;
-        if !matches!(
-            outcome,
-            RuntimeMutationOutcome::Applied | RuntimeMutationOutcome::AlreadyApplied
-        ) {
-            return Ok((outcome, DetachOutcome::not_attached(mode)));
-        }
-        let detached: Result<_> = if let Some(engine) = engine {
-            engine
-                .detach_execution(
-                    RootOwner::new(record.task_id.clone(), record.incarnation_id),
-                    mode,
-                )
-                .await
-                .map_err(anyhow::Error::from)
-        } else {
-            Ok(DetachOutcome::not_attached(mode))
-        };
-        let removal = match detached {
-            Ok(detached) => self
-                .runtime
-                .remove_task_if_current(&record.lifetime())
-                .await
-                .map(|removed| (removed, detached)),
-            Err(error) => Err(error),
-        };
-        drop(gate);
-        let publication_cleanup = self.runtime.release_task_pending_publications(record).await;
-        finish_lifecycle_effect(removal, publication_cleanup)
     }
 }
 
@@ -757,17 +678,13 @@ fn finish_lifecycle_effect<T>(effect: Result<T>, publication_cleanup: Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::state::{EngineQueueTaskView, EngineStatusView, StaticPipelineFactory};
-    use raiko2_engine::{EngineTaskId, EngineTaskKey};
+    use crate::server::state::{BoxFuture, StaticPipelineFactory, idle_engine_methods};
+    use raiko2_engine::EngineTaskKey;
     use raiko2_pipeline::PipelineKey;
     use raiko2_queue::{AttachOutcome, TaskStoreError};
-    use raiko2_runtime::{ProofArtifactRegistration, TaskRegistration};
-    use std::future::Future;
-    use std::pin::Pin;
+    use raiko2_runtime::{TaskRegistration, test_support::publish_proof};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tokio::sync::Notify;
-
-    type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
     #[tokio::test]
     async fn artifact_finalization_accepts_an_already_missing_manifest() -> Result<()> {
@@ -777,29 +694,16 @@ mod tests {
         )?);
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
-        let object = runtime
-            .publish_proof_artifact_bytes(
-                "taiko_dev/ethereum",
-                pipeline,
-                route,
-                "proof-ref",
-                br#"{"proof":"0x01"}"#,
-            )
-            .await?
-            .try_object()
-            .expect("proof publication")
-            .clone();
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "taiko_dev/ethereum".into(),
-                proof_ref: "proof-ref".into(),
-                pipeline_key: pipeline,
-                route,
-                proof_uri: object.proof_uri,
-                content_hash: object.content_hash,
-                generation: object.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            &runtime,
+            "taiko_dev/ethereum",
+            pipeline,
+            route,
+            "proof-ref",
+            br#"{"proof":"0x01"}"#,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(artifact).await?;
         let active = runtime
             .get_proof_artifact("taiko_dev/ethereum", pipeline, route, "proof-ref")
             .await?
@@ -846,19 +750,7 @@ mod tests {
     }
 
     impl EngineHandle for BlockingProjectionEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
+        idle_engine_methods!(get_status, get_task_state);
 
         fn has_active_execution(
             &self,
@@ -903,19 +795,7 @@ mod tests {
     }
 
     impl EngineHandle for BlockingAttachEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
+        idle_engine_methods!(get_status, get_task_state, detach_execution);
 
         fn has_active_execution(
             &self,
@@ -938,39 +818,17 @@ mod tests {
                 Ok(AttachOutcome::Attached)
             })
         }
-
-        fn detach_execution(
-            &self,
-            _owner: RootOwner,
-            mode: DetachMode,
-        ) -> BoxFuture<'_, Result<DetachOutcome<EngineTaskKey>, TaskStoreError>> {
-            Box::pin(async move { Ok(DetachOutcome::not_attached(mode)) })
-        }
     }
 
     struct FailingAttachEngine;
 
     impl EngineHandle for FailingAttachEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn has_active_execution(
-            &self,
-            _owner: RootOwner,
-        ) -> BoxFuture<'_, Result<bool, TaskStoreError>> {
-            Box::pin(async { Ok(false) })
-        }
+        idle_engine_methods!(
+            get_status,
+            get_task_state,
+            has_active_execution,
+            detach_execution
+        );
 
         fn attach_execution_plan(
             &self,
@@ -982,14 +840,6 @@ mod tests {
                     "attachment failed",
                 )))
             })
-        }
-
-        fn detach_execution(
-            &self,
-            _owner: RootOwner,
-            mode: DetachMode,
-        ) -> BoxFuture<'_, Result<DetachOutcome<EngineTaskKey>, TaskStoreError>> {
-            Box::pin(async move { Ok(DetachOutcome::not_attached(mode)) })
         }
     }
 

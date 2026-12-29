@@ -35,7 +35,7 @@ For offline SP1 execution and proving, see [Etna SP1](docs/etna-sp1.md).
 - Canonical routes: `native/local`, `risc0/local`, `sp1/local`, `sp1/network`
 - Default binaries include RISC Zero local proving and SP1 proving
 - Optional remote SGX routes for configured external prover providers
-- Optional fail-closed mTLS identities for HTTPS remote SGX providers
+- Optional [native mTLS](docs/operations.md#native-mtls-for-remote-sgx) for remote SGX, SGX-geth and Etna SGX
 - Proposal pipeline for preflight, validation, proving, and aggregation
 - Config-driven RPC pair allowlist and optional L1 beacon overrides via `rpc.pairs`
 - Exactly one live instance per isolated runtime namespace; replacements never overlap
@@ -129,7 +129,6 @@ The runtime is governed by these invariants:
 6. Proof manifests are create-only and first-valid-wins. Content is immutable and addressed by
    SHA-256; invalidation binds to one manifest generation and content hash.
 7. Remote proving resumes a request identifier only after its submission checkpoint is durable.
-   Request-level retry settings may lower, but never raise, operator-owned limits.
 8. Durable deployments use separate state and proof-object repository semantics over one configured
    GCS namespace; memory mode is explicitly ephemeral and requires an opt-in outside local
    environments. The service does not dual-write or automatically fail over between backends.
@@ -200,16 +199,12 @@ flowchart LR
 
 ## API Compatibility
 
-- V4 is the active public API. Legacy v3 and `/proof/*` compatibility routes are not mounted by
-  the server while clients are using v4.
-- The legacy v3 contract remains documented and covered by compatibility tests while the code is
-  still present.
-- Single-proof aggregation is allowed for compatibility with existing `raiko` clients.
+- V4 is the public API. The server has no v3 or `/proof/*` routes.
+- Aggregation of a single proposal is allowed for compatibility with existing `raiko` clients.
 - Proposal manifests support `blob_proof_type = "proof_of_equivalence"` only; legacy
   `kzg_versioned_hash` manifests are rejected.
-- Public batch request proof types are `native`, `risc0`, `sp1`, `sgx`, `sgxgeth`, and
-  admission-time `zk_any` for proposal sampling. V4 accepts `native` for smoke tests and
-  regression when `prover.native.enabled = true`; it always resolves to `native/local`.
+- Public proof types are `native`, `risc0`, `sp1`, `sgx` and `sgxgeth`. `native` serves smoke tests
+  and regression when `prover.native.enabled = true`; it always resolves to `native/local`.
 - Hosted SP1 proposal proving emits Compressed proposal artifacts and SP1 aggregation emits Plonk
   final proofs. A standalone SP1 proposal may therefore complete with `proof = null` while its
   readable artifact carries `quote`, `input`, `uuid`, and `extra_data`; aggregate completion always

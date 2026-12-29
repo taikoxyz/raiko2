@@ -208,35 +208,6 @@ impl RpcL2Provider {
         Ok(result)
     }
 
-    pub(super) async fn fetch_accounts_with_proof_witnesses(
-        &self,
-        block_numbers: &[u64],
-        addresses: &[Vec<Address>],
-    ) -> RaikoResult<(Vec<AddressMap<TrieAccount>>, Vec<Vec<WitnessStateNode>>)> {
-        let proofs = self.fetch_account_proofs(block_numbers, addresses).await?;
-        let mut accounts = vec![AddressMap::default(); block_numbers.len()];
-        let mut witness_nodes = vec![Vec::new(); block_numbers.len()];
-
-        for (block_idx, block_proofs) in proofs.iter().enumerate() {
-            for proof in block_proofs {
-                let account = decode_account_from_proof(proof)?;
-                accounts[block_idx].insert(proof.address, account);
-                witness_nodes[block_idx].extend(
-                    proof
-                        .account_proof
-                        .iter()
-                        .cloned()
-                        .map(WitnessStateNode::from_bytes),
-                );
-            }
-            witness_nodes[block_idx] = ExecutionWitness::canonicalize_state_nodes(std::mem::take(
-                &mut witness_nodes[block_idx],
-            ));
-        }
-
-        Ok((accounts, witness_nodes))
-    }
-
     pub(super) async fn fetch_storage_proof_witnesses(
         &self,
         block_numbers: &[u64],

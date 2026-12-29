@@ -94,25 +94,50 @@ Supported pairs are `risc0/local`, `sp1/local`, `sp1/network`, `native/local`,
 `sgx/remote`, and `sgxgeth/remote`. Without an override, each proof-type table owns its own
 `enabled` state and execution selector. One host may explicitly enable any supported combination.
 
-For a remote SGX gateway protected by mutual TLS, use an HTTPS `base_url` and configure a client
-identity in the corresponding lane. The SGX and SGXGETH lanes are independent and may use distinct
-identities:
+The queue is always in-process. Durable task state and remote-provider checkpoints use the
+configured namespaced GCS runtime store.
+
+### Native mTLS for remote SGX
+
+Use a dedicated HTTPS port for each backend and release on a host. An IP endpoint needs
+an exact IP subject alternative name on the server certificate. It can work without DNS or
+SNI routing. For example, replace the following sample addresses with the selected gateway
+and ports. Primary and Canary can select different ports independently.
 
 ```toml
+[prover.sgx]
+enabled = true
+base_url = "https://192.0.2.10:29090"
+
 [prover.sgx.tls]
+client_certificate_path = "/run/secrets/remote-sgx/client.crt"
+client_private_key_path = "/run/secrets/remote-sgx/client.key"
+server_ca_certificate_path = "/run/secrets/remote-sgx/server-ca.crt"
+
+[prover.sgxgeth]
+enabled = true
+base_url = "https://192.0.2.10:28090"
+
+[prover.sgxgeth.tls]
 client_certificate_path = "/run/secrets/remote-sgx/client.crt"
 client_private_key_path = "/run/secrets/remote-sgx/client.key"
 server_ca_certificate_path = "/run/secrets/remote-sgx/server-ca.crt"
 ```
 
-The client certificate and private key must be supplied together. The server CA is optional for a
-gateway whose certificate chains to a system root; when supplied, it becomes the exclusive root
-set for that lane. Raiko2 rejects mTLS on plain HTTP, does not expose an insecure-skip-verify option,
-and does not follow redirects while using a client identity. Certificate files are read once at
-startup, so rotate the mounted Secret first and then restart the Raiko2 pod deliberately.
+Use independent client trust domains for different environments. Each lane can use its own
+identity. For the outbound Etna SGX connection, configure `sgx_url` in `[prover.etna]` and
+the same path fields in `[prover.etna.sgx_tls]`. This does not change API access for the lander.
 
-The queue is always in-process. Durable task state and remote-provider checkpoints use the
-configured namespaced GCS runtime store.
+A TLS table requires HTTPS and both identity files. Omit the table entirely for existing
+HTTP services. The optional private server CA bundle replaces system roots for that lane.
+Clients with an identity refuse redirects and always verify server identity.
+
+Readiness and proving share a client constructed at startup for each lane. A failed remote
+health probe can make the whole service unready, including routes using other proof types.
+Monitor server, client and CA expiry at least 30 days in advance. During rotation, overlap
+trust for old and new issuers, update the mounted files, drain and restart the host. Confirm
+`/ready` and real proposal and aggregate proofs on both lanes before retiring old trust.
+A failed mTLS connection never falls back to HTTP.
 
 ## NVIDIA GPU Proving
 
@@ -247,9 +272,8 @@ config; unlike the snippet alone, it also disables `[prover.native]` (enabled by
 other lane the mounted config enables.
 
 Readiness treats any enabled SP1 local runner as using a GPU, even with `prover = "mock"` or
-`mode = "execute"`, because request overrides can switch both to GPU proving. A single-GPU host
-therefore cannot run non-mock `risc0/local` together with `sp1/local`: `/ready` reports both on
-the same GPU. Use `sp1/network`, mock RISC0, or a second GPU.
+`mode = "execute"`. A single-GPU host therefore cannot run non-mock `risc0/local` together with
+`sp1/local`: `/ready` reports both on the same GPU. Use `sp1/network`, mock RISC0, or a second GPU.
 
 - **Runtime store:** production must use `runtime.store.backend = "gcs"`. The memory store is
   process-local, loses every task on restart, and is rejected outside `development`, `local`, and
@@ -305,27 +329,6 @@ Mock RISC0 and network SP1 need no GPU. The `nvidia-smi` result is cached for 5 
 covers wrong device placement and lost GPUs; it does not track GPU utilization, memory, or ECC
 errors, and a hung server is reported only once its request passes `cuda_timeout_secs`. Keep a
 host-level health probe (for example `nvidia-smi` plus `/ready`) as the VM health signal.
-
-## Hosted Aggregate Route
-
-The hosted API accepts external proposal proofs through:
-
-```http
-POST /v3/proof/aggregate
-POST /proof/aggregate
-```
-
-This route expects already-produced proposal proofs and registers an aggregation task directly.
-It does not support `proof_type = "zk_any"`.
-
-Operational notes:
-
-- `proof_type = "sp1"` requires proofs that include the SP1 aggregation metadata expected by the
-  canonical aggregation path. Hosted SP1 batch proposal proving emits Compressed proofs, and the
-  hosted aggregation route emits a Plonk proof.
-- `proof_type = "risc0"` uses the same local RISC0 prover path as proposal proving.
-- The request body is intentionally aligned with old `raiko`'s global body-limit posture; do not
-  widen it ad hoc at the route level.
 
 ## SGX Runtime
 
@@ -944,11 +947,8 @@ The job:
    tokens from this workflow file on `refs/heads/main`, so a fork, branch or PR cannot publish.
    The GCP side lives in `taiko-infra-mono` under `terraform/evmchain/iam` and
    `terraform/evmchain/data`.
-4. Fails closed on the tag check. It asks the registry's v2 API for the manifest and continues
-   only on HTTP 404 (also what Artifact Registry returns before a package's first push). HTTP 200
-   fails the job because the tag exists. Any other result (401/403, 429, 5xx, network errors) is
-   retried up to five times and then fails the job; it never falls through to a push.
-   `release-image` repeats its own check before the build and before `docker push`, and verifies
+4. Stops early if the tag already exists. `release-image` makes the final decision. It fails
+   unless the registry reports the tag as not found, checks again before `docker push`, and verifies
    the pushed tag resolves to the pushed digest.
 5. Publishes and writes the pushed `<repository>@sha256:…` reference, flavor, backend and source
    commit to the job summary. Deploy by that digest, not by the tag.
@@ -1526,10 +1526,8 @@ Those steps remain part of later operator workflows.
   state or active proof manifests, but preflight caching no longer creates JSON objects. Do not deploy
   shared preflight caching until these rules are correct in the target bucket.
 - Correlate `registered shasta proof task` and `completed shasta proof task` logs by `task_id`.
-  `proof_type` is the resolved proof lane, while `requested_proof_type` on registration preserves
-  the raw request such as `zk_any`. Completion logging is at-least-once because idempotent proof
-  publication may be observed again; deduplicate accounting and SLO inputs by `task_id` plus
-  `content_hash`.
+  Completion logging is at-least-once because idempotent proof publication may be observed again;
+  deduplicate accounting and SLO inputs by `task_id` plus `content_hash`.
 - Before deploying this config schema, remove the former `runtime.reset_namespace_on_start` key
   from every environment and namespace. The service intentionally rejects that removed field.
   Configure the exact one-shot `startup_cleanup` scopes needed for the cutover, start the
@@ -1564,8 +1562,7 @@ Those steps remain part of later operator workflows.
   proposals, and only aggregation depends on the proposal artifact tasks it consumes. Proof
   activation refreshes current owners under the short local lifecycle gate; newly registered distinct
   roots may share the result, but a replacement incarnation for a checkpointed task ID is excluded.
-  Execution owners are resolved from canonical task membership, not the artifact-reference index;
-  external aggregate inputs remain storage consumers without receiving proposal-stage callbacks.
+  Execution owners are resolved from canonical task membership, not the artifact-reference index.
   Cached proposal artifacts are execution short-circuits, not graph-shape inputs, so restart and
   failed-aggregate recovery rebuild the identical proposal and dependency graph.
 - This release requires an atomic configuration cutover. Before starting the new binary, remove
@@ -1601,36 +1598,6 @@ Those steps remain part of later operator workflows.
   remain available until every manifest that references it is gone, then the bucket lifecycle may
   reclaim it. Canonical preflight objects have an independent finite-age lifecycle because expiration
   is handled as a cache miss and rebuild.
-Optional `zk_any` request sampling is configured at the server level:
-
-```toml
-[prover.zk_any.sp1]
-probability = 0.05
-per_day = 8
-
-[prover.zk_any.risc0]
-probability = 0.05
-per_day = 8
-```
-
-When a client submits `proof_type = "zk_any"` to `/v3/proof/batch/shasta`, the server draws once
-at admission time and either routes the request to `sp1` / `risc0` or returns
-`data.status = "zk_any_not_drawn"` without registering a task.
-`zk_any` is only accepted when `aggregate = false`; aggregate requests must specify a concrete
-proof type such as `sp1` or `risc0`.
-
-Operators can adjust the in-memory `zk_any` ballot without restarting the server when an ACL key
-grants `admin.ballot.read` and `admin.ballot.write`:
-
-```bash
-curl -H "x-api-key: $RAIKO2_ACL_API_KEY" http://localhost:8080/admin/ballot
-curl -X POST -H "x-api-key: $RAIKO2_ACL_API_KEY" -H "content-type: application/json" \
-  --data '{"Risc0":[0.1,10],"Sp1":[0.0,0]}' \
-  http://localhost:8080/admin/ballot
-```
-
-Only `Risc0` and `Sp1` are accepted. The second tuple value is the per-day frequency gate; `0`
-disables the gate for that proof type.
 
 ## SP1 Hosted Posture
 
@@ -1642,7 +1609,7 @@ requests independently; if either is unset, it falls back to `sp1.cycle_limit`.
 This is enforced in two places:
 
 - config validation for the server default route
-- request validation for hosted `sp1` batch and aggregate requests
+- request validation for hosted `sp1` proposal and aggregate requests
 
 Hosted `sp1.prover = "network"` verification is enabled per RPC pair, not globally. Set both:
 

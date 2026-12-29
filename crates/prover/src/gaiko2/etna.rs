@@ -202,7 +202,7 @@ impl Gaiko2Prover {
 fn etna_capability_transport_error(err: reqwest::Error) -> RaikoError {
     RaikoError::Guest(format!(
         "Etna SGX capability probe failed: {}",
-        err.without_url()
+        super::transport_detail(err)
     ))
 }
 

@@ -440,9 +440,14 @@ async fn only_a_missing_manifest_method_uses_the_legacy_witness_batch() {
 
     let server = MockServer::start();
     let url = server.base_url();
-    let provider =
-        NetworkProvider::new_etna_pair_with_config(&url, &url, &RpcClientConfig::default(), 4096)
-            .unwrap();
+    let provider = NetworkProvider::new_etna_pair_with_witness_rpc(
+        &url,
+        &url,
+        &url,
+        &RpcClientConfig::default(),
+        4096,
+    )
+    .unwrap();
     let blocks = [Block::default()];
     let query = json!({"jsonrpc":"2.0","id":1,"method":"debug_executionWitnessManifestV1","params":[blocks[0].header.hash_slow()]});
     let chain = server.mock(|when, then| {

@@ -33,6 +33,17 @@ fn anchor() -> AnchorContext {
         },
     }
 }
+fn check(
+    block: &Header,
+    parent: &Header,
+    comet_time: Time,
+    anchor: &AnchorContext,
+    origin: &GenerationRecord,
+) -> Result<()> {
+    verify_header_context(
+        block, parent, comet_time, anchor, origin, 2, 128, 45_000_000,
+    )
+}
 
 #[test]
 fn packed_rules_words_reject_high_bits_and_decode_each_field() {
@@ -55,109 +66,50 @@ fn timestamp_origin_age_and_backpressure_are_exact_at_boundaries() {
     };
     let base = block();
     let current = Time::from_unix_timestamp(100, 0).unwrap();
-    assert!(verify_header_context(
-        &base,
-        &parent,
-        current,
-        &anchor(),
-        &origin(),
-        2,
-        128,
-        45_000_000
-    )
-    .is_ok());
+    assert!(check(&base, &parent, current, &anchor(), &origin()).is_ok());
     let mut wrong_origin = origin();
     wrong_origin.l1_number = 19;
-    assert!(verify_header_context(
-        &base,
-        &parent,
-        current,
-        &anchor(),
-        &wrong_origin,
-        2,
-        128,
-        45_000_000
-    )
-    .is_err());
-    assert!(verify_header_context(
+    assert!(check(&base, &parent, current, &anchor(), &wrong_origin).is_err());
+    assert!(check(
         &base,
         &parent,
         Time::from_unix_timestamp(100, 1).unwrap(),
         &anchor(),
-        &origin(),
-        2,
-        128,
-        45_000_000
+        &origin()
     )
     .is_err());
     let mut later = base.clone();
     later.number = 129;
     later.mix_hash = expected_mix_hash(parent.difficulty, 129);
-    assert!(verify_header_context(
-        &later,
-        &parent,
-        current,
-        &anchor(),
-        &origin(),
-        2,
-        128,
-        45_000_000
-    )
-    .is_err());
+    assert!(check(&later, &parent, current, &anchor(), &origin()).is_err());
     later.number = 128;
     later.mix_hash = expected_mix_hash(parent.difficulty, 128);
-    assert!(verify_header_context(
-        &later,
-        &parent,
-        current,
-        &anchor(),
-        &origin(),
-        2,
-        128,
-        45_000_000
-    )
-    .is_ok());
+    assert!(check(&later, &parent, current, &anchor(), &origin()).is_ok());
     let mut future_checkpoint = anchor();
     future_checkpoint.checkpoint = 129;
-    assert!(verify_header_context(
-        &later,
-        &parent,
-        current,
-        &future_checkpoint,
-        &origin(),
-        2,
-        128,
-        45_000_000
-    )
-    .is_err());
+    assert!(check(&later, &parent, current, &future_checkpoint, &origin()).is_err());
     let mut aged = block();
     aged.number = 2;
     aged.timestamp = 1252;
     aged.mix_hash = expected_mix_hash(parent.difficulty, 2);
-    assert!(verify_header_context(
+    assert!(check(
         &aged,
         &parent,
         Time::from_unix_timestamp(1252, 0).unwrap(),
         &anchor(),
-        &origin(),
-        2,
-        128,
-        45_000_000
+        &origin()
     )
     .is_ok());
     aged.timestamp += 1;
-    assert!(verify_header_context(
+    assert!(check(
         &aged,
         &parent,
         Time::from_unix_timestamp(1253, 0).unwrap(),
         &anchor(),
-        &origin(),
-        2,
-        128,
-        45_000_000
+        &origin()
     )
     .is_err());
-    assert!(verify_header_context(
+    assert!(check(
         &base,
         &Header {
             timestamp: u64::MAX,
@@ -165,10 +117,7 @@ fn timestamp_origin_age_and_backpressure_are_exact_at_boundaries() {
         },
         current,
         &anchor(),
-        &origin(),
-        2,
-        128,
-        45_000_000
+        &origin()
     )
     .is_err());
 }
@@ -184,67 +133,17 @@ fn rules_stop_generation_gas_and_mix_checks_do_not_depend_on_execution_success()
     let mut proof = anchor();
     proof.rules.next = 1;
     proof.rules.time = 101;
-    assert!(verify_header_context(
-        &base,
-        &parent,
-        current,
-        &proof,
-        &origin(),
-        2,
-        128,
-        45_000_000
-    )
-    .is_ok());
+    assert!(check(&base, &parent, current, &proof, &origin()).is_ok());
     proof.rules.time = 100;
-    assert!(verify_header_context(
-        &base,
-        &parent,
-        current,
-        &proof,
-        &origin(),
-        2,
-        128,
-        45_000_000
-    )
-    .is_err());
+    assert!(check(&base, &parent, current, &proof, &origin()).is_err());
     proof = anchor();
     proof.rules.stop = 100;
-    assert!(verify_header_context(
-        &base,
-        &parent,
-        current,
-        &proof,
-        &origin(),
-        2,
-        128,
-        45_000_000
-    )
-    .is_ok());
+    assert!(check(&base, &parent, current, &proof, &origin()).is_ok());
     proof.rules.stop = 99;
-    assert!(verify_header_context(
-        &base,
-        &parent,
-        current,
-        &proof,
-        &origin(),
-        2,
-        128,
-        45_000_000
-    )
-    .is_err());
+    assert!(check(&base, &parent, current, &proof, &origin()).is_err());
     proof = anchor();
     proof.generation = U256::from(1);
-    assert!(verify_header_context(
-        &base,
-        &parent,
-        current,
-        &proof,
-        &origin(),
-        2,
-        128,
-        45_000_000
-    )
-    .is_err());
+    assert!(check(&base, &parent, current, &proof, &origin()).is_err());
     for mutation in ["gas", "mix", "time"] {
         let mut changed = base.clone();
         match mutation {
@@ -253,17 +152,7 @@ fn rules_stop_generation_gas_and_mix_checks_do_not_depend_on_execution_success()
             "time" => changed.timestamp += 1,
             _ => unreachable!(),
         }
-        assert!(verify_header_context(
-            &changed,
-            &parent,
-            current,
-            &anchor(),
-            &origin(),
-            2,
-            128,
-            45_000_000
-        )
-        .is_err());
+        assert!(check(&changed, &parent, current, &anchor(), &origin()).is_err());
     }
 }
 

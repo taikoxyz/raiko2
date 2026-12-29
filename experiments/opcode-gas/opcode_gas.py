@@ -530,8 +530,6 @@ def build_bytecode(case: CaseSpec, target_count: int) -> GeneratedBytecode:
         bytecode = build_memory_store8_bytecode(target_count)
     elif case.template == "stack_pop":
         bytecode = build_stack_pop_bytecode(target_count)
-    elif case.template == "stack_swap1":
-        bytecode = build_stack_swap1_bytecode(target_count)
     elif case.template == "stack_push":
         bytecode = build_stack_push_bytecode(case.opcode, target_count)
     elif case.template == "stack_dup":
@@ -642,14 +640,6 @@ def build_stack_pop_bytecode(target_count: int) -> bytes:
     for _ in range(target_count):
         out.extend([0x60, 0x01, 0x50])
     out.append(0x00)
-    return bytes(out)
-
-
-def build_stack_swap1_bytecode(target_count: int) -> bytes:
-    out = bytearray([0x60, 0x01, 0x60, 0x02])
-    for _ in range(target_count):
-        out.append(0x90)
-    out.extend([0x50, 0x50, 0x00])
     return bytes(out)
 
 
@@ -769,7 +759,7 @@ def build_precompile_input(case: CaseSpec) -> str:
 
 
 def build_precompile_payload(case: CaseSpec) -> bytes:
-    if case.template in {"precompile_fixed", "precompile_fixed_32"}:
+    if case.template == "precompile_fixed_32":
         if case.input_size is None:
             raise ValueError(f"precompile case {case.name} is missing input_size")
         return bytes((index % 251 for index in range(case.input_size)))

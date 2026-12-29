@@ -49,7 +49,6 @@ COPY bin ./bin
 COPY xtask ./xtask
 COPY config ./config
 COPY config.example.toml ./
-COPY test/guest_inputs ./test/guest_inputs
 
 RUN cargo chef prepare --recipe-path recipe.json
 
@@ -69,7 +68,6 @@ COPY bin ./bin
 COPY xtask ./xtask
 COPY config ./config
 COPY config.example.toml ./
-COPY test/guest_inputs ./test/guest_inputs
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \

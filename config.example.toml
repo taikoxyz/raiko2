@@ -132,7 +132,8 @@ enabled = true
 base_url = "http://127.0.0.1:8081"
 timeout_ms = 300000
 
-# Optional mTLS client identity for an HTTPS remote SGX gateway. The certificate and key must be
+# For native mTLS change base_url to HTTPS, e.g. https://192.0.2.10:29090 with a matching IP SAN.
+# Omit the TLS table for plaintext providers. The certificate and key must be
 # configured together. Supplying a server CA bundle pins trust to that bundle instead of system
 # roots. The files are loaded once at startup, so restart raiko2 after certificate rotation.
 # [prover.sgx.tls]
@@ -146,6 +147,7 @@ enabled = true
 base_url = "http://127.0.0.1:8090"
 timeout_ms = 300000
 
+# The SGX-geth gateway has its own HTTPS port, e.g. https://192.0.2.10:28090.
 # [prover.sgxgeth.tls]
 # client_certificate_path = "/run/secrets/remote-sgx/client.crt"
 # client_private_key_path = "/run/secrets/remote-sgx/client.key"
@@ -191,18 +193,6 @@ timeout_ms = 300000
 # client_certificate_path = "/run/secrets/remote-sgx/client.crt"
 # client_private_key_path = "/run/secrets/remote-sgx/client.key"
 # server_ca_certificate_path = "/run/secrets/remote-sgx/server-ca.crt"
-
-# Optional request sampling policy for proof_type=zk_any.
-# When disabled or not drawn, the server returns data.status = "zk_any_not_drawn"
-# and does not register a task.
-#
-# [prover.zk_any.sp1]
-# probability = 0.05
-# per_day = 8
-#
-# [prover.zk_any.risc0]
-# probability = 0.05
-# per_day = 8
 
 [queue]
 workers = 6

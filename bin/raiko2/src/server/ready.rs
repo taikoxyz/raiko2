@@ -1,10 +1,10 @@
 use crate::config::{Config, RunnerKind};
-use crate::server::state::AppState;
+use crate::server::state::{AppState, RemoteClients};
 use alloy::providers::{Provider as AlloyProvider, ProviderBuilder};
 use alloy_signer_local::PrivateKeySigner;
 use anyhow::{Context, Result, anyhow, bail};
+use raiko2_pipeline::PipelineKey;
 use raiko2_primitives::ProofType;
-use raiko2_prover::gaiko2::{Gaiko2Config, Gaiko2Prover};
 use raiko2_prover::sp1_config::{
     ExecutionMode as Sp1ExecutionMode, Sp1Config, Sp1RemoteVerifyConfig, Sp1SystemConfig,
 };
@@ -100,7 +100,7 @@ pub async fn evaluate_readiness(state: &AppState) -> ReadyResponse {
         Err(err) => ReadyCheck::err(&err),
     };
 
-    let accelerator = match check_accelerator_health(&state.config).await {
+    let accelerator = match check_accelerator_health(&state.config, &state.remote_clients).await {
         Ok(()) => ReadyCheck::ok(),
         Err(err) => ReadyCheck::err(&err),
     };
@@ -147,14 +147,14 @@ pub async fn ensure_startup_ready(config: &Config) -> Result<()> {
 }
 
 async fn check_rpc_pairs(config: &Config) -> Result<()> {
-    let client_config = config.rpc.provider_client_config();
+    let client_config = &config.rpc.client;
     for pair in config.rpc.resolved_pairs()? {
         check_rpc_chain_id(
             "l1",
             &pair.key,
             &pair.l1_rpc,
             pair.l1_chain_id(),
-            &client_config,
+            client_config,
         )
         .await?;
         check_rpc_chain_id(
@@ -162,7 +162,7 @@ async fn check_rpc_pairs(config: &Config) -> Result<()> {
             &pair.key,
             &pair.l2_rpc,
             pair.l2_chain_id(),
-            &client_config,
+            client_config,
         )
         .await?;
         if pair.l2_witness_rpc != pair.l2_rpc {
@@ -171,7 +171,7 @@ async fn check_rpc_pairs(config: &Config) -> Result<()> {
                 &pair.key,
                 &pair.l2_witness_rpc,
                 pair.l2_chain_id(),
-                &client_config,
+                client_config,
             )
             .await?;
         }
@@ -220,36 +220,25 @@ fn check_prover(config: &Config) -> Result<()> {
 /// `base_url`, this performs the `/health` probe that the TEE runtime already exposes. In `cuda`
 /// builds it also checks that the NVIDIA devices used by local RISC0/SP1 proving are visible.
 /// Backends that are not enabled are skipped, so a pure CPU/local configuration reports ready.
-async fn check_accelerator_health(config: &Config) -> Result<()> {
-    for (proof_type, remote) in [
-        (ProofType::Sgx, &config.prover.sgx),
-        (ProofType::SgxGeth, &config.prover.sgxgeth),
+async fn check_accelerator_health(config: &Config, clients: &RemoteClients) -> Result<()> {
+    for (proof_type, key) in [
+        (ProofType::Sgx, PipelineKey::ShastaSgx),
+        (ProofType::SgxGeth, PipelineKey::ShastaSgxGeth),
     ] {
-        if !remote.enabled {
+        if !config.prover.is_enabled(proof_type) {
             continue;
         }
-        let gaiko_config = Gaiko2Config {
-            base_url: remote.base_url.clone(),
-            timeout_ms: remote.timeout_ms,
-            tls: remote.tls.clone(),
-        };
-        let prover = Gaiko2Prover::new_for_proof_type(&gaiko_config, proof_type)
-            .map_err(|err| anyhow!("failed to build {proof_type} health client: {err}"))?;
-        prover
+        clients
+            .get(&key)
+            .with_context(|| format!("missing {proof_type} client"))?
             .health_check()
             .await
             .with_context(|| format!("{proof_type} accelerator backend is not responsive"))?;
     }
-    if let Some(etna) = config.prover.enabled_etna() {
-        let prover = Gaiko2Prover::new_for_proof_type(
-            &Gaiko2Config {
-                base_url: etna.sgx_url.to_string(),
-                timeout_ms: etna.sgx_timeout_ms,
-                tls: etna.sgx_tls.clone(),
-            },
-            ProofType::Sgx,
-        )?;
-        prover
+    if config.prover.enabled_etna().is_some() {
+        clients
+            .get(&PipelineKey::EtnaSgx)
+            .context("missing Etna SGX client")?
             .etna_capability_check()
             .await
             .context("Etna SGX backend capability check failed")?;
@@ -550,6 +539,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ready_uses_startup_identity_after_secret_rotation() -> anyhow::Result<()> {
+        use crate::server::{AppState, app};
+        use axum::{Json, Router, body::Body, http::Request, routing::post};
+        use serde_json::{Value, json};
+        use std::{fs, sync::Arc};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        use tokio_rustls::{
+            TlsAcceptor,
+            rustls::{
+                self, RootCertStore, ServerConfig, pki_types::PrivatePkcs8KeyDer,
+                server::WebPkiClientVerifier,
+            },
+        };
+        use tower::ServiceExt;
+
+        let mut config = Config::default();
+        set_routes(&mut config, "sgx/remote");
+        let pair = config.rpc.resolved_pairs()?.remove(0);
+        let endpoints = &mut config.rpc.pairs[0];
+        for (url, id) in [
+            (&mut endpoints.l1_rpc, pair.l1_chain_id()),
+            (&mut endpoints.l2_rpc, pair.l2_chain_id()),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            *url = Some(format!("http://{}", listener.local_addr()?));
+            let router = Router::new().route(
+                "/",
+                post(move |Json(req): Json<Value>| async move {
+                    Json(json!({"jsonrpc":"2.0", "id":req["id"], "result":format!("0x{id:x}")}))
+                }),
+            );
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        }
+
+        let server = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
+        let client = rcgen::generate_simple_self_signed(vec!["client.example".into()])?;
+        let dir = tempfile::tempdir()?;
+        let cert = dir.path().join("client.crt");
+        let key = dir.path().join("client.key");
+        let ca = dir.path().join("server-ca.crt");
+        fs::write(&cert, client.cert.pem())?;
+        fs::write(&key, client.key_pair.serialize_pem())?;
+        fs::write(&ca, server.cert.pem())?;
+        let mut roots = RootCertStore::empty();
+        roots.add(client.cert.der().clone())?;
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+                .build()?;
+        let tls = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![server.cert.der().clone()],
+                PrivatePkcs8KeyDer::from(server.key_pair.serialize_der()).into(),
+            )?;
+        let acceptor = TlsAcceptor::from(Arc::new(tls));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        config.prover.sgx.base_url = format!("https://{}", listener.local_addr()?);
+        config.prover.sgx.tls = raiko2_prover::gaiko2::Gaiko2TlsConfig {
+            client_certificate_path: Some(cert),
+            client_private_key_path: Some(key),
+            server_ca_certificate_path: Some(ca),
+        };
+        let service = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = acceptor.accept(socket).await.unwrap();
+            let mut request = [0_u8; 12];
+            socket.read_exact(&mut request).await.unwrap();
+            assert_eq!(&request, b"GET /health ");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket.flush().await.unwrap();
+        });
+        let state = AppState::new(config).await?;
+        dir.close()?;
+        let response = app::build_router(state.clone())
+            .oneshot(Request::get("/ready").body(Body::empty())?)
+            .await?;
+        let body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 16384).await?)?;
+        assert_eq!(body["accelerator"]["ok"], true, "{body}");
+        service.await?;
+        state.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn etna_followup_readiness_rejects_a_healthy_shasta_only_backend() {
         use axum::{Router, routing::get};
         use serde_json::json;
@@ -570,7 +652,8 @@ mod tests {
             }))
             .unwrap(),
         );
-        let result = super::check_accelerator_health(&config).await;
+        let clients = crate::server::state::build_remote_clients(&config, &[]).unwrap();
+        let result = super::check_accelerator_health(&config, &clients).await;
         server.abort();
         assert!(
             result.is_err(),

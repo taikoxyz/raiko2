@@ -151,40 +151,14 @@ Succinct receipt against the program identity and exact expected journal. Networ
 proving are not alternatives in this stage; a CPU-only build rejects `--mode prove`. RISC0 development
 receipts are rejected even when `RISC0_DEV_MODE` is set.
 
-The default inputs are embedded; optionally select their checked-in copies with
-`--input tests/fixtures/cuda-sdk-smoke/sp1-add.json` or `--input tests/fixtures/cuda-sdk-smoke/risc0-loop.json`.
-This stage accepts only these fixed tiny cases. Use the normal launcher stages for other inputs.
-Add `--json-out <report.json>` for the result and `--output <proof.json>` to retain a generated proof.
+The inputs are embedded, so this stage takes no `--input`. Use the normal launcher stages for other
+inputs. Add `--json-out <report.json>` for the result and `--output <proof.json>` to retain a
+generated proof.
 
 A successful image build checks CUDA compilation, not GPU execution. This manual smoke check must
 finish with successful proof verification and the expected journal before recording a GPU pass.
 Keep that result separate from CPU prechecks and full-proposal regression results. It is not run as
 an automatic GPU test in the default CI suite.
-
-## Generate A Latest Proposal Request
-
-Use the legacy `xtask` helper to discover the latest onchain proposal and emit a
-`/v3/proof/batch/shasta` JSON body. The default server router no longer mounts v3 routes, so prefer
-v4 request construction for active clients.
-
-Print a mainnet request to stdout:
-
-```bash
-cargo run -r -p xtask -- latest-proposal-request --profile taiko-mainnet
-```
-
-Write a Hoodi request to a file with explicit RPC overrides:
-
-```bash
-cargo run -r -p xtask -- latest-proposal-request \
-  --profile taiko-hoodi \
-  --l1-rpc-url https://ethereum-hoodi-rpc.publicnode.com \
-  --l2-rpc-url http://<l2-rpc-host>:8545 \
-  -o target/latest-proposal/hoodi.json
-```
-
-The helper scans recent L1 `Proposed` logs to find the newest proposal, then scans recent L2 block
-headers to recover the contiguous `l2_block_numbers` range for that proposal.
 
 ## Check guest state collections
 
@@ -682,14 +656,6 @@ The adapter expands shared witness references into the request representation. W
 JSON in a request envelope does not perform this conversion. This local preparation command
 requires prepared Cargo dependencies; a prebuilt candidate adapter may be used instead. Gaiko
 owns its replay command and assertions; conversion alone does not submit a remote proof request.
-
-### Archived local replay inputs
-
-Historical inputs remain under `test/guest_inputs/shasta/<network>/` for provenance. Hoodi
-proposals `17460` and `17462` have first-witness timestamps `1776853946` and `1776854714`, before
-Hoodi Unzen activation `1781787600`. Mainnet proposal `7857` starts at `1778151287`, before mainnet
-activation `1786021200`. They are archived pre-Unzen inputs, not positive replay examples for the
-current Unzen-only path. Use the shared post-Unzen case above for positive offline regression.
 
 ## Regression Harness
 

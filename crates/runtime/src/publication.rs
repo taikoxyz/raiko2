@@ -224,7 +224,6 @@ mod tests {
     use crate::{MemoryProofArtifactStore, RuntimeLifecycleObserver};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[derive(Debug, Default)]
     struct TestLifecycleObserver {
@@ -287,14 +286,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_canonical_conflict_does_not_commit_or_clear_outbox() -> Result<()> {
-        let root = std::env::temp_dir().join(format!(
-            "runtime-invalid-canonical-conflict-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("time")
-                .as_nanos()
-        ));
-        let runtime = RuntimeManager::new(root)?;
+        let runtime = RuntimeManager::new("runtime-invalid-canonical-conflict")?;
         let network_pair = "taiko_dev/ethereum";
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
@@ -442,14 +434,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_committed_publication_can_be_reproved_identically() -> Result<()> {
-        let root = std::env::temp_dir().join(format!(
-            "runtime-cancelled-committed-publication-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("time")
-                .as_nanos()
-        ));
-        let runtime = RuntimeManager::new(root)?;
+        let runtime = RuntimeManager::new("runtime-cancelled-committed-publication")?;
         let network_pair = "taiko_dev/ethereum";
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
@@ -517,7 +502,7 @@ mod tests {
                 .is_none()
         );
 
-        runtime.remove_task_if_current(&root.lifetime()).await?;
+        crate::test_support::remove_task(&runtime, "root-cancelled-after-commit").await?;
         runtime
             .register_task(crate::TaskRegistration {
                 task_id: "replacement-root".into(),

@@ -6,9 +6,7 @@ use raiko2_engine::{
 };
 use raiko2_pipeline::{GuestSystem, PipelineKey, PipelineRoute, RunnerKind};
 use raiko2_primitives::{L2BlockRange, ProofType, ShastaCheckpoint, proof_type::lowercase};
-use raiko2_prover::{
-    Sp1FulfillmentStrategy, Sp1NetworkMode, Sp1NetworkSubmissionProgress, sp1_config::ExecutionMode,
-};
+use raiko2_prover::{Sp1FulfillmentStrategy, Sp1NetworkMode, Sp1NetworkSubmissionProgress};
 use raiko2_runtime::{ProofArtifactDescriptor, RuntimeTaskRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -57,8 +55,6 @@ pub(crate) struct TaskMetadata {
     pub(crate) requested_proof_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prover_type: Option<ProverType>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) execution_mode: Option<ExecutionMode>,
     pub(crate) aggregate_requested: bool,
     pub(crate) proposals: Vec<ProposalTask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,8 +63,6 @@ pub(crate) struct TaskMetadata {
     pub(crate) aggregate_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) aggregate_request: Option<AggregationTaskRequest>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) aggregate_input_artifacts: Vec<AggregateInputProofArtifact>,
     #[serde(default)]
     pub(crate) runtime: RuntimeMetadata,
 }
@@ -79,23 +73,6 @@ pub(crate) struct EtnaTaskMetadata {
     pub(crate) environment: String,
     pub(crate) namespace: String,
     pub(crate) request: EtnaTaskRequest,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AggregateInputProofArtifact {
-    pub(crate) proof_ref: String,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct BuildTaskMetadataParams<'a> {
-    pub(crate) network: &'a str,
-    pub(crate) l1_network: &'a str,
-    pub(crate) proof_type: ProofType,
-    pub(crate) requested_proof_type: Option<&'a str>,
-    pub(crate) prover_type: Option<ProverType>,
-    pub(crate) execution_mode: Option<ExecutionMode>,
-    pub(crate) aggregate_requested: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,7 +222,6 @@ impl TaskMetadata {
                     && self.proposals.is_empty()
                     && self.aggregate_request.is_none()
                     && self.aggregate_task_id.is_none()
-                    && self.aggregate_input_artifacts.is_empty()
                     && etna.parent < etna.last
                     && etna.last < (1 << 48)
                     && etna.reference_number < (1 << 48),
@@ -269,7 +245,7 @@ impl TaskMetadata {
             "Etna root has no Etna metadata"
         );
         anyhow::ensure!(
-            !self.proposals.is_empty() || self.aggregate_request.is_some(),
+            !self.proposals.is_empty(),
             "runtime task metadata has no execution request"
         );
         anyhow::ensure!(
@@ -303,38 +279,17 @@ impl TaskMetadata {
                     *task_id == aggregate_task_ref(record.pipeline_key, request),
                     "runtime aggregate task_id does not match its canonical request"
                 );
-                if self.proposals.is_empty() {
-                    anyhow::ensure!(
-                        !self.aggregate_input_artifacts.is_empty(),
-                        "external aggregate metadata contains no input artifacts"
-                    );
-                    anyhow::ensure!(
-                        request.proposal_ids.is_empty()
-                            || request.proposal_ids.len() == self.aggregate_input_artifacts.len(),
-                        "external aggregate proposal ids do not match input artifacts"
-                    );
-                } else {
-                    let persisted_ids = self
-                        .proposals
-                        .iter()
-                        .map(|proposal| proposal.proposal_id)
-                        .collect::<Vec<_>>();
-                    anyhow::ensure!(
-                        request.proposal_ids == persisted_ids,
-                        "runtime aggregate proposal ids do not match its proposal requests"
-                    );
-                    anyhow::ensure!(
-                        self.aggregate_input_artifacts.is_empty(),
-                        "batch aggregate metadata contains external input artifacts"
-                    );
-                }
-            }
-            (None, None) => {
+                let persisted_ids = self
+                    .proposals
+                    .iter()
+                    .map(|proposal| proposal.proposal_id)
+                    .collect::<Vec<_>>();
                 anyhow::ensure!(
-                    self.aggregate_input_artifacts.is_empty(),
-                    "proposal metadata contains external aggregate input artifacts"
+                    request.proposal_ids == persisted_ids,
+                    "runtime aggregate proposal ids do not match its proposal requests"
                 );
             }
+            (None, None) => {}
             _ => anyhow::bail!("runtime aggregate task identity is incomplete"),
         }
 
@@ -363,10 +318,6 @@ impl TaskMetadata {
 
     pub(crate) fn prover_type_str(&self) -> Option<String> {
         self.prover_type.map(|kind| kind.as_str().to_string())
-    }
-
-    pub(crate) fn execution_mode_str(&self) -> Option<String> {
-        self.execution_mode.map(|mode| mode.as_str().to_string())
     }
 
     pub(crate) fn has_runtime_progress(&self) -> bool {
@@ -544,15 +495,6 @@ pub(crate) fn aggregate_task_ref(
     stable_task_ref("aggregate", pipeline_key, request)
 }
 
-pub(crate) fn aggregate_input_proof_ref(request_fingerprint: &str, index: usize) -> String {
-    let payload = serde_json::json!({
-        "kind": "aggregate_input",
-        "request_fingerprint": request_fingerprint,
-        "index": index,
-    });
-    stable_ref("proof", &payload)
-}
-
 pub(crate) fn proposal_proof_artifact_refs(
     pipeline_key: PipelineKey,
     proposal: &ProposalTask,
@@ -628,11 +570,6 @@ pub(crate) fn publication_proof_artifact_refs(
     }
     if let Some(etna) = &metadata.etna {
         refs.push(etna.request.input_ref());
-    }
-    for artifact in &metadata.aggregate_input_artifacts {
-        if !refs.contains(&artifact.proof_ref) {
-            refs.push(artifact.proof_ref.clone());
-        }
     }
     refs
 }
@@ -911,8 +848,19 @@ mod tests {
         }
     }
 
-    fn external_aggregate_metadata() -> TaskMetadata {
-        let request = AggregationTaskRequest {
+    fn aggregate_metadata(pipeline_key: PipelineKey) -> TaskMetadata {
+        let proposal_request = ProposalTaskRequest {
+            proposal_id: 1,
+            l2_block_range: Some(L2BlockRange { start: 3, end: 3 }),
+            l1_inclusion_block_number: 2,
+            last_anchor_block_number: 1,
+            checkpoint: None,
+            blob_proof_type: None,
+            prover: None,
+            graffiti: None,
+            prover_config: raiko2_engine::ProverTaskConfig::default(),
+        };
+        let aggregate_request = AggregationTaskRequest {
             request_id: "aggregate-request".to_string(),
             proposal_ids: vec![1],
             prover_config: raiko2_engine::ProverTaskConfig::default(),
@@ -922,17 +870,21 @@ mod tests {
             network_pair: "taiko_hoodi/hoodi".to_string(),
             network: "taiko_hoodi".to_string(),
             l1_network: "hoodi".to_string(),
-            proof_type: ProofType::Sp1,
+            proof_type: pipeline_key.proof_type(),
             requested_proof_type: None,
             prover_type: None,
-            execution_mode: None,
             aggregate_requested: true,
-            proposals: Vec::new(),
-            aggregate_task_id: Some(aggregate_task_ref(PipelineKey::ShastaSp1, &request)),
-            aggregate_request: Some(request),
-            aggregate_input_artifacts: vec![AggregateInputProofArtifact {
-                proof_ref: "external-input".to_string(),
+            proposals: vec![ProposalTask {
+                proposal_id: 1,
+                checkpoint: None,
+                l1_inclusion_block_number: 2,
+                l2_block_numbers: vec![3],
+                last_anchor_block_number: 1,
+                task_id: proposal_task_ref(pipeline_key, &proposal_request),
+                request: proposal_request,
             }],
+            aggregate_task_id: Some(aggregate_task_ref(pipeline_key, &aggregate_request)),
+            aggregate_request: Some(aggregate_request),
             runtime: RuntimeMetadata::default(),
         }
     }
@@ -1005,12 +957,10 @@ mod tests {
             proof_type: ProofType::Risc0,
             requested_proof_type: None,
             prover_type: None,
-            execution_mode: None,
             aggregate_requested: false,
             proposals: Vec::new(),
             aggregate_task_id: None,
             aggregate_request: None,
-            aggregate_input_artifacts: Vec::new(),
             runtime: RuntimeMetadata::default(),
         };
         let json = serde_json::to_value(&metadata).expect("serialize metadata");
@@ -1020,21 +970,21 @@ mod tests {
     }
 
     #[test]
-    fn publication_refs_include_external_aggregate_inputs() {
-        let metadata = external_aggregate_metadata();
+    fn publication_refs_include_aggregate_and_its_proposals() {
+        let metadata = aggregate_metadata(PipelineKey::ShastaSp1);
 
         assert_eq!(
             publication_proof_artifact_refs(&metadata, PipelineKey::ShastaSp1),
             vec![
                 metadata.aggregate_task_id.clone().expect("aggregate ref"),
-                "external-input".to_string(),
+                metadata.proposals[0].task_id.clone(),
             ]
         );
     }
 
     #[test]
     fn decode_for_record_rejects_identity_drift() {
-        let metadata = external_aggregate_metadata();
+        let metadata = aggregate_metadata(PipelineKey::ShastaSp1);
         let artifact_refs = publication_proof_artifact_refs(&metadata, PipelineKey::ShastaSp1);
         let valid = runtime_record(&metadata, artifact_refs);
         assert!(TaskMetadata::decode_for_record(&valid).is_ok());
@@ -1055,15 +1005,7 @@ mod tests {
 
     #[test]
     fn decode_for_record_accepts_only_legacy_sgxgeth_route_alias() {
-        let mut metadata = external_aggregate_metadata();
-        metadata.proof_type = ProofType::SgxGeth;
-        metadata.aggregate_task_id = Some(aggregate_task_ref(
-            PipelineKey::ShastaSgxGeth,
-            metadata
-                .aggregate_request
-                .as_ref()
-                .expect("aggregate request"),
-        ));
+        let metadata = aggregate_metadata(PipelineKey::ShastaSgxGeth);
         let artifact_refs = publication_proof_artifact_refs(&metadata, PipelineKey::ShastaSgxGeth);
         let mut legacy = runtime_record(&metadata, artifact_refs);
         legacy.pipeline_key = PipelineKey::ShastaSgxGeth;
@@ -1078,7 +1020,7 @@ mod tests {
 
     #[test]
     fn decode_for_record_rejects_noncanonical_metadata_shape() {
-        let metadata = external_aggregate_metadata();
+        let metadata = aggregate_metadata(PipelineKey::ShastaSp1);
         let artifact_refs = publication_proof_artifact_refs(&metadata, PipelineKey::ShastaSp1);
         let valid = runtime_record(&metadata, artifact_refs);
 
@@ -1090,23 +1032,23 @@ mod tests {
         wrong_task_id.metadata["aggregate_task_id"] = serde_json::json!("wrong");
         assert!(TaskMetadata::decode_for_record(&wrong_task_id).is_err());
 
-        let mut mismatched_inputs = metadata;
-        let request = mismatched_inputs
+        let mut mismatched_proposals = metadata;
+        let request = mismatched_proposals
             .aggregate_request
             .as_mut()
             .expect("aggregate request");
         request.proposal_ids.push(2);
-        mismatched_inputs.aggregate_task_id = Some(aggregate_task_ref(
+        mismatched_proposals.aggregate_task_id = Some(aggregate_task_ref(
             PipelineKey::ShastaSp1,
-            mismatched_inputs
+            mismatched_proposals
                 .aggregate_request
                 .as_ref()
                 .expect("aggregate request"),
         ));
         let mismatch_refs =
-            publication_proof_artifact_refs(&mismatched_inputs, PipelineKey::ShastaSp1);
-        let mismatched_inputs = runtime_record(&mismatched_inputs, mismatch_refs);
-        assert!(TaskMetadata::decode_for_record(&mismatched_inputs).is_err());
+            publication_proof_artifact_refs(&mismatched_proposals, PipelineKey::ShastaSp1);
+        let mismatched_proposals = runtime_record(&mismatched_proposals, mismatch_refs);
+        assert!(TaskMetadata::decode_for_record(&mismatched_proposals).is_err());
 
         let mut unknown_legacy_index = valid;
         unknown_legacy_index.metadata["proof_ids"] = serde_json::json!(["legacy"]);
@@ -1115,7 +1057,7 @@ mod tests {
 
     #[test]
     fn decode_for_record_rejects_partial_provider_checkpoint() {
-        let mut metadata = external_aggregate_metadata();
+        let mut metadata = aggregate_metadata(PipelineKey::ShastaSp1);
         metadata.runtime.aggregate = Some(TaskRuntimeMetadata {
             provider_request_id: Some("0xpartial".to_string()),
             submitted_at: Some(1),
@@ -1137,7 +1079,7 @@ mod tests {
 
     #[test]
     fn decode_for_record_accepts_sp1_checkpoint_only_on_the_network_route() {
-        let mut metadata = external_aggregate_metadata();
+        let mut metadata = aggregate_metadata(PipelineKey::ShastaSp1);
         metadata.runtime.aggregate = Some(complete_sp1_runtime());
         let artifact_refs = publication_proof_artifact_refs(&metadata, PipelineKey::ShastaSp1);
         let mut network = runtime_record(&metadata, artifact_refs);
@@ -1153,7 +1095,7 @@ mod tests {
 
     #[test]
     fn decode_for_record_preserves_established_sp1_checkpoint_attempt_key() {
-        let metadata = external_aggregate_metadata();
+        let metadata = aggregate_metadata(PipelineKey::ShastaSp1);
         let artifact_refs = publication_proof_artifact_refs(&metadata, PipelineKey::ShastaSp1);
         let mut record = runtime_record(&metadata, artifact_refs);
         record.route = "sp1/network".parse().expect("SP1 network route");
@@ -1203,12 +1145,10 @@ mod tests {
             proof_type: ProofType::Native,
             requested_proof_type: None,
             prover_type: None,
-            execution_mode: None,
             aggregate_requested: false,
             proposals: Vec::new(),
             aggregate_task_id: None,
             aggregate_request: None,
-            aggregate_input_artifacts: Vec::new(),
             runtime: RuntimeMetadata::default(),
         };
 

@@ -168,7 +168,7 @@ impl<'a> EtnaWitnessReader<'a> {
             let (mut witness, hashes) = manifest(&encoded, limit, hash, block.header.parent_hash)?;
             drop(encoded);
             if self.targets.is_none() {
-                self.targets = Some(self.l2.witness_context().await?.2);
+                self.targets = Some(self.l2.witness_context("fetching witnesses").await?.2);
             }
             self.fetch_missing(hash, &hashes, &mut charge).await?;
             witness.codes = hashes.iter().map(|h| self.codes[h].clone()).collect();

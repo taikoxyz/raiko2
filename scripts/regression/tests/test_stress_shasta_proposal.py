@@ -18,8 +18,6 @@ if not hasattr(web3_middleware, "ExtraDataToPOAMiddleware"):
 from stress_shasta_proposal import (
     BatchMonitor,
     DEFAULT_CHAIN_SPEC_LIST,
-    DEFAULT_PROVER,
-    DEFAULT_SHASTA_ANCHOR_ABI,
     DEFAULT_SHASTA_IINBOX_ABI,
     MAX_BLOCKS_PER_PROPOSAL,
     ProposalGroup,
@@ -95,26 +93,6 @@ class TestBatchMonitorL1SearchWindow(unittest.IsolatedAsyncioTestCase):
         self.assertIn(17341, monitor.proposal_block_cache)
         self.assertIsNone(monitor.proposal_block_cache[17341])
 
-    async def test_batch_find_proposal_blocks_clamps_search_end_to_latest_l1(self):
-        logs = [
-            SimpleNamespace(proposal_id=17341, blockNumber=34819),
-            SimpleNamespace(proposal_id=17342, blockNumber=34820),
-        ]
-        monitor = self.make_monitor(logs=logs, latest_l1=34820)
-
-        results = await monitor.batch_find_proposal_blocks(
-            [(17341, 34735), (17342, 34735)],
-            34736,
-            34863,
-        )
-
-        self.assertEqual(
-            monitor.evt_contract.events.Proposed.calls,
-            [(34736, 34820)],
-        )
-        self.assertEqual(results[17341], 34819)
-        self.assertEqual(results[17342], 34820)
-
     async def test_find_l1_inclusion_block_by_indexed_proposal_id_uses_id_filter(self):
         log = SimpleNamespace(blockNumber=2701561)
         monitor = self.make_monitor(logs=[log], latest_l1=2701561)
@@ -161,46 +139,47 @@ class TestBatchMonitorInitialization(unittest.TestCase):
         self.assertIsNone(monitor.log_file)
 
 
-class TestBatchMonitorPayload(unittest.TestCase):
-    def make_monitor(self, prove_type):
+class TestBatchMonitorRequest(unittest.TestCase):
+    def test_v4_request_body_and_endpoint(self):
         monitor = BatchMonitor.__new__(BatchMonitor)
-        monitor.prove_type = prove_type
-        monitor.prover = DEFAULT_PROVER
-        monitor.network = "taiko_hoodi"
-        monitor.l1_network = "hoodi"
-        monitor.api_version = "v3"
-        return monitor
-
-    def test_payload_includes_network_pair(self):
-        payload = self.make_monitor("sgx").generate_post_data([], aggregate=False)
-
-        self.assertEqual(payload["network"], "taiko_hoodi")
-        self.assertEqual(payload["l1_network"], "hoodi")
-
-    def test_native_payload_omits_legacy_prover_args(self):
-        payload = self.make_monitor("native").generate_post_data([], aggregate=False)
-
-        self.assertEqual(payload["proof_type"], "native")
-        self.assertNotIn("native", payload)
-        self.assertNotIn("risc0", payload)
-        self.assertNotIn("sgx", payload)
-        self.assertNotIn("sgxgeth", payload)
-        self.assertNotIn("sp1", payload)
-
-    def test_sp1_payload_keeps_supported_sp1_overrides(self):
-        payload = self.make_monitor("sp1").generate_post_data([], aggregate=False)
-
-        self.assertEqual(payload["proof_type"], "sp1")
-        self.assertIn("sp1", payload)
-
-    def test_v4_payload_uses_configured_prover(self):
-        monitor = self.make_monitor("sgx")
-        monitor.api_version = "v4"
+        monitor.raiko_rpc = "http://raiko.invalid"
+        monitor.prove_type = "sgx"
         monitor.prover = "0x1111111111111111111111111111111111111111"
 
-        payload = monitor.generate_post_data([], aggregate=False)
+        payload = monitor.generate_post_data(
+            [
+                {
+                    "proposal_id": 25127,
+                    "l1_inclusion_block_number": 2766898,
+                    "l2_block_numbers": [4140789, 4140790],
+                    "checkpoint": None,
+                    "last_anchor_block_number": 2766861,
+                }
+            ],
+            aggregate=False,
+        )
 
-        self.assertEqual(payload["prover"], monitor.prover)
+        self.assertEqual(
+            payload,
+            {
+                "proposals": [
+                    {
+                        "proposal_id": 25127,
+                        "l1_inclusion_block_number": 2766898,
+                        "l2_block_number_start": 4140789,
+                        "l2_block_number_end": 4140790,
+                        "checkpoint": None,
+                        "last_anchor_block_number": 2766861,
+                    }
+                ],
+                "prover": monitor.prover,
+                "proof_type": "sgx",
+                "aggregate": False,
+            },
+        )
+        self.assertEqual(
+            monitor.proof_endpoint(), "http://raiko.invalid/v4/proof/proposal"
+        )
 
 
 class TestBatchMonitorProposalIdSearch(unittest.IsolatedAsyncioTestCase):
@@ -241,14 +220,12 @@ class TestStressChainSpecResolution(unittest.TestCase):
             l2_rpc=None,
             event_contract=None,
             abi_file=None,
-            anchor_abi_file=None,
         )
 
         self.assertEqual(resolved.l1_rpc, l1_spec["rpc"])
         self.assertEqual(resolved.l2_rpc, l2_spec["rpc"])
         self.assertEqual(resolved.event_contract, l2_spec["l1_contract"]["SHASTA"])
         self.assertEqual(Path(resolved.abi_file), DEFAULT_SHASTA_IINBOX_ABI)
-        self.assertEqual(Path(resolved.anchor_abi_file), DEFAULT_SHASTA_ANCHOR_ABI)
 
     def test_resolves_single_configured_contract_when_shasta_key_is_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -276,7 +253,6 @@ class TestStressChainSpecResolution(unittest.TestCase):
                 l2_rpc=None,
                 event_contract=None,
                 abi_file=None,
-                anchor_abi_file=None,
             )
 
         self.assertEqual(
@@ -292,7 +268,6 @@ class TestStressChainSpecResolution(unittest.TestCase):
             l2_rpc="http://l2.override",
             event_contract="0x1111111111111111111111111111111111111111",
             abi_file="/tmp/IInbox.override.json",
-            anchor_abi_file="/tmp/Anchor.override.json",
         )
 
         self.assertEqual(resolved.l1_rpc, "http://l1.override")
@@ -301,7 +276,6 @@ class TestStressChainSpecResolution(unittest.TestCase):
             resolved.event_contract, "0x1111111111111111111111111111111111111111"
         )
         self.assertEqual(resolved.abi_file, "/tmp/IInbox.override.json")
-        self.assertEqual(resolved.anchor_abi_file, "/tmp/Anchor.override.json")
 
 
 class TestBatchMonitorAnchorInfoCache(unittest.IsolatedAsyncioTestCase):
@@ -345,37 +319,6 @@ class TestBatchMonitorAnchorInfoCache(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(12, monitor.anchor_info_cache)
 
 
-class TestBatchMonitorRangeIteration(unittest.IsolatedAsyncioTestCase):
-    async def test_get_next_batches_starts_from_range_start_when_state_is_uninitialized(self):
-        monitor = BatchMonitor.__new__(BatchMonitor)
-        monitor.logger = logging.getLogger("test_stress_shasta_proposal")
-        monitor.l2_block_range = (10, 12)
-        monitor.ts_offset = None
-        monitor.running_count = 1
-        monitor.time_speed = 1.0
-        monitor.last_block_ts_in_real_world = 0
-
-        now = 1_700_000_000
-
-        async def align_ts_offset(first_block):
-            self.assertEqual(first_block, 10)
-            monitor.ts_offset = 0
-            monitor.last_block_ts_in_real_world = now
-            return True
-
-        async def get_block(block_number):
-            self.assertEqual(block_number, 10)
-            return {"timestamp": hex(now)}
-
-        monitor.align_ts_offset = align_ts_offset
-        monitor.get_block = get_block
-        monitor.get_batch_events_in_block = lambda block_number: [42] if block_number == 10 else []
-
-        result = await monitor.get_next_batches()
-
-        self.assertEqual(result, (10, [42]))
-
-
 class TestBatchMonitorRequestHeaders(unittest.TestCase):
     def test_request_headers_omits_api_key_when_unset(self):
         monitor = BatchMonitor.__new__(BatchMonitor)
@@ -394,60 +337,6 @@ class TestBatchMonitorRequestHeaders(unittest.TestCase):
             monitor._request_headers(),
             {"Content-Type": "application/json", "x-api-key": "secret"},
         )
-
-
-class TestBatchMonitorRequestPayload(unittest.TestCase):
-    def test_generate_post_data_omits_legacy_public_prover_args_for_sgx(self):
-        monitor = BatchMonitor.__new__(BatchMonitor)
-        monitor.prove_type = "sgx"
-        monitor.prover = DEFAULT_PROVER
-        monitor.network = "taiko_hoodi"
-        monitor.l1_network = "hoodi"
-        monitor.api_version = "v3"
-
-        payload = monitor.generate_post_data(
-            [
-                {
-                    "proposal_id": 25127,
-                    "l1_inclusion_block_number": 2766898,
-                    "l2_block_numbers": [4140789, 4140790],
-                    "checkpoint": None,
-                    "last_anchor_block_number": 2766861,
-                }
-            ],
-            aggregate=False,
-        )
-
-        self.assertEqual(payload["proof_type"], "sgx")
-        self.assertNotIn("native", payload)
-        self.assertNotIn("sgx", payload)
-        self.assertNotIn("sgxgeth", payload)
-        self.assertNotIn("risc0", payload)
-        self.assertNotIn("sp1", payload)
-
-    def test_generate_post_data_keeps_sp1_public_prover_args_for_sp1(self):
-        monitor = BatchMonitor.__new__(BatchMonitor)
-        monitor.prove_type = "sp1"
-        monitor.prover = DEFAULT_PROVER
-        monitor.network = "taiko_hoodi"
-        monitor.l1_network = "hoodi"
-        monitor.api_version = "v3"
-
-        payload = monitor.generate_post_data(
-            [
-                {
-                    "proposal_id": 25127,
-                    "l1_inclusion_block_number": 2766898,
-                    "l2_block_numbers": [4140789, 4140790],
-                    "checkpoint": None,
-                    "last_anchor_block_number": 2766861,
-                }
-            ],
-            aggregate=False,
-        )
-
-        self.assertEqual(payload["proof_type"], "sp1")
-        self.assertIn("sp1", payload)
 
 
 class TestBatchMonitorProposalResults(unittest.IsolatedAsyncioTestCase):

@@ -26,7 +26,7 @@ use raiko2_primitives_shasta::GuestInput;
 use raiko2_protocol_shasta::shasta::ProofCarryData;
 
 use crate::{
-    GuestInputCodec, Prover, ensure_shasta_aggregate_input_matches_carries,
+    Prover, ensure_shasta_aggregate_input_matches_carries,
     ensure_shasta_proposal_input_matches_carry, with_shasta_extra_data,
 };
 
@@ -109,6 +109,11 @@ fn read_tls_file(path: &Path, field: &str) -> RaikoResult<Vec<u8>> {
     })
 }
 
+fn transport_detail(error: reqwest::Error) -> String {
+    // Display hides TLS failures. Include the cause chain, without the endpoint or URL credentials.
+    format!("{:#}", anyhow::Error::new(error.without_url()))
+}
+
 fn build_client(config: &Gaiko2Config) -> RaikoResult<Client> {
     let mut builder = Client::builder().timeout(config.timeout());
 
@@ -131,7 +136,8 @@ fn build_client(config: &Gaiko2Config) -> RaikoResult<Client> {
         identity_pem.extend_from_slice(&private_key);
         let identity = Identity::from_pem(&identity_pem).map_err(|error| {
             RaikoError::InvalidRequestConfig(format!(
-                "failed to parse gaiko2 mTLS client certificate or private key: {error}"
+                "failed to parse gaiko2 mTLS client certificate or private key: {}",
+                transport_detail(error)
             ))
         })?;
 
@@ -144,7 +150,8 @@ fn build_client(config: &Gaiko2Config) -> RaikoResult<Client> {
             let server_ca = read_tls_file(server_ca_path, "gaiko2.tls.server_ca_certificate_path")?;
             let certificates = Certificate::from_pem_bundle(&server_ca).map_err(|error| {
                 RaikoError::InvalidRequestConfig(format!(
-                    "failed to parse gaiko2 server CA certificate bundle: {error}"
+                    "failed to parse gaiko2 server CA certificate bundle: {}",
+                    transport_detail(error)
                 ))
             })?;
             if certificates.is_empty() {
@@ -160,7 +167,10 @@ fn build_client(config: &Gaiko2Config) -> RaikoResult<Client> {
     }
 
     builder.build().map_err(|error| {
-        RaikoError::InvalidRequestConfig(format!("failed to build gaiko2 client: {error}"))
+        RaikoError::InvalidRequestConfig(format!(
+            "failed to build gaiko2 client: {}",
+            transport_detail(error)
+        ))
     })
 }
 
@@ -267,7 +277,11 @@ impl Gaiko2Prover {
             .send()
             .await
             .map_err(|err| {
-                RaikoError::Guest(format!("{} health probe failed: {err}", self.label))
+                RaikoError::Guest(format!(
+                    "{} health probe failed: {}",
+                    self.label,
+                    transport_detail(err)
+                ))
             })?;
         let status = response.status();
         if !status.is_success() {
@@ -280,15 +294,6 @@ impl Gaiko2Prover {
     }
 }
 
-impl GuestInputCodec<GuestInput> for Gaiko2Prover {
-    fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-        let payload = serde_json::to_vec(&build_shasta_packet(input)?).map_err(|err| {
-            RaikoError::Guest(format!("failed to encode {} packet: {err}", self.label))
-        })?;
-        Ok(Bytes::from(payload))
-    }
-}
-
 #[async_trait::async_trait]
 impl<B> Prover<B> for Gaiko2Prover
 where
@@ -296,8 +301,11 @@ where
 {
     type GuestInput = GuestInput;
 
-    fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-        GuestInputCodec::encode(self, input, config)
+    fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+        let payload = serde_json::to_vec(&build_shasta_packet(input)?).map_err(|err| {
+            RaikoError::Guest(format!("failed to encode {} packet: {err}", self.label))
+        })?;
+        Ok(Bytes::from(payload))
     }
 
     async fn prove_encoded(
@@ -440,7 +448,7 @@ impl Gaiko2Prover {
                 transport_error(format!(
                     "{} request failed: {}",
                     self.label,
-                    err.without_url()
+                    transport_detail(err)
                 ))
             })?;
         let status = response.status();
@@ -451,7 +459,11 @@ impl Gaiko2Prover {
                     reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS
                 ));
         let body = response.bytes().await.map_err(|err| {
-            transport_error(format!("{} read failed: {}", self.label, err.without_url()))
+            transport_error(format!(
+                "{} read failed: {}",
+                self.label,
+                transport_detail(err)
+            ))
         })?;
         if retryable_status {
             let detail = serde_json::from_slice::<Raiko2ProofResponse>(&body)
@@ -612,11 +624,15 @@ mod tests {
     }
 
     async fn spawn_mtls_server(status_line: &'static str) -> MtlsServer {
+        spawn_mtls_server_for("localhost", status_line).await
+    }
+
+    async fn spawn_mtls_server_for(host: &str, status_line: &'static str) -> MtlsServer {
         let (server_ca, server_ca_key) = certificate_authority();
         let (client_ca, client_ca_key) = certificate_authority();
         let server_identity = signed_identity(
-            "localhost",
-            vec!["localhost".to_string()],
+            host,
+            vec![host.to_string()],
             ExtendedKeyUsagePurpose::ServerAuth,
             &server_ca,
             &server_ca_key,
@@ -626,10 +642,16 @@ mod tests {
         client_roots
             .add(client_ca.der().clone())
             .expect("trust client CA");
-        let client_verifier = WebPkiClientVerifier::builder(Arc::new(client_roots))
-            .build()
-            .expect("build client verifier");
-        let server_config = ServerConfig::builder()
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let client_verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(client_roots),
+            Arc::clone(&provider),
+        )
+        .build()
+        .expect("build client verifier");
+        let server_config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("supported protocols")
             .with_client_cert_verifier(client_verifier)
             .with_single_cert(
                 vec![server_identity.certificate.der().clone()],
@@ -669,7 +691,7 @@ mod tests {
         });
 
         MtlsServer {
-            base_url: format!("https://localhost:{}", addr.port()),
+            base_url: format!("https://{host}:{}", addr.port()),
             server_ca_pem: server_ca.pem(),
             client_ca,
             client_ca_key,
@@ -846,6 +868,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mtls_accepts_ip_san_without_dns() {
+        let server = spawn_mtls_server_for("127.0.0.1", "200 OK").await;
+        let directory = TempDir::new().unwrap();
+        let config = mtls_config(
+            &server,
+            directory.path(),
+            &server.client_ca,
+            &server.client_ca_key,
+        );
+        Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx)
+            .expect("build client for an IP endpoint")
+            .health_check()
+            .await
+            .expect("an IP SAN must match the IP literal");
+    }
+
+    #[test]
+    fn mtls_client_starts_without_a_process_provider() {
+        // Other tests can install a process-global provider before this one runs.
+        const CHILD: &str = "RAIKO2_TEST_MTLS_FRESH_PROCESS";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "gaiko2::tests::mtls_client_starts_without_a_process_provider",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        }
+        let directory = TempDir::new().unwrap();
+        let (ca, key) = certificate_authority();
+        let (cert, private_key) = write_identity(directory.path(), "client", &ca, &key);
+        let config = Gaiko2Config {
+            base_url: "https://127.0.0.1:29090".into(),
+            timeout_ms: 5_000,
+            tls: Gaiko2TlsConfig {
+                client_certificate_path: Some(cert),
+                client_private_key_path: Some(private_key.clone()),
+                server_ca_certificate_path: Some(write_server_ca(directory.path(), &ca.pem())),
+            },
+        };
+        assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+        Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx)
+            .expect("client before any server or GCS initialization");
+        fs::write(private_key, KeyPair::generate().unwrap().serialize_pem()).unwrap();
+        let Err(error) = Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx) else {
+            panic!("mismatched key accepted");
+        };
+        assert!(
+            error.to_string().contains("do not match") || error.to_string().contains("KeyMismatch"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
     async fn health_check_rejects_client_signed_by_an_untrusted_ca() {
         let server = spawn_mtls_server("200 OK").await;
         let directory = TempDir::new().expect("create certificate directory");
@@ -874,13 +958,24 @@ mod tests {
         let wrong_ca_path = directory.path().join("wrong-server-ca.crt");
         fs::write(&wrong_ca_path, wrong_ca.pem()).expect("write wrong server CA");
         config.tls.server_ca_certificate_path = Some(wrong_ca_path);
+        config.base_url = config.base_url.replace("https://", "https://user:private@");
 
         let error = Gaiko2Prover::new_for_proof_type(&config, ProofType::Sgx)
             .expect("load syntactically valid wrong CA")
             .health_check()
             .await
             .expect_err("client must reject a server outside the configured CA");
-        assert!(error.to_string().contains("health probe failed"), "{error}");
+        let message = error.to_string();
+        assert!(
+            message.contains("health probe failed")
+                && message.contains("invalid peer certificate")
+                && (message.contains("UnknownIssuer") || message.contains("BadSignature")),
+            "{error}"
+        );
+        assert!(
+            !message.contains("https://") && !message.contains("private"),
+            "{error}"
+        );
 
         let server = spawn_mtls_server("200 OK").await;
         let directory = TempDir::new().expect("create certificate directory");

@@ -11,7 +11,6 @@ mod ready;
 mod request_identity;
 mod routes;
 mod run;
-mod sampling;
 mod startup;
 mod state;
 mod task_cleanup;

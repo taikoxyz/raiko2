@@ -8,24 +8,15 @@ use raiko2_prover::sp1_config::{
 use serde::{Deserialize, Serialize};
 use std::ops::{Deref, DerefMut};
 
-/// Prover configuration.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProverConfig {
-    /// RISC0 specific configuration.
     pub risc0: Risc0Config,
-    /// SP1 specific configuration.
     pub sp1: Sp1ProverConfig,
-    /// Native execution configuration.
     pub native: NativeProverConfig,
-    /// Remote SGX prover configuration.
     pub sgx: RemoteProverConfig,
-    /// Remote SGXGETH prover configuration.
     pub sgxgeth: RemoteProverConfig,
-    /// Request sampling policy for `proof_type=zk_any`.
-    pub zk_any: ZkAnyConfig,
     /// Dedicated Etna devnet profile.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub etna: Option<EtnaProverConfig>,
     #[serde(skip)]
     etna_disabled_by_override: bool,
@@ -56,7 +47,6 @@ impl ProverConfig {
         }
     }
 
-    /// Returns whether a concrete proof type is enabled.
     #[must_use]
     pub const fn is_enabled(&self, proof_type: ProofType) -> bool {
         self.runner(proof_type).is_some()
@@ -84,19 +74,10 @@ impl ProverConfig {
         self.native.enabled = false;
         self.sgx.enabled = false;
         self.sgxgeth.enabled = false;
-        self.etna_disabled_by_override = routes.runner(ProofType::Sgx).is_none();
 
-        for (proof_type, runner) in routes.iter() {
+        for (proof_type, runner) in &routes.0 {
             match proof_type {
-                ProofType::Risc0 => {
-                    self.risc0.enabled = true;
-                    self.risc0.runner = match runner {
-                        RunnerKind::Local => Risc0Runner::Local,
-                        RunnerKind::Network | RunnerKind::Remote => {
-                            unreachable!("route override is validated")
-                        }
-                    };
-                }
+                ProofType::Risc0 => self.risc0.enabled = true,
                 ProofType::Sp1 => {
                     self.sp1.enabled = true;
                     self.sp1.config.prover = match runner {
@@ -113,22 +94,16 @@ impl ProverConfig {
                 ProofType::SgxGeth => self.sgxgeth.enabled = true,
             }
         }
+        self.etna_disabled_by_override = !self.sgx.enabled;
     }
 
-    /// # Errors
-    ///
-    /// Returns an error if a configured route or prover setting is invalid.
     pub fn validate(&self) -> Result<()> {
         if self.iter_routes().next().is_none() && self.enabled_etna().is_none() {
             bail!("at least one prover must be enabled");
         }
 
-        match self.runner(ProofType::Risc0) {
-            Some(RunnerKind::Local) => self.validate_risc0()?,
-            None => {}
-            Some(RunnerKind::Network | RunnerKind::Remote) => {
-                unreachable!("RISC0 runner is restricted by its type")
-            }
+        if self.risc0.enabled && self.risc0.execution_po2 == 0 {
+            bail!("prover.risc0.execution_po2 must be greater than zero");
         }
 
         if self.sp1.enabled {
@@ -150,21 +125,6 @@ impl ProverConfig {
             etna.validate()?;
         }
 
-        self.zk_any.validate()?;
-        if self.zk_any.sp1.is_some() && !self.is_enabled(ProofType::Sp1) {
-            bail!("prover.zk_any.sp1 requires prover.sp1.enabled=true");
-        }
-        if self.zk_any.risc0.is_some() && !self.is_enabled(ProofType::Risc0) {
-            bail!("prover.zk_any.risc0 requires prover.risc0.enabled=true");
-        }
-
-        Ok(())
-    }
-
-    fn validate_risc0(&self) -> Result<()> {
-        if self.risc0.execution_po2 == 0 {
-            bail!("prover.risc0.execution_po2 must be greater than zero");
-        }
         Ok(())
     }
 }
@@ -226,7 +186,11 @@ pub struct EtnaProverConfig {
     pub unsettled_limit: u64,
     pub sgx_verifier: alloy_primitives::Address,
     pub sgx_url: url::Url,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tls",
+        skip_serializing_if = "tls_unconfigured"
+    )]
     pub sgx_tls: Gaiko2TlsConfig,
     pub comet_rpc: url::Url,
     #[serde(default = "default_etna_timeout_ms")]
@@ -328,85 +292,7 @@ fn validate_sp1_config(config: &Sp1Config) -> Result<()> {
 
 /// Atomic operational override for proof-type enablement and runner selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProverRoutesOverride {
-    risc0: Option<RunnerKind>,
-    sp1: Option<RunnerKind>,
-    native: Option<RunnerKind>,
-    sgx: Option<RunnerKind>,
-    sgxgeth: Option<RunnerKind>,
-}
-
-impl ProverRoutesOverride {
-    const STABLE_ORDER: [ProofType; 5] = [
-        ProofType::Risc0,
-        ProofType::Sp1,
-        ProofType::Native,
-        ProofType::Sgx,
-        ProofType::SgxGeth,
-    ];
-
-    const fn empty() -> Self {
-        Self {
-            risc0: None,
-            sp1: None,
-            native: None,
-            sgx: None,
-            sgxgeth: None,
-        }
-    }
-
-    /// Returns the configured runner for a concrete proof type.
-    #[must_use]
-    pub const fn runner(&self, proof_type: ProofType) -> Option<RunnerKind> {
-        match proof_type {
-            ProofType::Risc0 => self.risc0,
-            ProofType::Sp1 => self.sp1,
-            ProofType::Native => self.native,
-            ProofType::Sgx => self.sgx,
-            ProofType::SgxGeth => self.sgxgeth,
-        }
-    }
-
-    /// Iterates enabled routes in stable proof-type order.
-    pub fn iter(&self) -> impl Iterator<Item = (ProofType, RunnerKind)> + '_ {
-        Self::STABLE_ORDER
-            .into_iter()
-            .filter_map(|proof_type| self.runner(proof_type).map(|runner| (proof_type, runner)))
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error if no route is enabled or a runner is unsupported for its proof type.
-    pub fn validate(&self) -> Result<()> {
-        let mut routes = self.iter().peekable();
-        if routes.peek().is_none() {
-            bail!("at least one prover route must be enabled");
-        }
-        for (proof_type, runner) in routes {
-            validate_route(proof_type, runner).map_err(anyhow::Error::msg)?;
-        }
-        Ok(())
-    }
-
-    fn insert(
-        &mut self,
-        proof_type: ProofType,
-        runner: RunnerKind,
-    ) -> std::result::Result<(), String> {
-        let entry = match proof_type {
-            ProofType::Risc0 => &mut self.risc0,
-            ProofType::Sp1 => &mut self.sp1,
-            ProofType::Native => &mut self.native,
-            ProofType::Sgx => &mut self.sgx,
-            ProofType::SgxGeth => &mut self.sgxgeth,
-        };
-        if entry.is_some() {
-            return Err(format!("duplicate prover route for {proof_type}"));
-        }
-        *entry = Some(runner);
-        Ok(())
-    }
-}
+pub(crate) struct ProverRoutesOverride(Vec<(ProofType, RunnerKind)>);
 
 impl std::str::FromStr for ProverRoutesOverride {
     type Err = String;
@@ -416,16 +302,20 @@ impl std::str::FromStr for ProverRoutesOverride {
             return Err("prover routes override must not be empty".to_string());
         }
 
-        let mut routes = Self::empty();
+        let mut routes = Vec::new();
         for raw_route in value.split(',') {
             let route = raw_route.trim();
             let (proof_type, runner) = route.split_once('/').ok_or_else(|| {
                 format!("invalid prover route '{route}', expected <proof_type>/<runner>")
             })?;
-            routes.insert(proof_type.trim().parse()?, runner.trim().parse()?)?;
+            let (proof_type, runner) = (proof_type.trim().parse()?, runner.trim().parse()?);
+            if routes.iter().any(|(existing, _)| *existing == proof_type) {
+                return Err(format!("duplicate prover route for {proof_type}"));
+            }
+            validate_route(proof_type, runner)?;
+            routes.push((proof_type, runner));
         }
-        routes.validate().map_err(|error| error.to_string())?;
-        Ok(routes)
+        Ok(Self(routes))
     }
 }
 
@@ -442,95 +332,11 @@ fn validate_route(proof_type: ProofType, runner: RunnerKind) -> std::result::Res
     }
 }
 
-/// Server-side request sampling configuration for `proof_type=zk_any`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
-pub struct ZkAnyConfig {
-    pub sp1: Option<ZkAnyTargetConfig>,
-    pub risc0: Option<ZkAnyTargetConfig>,
-}
-
-impl ZkAnyConfig {
-    pub fn validate(&self) -> Result<()> {
-        let mut total_probability = 0.0f64;
-
-        for (proof_type, target) in self.targets() {
-            if !target.probability.is_finite() {
-                bail!("prover.zk_any.{proof_type}.probability must be finite");
-            }
-            if !(0.0..=1.0).contains(&target.probability) {
-                bail!("prover.zk_any.{proof_type}.probability must be between 0 and 1");
-            }
-            total_probability += target.probability;
-        }
-
-        if total_probability > 1.0 {
-            bail!("prover.zk_any total probability must be less than or equal to 1");
-        }
-
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn targets(&self) -> Vec<(&'static str, &ZkAnyTargetConfig)> {
-        let mut targets = Vec::new();
-        if let Some(sp1) = self.sp1.as_ref() {
-            targets.push(("sp1", sp1));
-        }
-        if let Some(risc0) = self.risc0.as_ref() {
-            targets.push(("risc0", risc0));
-        }
-        targets
-    }
-
-    #[must_use]
-    pub fn sampling_entries(&self) -> Vec<(ProofType, ZkAnyTargetConfig)> {
-        let mut entries = Vec::new();
-        if let Some(sp1) = self.sp1.as_ref() {
-            entries.push((ProofType::Sp1, sp1.clone()));
-        }
-        if let Some(risc0) = self.risc0.as_ref() {
-            entries.push((ProofType::Risc0, risc0.clone()));
-        }
-        entries
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ZkAnyTargetConfig {
-    pub probability: f64,
-    pub per_day: u64,
-}
-
-impl Default for ZkAnyTargetConfig {
-    fn default() -> Self {
-        Self {
-            probability: 0.0,
-            per_day: 0,
-        }
-    }
-}
-
 /// SP1 configuration plus host-level enablement.
 #[derive(Debug, Clone, Default)]
 pub struct Sp1ProverConfig {
     pub enabled: bool,
     pub config: Sp1Config,
-}
-
-impl Serialize for Sp1ProverConfig {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let mut value = serde_json::to_value(&self.config).map_err(serde::ser::Error::custom)?;
-        let fields = value
-            .as_object_mut()
-            .ok_or_else(|| serde::ser::Error::custom("SP1 config must serialize as an object"))?;
-        fields.insert("enabled".to_string(), serde_json::Value::Bool(self.enabled));
-        value.serialize(serializer)
-    }
 }
 
 impl<'de> Deserialize<'de> for Sp1ProverConfig {
@@ -565,8 +371,7 @@ impl DerefMut for Sp1ProverConfig {
     }
 }
 
-/// Native execution configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NativeProverConfig {
     pub enabled: bool,
@@ -579,13 +384,27 @@ impl Default for NativeProverConfig {
 }
 
 /// One remote prover lane.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RemoteProverConfig {
     pub enabled: bool,
     pub base_url: String,
     pub timeout_ms: u64,
+    #[serde(deserialize_with = "deserialize_tls")]
     pub tls: Gaiko2TlsConfig,
+}
+
+const fn tls_unconfigured(tls: &Gaiko2TlsConfig) -> bool {
+    !tls.is_configured()
+}
+
+// Omission keeps HTTP-compatible defaults. An explicit TLS table must never select plaintext.
+fn deserialize_tls<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Gaiko2TlsConfig, D::Error> {
+    let tls = Gaiko2TlsConfig::deserialize(data)?;
+    if !tls.is_configured() {
+        return Err(serde::de::Error::custom("empty TLS table"));
+    }
+    Ok(tls)
 }
 
 impl Default for RemoteProverConfig {
@@ -612,6 +431,10 @@ impl RemoteProverConfig {
         }
         let base_url = url::Url::parse(&self.base_url)
             .map_err(|error| anyhow::anyhow!("{field}.base_url is invalid: {error}"))?;
+        anyhow::ensure!(
+            matches!(base_url.scheme(), "http" | "https") && base_url.host().is_some(),
+            "{field}.base_url must be an HTTP(S) URL"
+        );
         self.tls
             .validate_for_url(&base_url, &format!("{field}.tls"))
             .map_err(anyhow::Error::msg)?;
@@ -619,17 +442,13 @@ impl RemoteProverConfig {
     }
 }
 
-/// RISC0 configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct Risc0Config {
     pub enabled: bool,
     pub runner: Risc0Runner,
     pub snark: bool,
-    #[serde(default)]
     pub mock: bool,
-    #[serde(default = "default_risc0_execution_po2")]
     pub execution_po2: u32,
 }
 
@@ -640,13 +459,13 @@ impl Default for Risc0Config {
             runner: Risc0Runner::Local,
             snark: true,
             mock: false,
-            execution_po2: default_risc0_execution_po2(),
+            execution_po2: 20,
         }
     }
 }
 
 /// Supported RISC0 execution backends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Risc0Runner {
     #[default]
@@ -661,15 +480,9 @@ impl Risc0Runner {
     }
 }
 
-const fn default_risc0_execution_po2() -> u32 {
-    20
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        ProverConfig, ProverRoutesOverride, Sp1ExecutionMode, ZkAnyConfig, ZkAnyTargetConfig,
-    };
+    use super::{ProverConfig, ProverRoutesOverride, Sp1ExecutionMode};
     use raiko2_pipeline::RunnerKind;
     use raiko2_primitives::ProofType;
     use raiko2_prover::gaiko2::Gaiko2TlsConfig;
@@ -696,6 +509,19 @@ mod tests {
         )
         .expect_err("unknown or insecure TLS fields must fail closed");
         assert!(error.to_string().contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn explicit_empty_tls_table_cannot_select_http() {
+        for lane in ["sgx", "sgxgeth"] {
+            let toml =
+                format!("[{lane}]\nenabled = true\nbase_url = 'http://127.0.0.1'\n[{lane}.tls]");
+            let err = toml::from_str::<super::ProverConfig>(&toml).unwrap_err();
+            assert!(err.to_string().contains("empty TLS table"), "{err}");
+        }
+        let config: super::RemoteProverConfig =
+            toml::from_str("enabled = true\nbase_url = 'ftp://127.0.0.1'").unwrap();
+        assert!(config.validate("prover.sgx").is_err());
     }
 
     #[test]
@@ -758,10 +584,13 @@ server_ca_certificate_path = "/run/secrets/server-ca.crt"
         )
         .expect("Etna mTLS config should parse");
         assert_eq!(config.sgx_tls, complete_tls());
+        let encoded = serde_json::to_value(&config).unwrap();
+        let decoded: super::EtnaProverConfig = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.sgx_tls, config.sgx_tls);
+        #[cfg(feature = "etna-host")]
         config.validate().expect("Etna mTLS config should validate");
 
-        let error = toml::from_str::<super::EtnaProverConfig>(
-            r#"
+        let empty = r#"
 inbox = "0x1111111111111111111111111111111111111111"
 staking = "0x2222222222222222222222222222222222222222"
 unsettled_limit = 3600
@@ -769,9 +598,12 @@ sgx_verifier = "0x3333333333333333333333333333333333333333"
 sgx_url = "https://sgx.example.test"
 comet_rpc = "http://comet:26657"
 [sgx_tls]
-insecure_skip_verify = true
-"#,
-        )
+"#;
+        let error = toml::from_str::<super::EtnaProverConfig>(empty).unwrap_err();
+        assert!(error.to_string().contains("empty TLS table"), "{error}");
+        let error = toml::from_str::<super::EtnaProverConfig>(&format!(
+            "{empty}insecure_skip_verify = true"
+        ))
         .expect_err("Etna must reject unknown or insecure TLS fields");
         assert!(error.to_string().contains("unknown field"), "{error}");
     }
@@ -791,13 +623,7 @@ comet_rpc = "http://comet:26657"
                 limit.map_or_else(String::new, |n| format!("max_fallback_log_blocks = {n}"));
             let config: super::EtnaProverConfig =
                 toml::from_str(&format!("{settings}{setting}")).unwrap();
-            assert_eq!(
-                toml::Value::try_from(config)
-                    .unwrap()
-                    .get("max_fallback_log_blocks")
-                    .and_then(toml::Value::as_integer),
-                limit
-            );
+            assert_eq!(config.max_fallback_log_blocks, limit);
         }
     }
 
@@ -880,6 +706,8 @@ timeout_ms = 300001
             "[routes]\nrisc0 = \"local\"\n",
             "[boundless]\nrpc_url = \"https://boundless.example.com\"\n",
             "[remote_sgx]\nbase_url = \"http://sgx-prover:8080\"\n",
+            "guest_system = \"risc0\"\n",
+            "runner = \"local\"\n",
         ] {
             let err = toml::from_str::<ProverConfig>(input)
                 .expect_err("superseded prover section must be rejected");
@@ -974,9 +802,7 @@ runner = "remote"
         ] {
             routes
                 .parse::<ProverRoutesOverride>()
-                .unwrap_or_else(|err| panic!("{routes} should parse: {err}"))
-                .validate()
-                .unwrap_or_else(|err| panic!("{routes} should validate: {err}"));
+                .unwrap_or_else(|err| panic!("{routes} should parse: {err}"));
         }
 
         for routes in [
@@ -1018,119 +844,6 @@ runner = "remote"
             .parse::<ProverRoutesOverride>()
             .expect_err("empty override must fail");
         assert!(empty.contains("must not be empty"));
-    }
-
-    #[test]
-    fn prover_config_rejects_removed_global_route_fields() {
-        for legacy_field in ["guest_system = \"risc0\"", "runner = \"local\""] {
-            let input = format!("{legacy_field}\n[native]\nenabled = true\n");
-            let err = toml::from_str::<ProverConfig>(&input)
-                .expect_err("legacy global route field must fail");
-            assert!(
-                err.to_string().contains("unknown field"),
-                "unexpected error for {legacy_field}: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn zk_any_config_rejects_probability_above_one() {
-        let config = ZkAnyConfig {
-            sp1: Some(ZkAnyTargetConfig {
-                probability: 1.1,
-                per_day: 0,
-            }),
-            risc0: None,
-        };
-
-        assert!(
-            config
-                .validate()
-                .expect_err("invalid probability should fail")
-                .to_string()
-                .contains("prover.zk_any.sp1.probability")
-        );
-    }
-
-    #[test]
-    fn zk_any_config_rejects_total_probability_above_one() {
-        let config = ZkAnyConfig {
-            sp1: Some(ZkAnyTargetConfig {
-                probability: 0.6,
-                per_day: 0,
-            }),
-            risc0: Some(ZkAnyTargetConfig {
-                probability: 0.5,
-                per_day: 0,
-            }),
-        };
-
-        assert!(
-            config
-                .validate()
-                .expect_err("invalid probability sum should fail")
-                .to_string()
-                .contains("total probability")
-        );
-    }
-
-    #[test]
-    fn prover_config_accepts_valid_zk_any_policy() {
-        let mut config = config_with_routes("risc0/local,sp1/local");
-        config.zk_any = ZkAnyConfig {
-            sp1: Some(ZkAnyTargetConfig {
-                probability: 0.3,
-                per_day: 100,
-            }),
-            risc0: Some(ZkAnyTargetConfig {
-                probability: 0.4,
-                per_day: 0,
-            }),
-        };
-        config.sp1.prover = Sp1ProverMode::Local;
-
-        config.validate().expect("valid zk_any policy");
-    }
-
-    #[test]
-    fn zk_any_rejects_disabled_sp1_target() {
-        let mut config = config_with_routes("risc0/local");
-        config.zk_any = ZkAnyConfig {
-            sp1: Some(ZkAnyTargetConfig {
-                probability: 0.5,
-                per_day: 0,
-            }),
-            risc0: None,
-        };
-
-        let err = config
-            .validate()
-            .expect_err("zk_any must not target a disabled SP1 route");
-        assert!(
-            err.to_string()
-                .contains("prover.zk_any.sp1 requires prover.sp1.enabled=true")
-        );
-    }
-
-    #[test]
-    fn zk_any_rejects_disabled_risc0_target() {
-        let mut config = config_with_routes("sp1/local");
-        config.zk_any = ZkAnyConfig {
-            sp1: None,
-            risc0: Some(ZkAnyTargetConfig {
-                probability: 0.5,
-                per_day: 0,
-            }),
-        };
-        config.sp1.prover = Sp1ProverMode::Local;
-
-        let err = config
-            .validate()
-            .expect_err("zk_any must not target a disabled RISC0 route");
-        assert!(
-            err.to_string()
-                .contains("prover.zk_any.risc0 requires prover.risc0.enabled=true")
-        );
     }
 
     #[test]
@@ -1216,7 +929,6 @@ runner = "remote"
     #[test]
     fn sp1_cuda_device_id_is_only_valid_in_cuda_builds() {
         let mut config = config_with_routes("sp1/local");
-        config.sp1.prover = Sp1ProverMode::Local;
         config.sp1.cuda_device_id = Some(1);
 
         let result = config.validate();
@@ -1243,7 +955,6 @@ runner = "remote"
     #[test]
     fn sp1_validation_error_omits_credential_bearing_url() {
         let mut config = config_with_routes("sp1/local");
-        config.sp1.prover = Sp1ProverMode::Local;
         let sensitive_url = "https://sample_user:sample_secret@[invalid";
         config.sp1.rpc_url = Some(sensitive_url.to_string());
 
@@ -1259,7 +970,6 @@ runner = "remote"
     #[test]
     fn prover_config_rejects_sp1_prove_without_verification() {
         let mut config = config_with_routes("sp1/local");
-        config.sp1.prover = Sp1ProverMode::Local;
         config.sp1.mode = Sp1ExecutionMode::Prove;
         config.sp1.verify = false;
 

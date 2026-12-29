@@ -1,4 +1,4 @@
-use alloy_primitives::{B256, Bytes, keccak256};
+use alloy_primitives::{B256, keccak256};
 use raiko2_pipeline::{PipelineKey, PipelineRoute, PipelineStageResult};
 use raiko2_primitives::{L2BlockRange, Proof, ShastaCheckpoint};
 use raiko2_prover::sp1_config::{Sp1ConfigOverrides, Sp1SystemConfig};
@@ -108,18 +108,11 @@ pub struct EngineAggregationPlan {
     pub inputs: Vec<AggregateProofInput>,
 }
 
+/// A proposal proof and the task in the same plan that publishes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AggregationSource {
-    Inputs(Vec<AggregateProofInput>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AggregateProofInput {
-    ProofArtifact(ProofArtifactRef),
-    PendingProofArtifact {
-        artifact: ProofArtifactRef,
-        dependency: Box<EngineTaskId>,
-    },
+pub struct AggregateProofInput {
+    pub artifact: ProofArtifactRef,
+    pub dependency: Box<EngineTaskId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,7 +200,7 @@ pub enum EngineTask {
     },
     Aggregate {
         request: AggregationTaskRequest,
-        source: AggregationSource,
+        inputs: Vec<AggregateProofInput>,
     },
     /// Durable queue payload used after proving succeeds but artifact publication fails.
     PublishProof {
@@ -244,30 +237,11 @@ impl EngineTask {
     }
 }
 
-pub type EncodedGuestInput = Bytes;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum EngineOutput<I> {
-    GuestInput(Box<PipelineStageResult<I>>),
-    EncodedInput(Box<PipelineStageResult<EncodedGuestInput>>),
-    Proof(Box<PipelineStageResult<Proof>>),
-}
-
-pub struct EngineJob {
-    pub id: EngineTaskId,
-}
+pub type EngineOutput = PipelineStageResult<Proof>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use raiko2_pipeline::{PipelineKey, PipelineStage, PipelineStageResult};
-    use raiko2_primitives::Proof;
-    use raiko2_primitives_shasta::GuestInput;
-    use raiko2_queue::{MemoryStore, NewTask, Priority, Scheduler, StoreResult, TaskStoreError};
-
-    fn proposal_task_id(pipeline: PipelineKey, request: ProposalTaskRequest) -> EngineTaskId {
-        TaskId::new(EngineTaskKey::Proposal { pipeline, request })
-    }
 
     fn proposal_request(proposal_id: u64) -> ProposalTaskRequest {
         ProposalTaskRequest {
@@ -280,15 +254,6 @@ mod tests {
             prover: None,
             graffiti: None,
             prover_config: ProverTaskConfig::default(),
-        }
-    }
-
-    fn proof_artifact(proof_ref: &str) -> ProofArtifactRef {
-        ProofArtifactRef {
-            network_pair: "taiko_dev/ethereum".to_string(),
-            pipeline_key: PipelineKey::ShastaNative,
-            route: PipelineKey::ShastaNative.route(),
-            proof_ref: proof_ref.to_string(),
         }
     }
 
@@ -390,151 +355,5 @@ mod tests {
                 ..
             }
         ));
-    }
-
-    #[tokio::test]
-    async fn aggregation_depends_on_proposals() -> StoreResult<()> {
-        let sched: Scheduler<EngineTask, EngineOutput<GuestInput>, EngineTaskKey> =
-            Scheduler::new(MemoryStore::new());
-
-        let a1 = sched
-            .submit(
-                proposal_task_id(PipelineKey::ShastaNative, proposal_request(1)),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: EngineTask::Proposal {
-                        request: proposal_request(1),
-                    },
-                },
-                vec![],
-            )
-            .await?;
-        let a2 = sched
-            .submit(
-                proposal_task_id(PipelineKey::ShastaNative, proposal_request(2)),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: EngineTask::Proposal {
-                        request: proposal_request(2),
-                    },
-                },
-                vec![],
-            )
-            .await?;
-        let b = sched
-            .submit(
-                TaskId::new(EngineTaskKey::Aggregate {
-                    pipeline: PipelineKey::ShastaNative,
-                    request: AggregationTaskRequest {
-                        request_id: "agg-1".to_string(),
-                        proposal_ids: vec![1, 2],
-                        prover_config: ProverTaskConfig::default(),
-                    },
-                }),
-                NewTask {
-                    priority: Priority::High,
-                    payload: EngineTask::Aggregate {
-                        request: AggregationTaskRequest {
-                            request_id: "agg-1".to_string(),
-                            proposal_ids: vec![1, 2],
-                            prover_config: ProverTaskConfig::default(),
-                        },
-                        source: AggregationSource::Inputs(vec![
-                            AggregateProofInput::PendingProofArtifact {
-                                artifact: proof_artifact("a1"),
-                                dependency: Box::new(a1.clone()),
-                            },
-                            AggregateProofInput::PendingProofArtifact {
-                                artifact: proof_artifact("a2"),
-                                dependency: Box::new(a2.clone()),
-                            },
-                        ]),
-                    },
-                },
-                vec![a1, a2],
-            )
-            .await?;
-
-        let t1 = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected first ready task in queue"))?;
-        let t2 = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected second ready task in queue"))?;
-        assert!(sched.next_ready("w").await?.is_none());
-
-        let proof = PipelineStageResult::new(PipelineStage::Prove, Proof::default());
-        sched
-            .complete(t1, Ok(EngineOutput::Proof(Box::new(proof.clone()))))
-            .await?;
-        sched
-            .complete(t2, Ok(EngineOutput::Proof(Box::new(proof))))
-            .await?;
-
-        let next = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected aggregate task to be ready"))?;
-        assert_eq!(next.id, b);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn aggregate_priority_wins_before_proposal_id_sort() -> StoreResult<()> {
-        let sched: Scheduler<EngineTask, EngineOutput<GuestInput>, EngineTaskKey> =
-            Scheduler::new(MemoryStore::new());
-
-        let proposal = sched
-            .submit(
-                proposal_task_id(PipelineKey::ShastaNative, proposal_request(1)),
-                NewTask {
-                    priority: Priority::Medium,
-                    payload: EngineTask::Proposal {
-                        request: proposal_request(1),
-                    },
-                },
-                vec![],
-            )
-            .await?;
-        let aggregate = sched
-            .submit(
-                TaskId::new(EngineTaskKey::Aggregate {
-                    pipeline: PipelineKey::ShastaNative,
-                    request: AggregationTaskRequest {
-                        request_id: "agg-2".to_string(),
-                        proposal_ids: vec![2],
-                        prover_config: ProverTaskConfig::default(),
-                    },
-                }),
-                NewTask {
-                    priority: Priority::High,
-                    payload: EngineTask::Aggregate {
-                        request: AggregationTaskRequest {
-                            request_id: "agg-2".to_string(),
-                            proposal_ids: vec![2],
-                            prover_config: ProverTaskConfig::default(),
-                        },
-                        source: AggregationSource::Inputs(vec![
-                            AggregateProofInput::ProofArtifact(proof_artifact("agg-2-input")),
-                        ]),
-                    },
-                },
-                vec![],
-            )
-            .await?;
-
-        let first = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected first ready task"))?;
-        assert_eq!(first.id, aggregate);
-        let second = sched
-            .next_ready("w")
-            .await?
-            .ok_or_else(|| TaskStoreError::corrupt_msg("expected second ready task"))?;
-        assert_eq!(second.id, proposal);
-        Ok(())
     }
 }

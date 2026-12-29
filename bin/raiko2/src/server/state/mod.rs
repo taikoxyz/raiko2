@@ -122,7 +122,7 @@ impl PipelineRegistration {
     }
 }
 
-fn enabled_pipeline_registrations(config: &Config) -> Result<Vec<PipelineRegistration>> {
+pub(super) fn enabled_pipeline_registrations(config: &Config) -> Result<Vec<PipelineRegistration>> {
     #[cfg(not(feature = "local-provers"))]
     if config.prover.runner(ProofType::Risc0) == Some(RunnerKind::Local) {
         anyhow::bail!("prover route risc0/local requires building raiko2 with `local-provers`");
@@ -515,7 +515,7 @@ impl AppState {
         Self::with_clients(config, pipelines, runtime, RemoteClients::new())
     }
 
-    fn with_clients(
+    pub(super) fn with_clients(
         config: Arc<Config>,
         pipelines: Arc<dyn PipelineFactory>,
         runtime: Arc<RuntimeManager>,

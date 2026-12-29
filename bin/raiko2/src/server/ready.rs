@@ -538,8 +538,12 @@ mod tests {
 
     #[tokio::test]
     async fn ready_uses_startup_identity_after_secret_rotation() -> anyhow::Result<()> {
-        use crate::server::{AppState, app};
+        use crate::server::{
+            AppState, app,
+            state::{StaticPipelineFactory, build_remote_clients, enabled_pipeline_registrations},
+        };
         use axum::{Json, Router, body::Body, http::Request, routing::post};
+        use raiko2_runtime::RuntimeManager;
         use serde_json::{Value, json};
         use std::{fs, sync::Arc};
         use tokio::{
@@ -616,7 +620,16 @@ mod tests {
                 .unwrap();
             socket.flush().await.unwrap();
         });
-        let state = AppState::new(config).await?;
+        // Exercise startup client loading without linking local prover kernels into fixture tests.
+        config.validate()?;
+        let lanes = enabled_pipeline_registrations(&config)?;
+        let clients = build_remote_clients(&config, &lanes)?;
+        let state = AppState::with_clients(
+            Arc::new(config),
+            Arc::new(StaticPipelineFactory::default()),
+            Arc::new(RuntimeManager::new("raiko2-ready-mtls")?),
+            clients,
+        );
         dir.close()?;
         let response = app::build_router(state.clone())
             .oneshot(Request::get("/ready").body(Body::empty())?)
@@ -624,7 +637,7 @@ mod tests {
         let body: Value =
             serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 16384).await?)?;
         assert_eq!(body["accelerator"]["ok"], true, "{body}");
-        service.await?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), service).await??;
         state.shutdown().await;
         Ok(())
     }

@@ -40,6 +40,7 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
+              - 'scripts/guests/**'
               - 'scripts/regression/sgx-split.sh'
               - 'crates/**'
               - '!crates/guests/elf/**'
@@ -321,6 +322,7 @@ jobs:
         run: >
           cargo test
           -p raiko2-queue
+          -p raiko2-remote-poller
           -p raiko2-runtime
 
       # The engine state-machine tests only need the backend-neutral core.
@@ -479,6 +481,11 @@ jobs:
 
       - name: test SP1 precompiles, ordered state and witness order independence
         run: cargo test --locked --manifest-path guests/sp1/Cargo.toml --lib --test ordered_state
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+
+      - name: test evm2 with the SP1 patches
+        run: scripts/guests/test_sp1_evm2_patch.sh
         env:
           CARGO_PROFILE_TEST_DEBUG: "0"
 

@@ -40,6 +40,21 @@ def resolve_chain_id_from_specs(specs: List[Dict], chain_name: str) -> Optional[
     return None
 
 
+def preflight_chain_args(
+    l2_chain: Optional[str],
+    l2_chain_id: Optional[int],
+    l1_chain: Optional[str],
+    l1_chain_id: Optional[int],
+) -> List[str]:
+    """Select each chain by ID, or by name when neither the config nor its specs have an ID."""
+    args = ["--l2-chain-id", str(l2_chain_id)] if l2_chain_id else ["--network", l2_chain]
+    if l1_chain_id:
+        args += ["--l1-chain-id", str(l1_chain_id)]
+    elif l1_chain:
+        args += ["--l1-network", l1_chain]
+    return args
+
+
 def preflight_rpc_from_config(config: Dict) -> Optional[str]:
     return config.get("l2_rpc") or config.get("l1_rpc")
 
@@ -210,8 +225,7 @@ def run_preflight(
     l2_end: int,
     l2_rpc_url: str,
     l1_rpc_url: str,
-    l2_chain_id: int,
-    l1_chain_id: int,
+    chain_args: List[str],
     proof_type: str,
 ) -> subprocess.CompletedProcess:
     cmd = build_preflight_cmd(
@@ -223,8 +237,7 @@ def run_preflight(
         l2_end=l2_end,
         l2_rpc_url=l2_rpc_url,
         l1_rpc_url=l1_rpc_url,
-        l2_chain_id=l2_chain_id,
-        l1_chain_id=l1_chain_id,
+        chain_args=chain_args,
         output_path=out_path,
         proof_type=proof_type,
     )
@@ -241,8 +254,7 @@ def build_preflight_cmd(
     l2_end: int,
     l2_rpc_url: str,
     l1_rpc_url: str,
-    l2_chain_id: int,
-    l1_chain_id: int,
+    chain_args: List[str],
     output_path: Path,
     proof_type: str,
 ) -> List[str]:
@@ -252,10 +264,7 @@ def build_preflight_cmd(
         l2_rpc_url,
         "--l1-rpc-url",
         l1_rpc_url,
-        "--l2-chain-id",
-        str(l2_chain_id),
-        "--l1-chain-id",
-        str(l1_chain_id),
+        *chain_args,
         "--proposal-id",
         str(proposal_id),
         "--l1-inclusion-block-number",
@@ -640,11 +649,9 @@ def main() -> int:
     if not l1_rpc:
         logger.error("Missing l1_rpc in config or chain spec lookup.")
         return 2
-    if not l2_chain_id:
-        logger.error("Missing l2_chain_id in config or chain spec lookup.")
+    if not l2_chain_id and not l2_chain:
+        logger.error("Missing l2_chain or l2_chain_id in config.")
         return 2
-    if not l1_chain_id:
-        l1_chain_id = 1
     incomplete_spans = [
         (span["proposal_id"], missing_preflight_metadata(span))
         for span in selected
@@ -690,8 +697,7 @@ def main() -> int:
             l2_end,
             preflight_l2_rpc,
             l1_rpc,
-            l2_chain_id,
-            l1_chain_id,
+            preflight_chain_args(l2_chain, l2_chain_id, l1_chain, l1_chain_id),
             proof_type,
         )
         if preflight.returncode != 0:

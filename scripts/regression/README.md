@@ -214,6 +214,7 @@ For SGX-backed API regression, start the dedicated compose stack first:
 
 ```bash
 cp docker/.env.sgx.regression.sample docker/.env.sgx.regression
+$EDITOR docker/.env.sgx.regression   # set the enclave signing key and its digest
 docker compose --env-file docker/.env.sgx.regression -f docker/docker-compose.sgx.regression.yml --profile init up raiko2-sgx-init gaiko2-sgxgeth-init
 docker compose --env-file docker/.env.sgx.regression -f docker/docker-compose.sgx.regression.yml up -d
 ```

@@ -1113,9 +1113,10 @@ mod tests {
 
         let restarted_store: Arc<dyn RuntimeStore> = store;
         let restarted = Arc::new(RuntimeManager::with_store(restarted_store));
-        restarted.initialize().await?;
+        let config = Arc::new(Config::default());
+        initialize_runtime(&config, &restarted).await?;
         let state = AppState::from_parts(
-            Arc::new(Config::default()),
+            config,
             Arc::new(StaticPipelineFactory::default()),
             Arc::clone(&restarted),
         )

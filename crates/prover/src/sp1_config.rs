@@ -246,7 +246,7 @@ pub struct Sp1SystemConfig {
     pub remote_verify: Option<Sp1RemoteVerifyConfig>,
 }
 
-/// Request-scoped SP1 overrides accepted via `prover_args.sp1`.
+/// SP1 overrides of one task. They are part of the task identity, and the server leaves them unset.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
 pub struct Sp1ConfigOverrides {

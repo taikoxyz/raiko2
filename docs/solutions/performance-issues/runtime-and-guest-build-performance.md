@@ -180,5 +180,3 @@ docker buildx build --builder raiko2-local-cache --load --progress=plain \
 
 - [PR #140](https://github.com/taikoxyz/raiko2/pull/140) — source PR and benchmark matrix for this optimization.
 - [Issue #90](https://github.com/taikoxyz/raiko2/issues/90) — developer build latency, especially guest compilation.
-- [Runtime image speed plan](../../plans/2026-07-05-001-perf-runtime-image-build-speed-plan.md) — implementation plan for Docker image cache, linker, and release-profile work.
-- [Guest build speed plan](../../plans/2026-07-05-002-perf-guest-build-speed-plan.md) — implementation plan for guest fingerprinting, timing, and sccache support.

@@ -128,7 +128,6 @@ python3 scripts/regression/stress_shasta_proposal.py \
   --raiko-rpc http://127.0.0.1:18080 \
   --proposal-ids "$ids" \
   --prove-type sgx \
-  --api-version v4 \
   --prover 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 \
   --polling-interval 5 \
   --log-file /tmp/devnet-sgx-203-302.log
@@ -141,15 +140,13 @@ python3 scripts/regression/stress_shasta_proposal.py \
   --raiko-rpc http://127.0.0.1:18080 \
   --proposal-ids "$ids" \
   --prove-type sgxgeth \
-  --api-version v4 \
   --prover 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 \
   --polling-interval 5 \
   --log-file /tmp/devnet-sgxgeth-203-302.log
 ```
 
-Use `--l1-rpc`, `--l2-rpc`, `--event-contract`, `--abi-file`, and `--anchor-abi-file` only as
-overrides for non-standard environments. Fork-specific ABI files live under
-`scripts/regression/shasta/`.
+Use `--l1-rpc`, `--l2-rpc`, `--event-contract`, and `--abi-file` only as overrides for non-standard
+environments. The inbox ABI file is `scripts/regression/shasta/IInbox.json`.
 
 Then run `preflight` directly against a post-Unzen proposal (mainnet `41455` below). The tuple
 stays explicit, while RPC URLs and chain IDs come from the chain specs selected by `--l1-network`
@@ -165,7 +162,6 @@ cargo run -r -p preflight -- \
   --l2-start 12556056 \
   --l2-end 12556247 \
   --proof-type native \
-  --validate \
   --output /tmp/proposal-41455.json
 ```
 
@@ -205,8 +201,8 @@ curl -sS \
   "${RAIKO2_REMOTE_SGX_BASE_URL:-http://127.0.0.1:9090}/prove/shasta"
 ```
 
-SGX checks still require the SGX prover stack or a remote SGX prover. `preflight` only builds and
-optionally validates the `GuestInput`; it does not launch SGX by itself.
+SGX checks still require the SGX prover stack or a remote SGX prover. `preflight` builds and
+validates the `GuestInput`; it does not launch SGX by itself.
 
 ## Outputs
 

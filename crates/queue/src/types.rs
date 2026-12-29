@@ -1,6 +1,3 @@
-use std::{error::Error, fmt};
-
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -44,27 +41,6 @@ pub enum Priority {
     High,
     Medium,
     Low,
-}
-
-impl Priority {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Priority::High => "high",
-            Priority::Medium => "medium",
-            Priority::Low => "low",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "high" => Some(Priority::High),
-            "medium" => Some(Priority::Medium),
-            "low" => Some(Priority::Low),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,54 +100,6 @@ impl<O, Id> TaskState<O, Id> {
             remaining_deps: remaining,
         }
     }
-}
-
-#[derive(Debug)]
-pub struct TaskIdCodecError {
-    message: String,
-}
-
-impl TaskIdCodecError {
-    pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-}
-
-impl fmt::Display for TaskIdCodecError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl Error for TaskIdCodecError {}
-
-/// # Errors
-///
-/// Returns an error if the task ID cannot be serialized.
-pub fn encode_task_id<Id>(id: &TaskId<Id>) -> Result<String, TaskIdCodecError>
-where
-    Id: Serialize,
-{
-    let bytes = bincode::serialize(&id.0)
-        .map_err(|e| TaskIdCodecError::new(format!("serialize task id: {e}")))?;
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
-}
-
-/// # Errors
-///
-/// Returns an error if the task ID cannot be decoded or deserialized.
-pub fn decode_task_id<Id>(raw: &str) -> Result<TaskId<Id>, TaskIdCodecError>
-where
-    Id: for<'de> Deserialize<'de>,
-{
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(raw)
-        .map_err(|e| TaskIdCodecError::new(format!("decode task id: {e}")))?;
-    let id = bincode::deserialize(&bytes)
-        .map_err(|e| TaskIdCodecError::new(format!("deserialize task id: {e}")))?;
-    Ok(TaskId(id))
 }
 
 #[cfg(test)]

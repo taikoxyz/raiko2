@@ -18,7 +18,7 @@ use raiko2_primitives_shasta::GuestInput;
 use raiko2_protocol_shasta::shasta::ProofCarryData;
 
 use crate::{
-    GuestInputCodec, Prover, ensure_shasta_aggregate_input_matches_carries,
+    Prover, ensure_shasta_aggregate_input_matches_carries,
     ensure_shasta_proposal_input_matches_carry, with_shasta_extra_data,
 };
 
@@ -172,15 +172,6 @@ impl Gaiko2Prover {
     }
 }
 
-impl GuestInputCodec<GuestInput> for Gaiko2Prover {
-    fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-        let payload = serde_json::to_vec(&build_shasta_packet(input)?).map_err(|err| {
-            RaikoError::Guest(format!("failed to encode {} packet: {err}", self.label))
-        })?;
-        Ok(Bytes::from(payload))
-    }
-}
-
 #[async_trait::async_trait]
 impl<B> Prover<B> for Gaiko2Prover
 where
@@ -188,8 +179,11 @@ where
 {
     type GuestInput = GuestInput;
 
-    fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-        GuestInputCodec::encode(self, input, config)
+    fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+        let payload = serde_json::to_vec(&build_shasta_packet(input)?).map_err(|err| {
+            RaikoError::Guest(format!("failed to encode {} packet: {err}", self.label))
+        })?;
+        Ok(Bytes::from(payload))
     }
 
     async fn prove_encoded(

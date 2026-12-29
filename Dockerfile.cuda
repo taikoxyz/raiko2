@@ -66,7 +66,6 @@ COPY bin ./bin
 COPY xtask ./xtask
 COPY config ./config
 COPY config.example.toml ./
-COPY test/guest_inputs ./test/guest_inputs
 COPY tests/fixtures/cuda-sdk-smoke ./tests/fixtures/cuda-sdk-smoke
 
 # The pinned sp1-gpu-server must match the version sp1-cuda checks at runtime.

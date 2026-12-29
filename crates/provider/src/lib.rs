@@ -16,10 +16,9 @@ use raiko2_protocol::{BlobProofType, InputDataSource};
 use raiko2_protocol_shasta::shasta::ShastaEventData;
 use reth_ethereum_primitives::Block;
 
-pub use network::{L2ProviderKind, NetworkProvider, fetch_l2_blocks, fetch_l2_headers};
+pub use network::{L2ProviderKind, NetworkProvider, fetch_l2_headers};
 pub use rpc::{DEFAULT_RPC_TIMEOUT_MS, RpcClientConfig, RpcRetryConfig};
 
-pub type AccountStateMaps = Vec<AddressMap<TrieAccount>>;
 pub type AccountProofWitnessNodes = Vec<Vec<WitnessStateNode>>;
 pub type StorageProofTargets = Vec<Vec<(Address, Vec<B256>)>>;
 
@@ -54,15 +53,6 @@ pub trait Provider: Send + Sync {
         blocks: &[u64],
         accounts: &[Vec<Address>],
     ) -> RaikoResult<Vec<AddressMap<TrieAccount>>>;
-
-    async fn batch_accounts_with_proof_witnesses(
-        &self,
-        blocks: &[u64],
-        accounts: &[Vec<Address>],
-    ) -> RaikoResult<(Vec<AddressMap<TrieAccount>>, Vec<Vec<WitnessStateNode>>)> {
-        let account_states = self.batch_accounts(blocks, accounts).await?;
-        Ok((account_states, vec![Vec::new(); blocks.len()]))
-    }
 
     async fn batch_storage_proof_witnesses(
         &self,

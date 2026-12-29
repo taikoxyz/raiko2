@@ -12,10 +12,6 @@ impl RequestFingerprint {
         sink.finish()
     }
 
-    pub(crate) fn from_hex(fingerprint: impl Into<String>) -> Self {
-        Self(fingerprint.into())
-    }
-
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -109,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_is_stable_and_task_id_uses_v3_shape() {
+    fn fingerprint_is_stable_and_forms_the_task_id() {
         let first = ExampleIdentity { value: 7 }.fingerprint();
         let second = ExampleIdentity { value: 7 }.fingerprint();
         let changed = ExampleIdentity { value: 8 }.fingerprint();

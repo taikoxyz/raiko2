@@ -45,13 +45,13 @@ Use these files as the contract source of truth:
 
 - protocol types: `crates/prover/src/remote_prover/protocol.rs`
 - black-box conformance: `crates/prover/tests/remote_prover_conformance.rs`
-- proposal fixture:
-  `tests/fixtures/remote_prover/shasta_request_v1_taiko_mainnet_proposal_2222_l2_5412225_5412416.json`
+- proposal input that the harness turns into a request:
+  `tests/fixtures/shasta_guest_input_taiko_mainnet_proposal_41455_l2_12556056_12556247.json`
 - aggregate fixture:
   `tests/fixtures/remote_prover/shasta_aggregate_request_v1_single_fixture_proof.json`
 - first provider example: `docs/gaiko2-remote-prover-integration.md`
 
-Request compatibility is strict on the vendored fixtures. Treat them as byte-for-byte goldens on
+Request compatibility is strict on the aggregate fixture. Treat it as a byte-for-byte golden on
 the request side.
 
 Response compatibility is semantic:

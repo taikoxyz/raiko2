@@ -6,19 +6,14 @@ license.workspace = true
 
 [dependencies]
 alloy = { workspace = true }
-alloy-rpc-types-eth = { workspace = true }
-alloy-sol-types = { workspace = true }
 alethia-reth-evm = { git = "https://github.com/taikoxyz/alethia-reth", rev = "f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b", default-features = false }
 anyhow = { workspace = true }
-bincode = { workspace = true }
 clap = { workspace = true }
 raiko2-guests = { workspace = true, optional = true }
 raiko2-pipeline = { workspace = true }
 raiko2-primitives = { workspace = true }
 raiko2-primitives-shasta = { workspace = true }
-raiko2-provider = { workspace = true }
 raiko2-protocol-shasta = { workspace = true }
-reth-ethereum-primitives = { workspace = true }
 risc0-zkvm = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

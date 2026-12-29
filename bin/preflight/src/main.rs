@@ -94,17 +94,9 @@ struct Args {
     #[arg(long)]
     prover: Option<String>,
 
-    /// Optional blob proof strategy to record in the context.
-    #[arg(long)]
-    blob_proof_type: Option<String>,
-
     /// Optional graffiti to embed in the manifest.
     #[arg(long)]
     graffiti: Option<String>,
-
-    /// Validate the guest input after preflight.
-    #[arg(long, value_parser = clap::builder::BoolishValueParser::new(), default_value = "false")]
-    validate: bool,
 
     /// Optional external L2 RPC used to cross-check proposal checkpoint data after preflight.
     #[arg(long)]
@@ -144,7 +136,6 @@ async fn main() -> Result<()> {
     let provider = NetworkProvider::new_pair_with_chain_specs_and_config(
         &resolved.l1_rpc_url,
         &resolved.l2_rpc_url,
-        Some(resolved.l1_chain_spec.clone()),
         Some(resolved.l2_chain_spec.clone()),
         None,
         &RpcClientConfig {
@@ -171,8 +162,8 @@ async fn main() -> Result<()> {
     }
 
     let request = ProofRequest {
-        l1_chain_id: resolved.l1_chain_id,
-        l2_chain_id: resolved.l2_chain_id,
+        l1_chain_id: resolved.l1_chain_spec.chain_id,
+        l2_chain_id: resolved.l2_chain_spec.chain_id,
         proposal_id: args.proposal_id,
         l2_block_range: Some(raiko2_primitives::L2BlockRange {
             start: args.l2_start,
@@ -184,7 +175,7 @@ async fn main() -> Result<()> {
             checkpoint: None,
         }),
         proof_type,
-        blob_proof_type: args.blob_proof_type,
+        blob_proof_type: None,
         prover: args.prover,
         graffiti: args.graffiti,
     };
@@ -220,16 +211,6 @@ async fn main() -> Result<()> {
         guest_input.witnesses.len(),
         start.elapsed().as_millis()
     );
-    if args.validate {
-        let validate_start = Instant::now();
-        pipeline.validate(&ctx, guest_input.clone())?;
-        eprintln!(
-            "validate: proposal_id={} blocks={} elapsed_ms={}",
-            args.proposal_id,
-            guest_input.witnesses.len(),
-            validate_start.elapsed().as_millis()
-        );
-    }
     if let Some(output) = &args.output {
         write_guest_input_json(output, &guest_input, args.pretty, true)?;
     }
@@ -266,8 +247,6 @@ fn init_logging() {
 struct ResolvedPreflightConfig {
     l1_chain_spec: ChainSpec,
     l2_chain_spec: ChainSpec,
-    l1_chain_id: u64,
-    l2_chain_id: u64,
     l1_rpc_url: String,
     l2_rpc_url: String,
 }
@@ -303,8 +282,6 @@ fn resolve_preflight_config(
     )?;
 
     Ok(ResolvedPreflightConfig {
-        l1_chain_id: l1_chain_spec.chain_id,
-        l2_chain_id: l2_chain_spec.chain_id,
         l1_chain_spec,
         l2_chain_spec,
         l1_rpc_url,
@@ -425,9 +402,7 @@ mod tests {
             l2_end: 7_225_593,
             proof_type: "native".to_string(),
             prover: None,
-            blob_proof_type: None,
             graffiti: None,
-            validate: false,
             output: Some(PathBuf::from("/tmp/preflight.json")),
             save_guest_input: false,
             guest_input_root: PathBuf::from(DEFAULT_GUEST_INPUT_ROOT),
@@ -447,8 +422,8 @@ mod tests {
 
         let resolved = resolve_preflight_config(&args, &specs).expect("resolve");
 
-        assert_eq!(resolved.l1_chain_id, 560_048);
-        assert_eq!(resolved.l2_chain_id, 167_013);
+        assert_eq!(resolved.l1_chain_spec.chain_id, 560_048);
+        assert_eq!(resolved.l2_chain_spec.chain_id, 167_013);
         assert_eq!(resolved.l1_chain_spec.name, "hoodi");
         assert_eq!(resolved.l2_chain_spec.name, "taiko_hoodi");
         assert_eq!(resolved.l1_rpc_url, expected_l1.rpc);

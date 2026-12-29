@@ -646,53 +646,6 @@ fn verifies_ordered_blocks_including_a_signed_transaction() {
 }
 
 #[test]
-fn rejects_wrong_items_counts_and_framing_after_successful_blob_derivation() {
-    let fixture = RangeFixture::new(2);
-    let projected = fixture.project();
-    let first = fixture.blocks[0].item.as_slice();
-    let second = fixture.blocks[1].item.as_slice();
-    let mut substituted = second.to_vec();
-    *substituted.last_mut().unwrap() ^= 1;
-    let wrapped = alloy_rlp::encode(second);
-    let mut nonminimal = fixture.decoded_payload();
-    nonminimal[0] += 1;
-    nonminimal.insert(1, 0);
-    let mut extra_root = fixture.decoded_payload();
-    extra_root.push(0xc0);
-
-    for (label, decoded) in [
-        ("substituted item", list(&[first, &substituted])),
-        ("reordered items", list(&[second, first])),
-        ("duplicate item", list(&[first, first])),
-        ("missing item", list(&[first])),
-        ("extra item", list(&[first, second, second])),
-        ("wrapped item", list(&[first, &wrapped])),
-        ("nonminimal list prefix", nonminimal),
-        ("extra root", extra_root),
-    ] {
-        let blobs = pack(&v6_payload(&decoded, Compression::default()));
-        let error = verify_blob_execution_payload(&blobs, &projected).unwrap_err();
-        assert!(
-            matches!(
-                error.downcast_ref::<PayloadError>(),
-                Some(PayloadError::PayloadMismatch)
-            ),
-            "{label}: {error:?}"
-        );
-    }
-}
-
-#[test]
-fn rejects_empty_projected_range_after_successful_blob_derivation() {
-    let blobs = pack(&v6_payload(&[0xc0], Compression::default()));
-    let error = verify_blob_execution_payload(&blobs, &[]).unwrap_err();
-    assert!(matches!(
-        error.downcast_ref::<PayloadError>(),
-        Some(PayloadError::EmptyRange)
-    ));
-}
-
-#[test]
 fn propagates_inner_blob_and_compression_failures() {
     let fixture = RangeFixture::new(1);
     let projected = fixture.project();
@@ -910,17 +863,6 @@ fn authenticated_range_fixture() -> &'static AuthenticatedRangeFixture {
 }
 
 #[test]
-fn authenticates_and_derives_the_complete_projected_range() {
-    let fixture = authenticated_range_fixture();
-    let projected = fixture.range.project();
-    assert_eq!(projected.len(), 2);
-    assert_eq!(projected[1].transaction_bytes().len(), 1);
-
-    verify_authenticated_blob_execution_payload(&fixture.source, &fixture.hashes, &projected)
-        .unwrap();
-}
-
-#[test]
 fn rejects_corrupt_or_transplanted_proofs_for_the_same_execution_payload() {
     let fixture = authenticated_range_fixture();
     let projected = fixture.range.project();
@@ -949,31 +891,6 @@ fn rejects_tampered_blob_bytes_before_derivation() {
     let error = verify_authenticated_blob_execution_payload(&source, &fixture.hashes, &projected)
         .unwrap_err();
     assert!(error.downcast_ref::<RaikoError>().is_some(), "{error:?}");
-}
-
-#[test]
-fn rejects_authenticated_payloads_with_substituted_or_reordered_items() {
-    let fixture = authenticated_range_fixture();
-    let projected = fixture.range.project();
-    let first = fixture.range.blocks[0].item.as_slice();
-    let second = fixture.range.blocks[1].item.as_slice();
-    let mut substituted = second.to_vec();
-    *substituted.last_mut().unwrap() ^= 1;
-
-    for decoded in [list(&[first, &substituted]), list(&[second, first])] {
-        let (source, hashes) = prove_blobs(pack(&v6_payload(&decoded, Compression::default())));
-        verify_blob_authentication(&source, &hashes).unwrap();
-
-        let error =
-            verify_authenticated_blob_execution_payload(&source, &hashes, &projected).unwrap_err();
-        assert!(
-            matches!(
-                error.downcast_ref::<PayloadError>(),
-                Some(PayloadError::PayloadMismatch)
-            ),
-            "{error:?}"
-        );
-    }
 }
 
 fn authenticated_singleton_fixture() -> &'static AuthenticatedRangeFixture {

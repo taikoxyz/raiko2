@@ -6,6 +6,8 @@ use alloy::{
     primitives::{Address, B256, Bytes},
     providers::Provider as AlloyProvider,
 };
+use alloy_json_rpc::RpcRecv;
+use alloy_rpc_types_debug::ExecutionWitness as RethExecutionWitness;
 use futures::{StreamExt, stream};
 use raiko2_primitives::{
     ChainSpec, ExecutionWitness, RaikoError, RaikoResult, WitnessHeader, WitnessStateNode,
@@ -17,7 +19,7 @@ use tracing::info;
 
 use crate::on_the_spot_witness::execution_witness;
 
-use super::{GethL2Provider, GethLocalWitnessL2Provider, RethL2Provider, RpcL2Provider};
+use super::{L2ProviderKind, RpcL2Provider};
 
 #[cfg(feature = "etna-host")]
 pub(super) mod pages;
@@ -179,10 +181,14 @@ fn system_proof_batch_size() -> usize {
 }
 
 impl RpcL2Provider {
-    async fn witness_context(&self) -> RaikoResult<(u64, bool, TaikoSystemProofTargets)> {
-        let chain_id = self.witness_provider.get_chain_id().await.map_err(|e| {
-            RaikoError::RPC(format!("eth_chainId failed while fetching witnesses: {e}"))
-        })?;
+    async fn witness_context(
+        &self,
+        activity: &str,
+    ) -> RaikoResult<(u64, bool, TaikoSystemProofTargets)> {
+        let chain_id =
+            self.witness_provider.get_chain_id().await.map_err(|e| {
+                RaikoError::RPC(format!("eth_chainId failed while {activity}: {e}"))
+            })?;
         let resolved_l2_chain_spec = self.resolved_l2_chain_spec(chain_id);
         let supports_taiko_on_the_spot =
             resolved_l2_chain_spec.as_ref().is_some_and(|chain_spec| {
@@ -425,16 +431,24 @@ impl RpcL2Provider {
 
         Ok(())
     }
-}
 
-impl RethL2Provider {
-    async fn fetch_witnesses_via_tx_list_debug_endpoint(
+    /// Fetches one witness per block, from the transaction lists when they are given.
+    ///
+    /// Errors carry `label`, which `should_fallback_to_on_the_spot` matches on.
+    async fn fetch_debug_witnesses<W>(
         &self,
         block_numbers: &[u64],
-        tx_lists: &[Bytes],
+        tx_lists: Option<&[Bytes]>,
+        label: &str,
         targets: &TaikoSystemProofTargets,
-    ) -> RaikoResult<Vec<ExecutionWitness>> {
-        if block_numbers.len() != tx_lists.len() {
+    ) -> RaikoResult<Vec<ExecutionWitness>>
+    where
+        W: RpcRecv,
+        ExecutionWitness: TryFrom<W, Error: fmt::Display>,
+    {
+        if let Some(tx_lists) = tx_lists
+            && block_numbers.len() != tx_lists.len()
+        {
             return Err(RaikoError::InvalidRequestConfig(format!(
                 "tx list count ({}) does not match block count ({})",
                 tx_lists.len(),
@@ -446,63 +460,51 @@ impl RethL2Provider {
         let mut witness_chunk = Vec::with_capacity(block_numbers.len());
         let batch_size = witness_batch_size();
 
-        for chunk_start in (0..block_numbers.len()).step_by(batch_size) {
-            let chunk_end = (chunk_start + batch_size).min(block_numbers.len());
-            let batch_index = chunk_start / batch_size;
-            let mut batch = self.rpc.witness_client.new_batch();
-            let mut pending = Vec::with_capacity(chunk_end - chunk_start);
+        for (batch_index, blocks) in block_numbers.chunks(batch_size).enumerate() {
+            let mut batch = self.witness_client.new_batch();
+            let mut pending = Vec::with_capacity(blocks.len());
 
-            for index in chunk_start..chunk_end {
-                let block_number = block_numbers[index];
-                let tx_list = tx_lists[index].clone();
-                pending.push((
-                    index,
-                    block_number,
-                    Box::pin(
-                        batch
-                            .add_call::<_, alloy_rpc_types_debug::ExecutionWitness>(
-                                "debug_executionWitnessForTxList",
-                                &(BlockId::number(block_number), tx_list),
-                            )
-                            .map_err(|_| {
-                                RaikoError::RPC(
-                                    "failed adding debug_executionWitnessForTxList call to batch"
-                                        .to_owned(),
-                                )
-                            })?,
+            for (offset, &block_number) in blocks.iter().enumerate() {
+                let request = match tx_lists {
+                    Some(tx_lists) => batch.add_call::<_, W>(
+                        "debug_executionWitnessForTxList",
+                        &(
+                            BlockId::number(block_number),
+                            tx_lists[batch_index * batch_size + offset].clone(),
+                        ),
                     ),
-                ));
+                    None => batch.add_call::<_, W>(
+                        "debug_executionWitness",
+                        &(BlockNumberOrTag::from(block_number),),
+                    ),
+                }
+                .map_err(|_| RaikoError::RPC(format!("failed adding {label} call to batch")))?;
+                pending.push((block_number, Box::pin(request)));
             }
 
             batch.send().await.map_err(|e| {
-                let blocks = &block_numbers[chunk_start..chunk_end];
-                RaikoError::RPC(tx_list_witness_batch_error_message(batch_index, blocks, e))
+                RaikoError::RPC(if tx_lists.is_some() {
+                    tx_list_witness_batch_error_message(batch_index, blocks, e)
+                } else {
+                    format!("error sending {label} batch for blocks {blocks:?}: {e}")
+                })
             })?;
 
-            for (index, block_number, request) in pending {
+            for (block_number, request) in pending {
                 let raw_witness = request.await.map_err(|e| {
-                    RaikoError::RPC(format!(
-                        "debug_executionWitnessForTxList failed for block {block_number}: {e}"
-                    ))
+                    RaikoError::RPC(format!("{label} failed for block {block_number}: {e}"))
                 })?;
                 let witness = ExecutionWitness::try_from(raw_witness).map_err(|e| {
                     RaikoError::RPC(format!(
-                        "failed to decode debug_executionWitnessForTxList headers for block {block_number}: {e}"
+                        "failed to decode {label} headers for block {block_number}: {e}"
                     ))
                 })?;
-                witness_chunk.push((index, block_number, witness));
+                witness_chunk.push((block_number, witness));
             }
         }
 
-        witness_chunk.sort_by_key(|(index, _, _)| *index);
-        let mut witness_chunk = witness_chunk
-            .into_iter()
-            .map(|(_, block_number, witness)| (block_number, witness))
-            .collect::<Vec<_>>();
-
         if !targets.account_only.is_empty() || !targets.storage_backed.is_empty() {
-            self.rpc
-                .supplement_taiko_system_account_proofs(&mut witness_chunk, targets)
+            self.supplement_taiko_system_account_proofs(&mut witness_chunk, targets)
                 .await?;
         }
 
@@ -511,95 +513,7 @@ impl RethL2Provider {
             witness_batch_size = batch_size,
             system_proof_batch_size = system_proof_batch_size(),
             elapsed_ms = started_at.elapsed().as_millis(),
-            "fetched proposal-window execution witnesses via tx-list debug endpoint"
-        );
-        Ok(witness_chunk
-            .into_iter()
-            .map(|(_, witness)| witness)
-            .collect())
-    }
-
-    async fn fetch_witnesses_via_debug_endpoint(
-        &self,
-        block_numbers: &[u64],
-        targets: &TaikoSystemProofTargets,
-    ) -> RaikoResult<Vec<ExecutionWitness>> {
-        let started_at = Instant::now();
-        let mut witness_chunk = Vec::with_capacity(block_numbers.len());
-        let batch_size = witness_batch_size();
-
-        for indexed_chunk in block_numbers
-            .iter()
-            .copied()
-            .enumerate()
-            .collect::<Vec<_>>()
-            .chunks(batch_size)
-        {
-            let mut batch = self.rpc.witness_client.new_batch();
-            let mut pending = Vec::with_capacity(indexed_chunk.len());
-
-            for &(index, block_number) in indexed_chunk {
-                pending.push((
-                    index,
-                    block_number,
-                    Box::pin(
-                        batch
-                            .add_call::<_, alloy_rpc_types_debug::ExecutionWitness>(
-                                "debug_executionWitness",
-                                &(BlockNumberOrTag::from(block_number),),
-                            )
-                            .map_err(|_| {
-                                RaikoError::RPC(
-                                    "failed adding debug_executionWitness call to batch".to_owned(),
-                                )
-                            })?,
-                    ),
-                ));
-            }
-
-            batch.send().await.map_err(|e| {
-                let blocks = indexed_chunk
-                    .iter()
-                    .map(|(_, block_number)| *block_number)
-                    .collect::<Vec<_>>();
-                RaikoError::RPC(format!(
-                    "error sending debug_executionWitness batch for blocks {blocks:?}: {e}"
-                ))
-            })?;
-
-            for (index, block_number, request) in pending {
-                let raw_witness = request.await.map_err(|e| {
-                    RaikoError::RPC(format!(
-                        "debug_executionWitness failed for block {block_number}: {e}"
-                    ))
-                })?;
-                let witness = ExecutionWitness::try_from(raw_witness).map_err(|e| {
-                    RaikoError::RPC(format!(
-                        "failed to decode debug_executionWitness headers for block {block_number}: {e}"
-                    ))
-                })?;
-                witness_chunk.push((index, block_number, witness));
-            }
-        }
-
-        witness_chunk.sort_by_key(|(index, _, _)| *index);
-        let mut witness_chunk = witness_chunk
-            .into_iter()
-            .map(|(_, block_number, witness)| (block_number, witness))
-            .collect::<Vec<_>>();
-
-        if !targets.account_only.is_empty() || !targets.storage_backed.is_empty() {
-            self.rpc
-                .supplement_taiko_system_account_proofs(&mut witness_chunk, targets)
-                .await?;
-        }
-
-        info!(
-            block_count = block_numbers.len(),
-            witness_batch_size = batch_size,
-            system_proof_batch_size = system_proof_batch_size(),
-            elapsed_ms = started_at.elapsed().as_millis(),
-            "fetched proposal-window execution witnesses"
+            "fetched proposal-window execution witnesses via {label}"
         );
         Ok(witness_chunk
             .into_iter()
@@ -612,36 +526,55 @@ impl RethL2Provider {
         block_numbers: &[u64],
     ) -> RaikoResult<Vec<ExecutionWitness>> {
         let started_at = Instant::now();
-        let (chain_id, supports_taiko_on_the_spot, system_proof_targets) =
-            self.rpc.witness_context().await?;
-        match self
-            .fetch_witnesses_via_debug_endpoint(block_numbers, &system_proof_targets)
-            .await
-        {
-            Ok(witnesses) => {
-                info!(
-                    chain_id,
-                    block_count = block_numbers.len(),
-                    elapsed_ms = started_at.elapsed().as_millis(),
-                    "fetched witnesses via debug_executionWitness"
-                );
-                Ok(witnesses)
-            }
-            Err(err) if supports_taiko_on_the_spot && should_fallback_to_on_the_spot(&err) => {
+        let activity = match self.kind {
+            L2ProviderKind::Reth => "fetching witnesses",
+            L2ProviderKind::Geth => "fetching geth witnesses",
+            L2ProviderKind::GethLocalWitness => "building geth local witnesses",
+        };
+        let (chain_id, supports_taiko_on_the_spot, targets) =
+            self.witness_context(activity).await?;
+        let (source, witnesses) = match self.kind {
+            L2ProviderKind::Reth => match self
+                .fetch_debug_witnesses::<RethExecutionWitness>(
+                    block_numbers,
+                    None,
+                    "debug_executionWitness",
+                    &targets,
+                )
+                .await
+            {
+                Err(err) if supports_taiko_on_the_spot && should_fallback_to_on_the_spot(&err) => (
+                    "on-the-spot fallback",
+                    self.fetch_on_the_spot_taiko_witnesses(chain_id, block_numbers)
+                        .await?,
+                ),
+                result => ("debug_executionWitness", result?),
+            },
+            L2ProviderKind::Geth => {
+                let label = "geth debug_executionWitness";
                 let witnesses = self
-                    .rpc
-                    .fetch_on_the_spot_taiko_witnesses(chain_id, block_numbers)
+                    .fetch_debug_witnesses::<GethExecutionWitness>(
+                        block_numbers,
+                        None,
+                        label,
+                        &targets,
+                    )
                     .await?;
-                info!(
-                    chain_id,
-                    block_count = block_numbers.len(),
-                    elapsed_ms = started_at.elapsed().as_millis(),
-                    "fetched witnesses via on-the-spot fallback"
-                );
-                Ok(witnesses)
+                (label, witnesses)
             }
-            Err(err) => Err(err),
-        }
+            L2ProviderKind::GethLocalWitness => (
+                "geth local on-the-spot provider",
+                self.fetch_on_the_spot_taiko_witnesses(chain_id, block_numbers)
+                    .await?,
+            ),
+        };
+        info!(
+            chain_id,
+            block_count = block_numbers.len(),
+            elapsed_ms = started_at.elapsed().as_millis(),
+            "fetched witnesses via {source}"
+        );
+        Ok(witnesses)
     }
 
     pub(super) async fn fetch_witnesses_with_tx_lists(
@@ -649,29 +582,19 @@ impl RethL2Provider {
         block_numbers: &[u64],
         tx_lists: &[Bytes],
     ) -> RaikoResult<Vec<ExecutionWitness>> {
+        if self.kind != L2ProviderKind::Reth {
+            return Err(RaikoError::FeatureNotSupportedError(
+                "L2 provider does not support tx-list execution witnesses".to_string(),
+            ));
+        }
         let started_at = Instant::now();
-        let chain_id = self
-            .rpc
-            .witness_provider
-            .get_chain_id()
-            .await
-            .map_err(|e| {
-                RaikoError::RPC(format!(
-                    "eth_chainId failed while fetching tx-list witnesses: {e}"
-                ))
-            })?;
-        let resolved_l2_chain_spec = self.rpc.resolved_l2_chain_spec(chain_id);
-        let system_proof_targets = resolved_l2_chain_spec
-            .filter(ChainSpec::is_taiko)
-            .map_or_else(TaikoSystemProofTargets::default, |_| {
-                taiko_system_proof_targets(chain_id)
-            });
-
+        let (chain_id, _, targets) = self.witness_context("fetching tx-list witnesses").await?;
         let witnesses = self
-            .fetch_witnesses_via_tx_list_debug_endpoint(
+            .fetch_debug_witnesses::<RethExecutionWitness>(
                 block_numbers,
-                tx_lists,
-                &system_proof_targets,
+                Some(tx_lists),
+                "debug_executionWitnessForTxList",
+                &targets,
             )
             .await?;
         info!(
@@ -679,161 +602,6 @@ impl RethL2Provider {
             block_count = block_numbers.len(),
             elapsed_ms = started_at.elapsed().as_millis(),
             "fetched witnesses via debug_executionWitnessForTxList"
-        );
-        Ok(witnesses)
-    }
-}
-
-impl GethL2Provider {
-    async fn fetch_witnesses_via_debug_endpoint(
-        &self,
-        block_numbers: &[u64],
-        targets: &TaikoSystemProofTargets,
-    ) -> RaikoResult<Vec<ExecutionWitness>> {
-        let started_at = Instant::now();
-        let mut witness_chunk = Vec::with_capacity(block_numbers.len());
-        let batch_size = witness_batch_size();
-
-        for indexed_chunk in block_numbers
-            .iter()
-            .copied()
-            .enumerate()
-            .collect::<Vec<_>>()
-            .chunks(batch_size)
-        {
-            let mut batch = self.rpc.witness_client.new_batch();
-            let mut pending = Vec::with_capacity(indexed_chunk.len());
-
-            for &(index, block_number) in indexed_chunk {
-                pending.push((
-                    index,
-                    block_number,
-                    Box::pin(
-                        batch
-                            .add_call::<_, GethExecutionWitness>(
-                                "debug_executionWitness",
-                                &(BlockNumberOrTag::from(block_number),),
-                            )
-                            .map_err(|_| {
-                                RaikoError::RPC(
-                                    "failed adding geth debug_executionWitness call to batch"
-                                        .to_owned(),
-                                )
-                            })?,
-                    ),
-                ));
-            }
-
-            batch.send().await.map_err(|e| {
-                let blocks = indexed_chunk
-                    .iter()
-                    .map(|(_, block_number)| *block_number)
-                    .collect::<Vec<_>>();
-                RaikoError::RPC(format!(
-                    "error sending geth debug_executionWitness batch for blocks {blocks:?}: {e}"
-                ))
-            })?;
-
-            for (index, block_number, request) in pending {
-                let raw_witness = request.await.map_err(|e| {
-                    RaikoError::RPC(format!(
-                        "geth debug_executionWitness failed for block {block_number}: {e}"
-                    ))
-                })?;
-                let witness = ExecutionWitness::try_from(raw_witness).map_err(|e| {
-                    RaikoError::RPC(format!(
-                        "failed to decode geth debug_executionWitness headers for block {block_number}: {e}"
-                    ))
-                })?;
-                witness_chunk.push((index, block_number, witness));
-            }
-        }
-
-        witness_chunk.sort_by_key(|(index, _, _)| *index);
-        let mut witness_chunk = witness_chunk
-            .into_iter()
-            .map(|(_, block_number, witness)| (block_number, witness))
-            .collect::<Vec<_>>();
-
-        if !targets.account_only.is_empty() || !targets.storage_backed.is_empty() {
-            self.rpc
-                .supplement_taiko_system_account_proofs(&mut witness_chunk, targets)
-                .await?;
-        }
-
-        info!(
-            block_count = block_numbers.len(),
-            witness_batch_size = batch_size,
-            system_proof_batch_size = system_proof_batch_size(),
-            elapsed_ms = started_at.elapsed().as_millis(),
-            "fetched proposal-window geth execution witnesses"
-        );
-        Ok(witness_chunk
-            .into_iter()
-            .map(|(_, witness)| witness)
-            .collect())
-    }
-
-    pub(super) async fn fetch_witnesses(
-        &self,
-        block_numbers: &[u64],
-    ) -> RaikoResult<Vec<ExecutionWitness>> {
-        let started_at = Instant::now();
-        let chain_id = self
-            .rpc
-            .witness_provider
-            .get_chain_id()
-            .await
-            .map_err(|e| {
-                RaikoError::RPC(format!(
-                    "eth_chainId failed while fetching geth witnesses: {e}"
-                ))
-            })?;
-        let system_proof_targets = self
-            .rpc
-            .resolved_l2_chain_spec(chain_id)
-            .filter(ChainSpec::is_taiko)
-            .map_or_else(TaikoSystemProofTargets::default, |_| {
-                taiko_system_proof_targets(chain_id)
-            });
-        let witnesses = self
-            .fetch_witnesses_via_debug_endpoint(block_numbers, &system_proof_targets)
-            .await?;
-        info!(
-            chain_id,
-            block_count = block_numbers.len(),
-            elapsed_ms = started_at.elapsed().as_millis(),
-            "fetched witnesses via geth debug_executionWitness"
-        );
-        Ok(witnesses)
-    }
-}
-
-impl GethLocalWitnessL2Provider {
-    pub(super) async fn fetch_witnesses(
-        &self,
-        block_numbers: &[u64],
-    ) -> RaikoResult<Vec<ExecutionWitness>> {
-        let started_at = Instant::now();
-        let chain_id = self
-            .rpc
-            .witness_provider
-            .get_chain_id()
-            .await
-            .map_err(|e| {
-                RaikoError::RPC(format!(
-                    "eth_chainId failed while building geth local witnesses: {e}"
-                ))
-            })?;
-        let witnesses = self
-            .rpc
-            .fetch_on_the_spot_taiko_witnesses(chain_id, block_numbers)
-            .await?;
-        info!(
-            chain_id,
-            block_count = block_numbers.len(),
-            elapsed_ms = started_at.elapsed().as_millis(),
-            "fetched witnesses via geth local on-the-spot provider"
         );
         Ok(witnesses)
     }

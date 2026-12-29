@@ -38,6 +38,15 @@ def discovery_payload(*proposal_ids: int) -> dict:
     return {"proposals": proposals}
 
 
+def aggregate_response(status="completed", proof="0x1234", proposal_id_end=42) -> dict:
+    return {
+        "status": "ok",
+        "proposal_id_start": 41,
+        "proposal_id_end": proposal_id_end,
+        "data": {"task_id": "task_example", "status": status, "proof": proof},
+    }
+
+
 class AggregateHandler(BaseHTTPRequestHandler):
     responses = []
     requests = []
@@ -68,6 +77,22 @@ class V4AggregateTests(unittest.TestCase):
         path.write_text(json.dumps(payload))
         return path
 
+    def run_aggregate(self, **overrides) -> dict:
+        arguments = {
+            "raiko_rpc": "http://127.0.0.1:1",
+            "proposal_file": self.write_discovery(discovery_payload(41, 42)),
+            "proof_type": "sgx",
+            "prover": "0x0000000000000000000000000000000000000000",
+            "api_key_env": "",
+            "poll_interval": 0,
+            "timeout": 5,
+            "request_timeout": 2,
+            "expected_proposal_ids": [41, 42],
+            "transport_retries": 0,
+            "retry_backoff": 0,
+        }
+        return MODULE.run_aggregate(**(arguments | overrides))
+
     def test_loads_and_normalizes_discovered_proposals(self):
         path = self.write_discovery(discovery_payload(41, 42))
 
@@ -80,10 +105,8 @@ class V4AggregateTests(unittest.TestCase):
         self.assertNotIn("l2_block_numbers", proposals[0])
 
     def test_rejects_noncontiguous_proposal_ids(self):
-        path = self.write_discovery(discovery_payload(41, 43))
-
-        with self.assertRaisesRegex(ValueError, "contiguous"):
-            MODULE.load_discovered_proposals(path)
+        with self.assertRaisesRegex(MODULE.argparse.ArgumentTypeError, "contiguous"):
+            MODULE.parse_proposal_ids("41,43")
 
     def test_rejects_incomplete_discovery(self):
         path = self.write_discovery(discovery_payload(41, 42))
@@ -94,46 +117,22 @@ class V4AggregateTests(unittest.TestCase):
     def test_polls_same_v4_aggregate_request_until_completed(self):
         AggregateHandler.requests = []
         AggregateHandler.responses = [
-            {
-                "status": "ok",
-                "proposal_id_start": 41,
-                "proposal_id_end": 42,
-                "data": {"task_id": "task_example", "status": "registered", "proof": None},
-            },
-            {
-                "status": "ok",
-                "proposal_id_start": 41,
-                "proposal_id_end": 42,
-                "data": {
-                    "task_id": "task_example",
-                    "status": "completed",
-                    "proof": "0x1234",
-                },
-            },
+            aggregate_response(status="registered", proof=None),
+            aggregate_response(),
         ]
         server = ThreadingHTTPServer(("127.0.0.1", 0), AggregateHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        path = self.write_discovery(discovery_payload(41, 42))
         os.environ["TEST_RAIKO2_KEY"] = "secret-value"
         self.addCleanup(os.environ.pop, "TEST_RAIKO2_KEY", None)
         output = StringIO()
 
         with redirect_stdout(output):
-            result = MODULE.run_aggregate(
+            result = self.run_aggregate(
                 raiko_rpc=f"http://127.0.0.1:{server.server_port}",
-                proposal_file=path,
-                proof_type="sgx",
-                prover="0x0000000000000000000000000000000000000000",
                 api_key_env="TEST_RAIKO2_KEY",
-                poll_interval=0,
-                timeout=5,
-                request_timeout=2,
-                expected_proposal_ids=[41, 42],
-                transport_retries=0,
-                retry_backoff=0,
             )
 
         self.assertEqual("completed", result["status"])
@@ -154,53 +153,18 @@ class V4AggregateTests(unittest.TestCase):
         self.assertNotIn("secret-value", output.getvalue())
 
     def test_retries_transient_transport_failure(self):
-        path = self.write_discovery(discovery_payload(41, 42))
-        completed = {
-            "status": "ok",
-            "proposal_id_start": 41,
-            "proposal_id_end": 42,
-            "data": {
-                "task_id": "task_example",
-                "status": "completed",
-                "proof": "0x1234",
-            },
-        }
-
         with redirect_stdout(StringIO()):
             with mock.patch.object(
                 MODULE,
                 "_post_json",
-                side_effect=[MODULE.TransportError("connection reset"), completed],
+                side_effect=[MODULE.TransportError("connection reset"), aggregate_response()],
             ) as post:
-                result = MODULE.run_aggregate(
-                    raiko_rpc="http://127.0.0.1:1",
-                    proposal_file=path,
-                    proof_type="sgx",
-                    prover="0x0000000000000000000000000000000000000000",
-                    api_key_env="",
-                    poll_interval=0,
-                    timeout=5,
-                    request_timeout=2,
-                    expected_proposal_ids=[41, 42],
-                    transport_retries=1,
-                    retry_backoff=0,
-                )
+                result = self.run_aggregate(transport_retries=1)
 
         self.assertEqual("completed", result["status"])
         self.assertEqual(2, post.call_count)
 
     def test_transport_retry_does_not_cross_overall_deadline(self):
-        path = self.write_discovery(discovery_payload(41, 42))
-        completed = {
-            "status": "ok",
-            "proposal_id_start": 41,
-            "proposal_id_end": 42,
-            "data": {
-                "task_id": "task_example",
-                "status": "completed",
-                "proof": "0x1234",
-            },
-        }
         clock = [0.0]
 
         def sleep(seconds):
@@ -212,86 +176,28 @@ class V4AggregateTests(unittest.TestCase):
                     with mock.patch.object(
                         MODULE,
                         "_post_json",
-                        side_effect=[MODULE.TransportError("connection reset"), completed],
+                        side_effect=[MODULE.TransportError("connection reset"), aggregate_response()],
                     ) as post:
                         with self.assertRaisesRegex(TimeoutError, "timed out"):
-                            MODULE.run_aggregate(
-                                raiko_rpc="http://127.0.0.1:1",
-                                proposal_file=path,
-                                proof_type="sgx",
-                                prover="0x0000000000000000000000000000000000000000",
-                                api_key_env="",
-                                poll_interval=0,
-                                timeout=5,
-                                request_timeout=2,
-                                expected_proposal_ids=[41, 42],
-                                transport_retries=1,
-                                retry_backoff=5,
-                            )
+                            self.run_aggregate(transport_retries=1, retry_backoff=5)
 
         self.assertEqual(1, post.call_count)
 
     def test_progress_output_is_flushed(self):
-        path = self.write_discovery(discovery_payload(41, 42))
-        completed = {
-            "status": "ok",
-            "proposal_id_start": 41,
-            "proposal_id_end": 42,
-            "data": {
-                "task_id": "task_example",
-                "status": "completed",
-                "proof": "0x1234",
-            },
-        }
-
-        with mock.patch.object(MODULE, "_post_json", return_value=completed):
+        with mock.patch.object(MODULE, "_post_json", return_value=aggregate_response()):
             with mock.patch("builtins.print") as printer:
-                MODULE.run_aggregate(
-                    raiko_rpc="http://127.0.0.1:1",
-                    proposal_file=path,
-                    proof_type="sgx",
-                    prover="0x0000000000000000000000000000000000000000",
-                    api_key_env="",
-                    poll_interval=0,
-                    timeout=5,
-                    request_timeout=2,
-                    expected_proposal_ids=[41, 42],
-                    transport_retries=0,
-                    retry_backoff=0,
-                )
+                self.run_aggregate()
 
         self.assertTrue(printer.call_args_list)
         self.assertTrue(all(call.kwargs.get("flush") is True for call in printer.call_args_list))
 
     def test_rejects_server_echoed_proposal_range_mismatch(self):
-        path = self.write_discovery(discovery_payload(41, 42))
-        mismatched = {
-            "status": "ok",
-            "proposal_id_start": 41,
-            "proposal_id_end": 43,
-            "data": {
-                "task_id": "task_example",
-                "status": "completed",
-                "proof": "0x1234",
-            },
-        }
+        mismatched = aggregate_response(proposal_id_end=43)
 
         with redirect_stdout(StringIO()):
             with mock.patch.object(MODULE, "_post_json", return_value=mismatched):
                 with self.assertRaisesRegex(RuntimeError, "proposal_id_end"):
-                    MODULE.run_aggregate(
-                        raiko_rpc="http://127.0.0.1:1",
-                        proposal_file=path,
-                        proof_type="sgx",
-                        prover="0x0000000000000000000000000000000000000000",
-                        api_key_env="",
-                        poll_interval=0,
-                        timeout=5,
-                        request_timeout=2,
-                        expected_proposal_ids=[41, 42],
-                        transport_retries=0,
-                        retry_backoff=0,
-                    )
+                    self.run_aggregate()
 
 
 if __name__ == "__main__":

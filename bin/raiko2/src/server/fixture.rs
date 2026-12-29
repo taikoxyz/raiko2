@@ -1,10 +1,7 @@
 //! Shared fixture-backed local server harness.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::Duration;
 
 use alloy::consensus::Header;
 use alloy_primitives::{B256, Bytes};
@@ -14,27 +11,18 @@ use raiko2_engine::{Engine, EngineObserver};
 #[cfg(test)]
 use raiko2_pipeline::forks::shasta::{load_risc0_shasta_backend, load_sp1_shasta_backend};
 use raiko2_pipeline::{
-    NativeBackend, NoopManifestBuilder, NoopValidation, PipelineKey, PipelineRoute, PipelineSpec,
-    Preflight, ProverBackend, Risc0ShastaBackend, Sp1ShastaBackend,
-    forks::shasta::load_shasta_backends,
+    NativeBackend, NoopValidation, PipelineKey, PipelineRoute, PipelineSpec, Preflight,
+    ProverBackend, Risc0ShastaBackend, Sp1ShastaBackend, forks::shasta::load_shasta_backends,
 };
 use raiko2_primitives::{
     Proof, ProofContext, ProofRequest, ProofType, ProverConfig, RaikoError, RaikoResult,
 };
 use raiko2_primitives_shasta::{GuestInput, encode_proof_carry_data};
-use raiko2_protocol_shasta::{libhash::hash_shasta_subproof_input, shasta::ShastaEventData};
-use raiko2_prover::{
-    GuestInputCodec, Prover,
-    native::NativeProver,
-    sp1::{
-        ExecutionMode, ProverMode, RecursionMode, Sp1Config, Sp1ConfigOverrides, Sp1RequestContext,
-        Sp1SystemConfig,
-    },
-};
+use raiko2_protocol_shasta::libhash::hash_shasta_subproof_input;
+use raiko2_prover::{Prover, native::NativeProver};
 use raiko2_provider::Provider;
 use raiko2_queue::{MemoryStore, RetryPolicy, SchedulerConfig};
 use raiko2_runtime::RuntimeManager;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tracing::info;
@@ -54,20 +42,6 @@ pub(crate) type Sp1FixtureSpec = FixtureSpec<FixtureSp1Prover, Sp1ShastaBackend>
 pub(crate) type Sp1FixtureEngine = Engine<Sp1FixtureSpec>;
 
 const FIXTURE_VALIDATION: NoopValidation<GuestInput> = NoopValidation::new();
-const FIXTURE_MANIFEST: NoopManifestBuilder = NoopManifestBuilder;
-static RUNTIME_ROOT_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-pub(crate) fn unique_runtime_root(prefix: &str) -> std::path::PathBuf {
-    let sequence = RUNTIME_ROOT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{}-{sequence}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time")
-            .as_nanos()
-    ))
-}
 
 #[derive(Clone)]
 pub(crate) struct FixtureProvider {
@@ -92,13 +66,6 @@ impl FixtureProvider {
 
     fn cloned_input(&self) -> GuestInput {
         (*self.input).clone()
-    }
-
-    fn witness_for_block(&self, block_number: u64) -> Option<&raiko2_primitives::StatelessInput> {
-        self.input
-            .witnesses
-            .iter()
-            .find(|w| w.block.header.number == block_number)
     }
 }
 
@@ -172,7 +139,6 @@ where
     type GuestInput = GuestInput;
     type Preflight = Self;
     type Validation = NoopValidation<GuestInput>;
-    type ManifestBuilder = NoopManifestBuilder;
     type Prover = Pr;
     type Backend = Bk;
     type Provider = FixtureProvider;
@@ -200,35 +166,10 @@ where
     fn validation(&self) -> &Self::Validation {
         &FIXTURE_VALIDATION
     }
-
-    fn manifest_builder(&self) -> &Self::ManifestBuilder {
-        &FIXTURE_MANIFEST
-    }
-}
-
-fn proof_carry_extra_data(
-    input: &GuestInput,
-    namespace: Option<(&str, serde_json::Value)>,
-) -> RaikoResult<Option<serde_json::Value>> {
-    let mut extra_data = encode_proof_carry_data(&input.proof_carry_data)?;
-    if let Some((namespace, metadata)) = namespace
-        && let Some(root) = extra_data.as_object_mut()
-    {
-        root.insert(namespace.to_string(), metadata);
-    }
-    Ok(Some(extra_data))
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct FixtureRisc0Prover;
-
-impl GuestInputCodec<GuestInput> for FixtureRisc0Prover {
-    fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-        let bytes = bincode::serialize(input)
-            .map_err(|e| RaikoError::Guest(format!("Failed to serialize fixture input: {e}")))?;
-        Ok(Bytes::from(bytes))
-    }
-}
 
 #[async_trait::async_trait]
 impl<B> Prover<B> for FixtureRisc0Prover
@@ -237,8 +178,10 @@ where
 {
     type GuestInput = GuestInput;
 
-    fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-        GuestInputCodec::encode(self, input, config)
+    fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+        let bytes = bincode::serialize(input)
+            .map_err(|e| RaikoError::Guest(format!("Failed to serialize fixture input: {e}")))?;
+        Ok(Bytes::from(bytes))
     }
 
     async fn prove_encoded(
@@ -269,7 +212,7 @@ where
         Ok(Proof {
             proof: Some("0xfixture-risc0-proof".to_string()),
             input: Some(B256::ZERO),
-            extra_data: proof_carry_extra_data(&guest_input, None)?,
+            extra_data: Some(encode_proof_carry_data(&guest_input.proof_carry_data)?),
             ..Default::default()
         })
     }
@@ -288,53 +231,8 @@ where
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct FixtureSp1Prover {
-    config: Sp1Config,
-}
-
-impl FixtureSp1Prover {
-    const fn new(config: Sp1Config) -> Self {
-        Self { config }
-    }
-
-    fn resolve_config(
-        &self,
-        config: &ProverConfig,
-        fallback_context: Sp1RequestContext,
-    ) -> RaikoResult<Sp1Config> {
-        let overrides = match config.get("sp1") {
-            Some(value) => Sp1ConfigOverrides::deserialize(value).map_err(|e| {
-                RaikoError::InvalidRequestConfig(format!("Failed to parse 'sp1' prover args: {e}"))
-            })?,
-            None => Sp1ConfigOverrides::default(),
-        };
-        let system = match config.get("sp1_system") {
-            Some(value) => Some(Sp1SystemConfig::deserialize(value).map_err(|e| {
-                RaikoError::InvalidRequestConfig(format!(
-                    "Failed to parse internal 'sp1_system' config: {e}"
-                ))
-            })?),
-            None => None,
-        };
-        self.config
-            .resolve_request_config(Some(&overrides), fallback_context)
-            .map(|config| {
-                system
-                    .as_ref()
-                    .map_or(config.clone(), |system| system.applied_to(&config))
-            })
-            .map_err(|err| RaikoError::InvalidRequestConfig(err.to_string()))
-    }
-}
-
-impl GuestInputCodec<GuestInput> for FixtureSp1Prover {
-    fn encode(&self, input: &GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
-        let bytes = bincode::serialize(input)
-            .map_err(|e| RaikoError::Guest(format!("Failed to serialize fixture input: {e}")))?;
-        Ok(Bytes::from(bytes))
-    }
-}
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FixtureSp1Prover;
 
 #[async_trait::async_trait]
 impl<B> Prover<B> for FixtureSp1Prover
@@ -343,63 +241,36 @@ where
 {
     type GuestInput = GuestInput;
 
-    fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes> {
-        GuestInputCodec::encode(self, input, config)
+    fn encode(&self, input: &Self::GuestInput, _config: &ProverConfig) -> RaikoResult<Bytes> {
+        let bytes = bincode::serialize(input)
+            .map_err(|e| RaikoError::Guest(format!("Failed to serialize fixture input: {e}")))?;
+        Ok(Bytes::from(bytes))
     }
 
     async fn prove_encoded(
         &self,
         input: Bytes,
-        config: &ProverConfig,
+        _config: &ProverConfig,
         _backend: &B,
     ) -> RaikoResult<Proof> {
-        let effective_config = self.resolve_config(
-            config,
-            Sp1RequestContext::ProposalBatch { aggregate: false },
-        )?;
         let guest_input: GuestInput = bincode::deserialize(input.as_ref())
             .map_err(|e| RaikoError::Guest(format!("Failed to deserialize fixture input: {e}")))?;
 
-        match effective_config.mode {
-            ExecutionMode::Execute => {
-                let metadata = json!({
-                    "zkvm": "sp1",
-                    "mode": ExecutionMode::Execute.as_str(),
-                    "public_values": alloy_primitives::hex::encode_prefixed(B256::ZERO),
-                    "exit_code": 0,
-                    "gas": 0,
-                    "total_instruction_count": 0,
-                    "total_syscall_count": 0,
-                    "touched_memory_addresses": 0,
-                    "cycle_tracker": [{ "label": "fixture", "cycles": 1 }],
-                    "invocation_tracker": [{ "label": "fixture", "count": 1 }],
-                    "opcode_counts": [],
-                    "syscall_counts": [],
-                });
-                Ok(Proof {
-                    input: Some(B256::ZERO),
-                    extra_data: proof_carry_extra_data(&guest_input, Some(("sp1", metadata)))?,
-                    ..Default::default()
-                })
-            }
-            ExecutionMode::Prove => Ok(Proof {
-                proof: Some("0xfixture-sp1-proof".to_string()),
-                input: Some(hash_shasta_subproof_input(&guest_input.proof_carry_data)),
-                uuid: Some(format!("0x{}", "00".repeat(32))),
-                extra_data: proof_carry_extra_data(&guest_input, None)?,
-                ..Default::default()
-            }),
-        }
+        Ok(Proof {
+            proof: Some("0xfixture-sp1-proof".to_string()),
+            input: Some(hash_shasta_subproof_input(&guest_input.proof_carry_data)),
+            uuid: Some(format!("0x{}", "00".repeat(32))),
+            extra_data: Some(encode_proof_carry_data(&guest_input.proof_carry_data)?),
+            ..Default::default()
+        })
     }
 
     async fn aggregate(
         &self,
         _input: raiko2_primitives::AggregationGuestInput,
-        config: &ProverConfig,
+        _config: &ProverConfig,
         _backend: &B,
     ) -> RaikoResult<Proof> {
-        self.resolve_config(config, Sp1RequestContext::Aggregation)?;
-
         Ok(Proof {
             proof: Some("0xfixture-sp1-aggregation".to_string()),
             input: Some(B256::ZERO),
@@ -408,103 +279,30 @@ where
     }
 }
 
+/// `FixtureSpec::preflight` reads the stored input, so no provider method is called.
 #[async_trait::async_trait]
 impl Provider for FixtureProvider {
-    async fn batch_blocks(
-        &self,
-        block_numbers: &[u64],
-    ) -> RaikoResult<Vec<reth_ethereum_primitives::Block>> {
-        let mut out = Vec::with_capacity(block_numbers.len());
-        for block_number in block_numbers {
-            let witness = self
-                .witness_for_block(*block_number)
-                .ok_or_else(|| RaikoError::RPC(format!("fixture missing block {block_number}")))?;
-            out.push(witness.block.clone());
-        }
-        Ok(out)
+    async fn batch_blocks(&self, _: &[u64]) -> RaikoResult<Vec<reth_ethereum_primitives::Block>> {
+        unreachable!()
     }
 
     async fn batch_accounts(
         &self,
-        block_numbers: &[u64],
-        _accounts: &[Vec<alloy_primitives::Address>],
+        _: &[u64],
+        _: &[Vec<alloy_primitives::Address>],
     ) -> RaikoResult<Vec<alloy_primitives::map::AddressMap<alloy_trie::TrieAccount>>> {
-        let mut out = Vec::with_capacity(block_numbers.len());
-        for block_number in block_numbers {
-            let witness = self.witness_for_block(*block_number).ok_or_else(|| {
-                RaikoError::RPC(format!("fixture missing accounts for block {block_number}"))
-            })?;
-            out.push(
-                witness
-                    .accounts
-                    .iter()
-                    .map(|(&address, &account)| (address, account))
-                    .collect(),
-            );
-        }
-        Ok(out)
+        unreachable!()
     }
 
     async fn batch_witnesses(
         &self,
-        block_numbers: &[u64],
+        _: &[u64],
     ) -> RaikoResult<Vec<raiko2_primitives::ExecutionWitness>> {
-        let mut out = Vec::with_capacity(block_numbers.len());
-        for block_number in block_numbers {
-            let witness = self.witness_for_block(*block_number).ok_or_else(|| {
-                RaikoError::RPC(format!("fixture missing witness for block {block_number}"))
-            })?;
-            out.push(witness.witness.clone());
-        }
-        Ok(out)
+        unreachable!()
     }
 
-    async fn batch_l1_headers(&self, block_numbers: &[u64]) -> RaikoResult<Vec<Header>> {
-        let mut out = Vec::with_capacity(block_numbers.len());
-        for block_number in block_numbers {
-            if self.input.taiko.l1_header.number == *block_number {
-                out.push(self.input.taiko.l1_header.clone());
-                continue;
-            }
-
-            let header = self
-                .input
-                .taiko
-                .l1_ancestor_headers
-                .iter()
-                .find(|header| header.number == *block_number)
-                .cloned()
-                .ok_or_else(|| {
-                    RaikoError::RPC(format!(
-                        "fixture missing L1 header for block {block_number}"
-                    ))
-                })?;
-            out.push(header);
-        }
-
-        Ok(out)
-    }
-
-    async fn shasta_proposal_event(
-        &self,
-        _l1_contract: alloy_primitives::Address,
-        l1_inclusion_block_number: u64,
-        proposal_id: u64,
-    ) -> RaikoResult<ShastaEventData> {
-        if self.input.taiko.proposal_id != proposal_id {
-            return Err(RaikoError::RPC(format!(
-                "fixture missing Shasta proposal event for proposal_id {proposal_id}"
-            )));
-        }
-        if self.input.taiko.l1_header.number != 0 {
-            let expected_l1_inclusion_block_number = self.input.taiko.l1_header.number + 1;
-            if expected_l1_inclusion_block_number != l1_inclusion_block_number {
-                return Err(RaikoError::RPC(format!(
-                    "fixture Shasta inclusion block mismatch: expected {expected_l1_inclusion_block_number}, got {l1_inclusion_block_number}"
-                )));
-            }
-        }
-        Ok(self.input.taiko.proposal_event.clone())
+    async fn batch_l1_headers(&self, _: &[u64]) -> RaikoResult<Vec<Header>> {
+        unreachable!()
     }
 }
 
@@ -665,18 +463,7 @@ fn sp1_fixture_engine_with_backend(
     backend: Sp1ShastaBackend,
 ) -> Sp1FixtureEngine {
     let provider = FixtureProvider::from_repo_shared_fixture();
-    let spec = FixtureSpec::new(
-        PipelineKey::ShastaSp1,
-        FixtureSp1Prover::new(Sp1Config {
-            recursion: RecursionMode::Plonk,
-            prover: ProverMode::Local,
-            mode: ExecutionMode::Prove,
-            verify: true,
-            ..Sp1Config::default()
-        }),
-        backend,
-        provider,
-    );
+    let spec = FixtureSpec::new(PipelineKey::ShastaSp1, FixtureSp1Prover, backend, provider);
     let ctx = ProofContext::new(
         ProofRequest {
             l1_chain_id: 1,
@@ -712,10 +499,7 @@ where
     AppState::from_parts(
         Arc::new(config),
         Arc::new(factory),
-        Arc::new(
-            RuntimeManager::new(unique_runtime_root("raiko2-e2e-runtime"))
-                .expect("runtime manager"),
-        ),
+        Arc::new(RuntimeManager::new("raiko2-e2e-runtime").expect("runtime manager")),
     )
 }
 
@@ -727,7 +511,7 @@ pub(crate) fn app_with_risc0_fixture_engine(config: Config, engine: Risc0Fixture
         PipelineKey::ShastaRisc0,
         engine,
     );
-    app::build_router_with_legacy_v3_for_tests(state)
+    app::build_router(state)
 }
 
 #[cfg(test)]
@@ -735,17 +519,15 @@ pub(crate) fn app_with_observed_risc0_fixture_engine(
     config: Config,
 ) -> (Router, Risc0FixtureEngine) {
     let (state, engine) = state_with_observed_risc0_fixture_engine(config);
-    (app::build_router_with_legacy_v3_for_tests(state), engine)
+    (app::build_router(state), engine)
 }
 
 #[cfg(test)]
 pub(crate) fn state_with_observed_risc0_fixture_engine(
     config: Config,
 ) -> (AppState, Risc0FixtureEngine) {
-    let runtime = Arc::new(
-        RuntimeManager::new(unique_runtime_root("raiko2-e2e-observed-runtime"))
-            .expect("runtime manager"),
-    );
+    let runtime =
+        Arc::new(RuntimeManager::new("raiko2-e2e-observed-runtime").expect("runtime manager"));
     let observer = engine_observer(Arc::clone(&runtime), PipelineKey::ShastaRisc0.route());
     let engine = risc0_fixture_engine_with_observer(json!({}), Some(observer));
 
@@ -764,10 +546,8 @@ pub(crate) fn state_with_observed_risc0_fixture_engine(
 pub(crate) fn state_with_observed_sp1_fixture_engine(
     config: Config,
 ) -> (AppState, Sp1FixtureEngine) {
-    let runtime = Arc::new(
-        RuntimeManager::new(unique_runtime_root("raiko2-e2e-observed-sp1-runtime"))
-            .expect("runtime manager"),
-    );
+    let runtime =
+        Arc::new(RuntimeManager::new("raiko2-e2e-observed-sp1-runtime").expect("runtime manager"));
     let observer = engine_observer(Arc::clone(&runtime), PipelineKey::ShastaSp1.route());
     let engine = sp1_fixture_engine_with_observer(json!({}), Some(observer));
 
@@ -783,18 +563,11 @@ pub(crate) fn state_with_observed_sp1_fixture_engine(
 }
 
 #[cfg(test)]
-pub(crate) fn app_with_observed_sp1_fixture_engine(config: Config) -> (Router, Sp1FixtureEngine) {
-    let (state, engine) = state_with_observed_sp1_fixture_engine(config);
-    (app::build_router_with_legacy_v3_for_tests(state), engine)
-}
-
-#[cfg(test)]
 pub(crate) fn app_with_observed_native_fixture_engine(
     config: Config,
 ) -> (Router, NativeFixtureEngine) {
     let runtime = Arc::new(
-        RuntimeManager::new(unique_runtime_root("raiko2-e2e-observed-native-runtime"))
-            .expect("runtime manager"),
+        RuntimeManager::new("raiko2-e2e-observed-native-runtime").expect("runtime manager"),
     );
     let observer = engine_observer(Arc::clone(&runtime), PipelineKey::ShastaNative.route());
     let engine = native_fixture_engine_with_observer(Some(observer));
@@ -807,7 +580,7 @@ pub(crate) fn app_with_observed_native_fixture_engine(
     );
     let state = AppState::from_parts(Arc::new(config), Arc::new(factory), runtime);
 
-    (app::build_router_with_legacy_v3_for_tests(state), engine)
+    (app::build_router(state), engine)
 }
 
 pub(crate) async fn spawn_chain_id_rpc(
@@ -847,9 +620,7 @@ pub(crate) async fn spawn_chain_id_rpc(
 }
 
 fn fixture_app_state(config: Config) -> Result<AppState> {
-    let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-        "raiko2-fixture-runtime",
-    ))?);
+    let runtime = Arc::new(RuntimeManager::new("raiko2-fixture-runtime")?);
     let maintenance_interval = Duration::from_millis(config.queue.maintenance_interval_ms);
     let workers = config.queue.workers;
     let shasta_backends = load_shasta_backends().map_err(anyhow::Error::msg)?;
@@ -937,40 +708,4 @@ pub async fn run_fixture_server(args: &FixtureServerArgs) -> Result<()> {
     chain_id_handle.abort();
     result?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use alloy_primitives::Address;
-    use alloy_trie::TrieAccount;
-    use raiko2_primitives::StatelessInput;
-
-    #[tokio::test]
-    async fn batch_accounts_preserves_snapshots_in_requested_block_order() {
-        let address = Address::with_last_byte(1);
-        let mut first = StatelessInput::default();
-        first.block.header.number = 1;
-        first.accounts.insert(address, TrieAccount::default());
-        let mut second = first.clone();
-        second.block.header.number = 2;
-        let updated = TrieAccount {
-            nonce: 7,
-            ..Default::default()
-        };
-        second.accounts.insert(address, updated);
-        let provider = FixtureProvider {
-            input: Arc::new(GuestInput {
-                witnesses: vec![first, second],
-                ..Default::default()
-            }),
-        };
-
-        let snapshots = provider
-            .batch_accounts(&[2, 1], &[vec![address], vec![address]])
-            .await
-            .unwrap();
-        assert_eq!(snapshots[0][&address], updated);
-        assert_eq!(snapshots[1][&address], TrieAccount::default());
-    }
 }

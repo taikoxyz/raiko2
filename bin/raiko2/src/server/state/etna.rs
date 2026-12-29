@@ -20,7 +20,7 @@ fn build_spec(
     pair: &ResolvedNetworkPair,
     config: &EtnaProverConfig,
 ) -> Result<EtnaSpec> {
-    let rpc = rpc.provider_client_config();
+    let rpc = &rpc.client;
     let timeout = Duration::from_millis(rpc.timeout_ms);
     let response_bytes = config.max_rpc_response_bytes;
     Ok(EtnaSpec {
@@ -28,7 +28,7 @@ fn build_spec(
             &pair.l1_rpc,
             &pair.l2_rpc,
             &pair.l2_witness_rpc,
-            &rpc,
+            rpc,
             response_bytes,
         )?,
         comet: Box::new(EtnaCometProvider::new(

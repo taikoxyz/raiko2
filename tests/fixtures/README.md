@@ -78,6 +78,5 @@ target/debug/preflight \
   --l2-start 12556056 \
   --l2-end 12556247 \
   --proof-type native \
-  --validate \
   --output tests/fixtures/shasta_guest_input_taiko_mainnet_proposal_41455_l2_12556056_12556247.json
 ```

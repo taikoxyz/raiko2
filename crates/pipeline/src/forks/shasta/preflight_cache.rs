@@ -108,7 +108,6 @@ pub trait CanonicalPreflightStore: std::fmt::Debug + Send + Sync {
 pub enum PreflightCacheResult {
     Hit,
     Miss,
-    Bypass,
     Error,
 }
 
@@ -118,7 +117,6 @@ impl PreflightCacheResult {
         match self {
             Self::Hit => "hit",
             Self::Miss => "miss",
-            Self::Bypass => "bypass",
             Self::Error => "error",
         }
     }
@@ -273,11 +271,6 @@ impl PreflightCoordinator {
         }
     }
 
-    pub fn record_bypass(&self) {
-        self.observer
-            .record_cache_result(PreflightCacheResult::Bypass);
-    }
-
     /// Resolves one lane-independent proposal locator through local single-flight.
     ///
     /// # Errors
@@ -400,8 +393,6 @@ impl PreflightCoordinator {
         Validate: Fn(&CanonicalShastaPreflightV2) -> RaikoResult<()>,
     {
         let Some(store) = self.store.as_ref() else {
-            self.observer
-                .record_cache_result(PreflightCacheResult::Bypass);
             return CanonicalLoad::Miss { publish: false };
         };
         let load_started_at = Instant::now();
@@ -1131,20 +1122,6 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         Ok(())
-    }
-
-    #[test]
-    fn explicit_bypass_is_observable() {
-        let store = Arc::new(TestCanonicalPreflightStore::default());
-        let observer = Arc::new(TestPreflightObserver::default());
-        let coordinator = PreflightCoordinator::with_observer(store, observer.clone());
-
-        coordinator.record_bypass();
-
-        assert_eq!(
-            *observer.cache_results.lock().expect("test observer lock"),
-            vec![PreflightCacheResult::Bypass]
-        );
     }
 
     #[tokio::test]

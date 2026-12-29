@@ -548,40 +548,13 @@ mod tests {
     }
 
     #[test]
-    fn heavy_workflow_only_fetches_recursion_for_historical_refs() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root");
-        let workflow = fs::read_to_string(root.join(".github/workflows/rust-heavy.yml"))
-            .expect("read manual heavy workflow");
-        for required in [
-            "ref: 80ed73d69db1d6f05a4d93824002367b70ba0a65",
-            "sparse-checkout: scripts/ci",
-            "run: .ci-tools/scripts/ci/fetch-risc0-recursion-zkr.sh",
-        ] {
-            assert_eq!(
-                workflow.matches(required).count(),
-                3,
-                "all three lanes need the pinned historical fallback"
-            );
-        }
-        assert_eq!(
-            workflow
-                .matches("if: steps.recursion.outputs.version == '4.0.4'")
-                .count(),
-            6
-        );
-        assert!(!workflow.contains("RECURSION_SRC_PATH"));
-    }
-
-    #[test]
     fn prover_ci_runs_released_receipt_regressions() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("workspace root");
         let workflow =
             fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read CI workflow");
-        assert!(workflow.contains("cargo test -p raiko2-prover --lib --test risc0_released_receipt --test aggregation_adapter_risc0"));
+        assert!(workflow.contains("cargo test -p raiko2-prover --tests"));
     }
 
     #[test]

@@ -882,6 +882,47 @@ mod tests {
         }
     }
 
+    fn next_block_env(
+        timestamp: u64,
+        parent_beacon_block_root: Option<alloy_primitives::B256>,
+    ) -> TaikoNextBlockEnvAttributes {
+        TaikoNextBlockEnvAttributes {
+            timestamp,
+            suggested_fee_recipient: Address::ZERO,
+            prev_randao: alloy_primitives::B256::ZERO,
+            gas_limit: 30_000_000,
+            extra_data: shasta_extra_data(),
+            base_fee_per_gas: 25_000_000,
+            parent_beacon_block_root,
+        }
+    }
+
+    /// Genesis parent whose state funds each address, with the witness for that state.
+    fn funded_parent(addresses: &[Address]) -> (Header, ExecutionWitness) {
+        let mut trie = Trie::default();
+        for address in addresses {
+            trie.insert(
+                keccak256(address),
+                alloy_rlp::encode(TrieAccount {
+                    nonce: 0,
+                    balance: U256::from(1_000_000_000_000_000u64),
+                    storage_root: EMPTY_ROOT_HASH,
+                    code_hash: KECCAK_EMPTY,
+                }),
+            );
+        }
+        let parent_header = Header {
+            number: 0,
+            timestamp: 100,
+            gas_limit: 30_000_000,
+            base_fee_per_gas: Some(25_000_000),
+            state_root: trie.hash_slow(),
+            ..Default::default()
+        };
+        let witness = witness_from_state_nodes(trie.rlp_nodes(), parent_header.state_root);
+        (parent_header, witness)
+    }
+
     #[cfg(feature = "mpt-metrics")]
     #[test]
     fn parent_storage_read_reports_the_same_value_and_actual_mpt_work() {
@@ -1021,15 +1062,7 @@ mod tests {
                 .try_into_recovered()
                 .expect("test transaction should recover"),
             vec![tx],
-            TaikoNextBlockEnvAttributes {
-                timestamp: 101,
-                suggested_fee_recipient: Address::ZERO,
-                prev_randao: alloy_primitives::B256::ZERO,
-                gas_limit: 30_000_000,
-                extra_data: shasta_extra_data(),
-                base_fee_per_gas: 25_000_000,
-                parent_beacon_block_root: None,
-            },
+            next_block_env(101, None),
         );
 
         let body = derived_block.body();
@@ -1067,15 +1100,7 @@ mod tests {
                 .try_into_recovered()
                 .expect("anchor recovers"),
             vec![first.clone(), blob, last.clone()],
-            TaikoNextBlockEnvAttributes {
-                timestamp: 101,
-                suggested_fee_recipient: Address::ZERO,
-                prev_randao: alloy_primitives::B256::ZERO,
-                gas_limit: 30_000_000,
-                extra_data: shasta_extra_data(),
-                base_fee_per_gas: 25_000_000,
-                parent_beacon_block_root: None,
-            },
+            next_block_env(101, None),
         );
 
         assert_eq!(derived_block.body().transactions, vec![anchor, first, last]);
@@ -1123,15 +1148,7 @@ mod tests {
         let error = reconstruct_block_from_transactions_with_witness_resources(
             tx.try_into_recovered().unwrap(),
             Vec::new(),
-            TaikoNextBlockEnvAttributes {
-                timestamp: 1_786_021_199,
-                suggested_fee_recipient: Address::ZERO,
-                prev_randao: alloy_primitives::B256::ZERO,
-                gas_limit: 30_000_000,
-                extra_data: shasta_extra_data(),
-                base_fee_per_gas: 25_000_000,
-                parent_beacon_block_root: None,
-            },
+            next_block_env(1_786_021_199, None),
             &ExecutionWitness::default(),
             &[],
             &[],
@@ -1175,15 +1192,7 @@ mod tests {
         let error = reconstruct_block_from_transactions_with_witness_resources(
             tx.try_into_recovered().unwrap(),
             Vec::new(),
-            TaikoNextBlockEnvAttributes {
-                timestamp: 1_786_021_200,
-                suggested_fee_recipient: Address::ZERO,
-                prev_randao: alloy_primitives::B256::ZERO,
-                gas_limit: 30_000_000,
-                extra_data: shasta_extra_data(),
-                base_fee_per_gas: 25_000_000,
-                parent_beacon_block_root: Some(alloy_primitives::B256::ZERO),
-            },
+            next_block_env(1_786_021_200, Some(alloy_primitives::B256::ZERO)),
             &ExecutionWitness::default(),
             &[],
             &[],
@@ -1212,15 +1221,7 @@ mod tests {
             tx.try_into_recovered()
                 .expect("test transaction should recover"),
             Vec::new(),
-            TaikoNextBlockEnvAttributes {
-                timestamp: 101,
-                suggested_fee_recipient: Address::ZERO,
-                prev_randao: alloy_primitives::B256::ZERO,
-                gas_limit: 30_000_000,
-                extra_data: shasta_extra_data(),
-                base_fee_per_gas: 25_000_000,
-                parent_beacon_block_root: Some(parent_beacon_block_root),
-            },
+            next_block_env(101, Some(parent_beacon_block_root)),
             &ExecutionWitness::default(),
             &[],
             &[],
@@ -1395,41 +1396,12 @@ mod tests {
             anchor_signer,
         );
 
-        let mut trie = Trie::default();
-        for signer in [anchor_signer, signer] {
-            trie.insert(
-                keccak256(signer),
-                alloy_rlp::encode(TrieAccount {
-                    nonce: 0,
-                    balance: U256::from(1_000_000_000_000_000u64),
-                    storage_root: EMPTY_ROOT_HASH,
-                    code_hash: KECCAK_EMPTY,
-                }),
-            );
-        }
-
-        let parent_header = Header {
-            number: 0,
-            timestamp: 100,
-            gas_limit: 30_000_000,
-            base_fee_per_gas: Some(25_000_000),
-            state_root: trie.hash_slow(),
-            ..Default::default()
-        };
-        let witness = witness_from_state_nodes(trie.rlp_nodes(), parent_header.state_root);
+        let (_, witness) = funded_parent(&[anchor_signer, signer]);
 
         let outcome = reconstruct_block_from_transactions_with_witness_resources(
             anchor_tx,
             vec![candidate_tx],
-            TaikoNextBlockEnvAttributes {
-                timestamp: 101,
-                suggested_fee_recipient: Address::ZERO,
-                prev_randao: alloy_primitives::B256::ZERO,
-                gas_limit: 30_000_000,
-                extra_data: shasta_extra_data(),
-                base_fee_per_gas: 25_000_000,
-                parent_beacon_block_root: None,
-            },
+            next_block_env(101, None),
             &witness,
             &witness.headers,
             &[],
@@ -1496,42 +1468,14 @@ mod tests {
             test_anchor_tx(chain_spec.inner.chain().id(), 0),
             anchor_signer,
         );
-        let mut trie = Trie::default();
         // Both allowed transfers share the funded blob sender. Executing the skipped candidate
         // would consume nonce 1 and change balances, preventing the final allowed transfer.
-        for address in [anchor_signer, signer.address(), recipient] {
-            trie.insert(
-                keccak256(address),
-                alloy_rlp::encode(TrieAccount {
-                    nonce: 0,
-                    balance: U256::from(1_000_000_000_000_000u64),
-                    storage_root: EMPTY_ROOT_HASH,
-                    code_hash: KECCAK_EMPTY,
-                }),
-            );
-        }
-        let parent_header = Header {
-            number: 0,
-            timestamp: 100,
-            gas_limit: 30_000_000,
-            base_fee_per_gas: Some(25_000_000),
-            state_root: trie.hash_slow(),
-            ..Default::default()
-        };
-        let witness = witness_from_state_nodes(trie.rlp_nodes(), parent_header.state_root);
+        let (_, witness) = funded_parent(&[anchor_signer, signer.address(), recipient]);
         let reconstruct = |transactions| {
             reconstruct_block_from_transactions_with_witness_resources(
                 anchor_tx.clone(),
                 transactions,
-                TaikoNextBlockEnvAttributes {
-                    timestamp: 101,
-                    suggested_fee_recipient: Address::ZERO,
-                    prev_randao: alloy_primitives::B256::ZERO,
-                    gas_limit: 30_000_000,
-                    extra_data: shasta_extra_data(),
-                    base_fee_per_gas: 25_000_000,
-                    parent_beacon_block_root: None,
-                },
+                next_block_env(101, None),
                 &witness,
                 &witness.headers,
                 &[],
@@ -1574,50 +1518,20 @@ mod tests {
             "fixture transaction must fail signer recovery"
         );
 
-        let mut trie = Trie::default();
-        for signer in [anchor_signer, Address::ZERO] {
-            trie.insert(
-                keccak256(signer),
-                alloy_rlp::encode(TrieAccount {
-                    nonce: 0,
-                    balance: U256::from(1_000_000_000_000_000u64),
-                    storage_root: EMPTY_ROOT_HASH,
-                    code_hash: KECCAK_EMPTY,
-                }),
-            );
-        }
-
-        let parent_header = Header {
-            number: 0,
-            timestamp: 100,
-            gas_limit: 30_000_000,
-            base_fee_per_gas: Some(25_000_000),
-            state_root: trie.hash_slow(),
-            ..Default::default()
-        };
-        let witness = witness_from_state_nodes(trie.rlp_nodes(), parent_header.state_root);
-        let block_env = || TaikoNextBlockEnvAttributes {
-            timestamp: 101,
-            suggested_fee_recipient: Address::ZERO,
-            prev_randao: alloy_primitives::B256::ZERO,
-            gas_limit: 30_000_000,
-            extra_data: shasta_extra_data(),
-            base_fee_per_gas: 25_000_000,
-            parent_beacon_block_root: None,
-        };
+        let (parent_header, witness) = funded_parent(&[anchor_signer, Address::ZERO]);
 
         let derived_block = build_derived_block(
-            &SealedHeader::seal_slow(parent_header.clone()),
+            &SealedHeader::seal_slow(parent_header),
             anchor_tx.clone(),
             vec![invalid_signature_tx.clone()],
-            block_env(),
+            next_block_env(101, None),
         );
         assert_eq!(derived_block.body().transactions().count(), 1);
 
         let outcome = reconstruct_block_from_transactions_with_witness_resources(
             anchor_tx,
             vec![invalid_signature_tx],
-            block_env(),
+            next_block_env(101, None),
             &witness,
             &witness.headers,
             &[],
@@ -1643,38 +1557,12 @@ mod tests {
         assert_ne!(anchor_signer, golden_touch_address());
         let anchor_tx = Recovered::new_unchecked(anchor_inner, anchor_signer);
 
-        let mut trie = Trie::default();
-        trie.insert(
-            keccak256(anchor_signer),
-            alloy_rlp::encode(TrieAccount {
-                nonce: 0,
-                balance: U256::from(1_000_000_000_000_000u64),
-                storage_root: EMPTY_ROOT_HASH,
-                code_hash: KECCAK_EMPTY,
-            }),
-        );
-        let parent_header = Header {
-            number: 0,
-            timestamp: 100,
-            gas_limit: 30_000_000,
-            base_fee_per_gas: Some(25_000_000),
-            state_root: trie.hash_slow(),
-            ..Default::default()
-        };
-        let witness = witness_from_state_nodes(trie.rlp_nodes(), parent_header.state_root);
+        let (_, witness) = funded_parent(&[anchor_signer]);
 
         let result = reconstruct_block_from_transactions_with_witness_resources(
             anchor_tx,
             Vec::new(),
-            TaikoNextBlockEnvAttributes {
-                timestamp: 101,
-                suggested_fee_recipient: Address::ZERO,
-                prev_randao: alloy_primitives::B256::ZERO,
-                gas_limit: 30_000_000,
-                extra_data: shasta_extra_data(),
-                base_fee_per_gas: 25_000_000,
-                parent_beacon_block_root: None,
-            },
+            next_block_env(101, None),
             &witness,
             &witness.headers,
             &[],

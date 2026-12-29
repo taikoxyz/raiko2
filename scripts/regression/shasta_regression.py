@@ -4,7 +4,7 @@ from pathlib import Path
 import json
 import sys
 import subprocess
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 import requests
 import argparse
 import logging
@@ -26,10 +26,6 @@ def load_chain_specs(spec_path: Path) -> List[Dict]:
     return load_json_file(spec_path, "chain spec")  # type: ignore[return-value]
 
 
-def resolve_rpc_from_chain_spec(spec_path: Path, chain_name: str) -> Optional[str]:
-    return resolve_rpc_from_specs(load_chain_specs(spec_path), chain_name)
-
-
 def resolve_rpc_from_specs(specs: List[Dict], chain_name: str) -> Optional[str]:
     for entry in specs:
         if entry.get("name") == chain_name:
@@ -37,61 +33,10 @@ def resolve_rpc_from_specs(specs: List[Dict], chain_name: str) -> Optional[str]:
     return None
 
 
-def resolve_event_address_from_chain_spec(
-    spec_path: Path, chain_name: str, fork: str
-) -> Optional[str]:
-    specs = load_chain_specs(spec_path)
-    return resolve_event_address_from_specs(specs, chain_name, fork)
-
-
-def resolve_event_address_from_specs(
-    specs: List[Dict], chain_name: str, fork: str
-) -> Optional[str]:
-    for entry in specs:
-        if entry.get("name") == chain_name:
-            contracts = entry.get("l1_contract", {})
-            address = contracts.get(fork)
-            if address:
-                return address
-            configured = [value for value in contracts.values() if value]
-            if len(configured) == 1:
-                return configured[0]
-            return None
-    return None
-
-
-def resolve_chain_id_from_chain_spec(spec_path: Path, chain_name: str) -> Optional[int]:
-    specs = load_chain_specs(spec_path)
-    return resolve_chain_id_from_specs(specs, chain_name)
-
-
 def resolve_chain_id_from_specs(specs: List[Dict], chain_name: str) -> Optional[int]:
     for entry in specs:
         if entry.get("name") == chain_name:
             return entry.get("chain_id")
-    return None
-
-
-def resolve_event_address_from_config(
-    config: Dict, specs: Optional[List[Dict]] = None
-) -> Optional[str]:
-    event_address = config.get("event_address")
-    if event_address:
-        return event_address
-    chain_spec_list = config.get("chain_spec_list")
-    l1_chain = config.get("l1_chain")
-    l2_chain = config.get("l2_chain")
-    l1_contract_fork = config.get("l1_contract_fork", "SHASTA")
-    if not chain_spec_list and specs is None:
-        return None
-    if specs is None:
-        specs = load_chain_specs(Path(chain_spec_list))
-    if l1_chain:
-        address = resolve_event_address_from_specs(specs, l1_chain, l1_contract_fork)
-        if address:
-            return address
-    if l2_chain:
-        return resolve_event_address_from_specs(specs, l2_chain, l1_contract_fork)
     return None
 
 
@@ -117,23 +62,6 @@ def check_binaries(preflight: str, guest: str) -> bool:
     return not (Path(preflight).is_file() and Path(guest).is_file())
 
 
-def select_proposals(
-    proposals: List[int],
-    range_tuple: Optional[tuple],
-    count: Optional[int],
-) -> List[int]:
-    if range_tuple:
-        start, end = range_tuple
-        return [p for p in proposals if start <= p <= end]
-    if count:
-        return proposals[-count:]
-    return proposals
-
-
-def select_all_proposals(proposals: List[int]) -> List[int]:
-    return proposals
-
-
 def group_for_aggregation(proofs: List[Path], size: int) -> List[List[Path]]:
     if size <= 0:
         return []
@@ -141,49 +69,16 @@ def group_for_aggregation(proofs: List[Path], size: int) -> List[List[Path]]:
 
 
 def extract_proposal_id_from_extradata(extradata: str) -> Optional[int]:
-    if not extradata:
-        return None
-    data = extradata[2:] if extradata.startswith("0x") else extradata
-    if len(data) < 14:
-        return None
-    try:
-        proposal_hex = data[2:14]
-        return int(proposal_hex, 16)
-    except ValueError:
-        return None
-
-
-def discover_proposals_from_blocks(blocks: Iterable[Dict]) -> List[int]:
-    proposals: List[int] = []
-    last_id: Optional[int] = None
-    for block in blocks:
-        proposal_id = extract_proposal_id_from_extradata(block.get("extraData", ""))
-        if proposal_id is None:
-            continue
-        if proposal_id != last_id:
-            proposals.append(proposal_id)
-            last_id = proposal_id
-    return proposals
-
-
-def block_number_from_rpc_block(block: Dict) -> Optional[int]:
-    raw_number = block.get("number")
-    if isinstance(raw_number, int):
-        return raw_number
-    if isinstance(raw_number, str):
-        try:
-            return int(raw_number, 16) if raw_number.startswith("0x") else int(raw_number)
-        except ValueError:
-            return None
-    return None
+    data = extradata.removeprefix("0x")
+    return int(data[2:14], 16) if len(data) >= 14 else None
 
 
 def discover_proposal_spans_from_blocks(blocks: Iterable[Dict]) -> List[Dict[str, int]]:
     spans: List[Dict[str, int]] = []
     for block in blocks:
-        number = block_number_from_rpc_block(block)
-        proposal_id = extract_proposal_id_from_extradata(block.get("extraData", ""))
-        if proposal_id is None or number is None:
+        number = int(block["number"], 16)
+        proposal_id = extract_proposal_id_from_extradata(block["extraData"])
+        if proposal_id is None:
             continue
         if not spans or spans[-1]["proposal_id"] != proposal_id:
             spans.append(
@@ -253,64 +148,50 @@ def missing_preflight_metadata(span: Dict[str, int]) -> List[str]:
     ]
 
 
-def rpc_call(rpc_url: str, method: str, params: List, timeout: int) -> Optional[Dict]:
-    try:
-        response = requests.post(
-            rpc_url,
-            json={"jsonrpc": "2.0", "method": method, "params": params, "id": 1},
-            timeout=timeout,
-        )
-        response.raise_for_status()
-        return response.json()
-    except Exception as err:
-        logger = logging.getLogger("shasta_regression")
-        logger.debug(
-            "RPC call failed: url=%s method=%s params=%s timeout=%s error=%s",
-            rpc_url,
-            method,
-            params,
-            timeout,
-            err,
-        )
-        return None
+RPC_ATTEMPTS = 3
 
 
-def get_l2_block(rpc_url: str, block_number: int, timeout: int) -> Optional[Dict]:
-    payload = rpc_call(
+def rpc_call(rpc_url: str, method: str, params: List, timeout: int) -> Any:
+    """Return the result of a call for data that must exist.
+
+    The discovery below would read an empty result as the edge of a proposal.
+    """
+    reason = ""
+    for attempt in range(RPC_ATTEMPTS):
+        time.sleep(attempt)
+        try:
+            response = requests.post(
+                rpc_url,
+                json={"jsonrpc": "2.0", "method": method, "params": params, "id": 1},
+                timeout=timeout,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("result") is not None:
+                return payload["result"]
+            reason = payload.get("error") or "empty result"
+        except requests.RequestException as err:
+            # The text of the error can contain the RPC URL and its key.
+            reason = type(err).__name__
+    raise RuntimeError(f"{method} {params} failed {RPC_ATTEMPTS} times: {reason}")
+
+
+def get_l2_block(rpc_url: str, block_number: int, timeout: int) -> Dict:
+    return rpc_call(
         rpc_url, "eth_getBlockByNumber", [hex(block_number), False], timeout
     )
-    if not payload:
-        return None
-    return payload.get("result")
 
 
 def get_latest_l2_block_number(rpc_url: str, timeout: int) -> int:
-    payload = rpc_call(rpc_url, "eth_blockNumber", [], timeout)
-    if not payload:
-        return 0
-    return int(payload.get("result", "0x0"), 16)
-
-
-def discover_proposals_from_l2_range(
-    rpc_url: str, start: int, end: int, timeout: int
-) -> List[int]:
-    blocks: List[Dict] = []
-    for num in range(start, end + 1):
-        block = get_l2_block(rpc_url, num, timeout)
-        if block:
-            blocks.append(block)
-    return discover_proposals_from_blocks(blocks)
+    return int(rpc_call(rpc_url, "eth_blockNumber", [], timeout), 16)
 
 
 def discover_proposal_spans_from_l2_range(
     rpc_url: str, start: int, end: int, timeout: int
 ) -> List[Dict[str, int]]:
-    blocks: List[Dict] = []
-    for num in range(start, end + 1):
-        block = get_l2_block(rpc_url, num, timeout)
-        if block:
-            blocks.append(block)
-    return discover_proposal_spans_from_blocks(blocks)
+    return discover_proposal_spans_from_blocks(
+        get_l2_block(rpc_url, num, timeout) for num in range(start, end + 1)
+    )
 
 
 def run_command(cmd: List[str]) -> subprocess.CompletedProcess:
@@ -397,7 +278,6 @@ def build_guest_launcher_cmd(
     guest_bin: str,
     input_path: Path,
     mode: str,
-    proof_mode: str,
     output_path: Optional[Path],
     proof_type: str,
 ) -> List[str]:
@@ -407,8 +287,6 @@ def build_guest_launcher_cmd(
         str(input_path),
         "--mode",
         mode,
-        "--proof-mode",
-        proof_mode,
         "--proof-type",
         proof_type,
     ]
@@ -421,7 +299,6 @@ def run_guest_launcher(
     guest_bin: str,
     input_path: Path,
     mode: str,
-    proof_mode: str,
     output_path: Optional[Path],
     proof_type: str,
 ) -> subprocess.CompletedProcess:
@@ -429,7 +306,6 @@ def run_guest_launcher(
         guest_bin=guest_bin,
         input_path=input_path,
         mode=mode,
-        proof_mode=proof_mode,
         output_path=output_path,
         proof_type=proof_type,
     )
@@ -468,17 +344,6 @@ def parse_range(value: Optional[str]) -> Optional[tuple]:
         return (int(start), int(end))
     except (ValueError, TypeError):
         return None
-
-
-def parse_boolish(value: Optional[str]) -> Optional[bool]:
-    if value is None:
-        return None
-    lowered = value.strip().lower()
-    if lowered in {"1", "true", "t", "yes", "y"}:
-        return True
-    if lowered in {"0", "false", "f", "no", "n"}:
-        return False
-    return None
 
 
 def validate_count_option(count: Optional[int], max_count: int = 5) -> tuple:
@@ -522,12 +387,12 @@ def expand_range_to_proposal_boundaries(
 MAX_SCAN_DEFAULT = 5000
 
 
-def discover_latest_completed_proposals_from_l2(
+def discover_latest_completed_proposal_spans_from_l2(
     rpc_url: str,
     count: int,
     timeout: int,
     max_scan: int = MAX_SCAN_DEFAULT,
-) -> List[int]:
+) -> List[Dict[str, int]]:
     latest = get_latest_l2_block_number(rpc_url, timeout)
 
     def pid_at(num: int) -> Optional[int]:
@@ -548,10 +413,10 @@ def discover_latest_completed_proposals_from_l2(
             low = mid + 1
     boundary = low
 
-    proposals: List[int] = []
+    spans: List[Dict[str, int]] = []
     cursor = boundary - 1
 
-    while cursor >= 0 and len(proposals) < count and (boundary - cursor) <= max_scan:
+    while cursor >= 0 and len(spans) < count and (boundary - cursor) <= max_scan:
         pid = pid_at(cursor)
         if pid is None:
             cursor -= 1
@@ -565,127 +430,18 @@ def discover_latest_completed_proposals_from_l2(
                 high = mid
             else:
                 low = mid + 1
-        start_pid_block = low
-        # Upper bound for this pid
-        low, high = cursor, min(latest, cursor + (boundary - start_pid_block))
-        while low < high:
-            mid = (low + high + 1) // 2
-            mid_pid = pid_at(mid)
-            if mid_pid == pid:
-                low = mid
-            else:
-                high = mid - 1
-        end_pid_block = low
-
-        proposals.append(pid)
-        cursor = start_pid_block - 1
-
-    proposals.reverse()
-    return proposals
-
-
-def discover_latest_completed_proposal_spans_from_l2(
-    rpc_url: str,
-    count: int,
-    timeout: int,
-    max_scan: int = MAX_SCAN_DEFAULT,
-) -> List[Dict[str, int]]:
-    proposal_ids = discover_latest_completed_proposals_from_l2(
-        rpc_url, count, timeout, max_scan
-    )
-    spans: List[Dict[str, int]] = []
-    for proposal_id in proposal_ids:
-        l2_range = derive_block_range_for_proposal(
-            rpc_url, proposal_id, timeout, max_scan
-        )
-        if l2_range is None:
-            continue
-        l2_start, l2_end = l2_range
         spans.append(
             {
-                "proposal_id": proposal_id,
-                "l2_start": l2_start,
-                "l2_end": l2_end,
-                "block_count": (l2_end - l2_start) + 1,
+                "proposal_id": pid,
+                "l2_start": low,
+                "l2_end": cursor,
+                "block_count": (cursor - low) + 1,
             }
         )
+        cursor = low - 1
+
+    spans.reverse()
     return spans
-
-
-def derive_block_range_for_proposal(
-    rpc_url: str, proposal_id: int, timeout: int, lookback: int, step: int = 128
-) -> Optional[tuple]:
-    """
-    Derive the contiguous L2 block range for a proposal via stepped + binary search:
-    1) Locate a block with the target proposal by stepping back from the tip, halving step when we pass it.
-    2) Binary search downward to find the lower boundary.
-    3) Binary search upward to find the upper boundary.
-    """
-    logger = logging.getLogger("shasta_regression")
-    latest = get_latest_l2_block_number(rpc_url, timeout)
-
-    logger.info(f"latest proposal is {latest}")
-
-    def pid_at(num: int) -> Optional[int]:
-        block = get_l2_block(rpc_url, num, timeout)
-        if not block:
-            return None
-        return extract_proposal_id_from_extradata(block.get("extraData", ""))
-
-    scanned = 0
-
-    # 1) Locate a block with target proposal_id using stepping with halving step when we overshoot.
-    pos = latest
-    s = step
-    found = None
-    last_pid = None
-    while pos >= 0 and scanned <= lookback:
-        pid = pid_at(pos)
-        scanned += 1
-        if pid == proposal_id:
-            found = pos
-            break
-        if (
-            pid is not None
-            and last_pid is not None
-            and last_pid > proposal_id
-            and pid < proposal_id
-        ):
-            s = max(1, s // 2)
-        last_pid = pid
-        pos = max(0, pos - s)
-    if found is None:
-        return None
-
-    # 2) Binary search lower boundary [low, found]
-    low, high = max(0, found - lookback), found
-    while low < high:
-        mid = (low + high) // 2
-        pid = pid_at(mid)
-        scanned += 1
-        if pid == proposal_id:
-            high = mid
-        else:
-            low = mid + 1
-        if scanned > lookback:
-            return None
-    start = low
-
-    # 3) Binary search upper boundary [found, found+lookback]
-    low, high = found, min(latest, found + lookback)
-    while low < high:
-        mid = (low + high + 1) // 2
-        pid = pid_at(mid)
-        scanned += 1
-        if pid == proposal_id:
-            low = mid
-        else:
-            high = mid - 1
-        if scanned > lookback:
-            return None
-    end = low
-    logger.info(f"found blocks for proposal {proposal_id}, start: {start}, end: {end}")
-    return (start, end)
 
 
 def setup_logger(log_path: Path) -> logging.Logger:
@@ -706,9 +462,7 @@ def proposal_id_for_block(
     rpc_url: str, block_number: int, timeout: int
 ) -> Optional[int]:
     block = get_l2_block(rpc_url, block_number, timeout)
-    if not block:
-        return None
-    return extract_proposal_id_from_extradata(block.get("extraData", ""))
+    return extract_proposal_id_from_extradata(block["extraData"])
 
 
 def main() -> int:
@@ -744,7 +498,6 @@ def main() -> int:
         help="Proof backend to use (native or sp1). Defaults to config value or native.",
     )
     parser.add_argument("--timeout", type=int, default=None)
-    parser.add_argument("--poll-interval", type=int, default=None)
     parser.add_argument(
         "--preflight-bin",
         default="target/release/preflight",
@@ -776,10 +529,7 @@ def main() -> int:
         except ValueError as err:
             print(f"ERROR: {err}")
             return 2
-    event_address = resolve_event_address_from_config(config, specs)
     if chain_spec_list and (l1_chain or l2_chain):
-        if specs is None:
-            specs = load_chain_specs(Path(chain_spec_list))
         if l1_chain and not l1_rpc:
             l1_rpc = resolve_rpc_from_specs(specs, l1_chain)
         if l2_chain and not l2_rpc:
@@ -788,9 +538,6 @@ def main() -> int:
             l1_chain_id = resolve_chain_id_from_specs(specs, l1_chain)
         if l2_chain and not l2_chain_id:
             l2_chain_id = resolve_chain_id_from_specs(specs, l2_chain)
-    # TODO: Use event_abi/anchor_abi when adding L1 event-based discovery.
-    event_abi = config.get("event_abi")
-    anchor_abi = config.get("anchor_abi")
     timeout = args.timeout or config.get("timeout_sec")
     proof_type = args.proof_type or config.get("proof_type") or "native"
 
@@ -826,41 +573,40 @@ def main() -> int:
         logger.error("%s", message)
         return 2
 
-    if args.proposal_metadata:
-        try:
+    summary_range = None
+    try:
+        if args.proposal_metadata:
             selected = load_proposal_metadata(args.proposal_metadata)
-        except ValueError as err:
-            logger.error("%s", err)
-            return 2
-        summary_range = None
-        summary_proposals = [span["proposal_id"] for span in selected]
-    elif range_tuple:
-        expanded_start, expanded_end, start_pid, end_pid = (
-            expand_range_to_proposal_boundaries(
-                l2_rpc, range_tuple[0], range_tuple[1], timeout
+        elif range_tuple:
+            expanded_start, expanded_end, start_pid, end_pid = (
+                expand_range_to_proposal_boundaries(
+                    l2_rpc, range_tuple[0], range_tuple[1], timeout
+                )
             )
-        )
-        logger.info(
-            "Resolved range %s:%s (proposals %s..%s)",
-            expanded_start,
-            expanded_end,
-            start_pid,
-            end_pid,
-        )
-        selected = discover_proposal_spans_from_l2_range(
-            l2_rpc, expanded_start, expanded_end, timeout
-        )
-        summary_range = f"{expanded_start}:{expanded_end}"
-        summary_proposals = [span["proposal_id"] for span in selected]
-    elif args.count:
-        selected = discover_latest_completed_proposal_spans_from_l2(
-            l2_rpc, args.count, timeout, MAX_SCAN_DEFAULT
-        )
-        summary_range = None
-        summary_proposals = [span["proposal_id"] for span in selected]
-    else:
-        logger.error("Either --range, --count, or --proposal-metadata must be provided.")
+            logger.info(
+                "Resolved range %s:%s (proposals %s..%s)",
+                expanded_start,
+                expanded_end,
+                start_pid,
+                end_pid,
+            )
+            selected = discover_proposal_spans_from_l2_range(
+                l2_rpc, expanded_start, expanded_end, timeout
+            )
+            summary_range = f"{expanded_start}:{expanded_end}"
+        elif args.count:
+            selected = discover_latest_completed_proposal_spans_from_l2(
+                l2_rpc, args.count, timeout, MAX_SCAN_DEFAULT
+            )
+        else:
+            logger.error(
+                "Either --range, --count, or --proposal-metadata must be provided."
+            )
+            return 2
+    except (RuntimeError, ValueError) as err:
+        logger.error("%s", err)
         return 2
+    summary_proposals = [span["proposal_id"] for span in selected]
 
     logger.info("Selected %s proposals", len(selected))
     summary = {
@@ -899,9 +645,6 @@ def main() -> int:
         return 2
     if not l1_chain_id:
         l1_chain_id = 1
-    if not event_address:
-        logger.error("Missing event_address (resolve from chain spec).")
-        return 2
     incomplete_spans = [
         (span["proposal_id"], missing_preflight_metadata(span))
         for span in selected
@@ -920,7 +663,6 @@ def main() -> int:
         return 2
 
     guest_mode = "prove" if proof_type == "native" else "execute"
-    proof_mode = "plonk"
     if args.aggregate and args.aggregate > 0:
         if proof_type != "sp1":
             logger.error("Aggregation requires proof_type=sp1.")
@@ -930,7 +672,6 @@ def main() -> int:
                 "Aggregation requested; switching guest-launcher to prove mode."
             )
         guest_mode = "prove"
-        proof_mode = "compressed"
 
     for idx, span in enumerate(selected, start=1):
         proposal_id = span["proposal_id"]
@@ -964,7 +705,6 @@ def main() -> int:
             args.guest_launcher_bin,
             paths["input"],
             guest_mode,
-            proof_mode,
             paths["proof"] if guest_mode == "prove" else None,
             proof_type,
         )

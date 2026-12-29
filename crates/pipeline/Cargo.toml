@@ -20,7 +20,6 @@ raiko2-stateless.workspace = true
 raiko2-provider = { path = "../provider", default-features = false }
 
 reth-ethereum-primitives.workspace = true
-alethia-reth-block.workspace = true
 alethia-reth-consensus.workspace = true
 alethia-reth-primitives.workspace = true
 

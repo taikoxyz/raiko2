@@ -153,10 +153,7 @@ mod tests {
         config.server.acl.keys = vec![ServerAclKey {
             id: "ops-admin".to_string(),
             key: "secret-admin-key".to_string(),
-            allow: vec![
-                ServerAclFeature::AdminBallotRead,
-                ServerAclFeature::AdminBallotWrite,
-            ],
+            allow: vec![ServerAclFeature::Admin],
             rate_limit_per_minute: None,
         }];
         set_routes(

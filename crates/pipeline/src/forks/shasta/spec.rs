@@ -63,37 +63,17 @@ pub struct ShastaSpec<Pr, Bk, Pv> {
     prover: Pr,
     backend: Bk,
     provider: Pv,
-    manifest_builder: ShastaManifestBuilder,
     pipeline_key: PipelineKey,
     preflight_coordinator: Option<Arc<PreflightCoordinator>>,
 }
 
 impl<Pr, Bk, Pv> ShastaSpec<Pr, Bk, Pv> {
-    /// Create a Shasta spec with the default manifest builder.
+    /// Create a Shasta spec without a shared preflight cache.
     pub const fn new(pipeline_key: PipelineKey, prover: Pr, backend: Bk, provider: Pv) -> Self {
         Self {
             prover,
             backend,
             provider,
-            manifest_builder: ShastaManifestBuilder::new(),
-            pipeline_key,
-            preflight_coordinator: None,
-        }
-    }
-
-    /// Create a Shasta spec using the provided manifest builder.
-    pub const fn with_manifest_builder(
-        manifest_builder: ShastaManifestBuilder,
-        pipeline_key: PipelineKey,
-        prover: Pr,
-        backend: Bk,
-        provider: Pv,
-    ) -> Self {
-        Self {
-            prover,
-            backend,
-            provider,
-            manifest_builder,
             pipeline_key,
             preflight_coordinator: None,
         }
@@ -135,15 +115,7 @@ where
         let preflight_started_at = Instant::now();
         let proof_type = proof_type_from_context(ctx);
         let chain_spec = chain_spec_from_context(ctx)?;
-        let has_internal_override = has_internal_manifest_override(ctx);
-        if has_internal_override && let Some(coordinator) = self.preflight_coordinator.as_ref() {
-            coordinator.record_bypass();
-        }
-        let cache_enabled = self
-            .preflight_coordinator
-            .as_ref()
-            .filter(|_| !has_internal_override);
-        let (core, block_count) = if let Some(coordinator) = cache_enabled {
+        let (core, block_count) = if let Some(coordinator) = &self.preflight_coordinator {
             let l1_chain_spec = l1_chain_spec_from_context(ctx)?;
             let locator_key = canonical_preflight_locator_key(ctx, &l1_chain_spec, &chain_spec)?;
             let locator = coordinator
@@ -202,24 +174,6 @@ where
         );
         Ok(input)
     }
-}
-
-const INTERNAL_MANIFEST_OVERRIDE_KEYS: &[&str] = &[
-    "l1_ancestor_headers",
-    "l1_header",
-    "shasta_data_sources",
-    "shasta_manifest_blob_payloads",
-    "shasta_manifest_offset",
-    "shasta_manifest_payload",
-    "shasta_proposal_event",
-    "shasta_proposed_event",
-    "shasta_validate_manifest",
-];
-
-fn has_internal_manifest_override(ctx: &ProofContext) -> bool {
-    INTERNAL_MANIFEST_OVERRIDE_KEYS
-        .iter()
-        .any(|key| ctx.config.get(*key).is_some())
 }
 
 fn canonical_preflight_locator_key(
@@ -452,13 +406,11 @@ async fn fetch_preflight_blocks<P: Provider>(
 async fn build_preflight_manifest<P: Provider>(
     ctx: &ProofContext,
     provider: &P,
-    _chain_spec: &ChainSpec,
     blocks: &[reth_ethereum_primitives::Block],
     proposal_event: ShastaEventData,
 ) -> RaikoResult<raiko2_protocol_shasta::TaikoManifest> {
-    let mut manifest =
-        ShastaManifestBuilder::taiko_manifest_with_event(ctx, blocks, proposal_event)?;
-    if manifest.data_sources.is_empty() && !manifest.proposal_event.proposal.sources.is_empty() {
+    let mut manifest = ShastaManifestBuilder::taiko_manifest(ctx, blocks, proposal_event)?;
+    if !manifest.proposal_event.proposal.sources.is_empty() {
         let l1_chain_spec = l1_chain_spec_from_context(ctx)?;
         manifest.data_sources =
             retry_shasta_preflight_operation("fetch shasta data sources", || async {
@@ -516,8 +468,7 @@ async fn build_canonical_preflight_from_parts<P: Provider>(
     )?;
     let blocks = fetch_preflight_blocks(provider, block_numbers).await?;
     ensure_unzen_preflight_blocks(chain_spec, &blocks)?;
-    let mut manifest =
-        build_preflight_manifest(ctx, provider, chain_spec, &blocks, proposal_event).await?;
+    let mut manifest = build_preflight_manifest(ctx, provider, &blocks, proposal_event).await?;
     let parent_block = if manifest.proposal_event.proposal.sources.is_empty() {
         None
     } else {
@@ -1944,7 +1895,6 @@ where
     type GuestInput = GuestInput;
     type Preflight = Self;
     type Validation = Self;
-    type ManifestBuilder = ShastaManifestBuilder;
     type Prover = Pr;
     type Backend = Bk;
     type Provider = Pv;
@@ -1972,10 +1922,6 @@ where
     fn validation(&self) -> &Self::Validation {
         self
     }
-
-    fn manifest_builder(&self) -> &Self::ManifestBuilder {
-        &self.manifest_builder
-    }
 }
 
 #[cfg(test)]
@@ -1983,9 +1929,8 @@ mod tests {
     use super::{
         AnchorCheckpoint, CANONICAL_PREFLIGHT_SCHEMA_V2, CanonicalPreflightKeyV1, Preflight,
         ShastaSpec, TAIKO_GOLDEN_TOUCH_ADDRESS, canonical_preflight_locator_key,
-        canonicalize_guest_input, has_internal_manifest_override, materialize_guest_input,
-        proposal_event_digest, validate_canonical_preflight, validate_l1_headers,
-        validate_materialized_carry,
+        canonicalize_guest_input, materialize_guest_input, proposal_event_digest,
+        validate_canonical_preflight, validate_l1_headers, validate_materialized_carry,
     };
     use alethia_reth_chainspec::{
         TAIKO_HOODI, TAIKO_MAINNET,
@@ -1994,7 +1939,7 @@ mod tests {
     use alloy_consensus::{Header, SignableTransaction, TxEip1559, transaction::SignerRecoverable};
     use alloy_eips::{
         eip2718::Encodable2718,
-        eip4844::{BYTES_PER_BLOB, Blob},
+        eip4844::{BYTES_PER_BLOB, builder::SidecarBuilder},
     };
     use alloy_hardforks::ForkCondition as AlethiaForkCondition;
     use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, map::AddressMap};
@@ -2021,7 +1966,7 @@ mod tests {
         },
     };
 
-    use crate::{NativeBackend, PipelineKey};
+    use crate::{NativeBackend, Pipeline, PipelineKey};
 
     fn canonical_key_for_core(
         core: &super::CanonicalShastaPreflightV2,
@@ -2341,22 +2286,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn internal_manifest_overrides_bypass_shared_cache() {
-        for key in super::INTERNAL_MANIFEST_OVERRIDE_KEYS {
-            let mut ctx = sample_context(42, 11, 9);
-            ctx.config = serde_json::Value::Object(
-                [(key.to_string(), serde_json::Value::Bool(true))]
-                    .into_iter()
-                    .collect(),
-            );
-            assert!(
-                has_internal_manifest_override(&ctx),
-                "override key {key} did not bypass the shared cache"
-            );
-        }
-    }
-
     fn guest_input_for_proof_carry(chain_spec: ChainSpec) -> GuestInput {
         let mut input = GuestInput::default();
         input.taiko.proposal_id = 7;
@@ -2554,96 +2483,11 @@ mod tests {
         }
     }
 
-    /// Encode a payload into a single Kona-compatible blob, mirroring taiko-mono-rs
-    /// `BlobCoder::code`. Test fixture only: raiko2 never encodes blobs in production and the
-    /// vendored coder exposes decoding exclusively, so the helper round-trips its output through
-    /// [`BlobCoder::decode_blob`] to stay faithful to the real codec.
+    /// Encode a payload into a single Kona-compatible blob.
     fn encode_kona_blob(payload: &[u8]) -> Vec<u8> {
-        const ROUNDS: usize = 1024;
-        const MAX_PAYLOAD: usize = (4 * 31 + 3) * ROUNDS - 4;
-
-        fn read1(payload: &[u8], offset: &mut usize) -> u8 {
-            let Some(&value) = payload.get(*offset) else {
-                return 0;
-            };
-            *offset += 1;
-            value
-        }
-
-        fn read31(buf: &mut [u8; 31], payload: &[u8], offset: &mut usize) {
-            buf.fill(0);
-            if *offset < payload.len() {
-                let to_copy = (payload.len() - *offset).min(31);
-                buf[..to_copy].copy_from_slice(&payload[*offset..*offset + to_copy]);
-                *offset += to_copy;
-            }
-        }
-
-        fn write_fe(blob: &mut [u8], fe_index: usize, header: u8, body: &[u8; 31]) {
-            let start = fe_index * 32;
-            blob[start] = header;
-            blob[start + 1..start + 32].copy_from_slice(body);
-        }
-
-        assert!(
-            !payload.is_empty() && payload.len() <= MAX_PAYLOAD,
-            "test payload must be non-empty and fit into a single blob"
-        );
-
-        let mut blob = vec![0u8; BYTES_PER_BLOB];
-        let mut offset = 0usize;
-        let mut buf31 = [0u8; 31];
-
-        for round in 0..ROUNDS {
-            if offset >= payload.len() {
-                break;
-            }
-
-            if round == 0 {
-                // Round zero packs version 0 plus the 24-bit payload length before the first
-                // 27 payload bytes.
-                buf31.fill(0);
-                let length = u32::try_from(payload.len()).expect("payload length fits in u32");
-                buf31[1] = ((length >> 16) & 0xff) as u8;
-                buf31[2] = ((length >> 8) & 0xff) as u8;
-                buf31[3] = (length & 0xff) as u8;
-                let to_copy = payload.len().min(27);
-                buf31[4..4 + to_copy].copy_from_slice(&payload[..to_copy]);
-                offset += to_copy;
-            } else {
-                read31(&mut buf31, payload, &mut offset);
-            }
-            let x = read1(payload, &mut offset);
-            write_fe(&mut blob, 4 * round, x & 0b0011_1111, &buf31);
-
-            read31(&mut buf31, payload, &mut offset);
-            let y = read1(payload, &mut offset);
-            write_fe(
-                &mut blob,
-                4 * round + 1,
-                (y & 0b0000_1111) | ((x & 0b1100_0000) >> 2),
-                &buf31,
-            );
-
-            read31(&mut buf31, payload, &mut offset);
-            let z = read1(payload, &mut offset);
-            write_fe(&mut blob, 4 * round + 2, z & 0b0011_1111, &buf31);
-
-            read31(&mut buf31, payload, &mut offset);
-            write_fe(
-                &mut blob,
-                4 * round + 3,
-                ((z & 0b1100_0000) >> 2) | ((y & 0b1111_0000) >> 4),
-                &buf31,
-            );
-        }
-
-        let decoded =
-            BlobCoder::decode_blob(&Blob::try_from(blob.as_slice()).expect("blob length"))
-                .expect("test blob encoding must decode");
-        assert_eq!(decoded, payload, "test blob encoding must round-trip");
-
-        blob
+        let blobs = SidecarBuilder::<BlobCoder>::from_slice(payload).take();
+        assert_eq!(blobs.len(), 1, "test payload must fit into a single blob");
+        blobs[0].to_vec()
     }
 
     fn blob_backed_shasta_slice() -> BlobSlice {
@@ -2718,14 +2562,8 @@ mod tests {
     async fn preflight_fetches_canonical_shasta_proposal_event() {
         let provider = sample_provider();
         let ctx = sample_context(42, 11, 9);
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
 
-        let input = spec.preflight(&ctx, &provider).await.expect("preflight");
+        let input = run_preflight(&provider, &ctx).await.expect("preflight");
 
         assert_eq!(input.taiko.proposal_event.proposal.id.to::<u64>(), 42);
         assert_eq!(input.taiko.l1_header.number, 10);
@@ -2751,13 +2589,7 @@ mod tests {
     async fn canonical_core_rematerializes_the_existing_guest_input() {
         let provider = sample_provider();
         let ctx = sample_context(42, 11, 9);
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
-        let input = spec.preflight(&ctx, &provider).await.expect("preflight");
+        let input = run_preflight(&provider, &ctx).await.expect("preflight");
         let chain_spec = super::chain_spec_from_context(&ctx).expect("chain spec");
 
         let core = canonicalize_guest_input(&input);
@@ -2810,13 +2642,7 @@ mod tests {
     async fn materialization_injects_request_fields_without_changing_the_core() {
         let provider = sample_provider();
         let ctx = sample_context(42, 11, 9);
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
-        let input = spec.preflight(&ctx, &provider).await.expect("preflight");
+        let input = run_preflight(&provider, &ctx).await.expect("preflight");
         let core = canonicalize_guest_input(&input);
         let core_bytes = bincode::serialize(&core).expect("encode core");
         let chain_spec = super::chain_spec_from_context(&ctx).expect("chain spec");
@@ -2850,13 +2676,7 @@ mod tests {
     async fn materialization_resolves_verifier_from_the_current_host_spec() {
         let provider = sample_provider();
         let ctx = sample_context(42, 11, 9);
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
-        let input = spec.preflight(&ctx, &provider).await.expect("preflight");
+        let input = run_preflight(&provider, &ctx).await.expect("preflight");
         let core = canonicalize_guest_input(&input);
         let original_spec = super::chain_spec_from_context(&ctx).expect("chain spec");
         let original = materialize_guest_input(&core, &ctx, &original_spec, ProofType::Native)
@@ -2925,14 +2745,8 @@ mod tests {
         let mut provider = sample_provider();
         add_blob_backed_shasta_source(&mut provider);
         let ctx = sample_context(42, 11, 9);
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
 
-        let input = spec.preflight(&ctx, &provider).await.expect("preflight");
+        let input = run_preflight(&provider, &ctx).await.expect("preflight");
 
         assert!(input.parent_anchor_proof.is_none());
         assert_eq!(provider.witness_calls.load(Ordering::SeqCst), 0);
@@ -2950,14 +2764,8 @@ mod tests {
         let mut provider = sample_provider();
         add_invalid_blob_backed_shasta_source_with_transaction(&mut provider);
         let ctx = sample_context(42, 11, 9);
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
 
-        let _input = spec.preflight(&ctx, &provider).await.expect("preflight");
+        let _input = run_preflight(&provider, &ctx).await.expect("preflight");
 
         let tx_lists = provider
             .tx_list_witness_inputs
@@ -2983,14 +2791,8 @@ mod tests {
         let mut provider = sample_provider();
         add_blob_backed_shasta_source(&mut provider);
         let ctx = sample_context(42, 11, 9);
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
 
-        let _input = spec.preflight(&ctx, &provider).await.expect("preflight");
+        let _input = run_preflight(&provider, &ctx).await.expect("preflight");
 
         let account_inputs = provider.account_inputs.lock().expect("account inputs lock");
         assert_eq!(
@@ -3215,15 +3017,8 @@ mod tests {
         let provider = sample_provider();
         let mut ctx = sample_context(42, 11, 9);
         ctx.request.l2_block_range = Some(L2BlockRange { start: 2, end: 2 });
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
 
-        let err = spec
-            .preflight(&ctx, &provider)
+        let err = run_preflight(&provider, &ctx)
             .await
             .expect_err("provider block number mismatch should be rejected");
 
@@ -3236,14 +3031,8 @@ mod tests {
         let provider = sample_provider();
         provider.witness_failures.store(1, Ordering::SeqCst);
         let ctx = sample_context(42, 11, 9);
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
 
-        let input = spec.preflight(&ctx, &provider).await.expect("preflight");
+        let input = run_preflight(&provider, &ctx).await.expect("preflight");
 
         assert_eq!(input.witnesses.len(), 1);
         assert_eq!(provider.witness_calls.load(Ordering::SeqCst), 2);
@@ -3508,14 +3297,7 @@ mod tests {
             let mut ctx = sample_context(42, 11, 9);
             ctx.request.l2_chain_id = super::TAIKO_MAINNET_CHAIN_ID;
             ctx.request.l2_block_range = Some(L2BlockRange { start: 1, end: 2 });
-            let spec = ShastaSpec::new(
-                PipelineKey::ShastaNative,
-                (),
-                NativeBackend,
-                provider.clone(),
-            );
-            let error = spec
-                .preflight(&ctx, &provider)
+            let error = run_preflight(&provider, &ctx)
                 .await
                 .expect_err("unsupported timestamp");
             assert!(
@@ -3535,14 +3317,7 @@ mod tests {
         provider.block.header.timestamp = activation;
         let mut ctx = sample_context(42, 11, 9);
         ctx.request.l2_chain_id = super::TAIKO_MAINNET_CHAIN_ID;
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
-        let input = spec
-            .preflight(&ctx, &provider)
+        let input = run_preflight(&provider, &ctx)
             .await
             .expect("activation is supported");
         assert_eq!(input.witnesses.len(), 1);
@@ -3554,15 +3329,8 @@ mod tests {
         let mut ctx = sample_context(42, 11, 9);
         ctx.request.proof_type = ProofType::Sp1;
         ctx.request.blob_proof_type = Some("kzg_versioned_hash".to_string());
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
 
-        let err = spec
-            .preflight(&ctx, &provider)
+        let err = run_preflight(&provider, &ctx)
             .await
             .expect_err("kzg_versioned_hash should be rejected");
         assert!(err.to_string().contains("invalid blob_proof_type"));
@@ -3572,14 +3340,8 @@ mod tests {
     async fn preflight_accepts_repeated_last_anchor_with_l1_headers() {
         let provider = sample_provider();
         let ctx = sample_context(42, 11, 10);
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
 
-        let input = spec.preflight(&ctx, &provider).await.expect("preflight");
+        let input = run_preflight(&provider, &ctx).await.expect("preflight");
 
         assert_eq!(input.taiko.l1_ancestor_headers.len(), 1);
         assert_eq!(input.taiko.l1_header.number, 10);
@@ -3705,6 +3467,27 @@ mod tests {
         )
         .preflight(ctx, provider)
         .await
+    }
+
+    #[tokio::test]
+    async fn build_guest_input_validates_the_preflight_output() {
+        let spec = ShastaSpec::new(
+            PipelineKey::ShastaNative,
+            (),
+            NativeBackend,
+            sample_provider(),
+        );
+
+        let err = Pipeline::new(&spec)
+            .build_guest_input(&sample_context(42, 11, 9))
+            .await
+            .expect_err("the sample witness has no ancestor headers");
+
+        assert!(
+            err.to_string()
+                .contains("guest semantic validation failed: missing proposal ancestor headers"),
+            "{err}"
+        );
     }
 
     fn assert_parent_proof(provider: &TestProvider, input: &GuestInput) {
@@ -3893,14 +3676,8 @@ mod tests {
             is_forced_inclusion: false,
         }];
         let ctx = sample_context(42, 11, 9);
-        let spec = ShastaSpec::new(
-            PipelineKey::ShastaNative,
-            (),
-            NativeBackend,
-            provider.clone(),
-        );
 
-        let input = spec.preflight(&ctx, &provider).await.expect("preflight");
+        let input = run_preflight(&provider, &ctx).await.expect("preflight");
 
         assert_eq!(input.taiko.data_sources.len(), 1);
         assert_eq!(

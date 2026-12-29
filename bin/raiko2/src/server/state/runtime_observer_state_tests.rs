@@ -1,15 +1,7 @@
     #[tokio::test]
-    async fn invalidated_publication_preserves_completed_roots_without_exact_commit() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-invalidated-completion-rollback",
-        ))?);
-        let pipeline = PipelineKey::ShastaNative;
-        let route = pipeline.route();
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
+    async fn invalidated_publication_preserves_completed_roots_without_exact_commit() -> Result<()>
+    {
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
         let roots = [
             ("task_allocated", RunnerStatus::Allocated),
             ("task_running", RunnerStatus::Running),
@@ -17,27 +9,12 @@
             ("task_failed", RunnerStatus::Failed),
             ("task_completed", RunnerStatus::Completed),
         ];
-        for (task_id, status) in roots {
-            register_observer_task(
-                runtime.as_ref(),
-                task_id,
-                "taiko_dev/ethereum",
-                pipeline,
-                &request,
-                status,
-            )
-            .await?;
+        for (root, status) in roots {
+            add_root(&observer, &task_id, root, status).await?;
         }
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            route,
-        );
-        let owners = publication_owner_incarnations(
-            runtime.as_ref(),
-            &proposal_task_ref(pipeline, &request),
-        )
-        .await;
+        let owners =
+            publication_owner_incarnations(&runtime, &RuntimeObserver::root_task_ref(&task_id))
+                .await;
         observer
             .mark_proof_publication_failed(
                 &task_id,
@@ -49,29 +26,25 @@
             )
             .await;
 
-        for task_id in ["task_allocated", "task_running"] {
-            let invalidated = runtime.get_task(task_id).await?.expect("invalidated task");
-            assert_eq!(
-                invalidated.runner_status,
-                RunnerStatus::Cancelled,
-                "{task_id}"
-            );
-            assert_eq!(invalidated.proof_uri, None, "{task_id}");
+        for root in ["task_allocated", "task_running"] {
+            let invalidated = runtime.get_task(root).await?.expect("invalidated task");
+            assert_eq!(invalidated.runner_status, RunnerStatus::Cancelled, "{root}");
+            assert_eq!(invalidated.proof_uri, None, "{root}");
             assert_eq!(
                 invalidated.error.as_deref(),
                 Some("proof invalidated during completion"),
-                "{task_id}"
+                "{root}"
             );
         }
-        for (task_id, status) in [
+        for (root, status) in [
             ("task_cancelled", RunnerStatus::Cancelled),
             ("task_failed", RunnerStatus::Failed),
             ("task_completed", RunnerStatus::Completed),
         ] {
-            let terminal = runtime.get_task(task_id).await?.expect("terminal task");
-            assert_eq!(terminal.runner_status, status, "{task_id}");
-            assert_eq!(terminal.proof_uri, None, "{task_id}");
-            assert_eq!(terminal.error, None, "{task_id}");
+            let terminal = runtime.get_task(root).await?.expect("terminal task");
+            assert_eq!(terminal.runner_status, status, "{root}");
+            assert_eq!(terminal.proof_uri, None, "{root}");
+            assert_eq!(terminal.error, None, "{root}");
         }
         Ok(())
     }
@@ -79,25 +52,9 @@
     #[tokio::test]
     async fn invalidated_publication_rolls_back_only_completed_root_with_exact_proof_uri()
     -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-exact-completion-rollback",
-        ))?);
-        let pipeline = PipelineKey::ShastaNative;
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
         for root_id in ["task_exact", "task_other"] {
-            register_observer_task(
-                runtime.as_ref(),
-                root_id,
-                "taiko_dev/ethereum",
-                pipeline,
-                &request,
-                RunnerStatus::Completed,
-            )
-            .await?;
+            add_root(&observer, &task_id, root_id, RunnerStatus::Completed).await?;
         }
         for (root_id, proof_uri) in [
             ("task_exact", "memory://canonical-proof"),
@@ -107,11 +64,6 @@
             record.proof_uri = Some(proof_uri.into());
             runtime.upsert_task(&record).await?;
         }
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            pipeline.route(),
-        );
         let publication = PublishedProofCommit {
             proof_uri: "memory://canonical-proof".into(),
             synchronized_roots: std::collections::HashSet::from(["task_exact".into()]),
@@ -122,11 +74,9 @@
                 generation: Some(1),
             },
         };
-        let owners = publication_owner_incarnations(
-            runtime.as_ref(),
-            &proposal_task_ref(pipeline, &request),
-        )
-        .await;
+        let owners =
+            publication_owner_incarnations(&runtime, &RuntimeObserver::root_task_ref(&task_id))
+                .await;
 
         observer
             .mark_proof_publication_failed(
@@ -150,50 +100,28 @@
 
     #[tokio::test]
     async fn cancellation_preserves_artifact_referenced_by_completed_root() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-cancel-shared-completed",
-        ))?);
-        let network_pair = "taiko_dev/ethereum";
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
+        let network_pair = observer.network_pair.as_str();
         let pipeline = PipelineKey::ShastaNative;
-        let route = pipeline.route();
-        let request = proposal_request();
+        let route = observer.route;
         for (root_id, status) in [
             ("task_running", RunnerStatus::Running),
             ("task_completed", RunnerStatus::Completed),
         ] {
-            register_observer_task(
-                runtime.as_ref(),
-                root_id,
-                network_pair,
-                pipeline,
-                &request,
-                status,
-            )
-            .await?;
+            add_root(&observer, &task_id, root_id, status).await?;
         }
-        let proof_ref = proposal_task_ref(pipeline, &request);
+        let proof_ref = RuntimeObserver::root_task_ref(&task_id);
         let proof_bytes = serde_json::to_vec(&proof_fixture())?;
-        let publication = runtime
-            .publish_proof_artifact_bytes(
-                network_pair,
-                pipeline,
-                route,
-                &proof_ref,
-                &proof_bytes,
-            )
-            .await?;
-        let artifact = publication.try_object().expect("proof publication should materialize content");
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: network_pair.to_string(),
-                proof_ref: proof_ref.clone(),
-                pipeline_key: pipeline,
-                route,
-                proof_uri: artifact.proof_uri.clone(),
-                content_hash: artifact.content_hash.clone(),
-                generation: artifact.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            &runtime,
+            network_pair,
+            pipeline,
+            route,
+            &proof_ref,
+            &proof_bytes,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(artifact.clone()).await?;
         let mut completed = runtime
             .get_task("task_completed")
             .await?
@@ -241,119 +169,8 @@
     }
 
     #[tokio::test]
-    async fn publication_sync_accepts_concurrently_reconciled_completed_root() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-publication-reconciled-root",
-        ))?);
-        let pipeline = PipelineKey::ShastaNative;
-        let route = pipeline.route();
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        register_observer_task(
-            runtime.as_ref(),
-            "task_reconciled_root",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Allocated,
-        )
-        .await?;
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            route,
-        );
-        let proof_task = EngineTask::ProveProposal {
-            request: request.clone(),
-            input_task: task_id.clone(),
-        };
-        let execution_permit = EngineObserver::acquire_task_execution_permit(
-            &observer,
-            &task_id,
-            &proof_task,
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        let completion_permit = EngineObserver::checkpoint_completed_proof(
-            &observer,
-            &task_id,
-            &proof_task,
-            &proof_fixture(),
-            &execution_permit,
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        let mut completed = runtime
-            .get_task("task_reconciled_root")
-            .await?
-            .context("active task")?;
-        completed.runner_status = RunnerStatus::Completed;
-        runtime.upsert_task(&completed).await?;
-
-        EngineObserver::on_task_succeeded(
-            &observer,
-            &task_id,
-            &proof_task,
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof: proof_fixture(),
-            },
-            Some(&completion_permit),
-            &execution_permit,
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-
-        assert_eq!(
-            runtime
-                .get_task("task_reconciled_root")
-                .await?
-                .expect("completed task")
-                .runner_status,
-            RunnerStatus::Completed
-        );
-        let proof_ref = proposal_task_ref(pipeline, &request);
-        assert!(
-            runtime
-                .read_proof_artifact_bytes(
-                    "taiko_dev/ethereum",
-                    pipeline,
-                    route,
-                    &proof_ref,
-                )
-                .await?
-                .is_some(),
-            "publication retry invalidated the reconciled root artifact"
-        );
-        assert!(
-            runtime
-                .get_pending_proof_publication(
-                    "taiko_dev/ethereum",
-                    pipeline,
-                    route,
-                    &proof_ref,
-                )
-                .await?
-                .is_none(),
-            "successful retry left a pending publication checkpoint"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn retryable_publication_failure_resets_only_active_roots() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-retryable-publication-matrix",
-        ))?);
-        let pipeline = PipelineKey::ShastaNative;
-        let request = proposal_request();
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
         let roots = [
             ("task_allocated", RunnerStatus::Allocated),
             ("task_running", RunnerStatus::Running),
@@ -362,26 +179,11 @@
             ("task_completed", RunnerStatus::Completed),
         ];
         for (root_id, status) in roots {
-            register_observer_task(
-                runtime.as_ref(),
-                root_id,
-                "taiko_dev/ethereum",
-                pipeline,
-                &request,
-                status,
-            )
-            .await?;
+            add_root(&observer, &task_id, root_id, status).await?;
         }
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            pipeline.route(),
-        );
-        let owners = publication_owner_incarnations(
-            runtime.as_ref(),
-            &proposal_task_ref(pipeline, &request),
-        )
-        .await;
+        let owners =
+            publication_owner_incarnations(&runtime, &RuntimeObserver::root_task_ref(&task_id))
+                .await;
 
         observer
             .mark_proof_publication_failed(
@@ -394,44 +196,32 @@
             )
             .await;
 
-        for task_id in ["task_allocated", "task_running"] {
-            let retryable = runtime.get_task(task_id).await?.expect("retryable task");
-            assert_eq!(
-                retryable.runner_status,
-                RunnerStatus::Allocated,
-                "{task_id}"
-            );
-            assert_eq!(retryable.proof_uri, None, "{task_id}");
+        for root in ["task_allocated", "task_running"] {
+            let retryable = runtime.get_task(root).await?.expect("retryable task");
+            assert_eq!(retryable.runner_status, RunnerStatus::Allocated, "{root}");
+            assert_eq!(retryable.proof_uri, None, "{root}");
             assert_eq!(
                 retryable.error.as_deref(),
                 Some("transient artifact store failure"),
-                "{task_id}"
+                "{root}"
             );
         }
-        for (task_id, status) in [
+        for (root, status) in [
             ("task_cancelled", RunnerStatus::Cancelled),
             ("task_failed", RunnerStatus::Failed),
             ("task_completed", RunnerStatus::Completed),
         ] {
-            let terminal = runtime.get_task(task_id).await?.expect("terminal task");
-            assert_eq!(terminal.runner_status, status, "{task_id}");
-            assert_eq!(terminal.proof_uri, None, "{task_id}");
-            assert_eq!(terminal.error, None, "{task_id}");
+            let terminal = runtime.get_task(root).await?.expect("terminal task");
+            assert_eq!(terminal.runner_status, status, "{root}");
+            assert_eq!(terminal.proof_uri, None, "{root}");
+            assert_eq!(terminal.error, None, "{root}");
         }
         Ok(())
     }
 
     #[tokio::test]
     async fn proof_publication_success_updates_active_and_completed_shared_roots() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-terminal-root",
-        ))?);
-        let pipeline = PipelineKey::ShastaNative;
-        let request = proposal_request();
-        let proposal_task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
 
         let roots = [
             ("task_allocated", RunnerStatus::Allocated),
@@ -440,39 +230,14 @@
             ("task_failed", RunnerStatus::Failed),
             ("task_completed", RunnerStatus::Allocated),
         ];
-        for (task_id, status) in roots {
-            register_observer_task(
-                runtime.as_ref(),
-                task_id,
-                "taiko_dev/ethereum",
-                pipeline,
-                &request,
-                status,
-            )
-            .await?;
+        for (root, status) in roots {
+            add_root(&observer, &task_id, root, status).await?;
         }
 
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            PipelineKey::ShastaNative.route(),
-        );
-        let proof_task = EngineTask::ProveProposal {
-            request: request.clone(),
-            input_task: proposal_task_id.clone(),
-        };
-        let execution_permit = engine_execution_permit(&observer, &proposal_task_id, &proof_task)
-            .await
-            .map_err(anyhow::Error::msg)?;
-        let completion_permit = EngineObserver::checkpoint_completed_proof(
-            &observer,
-            &proposal_task_id,
-            &proof_task,
-            &proof_fixture(),
-            &execution_permit,
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let proof_task = prove_task(&task_id);
+        let execution_permit = engine_execution_permit(&observer, &task_id, &proof_task).await?;
+        let completion_permit =
+            checkpoint_proposal(&observer, &task_id, &proof_fixture(), &execution_permit).await?;
         let mut concurrently_completed = runtime
             .get_task("task_completed")
             .await?
@@ -480,32 +245,27 @@
         concurrently_completed.runner_status = RunnerStatus::Completed;
         runtime.upsert_task(&concurrently_completed).await?;
 
-        EngineObserver::on_task_succeeded(
+        complete_proposal(
             &observer,
-            &proposal_task_id,
-            &proof_task,
-            &EngineTaskSuccess::Proof {
-                stage: raiko2_pipeline::PipelineStage::Prove,
-                proof: proof_fixture(),
-            },
-            Some(&completion_permit),
+            &task_id,
+            proof_fixture(),
+            &completion_permit,
             &execution_permit,
         )
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        .await?;
 
-        for task_id in ["task_allocated", "task_running"] {
-            let active = runtime.get_task(task_id).await?.expect("active task");
-            assert_eq!(active.runner_status, RunnerStatus::Completed, "{task_id}");
-            assert!(active.proof_uri.is_some(), "{task_id}");
+        for root in ["task_allocated", "task_running"] {
+            let active = runtime.get_task(root).await?.expect("active task");
+            assert_eq!(active.runner_status, RunnerStatus::Completed, "{root}");
+            assert!(active.proof_uri.is_some(), "{root}");
         }
-        for (task_id, status) in [
+        for (root, status) in [
             ("task_cancelled", RunnerStatus::Cancelled),
             ("task_failed", RunnerStatus::Failed),
         ] {
-            let terminal = runtime.get_task(task_id).await?.expect("terminal task");
-            assert_eq!(terminal.runner_status, status, "{task_id}");
-            assert_eq!(terminal.proof_uri, None, "{task_id}");
+            let terminal = runtime.get_task(root).await?.expect("terminal task");
+            assert_eq!(terminal.runner_status, status, "{root}");
+            assert_eq!(terminal.proof_uri, None, "{root}");
         }
         let completed = runtime
             .get_task("task_completed")
@@ -517,47 +277,56 @@
     }
 
     #[tokio::test]
+    async fn publication_sync_accepts_concurrently_reconciled_completed_root() -> Result<()> {
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
+        add_root(&observer, &task_id, "root", RunnerStatus::Allocated).await?;
+        let execution_permit =
+            engine_execution_permit(&observer, &task_id, &prove_task(&task_id)).await?;
+        let completion_permit =
+            checkpoint_proposal(&observer, &task_id, &proof_fixture(), &execution_permit).await?;
+        let mut root = runtime.get_task("root").await?.context("active root")?;
+        root.runner_status = RunnerStatus::Completed;
+        runtime.upsert_task(&root).await?;
+
+        complete_proposal(
+            &observer,
+            &task_id,
+            proof_fixture(),
+            &completion_permit,
+            &execution_permit,
+        )
+        .await?;
+
+        let root = runtime.get_task("root").await?.context("completed root")?;
+        assert_eq!(root.runner_status, RunnerStatus::Completed);
+        assert!(root.proof_uri.is_some());
+        let proof_ref = RuntimeObserver::root_task_ref(&task_id);
+        let (pipeline, route) = (PipelineKey::ShastaNative, observer.route);
+        assert!(
+            runtime
+                .read_proof_artifact_bytes(&observer.network_pair, pipeline, route, &proof_ref)
+                .await?
+                .is_some()
+        );
+        assert!(
+            runtime
+                .get_pending_proof_publication(&observer.network_pair, pipeline, route, &proof_ref)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn stale_completion_failure_cannot_cancel_replacement_incarnation() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_runtime_root(
-            "runtime-observer-stale-completion-failure",
-        ))?);
+        let (runtime, observer, task_id) = observed_proposal(PipelineKey::ShastaNative)?;
         let pipeline = PipelineKey::ShastaNative;
-        let request = proposal_request();
-        let proof_ref = proposal_task_ref(pipeline, &request);
-        let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
-            pipeline,
-            request: request.clone(),
-        });
-        register_observer_task(
-            runtime.as_ref(),
-            "root",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let stale_owner = runtime
-            .get_task("root")
+        let proof_ref = RuntimeObserver::root_task_ref(&task_id);
+        let stale_owner = add_root(&observer, &task_id, "root", RunnerStatus::Running)
             .await?
-            .expect("old root")
             .incarnation_id;
-        let root = runtime.get_task("root").await?.expect("old root");
-        runtime.cancel_task_if_current(&root.lifetime(), None).await?;
-        runtime.remove_task_if_current(&root.lifetime()).await?;
-        register_observer_task(
-            runtime.as_ref(),
-            "root",
-            "taiko_dev/ethereum",
-            pipeline,
-            &request,
-            RunnerStatus::Running,
-        )
-        .await?;
-        let replacement = runtime
-            .get_task("root")
-            .await?
-            .expect("replacement root");
+        remove_task(&runtime, "root").await?;
+        let replacement = add_root(&observer, &task_id, "root", RunnerStatus::Running).await?;
         assert_ne!(stale_owner, replacement.incarnation_id);
         assert!(
             runtime
@@ -570,11 +339,6 @@
                     b"replacement-proof",
                 )
                 .await?
-        );
-        let observer = RuntimeObserver::new(
-            Arc::clone(&runtime),
-            "taiko_dev/ethereum".to_string(),
-            pipeline.route(),
         );
 
         observer

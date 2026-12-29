@@ -1156,6 +1156,8 @@ mod tests {
     use risc0_ethereum_trie::Trie;
     use taiko_client_protocol::FixedKSigner;
 
+    mod proposal_validation;
+
     const TEST_PARENT_ANCHOR_BLOCK_NUMBER: u64 = 7;
     const TEST_SHASTA_BLOCK_NUMBER: u64 = 1_166_000;
 
@@ -1659,13 +1661,8 @@ mod tests {
         let guest_input = guest_input_with_single_block();
         let proof_carry_data = guest_input.proof_carry_data.clone();
 
-        let subproof_input_hash = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect("proposal proving should succeed");
+        let subproof_input_hash =
+            prove_identity(&guest_input).expect("proposal proving should succeed");
 
         assert_eq!(
             subproof_input_hash,
@@ -1679,13 +1676,8 @@ mod tests {
         guest_input.taiko.prover_data.last_anchor_block_number = None;
         let proof_carry_data = guest_input.proof_carry_data.clone();
 
-        let subproof_input_hash = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect("proposal proving should read parent anchor state");
+        let subproof_input_hash =
+            prove_identity(&guest_input).expect("proposal proving should read parent anchor state");
 
         assert_eq!(
             subproof_input_hash,
@@ -1699,13 +1691,8 @@ mod tests {
         guest_input.taiko.prover_data.last_anchor_block_number =
             Some(TEST_PARENT_ANCHOR_BLOCK_NUMBER + 1);
 
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect_err("mismatched last anchor hint should fail");
+        let err =
+            prove_identity(&guest_input).expect_err("mismatched last anchor hint should fail");
 
         assert!(error_chain_contains(
             &err,
@@ -1746,26 +1733,11 @@ mod tests {
         second.block.header.base_fee_per_gas = first.block.header.base_fee_per_gas;
         second.block.body.transactions = first.block.body.transactions.clone();
         guest_input.witnesses = vec![first, second];
-        guest_input.proof_carry_data =
-            build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
-                .expect("build carry data");
-
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect_err("expected parent-hash mismatch to fail");
-
-        assert!(error_chain_contains(
-            &err,
-            "must link to previous block hash"
-        ));
         assert_ne!(
             guest_input.witnesses[1].block.header.parent_hash,
             first_hash
         );
+        assert_guest_rejects(guest_input, "must link to previous block hash");
     }
 
     #[test]
@@ -1775,22 +1747,7 @@ mod tests {
         second.block.header.number = guest_input.witnesses[0].block.header.number + 2;
         second.block.header.parent_hash = guest_input.witnesses[0].block.header.hash_slow();
         guest_input.witnesses.push(second);
-        guest_input.proof_carry_data =
-            build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
-                .expect("build carry data");
-
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect_err("block number gap should fail");
-
-        assert!(error_chain_contains(
-            &err,
-            "must increment block number by 1"
-        ));
+        assert_guest_rejects(guest_input, "must increment block number by 1");
     }
 
     #[test]
@@ -1805,13 +1762,7 @@ mod tests {
             build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
                 .expect("build carry data");
 
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect_err("chain_id mismatch should fail");
+        let err = prove_identity(&guest_input).expect_err("chain_id mismatch should fail");
 
         assert!(err.to_string().contains("chain_id mismatch"));
     }
@@ -1825,13 +1776,7 @@ mod tests {
             .checkpoint
             .blockHash = B256::from([0x99; 32]);
 
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect_err("checkpoint mismatch should fail");
+        let err = prove_identity(&guest_input).expect_err("checkpoint mismatch should fail");
 
         assert!(error_chain_contains(&err, "checkpoint.blockHash mismatch"));
     }
@@ -1844,13 +1789,8 @@ mod tests {
             build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
                 .expect("build carry data");
 
-        let subproof_input_hash = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect("repeated last anchor should validate with headers");
+        let subproof_input_hash = prove_identity(&guest_input)
+            .expect("repeated last anchor should validate with headers");
 
         assert_eq!(
             subproof_input_hash,
@@ -1954,19 +1894,7 @@ mod tests {
         guest_input.taiko.proposal_event.proposal.originBlockNumber =
             origin_header.number.try_into().expect("fits in uint48");
         guest_input.taiko.proposal_event.proposal.originBlockHash = origin_header.hash_slow();
-        guest_input.proof_carry_data =
-            build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
-                .expect("build carry data");
-
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect_err("stalled anchor with mismatched origin header should fail");
-
-        assert!(error_chain_contains(&err, "taiko.l1_header hash mismatch"));
+        assert_guest_rejects(guest_input, "taiko.l1_header hash mismatch");
     }
 
     #[test]
@@ -2037,13 +1965,8 @@ mod tests {
         let mut guest_input = guest_input_with_single_block();
         guest_input.taiko.l1_ancestor_headers.clear();
 
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect_err("empty headers without stalled anchor should fail");
+        let err = prove_identity(&guest_input)
+            .expect_err("empty headers without stalled anchor should fail");
 
         assert!(error_chain_contains(
             &err,
@@ -2065,22 +1988,7 @@ mod tests {
             blockHash: B256::from([0x88; 32]),
             stateRoot: B256::from([0x99; 32]),
         })];
-        guest_input.proof_carry_data =
-            build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
-                .expect("build carry data");
-
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect_err("advancing anchor without headers should fail");
-
-        assert!(error_chain_contains(
-            &err,
-            "taiko.l1_ancestor_headers must not be empty"
-        ));
+        assert_guest_rejects(guest_input, "taiko.l1_ancestor_headers must not be empty");
     }
 
     #[test]
@@ -2097,13 +2005,8 @@ mod tests {
             Signature::test_signature(),
         )];
 
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect_err("non-golden-touch anchor signer should fail");
+        let err =
+            prove_identity(&guest_input).expect_err("non-golden-touch anchor signer should fail");
 
         let messages = err.chain().map(ToString::to_string).collect::<Vec<_>>();
         assert!(
@@ -2142,22 +2045,7 @@ mod tests {
             stateRoot: header_seven.state_root,
         })];
         guest_input.witnesses.push(second);
-        guest_input.proof_carry_data =
-            build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
-                .expect("build carry data");
-
-        let err = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect_err("anchor regression should fail");
-
-        assert!(
-            error_chain_contains(&err, "regressed below previous anchor"),
-            "{err:?}"
-        );
+        assert_guest_rejects(guest_input, "regressed below previous anchor");
     }
 
     #[test]
@@ -2183,13 +2071,8 @@ mod tests {
             build_proof_carry_data_from_witness_spec(&guest_input, ProofType::Native)
                 .expect("build carry data");
 
-        let subproof_input_hash = prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect("repeated anchor checkpoint should validate");
+        let subproof_input_hash =
+            prove_identity(&guest_input).expect("repeated anchor checkpoint should validate");
 
         assert_eq!(
             subproof_input_hash,
@@ -2271,13 +2154,8 @@ mod tests {
         let mut guest_input = guest_input_with_single_block();
         guest_input.proof_carry_data.verifier = Address::from([0x77; 20]);
 
-        prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect("verifier is bound by public input, not witness chain spec");
+        prove_identity(&guest_input)
+            .expect("verifier is bound by public input, not witness chain spec");
     }
 
     #[test]
@@ -2291,13 +2169,8 @@ mod tests {
             .verifier_address_forks
             .clear();
 
-        prove_shasta_proposal_with_validator(
-            &guest_input,
-            |stateless_input, _ancestor_headers, _runtime| {
-                Ok(stateless_input.block.header.hash_slow())
-            },
-        )
-        .expect("guest must only require taiko/witness chain_id consistency");
+        prove_identity(&guest_input)
+            .expect("guest must only require taiko/witness chain_id consistency");
     }
 
     #[test]

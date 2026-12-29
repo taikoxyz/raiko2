@@ -8,6 +8,8 @@ mod runtime_observer;
 mod setup;
 mod types;
 
+#[cfg(test)]
+pub(crate) use engine::{BoxFuture, idle_engine_methods};
 pub(crate) use engine::{EngineHandle, EngineQueueTaskState, EngineQueueTaskView};
 pub use factory::{PipelineFactory, StaticPipelineFactory};
 pub(crate) use runtime_observer::RuntimeObserver;
@@ -26,7 +28,7 @@ use raiko2_primitives::ProofType;
 use raiko2_prover::{gaiko2::Gaiko2Prover, native::NativeProver};
 use raiko2_provider::NetworkProvider;
 use raiko2_queue::{MemoryStore, SchedulerConfig};
-use raiko2_runtime::{RuntimeManager, StartupCleanupMask};
+use raiko2_runtime::RuntimeManager;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -55,7 +57,6 @@ type NativeSpec = ShastaSpec<NativeProver, NativeBackend, NetworkProvider>;
 type Gaiko2Spec = ShastaSpec<Gaiko2Prover, NativeBackend, NetworkProvider>;
 
 use super::lifecycle::ProofLifecycle;
-use super::sampling::ZkAnySampler;
 use super::task_cleanup::spawn_runtime_cleanup_loop;
 use super::telemetry::{
     PreflightCacheMetricsObserver, record_startup_cleanup_failure, record_startup_cleanup_report,
@@ -95,7 +96,6 @@ pub struct AppState {
     pub pipelines: Arc<dyn PipelineFactory>,
     pub runtime: Arc<RuntimeManager>,
     pub(crate) lifecycle: ProofLifecycle,
-    pub zk_any_sampler: Arc<Mutex<ZkAnySampler>>,
     pub(crate) acl_rate_limiter: Arc<AclRateLimiter>,
     background_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
@@ -185,9 +185,9 @@ async fn build_runtime(config: &Config) -> Result<RuntimeManager> {
 }
 
 async fn initialize_runtime(config: &Config, runtime: &RuntimeManager) -> Result<()> {
-    let cleanup = config.runtime.startup_cleanup_mask()?;
-    for scope in cleanup.ordered_scopes() {
-        let scope_mask = StartupCleanupMask::from(scope);
+    let mut scopes = config.runtime.startup_cleanup.clone();
+    scopes.sort_unstable();
+    for scope in scopes {
         warn!(
             backend = runtime.backend_name(),
             environment = runtime.environment(),
@@ -196,7 +196,7 @@ async fn initialize_runtime(config: &Config, runtime: &RuntimeManager) -> Result
             scope = scope.as_str(),
             "about to run scoped startup cleanup"
         );
-        let report = match runtime.cleanup_before_start(scope_mask).await {
+        let report = match runtime.cleanup_before_start(scope).await {
             Ok(report) => report,
             Err(error) => {
                 record_startup_cleanup_failure(scope);
@@ -206,20 +206,18 @@ async fn initialize_runtime(config: &Config, runtime: &RuntimeManager) -> Result
             }
         };
         record_startup_cleanup_report(&report);
-        for entry in &report.scopes {
-            tracing::info!(
-                backend = runtime.backend_name(),
-                environment = runtime.environment(),
-                namespace = runtime.namespace(),
-                store_prefix = %config.runtime.store.prefix,
-                scope = entry.scope.as_str(),
-                matched = entry.matched,
-                removed = entry.removed,
-                failed = entry.failed,
-                elapsed_ms = entry.duration.as_millis(),
-                "completed scoped startup cleanup"
-            );
-        }
+        tracing::info!(
+            backend = runtime.backend_name(),
+            environment = runtime.environment(),
+            namespace = runtime.namespace(),
+            store_prefix = %config.runtime.store.prefix,
+            scope = report.scope.as_str(),
+            matched = report.matched,
+            removed = report.removed,
+            failed = report.failed,
+            elapsed_ms = report.duration.as_millis(),
+            "completed scoped startup cleanup"
+        );
     }
     runtime.initialize().await?;
     let reconciliation_started = Instant::now();
@@ -477,14 +475,12 @@ impl AppState {
         runtime: Arc<RuntimeManager>,
     ) -> Self {
         runtime.set_lifecycle_observer(runtime_lifecycle_observer());
-        let zk_any_sampler = Arc::new(Mutex::new(ZkAnySampler::from_config(&config.prover.zk_any)));
         let lifecycle = ProofLifecycle::new(Arc::clone(&runtime), Arc::clone(&pipelines));
         Self {
             config,
             pipelines,
             runtime,
             lifecycle,
-            zk_any_sampler,
             acl_rate_limiter: Arc::new(AclRateLimiter::default()),
             background_tasks: Arc::new(Mutex::new(Vec::new())),
         }
@@ -782,8 +778,8 @@ mod tests {
     use raiko2_primitives::ChainSpec;
     use raiko2_provider::L2ProviderKind;
     use raiko2_runtime::{
-        ExactDeleteResult, ProofArtifactKey, ProofArtifactRegistration, TaskRegistration,
-        test_support::{MemoryProofArtifactStore, ProofObjectStore, RuntimeStore},
+        ExactDeleteResult, ProofArtifactKey, StartupCleanupScope, TaskRegistration,
+        test_support::{MemoryProofArtifactStore, ProofObjectStore, RuntimeStore, publish_proof},
     };
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -809,9 +805,7 @@ mod tests {
 
     #[test]
     fn preflight_cache_mode_controls_coordinator_wiring() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "preflight-cache-mode",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("preflight-cache-mode")?);
         let pair = preflight_cache_test_pair();
         let mut config = Config::default();
 
@@ -835,9 +829,7 @@ mod tests {
 
     #[tokio::test]
     async fn multiple_engine_observers_share_runtime_checkpoint_drain() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "shutdown-checkpoint-order",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("shutdown-checkpoint-order")?);
         let first_observer = RuntimeObserver::new(
             Arc::clone(&runtime),
             "taiko_dev/ethereum".to_string(),
@@ -902,7 +894,7 @@ mod tests {
         let mut config = Config::default();
         config.runtime.environment = "test".into();
         config.runtime.namespace = "startup-proof-cleanup".into();
-        config.runtime.startup_cleanup = vec![crate::config::StartupCleanupScope::Proof];
+        config.runtime.startup_cleanup = vec![StartupCleanupScope::Proof];
         let store: Arc<dyn RuntimeStore> = Arc::new(MemoryProofArtifactStore::new(
             config.runtime.environment.clone(),
             config.runtime.namespace.clone(),
@@ -927,6 +919,23 @@ mod tests {
         initialize_runtime(&config, &runtime).await?;
 
         assert!(runtime.list_tasks().await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_cleanup_runs_proof_before_preflight_in_any_config_order() -> Result<()> {
+        let mut config = Config::default();
+        config.runtime.startup_cleanup =
+            vec![StartupCleanupScope::Preflight, StartupCleanupScope::Proof];
+        let runtime = RuntimeManager::new("startup-cleanup-order")?;
+        // Cleanup refuses an initialized runtime, so the error names the scope that ran first.
+        runtime.initialize().await?;
+
+        let error = initialize_runtime(&config, &runtime)
+            .await
+            .expect_err("cleanup must refuse an initialized runtime");
+
+        assert!(error.to_string().contains("failed Proof startup cleanup"));
         Ok(())
     }
 
@@ -976,29 +985,16 @@ mod tests {
         let pipeline_key = PipelineKey::ShastaNative;
         let route = pipeline_key.route();
         let proof_ref = "startup-invalidated-proof";
-        let object = previous
-            .publish_proof_artifact_bytes(
-                "l1-l2",
-                pipeline_key,
-                route,
-                proof_ref,
-                br#"{"proof":"0x01"}"#,
-            )
-            .await?
-            .try_object()
-            .context("published proof")?
-            .clone();
-        previous
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "l1-l2".into(),
-                proof_ref: proof_ref.into(),
-                pipeline_key,
-                route,
-                proof_uri: object.proof_uri,
-                content_hash: object.content_hash,
-                generation: object.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            &previous,
+            "l1-l2",
+            pipeline_key,
+            route,
+            proof_ref,
+            br#"{"proof":"0x01"}"#,
+        )
+        .await?;
+        previous.upsert_proof_artifact(artifact).await?;
         let record = previous
             .get_proof_artifact("l1-l2", pipeline_key, route, proof_ref)
             .await?
@@ -1036,29 +1032,16 @@ mod tests {
         let pipeline_key = PipelineKey::ShastaNative;
         let route = pipeline_key.route();
         let proof_ref = "stale-proof";
-        let first = previous
-            .publish_proof_artifact_bytes(
-                "l1-l2",
-                pipeline_key,
-                route,
-                proof_ref,
-                b"identical-proof-bytes",
-            )
-            .await?
-            .try_object()
-            .context("first canonical proof")?
-            .clone();
-        previous
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "l1-l2".into(),
-                proof_ref: proof_ref.into(),
-                pipeline_key,
-                route,
-                proof_uri: first.proof_uri.clone(),
-                content_hash: first.content_hash.clone(),
-                generation: first.generation,
-            })
-            .await?;
+        let first = publish_proof(
+            &previous,
+            "l1-l2",
+            pipeline_key,
+            route,
+            proof_ref,
+            b"identical-proof-bytes",
+        )
+        .await?;
+        previous.upsert_proof_artifact(first.clone()).await?;
         let record = previous
             .get_proof_artifact_including_invalidated("l1-l2", pipeline_key, route, proof_ref)
             .await?
@@ -1263,13 +1246,5 @@ mod tests {
             RunnerKind::Local
         );
         Ok(())
-    }
-
-    fn unique_test_runtime_root(prefix: &str) -> std::path::PathBuf {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        std::env::temp_dir().join(format!("raiko2-state-{prefix}-{unique}"))
     }
 }

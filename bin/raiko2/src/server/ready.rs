@@ -889,6 +889,21 @@ mod tests {
         );
     }
 
+    // NETWORK_PRIVATE_KEY is checked after the verifier, so it can be unset here.
+    fn verifier_error(config: &Config) -> Option<String> {
+        check_prover(config)
+            .err()
+            .map(|err| format_error_chain(&err))
+            .filter(|error| error.contains("sp1 network verification is not enabled"))
+    }
+
+    #[test]
+    fn the_example_config_has_an_sp1_verifier() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config.example.toml");
+        let config = Config::from_file(path.as_ref()).expect("parse config.example.toml");
+        assert_eq!(verifier_error(&config), None);
+    }
+
     #[test]
     fn only_the_pair_that_serves_proposals_needs_an_sp1_verifier() {
         let mut config = Config::default();
@@ -901,13 +916,6 @@ mod tests {
             Some("0x0000000000000000000000000000000000000001".to_string());
         config.rpc.pairs.push(other);
 
-        // NETWORK_PRIVATE_KEY is checked after the verifier and can be unset here.
-        let verifier_error = |config: &Config| {
-            check_prover(config)
-                .err()
-                .map(|err| format_error_chain(&err))
-                .filter(|error| error.contains("sp1 network verification is not enabled"))
-        };
         assert_eq!(verifier_error(&config), None);
 
         config.rpc.pairs.reverse();

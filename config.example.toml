@@ -29,17 +29,20 @@ port = 8080
 # Explicitly allowed (network, l1_network) combinations for the hoodi-compatible API.
 # Canonical configs should declare RPC endpoints here.
 pairs = [
-  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "https://ethereum-hoodi-rpc.publicnode.com", beacon_rpc = "https://ethereum-hoodi-beacon-api.publicnode.com", l2_rpc = "https://rpc.hoodi.taiko.xyz", l2_witness_rpc = "http://localhost:8545" },
-  # l2_witness_rpc must be an alethia-reth node that serves debug_executionWitnessForTxList.
+  { network = "taiko_hoodi", l1_network = "hoodi", l1_rpc = "https://ethereum-hoodi-rpc.publicnode.com", beacon_rpc = "https://ethereum-hoodi-beacon-api.publicnode.com", l2_rpc = "https://rpc.hoodi.taiko.xyz", l2_witness_rpc = "http://localhost:8545", sp1_verifier_rpc_url = "https://ethereum-rpc.publicnode.com", sp1_verifier_address = "0x3B6041173B80E77f038f3F2C0f9744f04837185e" },
+  # For Shasta proposals, l2_witness_rpc must be an alethia-reth node that serves
+  # debug_executionWitnessForTxList.
   # The public Hoodi endpoint does not. When omitted, raiko2 sends witness requests to l2_rpc.
   # Optional: set beacon_rpc to override the L1 beacon endpoint used for Shasta blobs.
   # Its path prefix is preserved; query parameters and fragments on the base URL are not.
   # The endpoint must support /eth/v1/beacon/blobs/{slot};
   # the deprecated blob_sidecars route is not used. Prysm must be v7.1.8 or later.
   # When omitted, raiko2 uses the built-in beacon RPC from the resolved L1 chain spec.
-  # Optional: enable hosted SP1 network verification for a specific pair.
-  # sp1_verifier_address is the Succinct SP1 PLONK gateway on L1, not the Taiko Shasta verifier.
-  # Leave these fields unset to keep that line closed.
+  # sp1_verifier_address is the Succinct SP1 PLONK gateway, not the Taiko Shasta verifier. raiko2
+  # calls it through sp1_verifier_rpc_url to check each network proof. The gateway above is on
+  # Ethereum, because Hoodi has no contract at this address.
+  # The first pair serves the proposal requests. With prover.sp1.prover = "network" and
+  # verify = true, startup fails when the first pair does not set both fields.
   # { network = "taiko_mainnet", l1_network = "ethereum", l1_rpc = "https://ethereum-rpc.publicnode.com", l2_rpc = "https://rpc.mainnet.taiko.xyz", l2_witness_rpc = "http://localhost:8545", sp1_verifier_rpc_url = "https://ethereum-rpc.publicnode.com", sp1_verifier_address = "0x3B6041173B80E77f038f3F2C0f9744f04837185e" },
 ]
 

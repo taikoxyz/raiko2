@@ -1558,8 +1558,9 @@ Hosted `sp1.prover = "network"` verification is enabled per RPC pair, not global
 - `rpc.pairs[*].sp1_verifier_rpc_url`
 - `rpc.pairs[*].sp1_verifier_address`
 
-to turn on remote verifier-contract checks for that pair. Leave them unset to keep a line closed
-without changing the rest of the endpoint posture.
+to turn on remote verifier-contract checks for that pair. The first pair serves the proposal
+requests, so startup fails when it has no verifier while SP1 network proving with verification is
+enabled. Other pairs can omit both settings.
 
 `verify = false` is no longer a supported hosted-API posture for production operation.
 
@@ -1586,13 +1587,14 @@ content-validation failure and fails the task with a `Preflight` error. Upgrade 
 endpoint, then retry any failed task.
 
 `rpc.pairs[*].l2_witness_rpc` is optional. When set, witness/debug traffic uses that endpoint
-while canonical chain data still comes from `rpc.pairs[*].l2_rpc`. The endpoint that serves
-witnesses must be an alethia-reth node with `debug_executionWitnessForTxList` and proof history for
-the proposal blocks. See the [tx-list witness runbook](hoodi-txlist-witness-rollout.md). Geth cannot
-serve this method, so startup rejects `l2_provider = "geth"` and `"geth_local_witness"`.
+while canonical chain data still comes from `rpc.pairs[*].l2_rpc`. For Shasta proposals, the
+endpoint that serves witnesses must be an alethia-reth node with `debug_executionWitnessForTxList`
+and proof history for the proposal blocks. See the
+[tx-list witness runbook](hoodi-txlist-witness-rollout.md). Geth cannot serve this method, so
+startup rejects `l2_provider = "geth"` and `"geth_local_witness"`.
 
-`rpc.pairs[*].sp1_verifier_rpc_url` and `rpc.pairs[*].sp1_verifier_address` are optional pair
-settings for hosted SP1 network verification. They point to the verifier-chain RPC and deployed
+`rpc.pairs[*].sp1_verifier_rpc_url` and `rpc.pairs[*].sp1_verifier_address` are pair settings for
+hosted SP1 network verification. They point to the verifier-chain RPC and deployed
 Succinct verifier contract used after a network proof is fulfilled. This is separate from the Taiko
 Proposal verifier address used for proof registration and chain-spec data carried in proofs.
 
@@ -1604,6 +1606,7 @@ Preflight defaults are aligned with the old raiko hosted deployment shape:
   concurrency.
 - `PREFLIGHT_CHUNK_SIZE=8` splits proposal blocks into moderate batches.
 - `PREFLIGHT_CHUNK_CONCURRENCY=6` limits the number of chunks fetched at the same time.
+- `WITNESS_BATCH_SIZE=2` limits the number of block witnesses in one RPC batch.
 
 `PREFETCH_CHUNK_SIZE` is still accepted as an alias for old-raiko deployment compatibility.
 Increase these values only when the L2 RPC can sustain the additional concurrent state and witness

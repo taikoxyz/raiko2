@@ -65,8 +65,8 @@ cargo run -r -p raiko2 -- --config config.toml
 per-proof-type tables enabled and fill every setting, credential, and endpoint they require. For
 example, SP1 network proving requires `prover.sp1.enabled = true`, `prover.sp1.prover = "network"`,
 and `NETWORK_PRIVATE_KEY`. RISC0 proving runs locally with `prover.risc0.enabled = true`
-and `prover.risc0.runner = "local"`. Every RPC pair needs an alethia-reth node with
-`debug_executionWitnessForTxList` as its `l2_witness_rpc`.
+and `prover.risc0.runner = "local"`. Shasta proposals need an alethia-reth
+node with `debug_executionWitnessForTxList` as the `l2_witness_rpc` of the pair.
 
 The RISC0 backend uses the public SDK 3.1.0 release and its matching guest builder
 `r0.1.97.0`. Both guests must be rebuilt together when upgrading the SDK. Its

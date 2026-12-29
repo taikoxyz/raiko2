@@ -986,16 +986,19 @@ This key storage policy belongs to the standalone `raiko2-sgx-prover`, rather th
   chunks concurrently. Operators may override those values with `PREFLIGHT_CHUNK_SIZE`
   (`PREFETCH_CHUNK_SIZE` is accepted for old-raiko compatibility) and
   `PREFLIGHT_CHUNK_CONCURRENCY`.
+- `WITNESS_BATCH_SIZE` sets how many block witnesses one RPC batch requests. It defaults to `2`.
 - `queue.workers` defaults to `6`, aligned with the old raiko hosted proving concurrency. Each
   worker runs one queue task at a time; preflight chunk concurrency is controlled separately.
 - Preflight retries retryable provider/RPC/IO failures inside the preflight stage with
   exponential backoff, while invalid request/configuration and deterministic validation failures
   still fail fast. Queue tasks no longer have a global wall-clock deadline.
-- `rpc.pairs[*].sp1_verifier_rpc_url` and `rpc.pairs[*].sp1_verifier_address` are optional
-  pair-level settings that enable hosted `sp1.prover=network` verification through a remote
-  Succinct verifier contract. Leaving them unset keeps that pair closed for hosted SP1 network
-  proving. This verifier is separate from the Taiko proposal verifier address in the chain spec.
+- `rpc.pairs[*].sp1_verifier_rpc_url` and `rpc.pairs[*].sp1_verifier_address` are pair-level
+  settings that enable hosted `sp1.prover=network` verification through a remote Succinct verifier
+  contract. The first pair serves the proposal requests, so startup fails when SP1 network proving
+  with verification is enabled and the first pair has no verifier. Other pairs can omit them. This verifier is separate from the Taiko proposal verifier address in the chain spec.
 - Queue tasks use a renewable lease for worker ownership but no global wall-clock timeout. SP1
   network routes retry failed root tasks up to twenty times with a fixed five-minute delay.
-- `rpc.pairs[*].l2_witness_rpc`, or `l2_rpc` when it is unset, must be an alethia-reth node that
-  serves `debug_executionWitnessForTxList` for the proposal blocks. There is no fallback.
+- For Shasta proposals, `rpc.pairs[*].l2_witness_rpc`, or `l2_rpc` when it is unset, must be an
+  alethia-reth node that serves `debug_executionWitnessForTxList` for the proposal blocks. raiko2
+  uses the canonical witness instead only when the node rejects the size of a transaction list and
+  the executed blocks match the manifest.

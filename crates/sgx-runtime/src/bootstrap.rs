@@ -49,18 +49,19 @@ pub fn bootstrap(opts: &GlobalOpts) -> Result<BootstrapData> {
 ///
 /// # Errors
 ///
-/// Returns an error when the provider fails to persist the private key, load the quote,
-/// or when the bootstrap metadata cannot be written.
+/// Returns an error when the provider fails to load the quote, when a private key already exists
+/// or cannot be saved, or when the bootstrap metadata cannot be written.
 pub fn bootstrap_with_provider<P: TeeProvider>(
     provider: &P,
     config_dir: &Path,
 ) -> Result<BootstrapData> {
     let secret_key = generate_secret_key();
-    provider.save_private_key(&secret_key)?;
-
     let public_key = public_key(&secret_key);
     let instance_address = public_key_to_address(&public_key);
     let quote = provider.load_quote(instance_address)?;
+    provider
+        .save_private_key(&secret_key)
+        .context("save a new private key; bootstrap never replaces an existing one")?;
     let data = bootstrap_data_from_parts(public_key, instance_address, quote);
     save_bootstrap_data(config_dir, &data)?;
     Ok(data)
@@ -181,7 +182,7 @@ mod tests {
     #[derive(Default)]
     struct FakeProvider {
         saved_key: Mutex<Option<SecretKey>>,
-        quote: Vec<u8>,
+        quote: Option<Vec<u8>>,
     }
 
     impl TeeProvider for FakeProvider {
@@ -200,7 +201,7 @@ mod tests {
         }
 
         fn load_quote(&self, _instance_address: Address) -> anyhow::Result<Vec<u8>> {
-            Ok(self.quote.clone())
+            self.quote.clone().context("no quote")
         }
     }
 
@@ -219,7 +220,7 @@ mod tests {
     #[test]
     fn bootstrap_persists_bootstrap_metadata() {
         let provider = FakeProvider {
-            quote: vec![0x12, 0x34, 0x56],
+            quote: Some(vec![0x12, 0x34, 0x56]),
             ..FakeProvider::default()
         };
         let dir = temp_dir("bootstrap");
@@ -234,6 +235,19 @@ mod tests {
         let expected_addr = public_key_to_address(&public_key(&secret));
         assert_eq!(loaded.new_instance, expected_addr);
         assert!(loaded.public_key.starts_with("0x"));
+    }
+
+    #[test]
+    fn failed_quote_leaves_no_private_key() {
+        let provider = FakeProvider::default();
+        let dir = temp_dir("failed-quote");
+
+        bootstrap_with_provider(&provider, &dir).expect_err("no quote");
+        assert!(
+            provider.load_private_key().is_err(),
+            "a retry must be able to save its key"
+        );
+        assert!(!dir.join(BOOTSTRAP_INFO_FILENAME).exists());
     }
 
     #[test]

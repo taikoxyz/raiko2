@@ -95,13 +95,13 @@ fn open_private_key(directory: &Path, write: bool) -> Result<File> {
             anyhow::Error::new(error).context(context)
         })?;
     let filename = CString::new(PRIV_KEY_FILENAME).context("encode private key filename")?;
-    // No O_TRUNC: verify the opened object before changing permissions or contents.
+    // O_EXCL: the key of a registered instance cannot be recovered after it is overwritten.
     // O_NONBLOCK prevents a substituted FIFO from hanging lifecycle operations.
     let flags = libc::O_NOFOLLOW
         | libc::O_CLOEXEC
         | libc::O_NONBLOCK
         | if write {
-            libc::O_WRONLY | libc::O_CREAT
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL
         } else {
             libc::O_RDONLY
         };
@@ -140,7 +140,6 @@ fn save_private_key_at(directory: &Path, key: &SecretKey) -> Result<()> {
     let mut file = open_private_key(directory, true)?;
     file.set_permissions(fs::Permissions::from_mode(0o600))
         .context("restrict private key permissions")?;
-    file.set_len(0).context("truncate private key file")?;
     file.write_all(&key.secret_bytes())
         .context("write private key")
 }
@@ -308,11 +307,8 @@ mod tests {
     }
 
     #[test]
-    fn key_roundtrip_restricts_permissions_and_truncates_previous_contents() {
+    fn key_roundtrip_restricts_permissions() {
         let root = TemporaryDirectory::new();
-        let key_path = root.0.join("priv.key");
-        fs::write(&key_path, [0; 64]).expect("write old test contents");
-        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o666)).expect("permissions");
         let key = SecretKey::from_byte_array(&[7; 32]).expect("test key");
 
         save_private_key_at(&root.0, &key).expect("save key");
@@ -321,9 +317,21 @@ mod tests {
             loaded == key,
             "key must roundtrip without displaying its contents"
         );
-        let metadata = fs::metadata(key_path).expect("metadata");
+        let metadata = fs::metadata(root.0.join("priv.key")).expect("metadata");
         assert_eq!(metadata.len(), 32);
         assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn saving_a_key_keeps_an_existing_key() {
+        let root = TemporaryDirectory::new();
+        let registered = SecretKey::from_byte_array(&[7; 32]).expect("test key");
+        save_private_key_at(&root.0, &registered).expect("save key");
+
+        let replacement = SecretKey::from_byte_array(&[8; 32]).expect("test key");
+        let error = save_private_key_at(&root.0, &replacement).expect_err("key exists");
+        assert!(error.to_string().contains("AlreadyExists"), "{error}");
+        assert!(load_private_key_at(&root.0).expect("load key") == registered);
     }
 
     #[test]

@@ -361,11 +361,16 @@ or pass that exact directory. The config directory contains public lifecycle met
 RAIKO2_SGX_MODE=tee /opt/raiko2-sgx/bin/entrypoint.sh bootstrap
 ```
 
+Bootstrap creates the instance key once and never replaces an existing `priv.key`. To create a new
+instance, use an empty secrets directory and register the new address.
+
 Check the lifecycle state:
 
 ```bash
 RAIKO2_SGX_MODE=tee /opt/raiko2-sgx/bin/entrypoint.sh check
 ```
+
+The check fails when `priv.key` cannot be read or is not the key that `bootstrap.json` describes.
 
 Run the SGX sign server:
 
@@ -419,7 +424,7 @@ Quickstart:
 
 ```bash
 cp docker/.env.sgx.sample docker/.env.sgx
-$EDITOR docker/.env.sgx
+$EDITOR docker/.env.sgx   # set the enclave signing key and its digest
 docker compose --env-file docker/.env.sgx -f docker/docker-compose.sgx.yml --profile init up raiko2-sgx-init
 docker compose --env-file docker/.env.sgx -f docker/docker-compose.sgx.yml up raiko2-sgx
 ```
@@ -451,7 +456,10 @@ Operator notes:
   claim the Taiko release `mr_signer`; official Taiko-signed provider images are built by the
   protected GitHub Actions release workflow, which fetches the signing key through Workload Identity
   Federation and GCP Secret Manager. Do not commit signing keys.
-- `raiko2-sgx-init` is a one-shot bootstrap job.
+- Set `GRAMINE_ENCLAVE_KEY_SHA256` to the `sha256sum` of that key. The image build rejects any other
+  key.
+- `raiko2-sgx-init` is a one-shot bootstrap job. It fails when the secrets directory already holds a
+  `priv.key`.
 - `raiko2-sgx` is the long-running sign server.
 - The SGX image is signed during `Dockerfile.sgx` build, and tee startup reuses the baked
   manifest/signature artifacts.
@@ -546,6 +554,7 @@ Bootstrap both tee services:
 
 ```bash
 cp docker/.env.sgx.regression.sample docker/.env.sgx.regression
+$EDITOR docker/.env.sgx.regression   # set the enclave signing key and its digest
 docker compose --env-file docker/.env.sgx.regression -f docker/docker-compose.sgx.regression.yml --profile init up raiko2-sgx-init gaiko2-sgxgeth-init
 ```
 

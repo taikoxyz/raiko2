@@ -50,6 +50,7 @@ class SgxComposeTests(unittest.TestCase):
         self.environment = {
             "PATH": os.environ.get("PATH", os.defpath),
             "RAIKO2_SGX_ENCLAVE_KEY_HOST": str(key_file),
+            "GRAMINE_ENCLAVE_KEY_SHA256": "render-only-digest",
             "RAIKO2_L1_RPC": "http://127.0.0.1:18545",
             "RAIKO2_L2_RPC": "http://127.0.0.1:28545",
         }
@@ -80,6 +81,17 @@ class SgxComposeTests(unittest.TestCase):
                         self.assertEqual(service["environment"]["GODEBUG"], "multipathtcp=0")
                     else:
                         self.assertNotIn("GODEBUG", service["environment"])
+
+    def test_raiko2_sgx_builds_receive_the_enclave_key_digest(self):
+        for base, _, providers in COMPOSE_CASES:
+            with self.subTest(base=base):
+                services = self.render(REPOSITORY_ROOT / "docker" / base)["services"]
+                for name in providers:
+                    if name.startswith("raiko2-"):
+                        self.assertEqual(
+                            services[name]["build"]["args"]["GRAMINE_ENCLAVE_KEY_SHA256"],
+                            "render-only-digest",
+                        )
 
     def test_no_mptcp_overrides_change_only_the_missing_sysctl(self):
         for base, override, providers in COMPOSE_CASES:

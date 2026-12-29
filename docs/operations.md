@@ -1553,14 +1553,15 @@ This is enforced in two places:
 - config validation for the server default route
 - request validation for hosted `sp1` proposal and aggregate requests
 
-Hosted `sp1.prover = "network"` verification is enabled per RPC pair, not globally. Set both:
+Hosted `sp1.prover = "network"` verification is enabled per RPC pair. Set both:
 
 - `rpc.pairs[*].sp1_verifier_rpc_url`
 - `rpc.pairs[*].sp1_verifier_address`
 
-to turn on remote verifier-contract checks for that pair. The first pair serves the proposal
-requests, so startup fails when it has no verifier while SP1 network proving with verification is
-enabled. Other pairs can omit both settings.
+to turn on remote verifier-contract checks for that pair. A pair without them uses
+`prover.sp1.remote_verify` when it is set. The first pair serves the proposal requests, so startup
+fails when it has no verifier while SP1 network proving with verification is enabled. Other pairs
+can omit both settings.
 
 `verify = false` is no longer a supported hosted-API posture for production operation.
 

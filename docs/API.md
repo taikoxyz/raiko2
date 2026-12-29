@@ -994,8 +994,10 @@ This key storage policy belongs to the standalone `raiko2-sgx-prover`, rather th
   still fail fast. Queue tasks no longer have a global wall-clock deadline.
 - `rpc.pairs[*].sp1_verifier_rpc_url` and `rpc.pairs[*].sp1_verifier_address` are pair-level
   settings that enable hosted `sp1.prover=network` verification through a remote Succinct verifier
-  contract. The first pair serves the proposal requests, so startup fails when SP1 network proving
-  with verification is enabled and the first pair has no verifier. Other pairs can omit them. This verifier is separate from the Taiko proposal verifier address in the chain spec.
+  contract. `prover.sp1.remote_verify` is the default for a pair without them. The first pair serves
+  the proposal requests, so startup fails when SP1 network proving with verification is enabled and
+  the first pair has no verifier. Other pairs can omit them. This verifier is separate from the
+  Taiko proposal verifier address in the chain spec.
 - Queue tasks use a renewable lease for worker ownership but no global wall-clock timeout. SP1
   network routes retry failed root tasks up to twenty times with a fixed five-minute delay.
 - For Shasta proposals, `rpc.pairs[*].l2_witness_rpc`, or `l2_rpc` when it is unset, must be an

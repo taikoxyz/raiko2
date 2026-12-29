@@ -18,7 +18,7 @@ except ImportError as exc:
     raise SystemExit(
         "Missing dependency. Run with "
         "`uv run --with cryptography --with eth-utils "
-        "python scripts/security/check_evm_private_keys.py`."
+        "--with 'eth-hash[pycryptodome]' python scripts/security/check_evm_private_keys.py`."
     ) from exc
 
 

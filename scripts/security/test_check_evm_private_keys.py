@@ -135,6 +135,25 @@ class KeyScanTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("EVM private key scan failed", result.stderr)
 
+    def test_push_blocks_a_key_that_only_another_remote_has(self):
+        self.git("init", "--quiet", "--bare", "-b", "main", "private.git", cwd=self.root)
+        self.git("remote", "add", "private", "../private.git")
+        self.commit("file", self.key_line)
+        self.git("push", "--quiet", "--no-verify", "private", "main")
+        self.commit("file", "clean")
+        for destination in ("origin", "../remote.git"):
+            for branch in ("main", "new"):
+                with self.subTest(destination=destination, branch=branch):
+                    result = self.run_command("git", "push", destination, f"HEAD:{branch}")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("EVM private key scan failed", result.stderr)
+
+    def test_push_of_a_new_branch_skips_commits_that_the_destination_has(self):
+        self.commit("file", self.key_line)
+        self.git("push", "--quiet", "--no-verify", "origin", "main")
+        self.commit("file", "clean")
+        self.git("push", "--quiet", "../remote.git", "HEAD:new")
+
     def test_push_accepts_clean_commits_over_an_unknown_remote_tip(self):
         other = self.clone("other")
         self.commit("other", "other", cwd=other)

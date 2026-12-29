@@ -333,7 +333,7 @@ pub(crate) async fn run(root: &Path, args: RegisterImageArgs) -> Result<()> {
 fn resolve_profile(root: &Path, args: &RegisterImageArgs) -> Result<ResolvedProfile> {
     let defaults = profile_defaults(args.profile);
     let (default_risc0_verifier, default_sp1_verifier) =
-        load_shasta_verifiers_from_chain_spec(root, defaults.taiko_chain_spec)?;
+        load_verifiers_from_chain_spec(root, defaults.taiko_chain_spec)?;
 
     Ok(ResolvedProfile {
         profile: args.profile,
@@ -379,7 +379,7 @@ const fn profile_defaults(profile: RegisterImageProfile) -> ProfileDefaults {
     }
 }
 
-fn load_shasta_verifiers_from_chain_spec(
+fn load_verifiers_from_chain_spec(
     root: &Path,
     taiko_chain_spec: &str,
 ) -> Result<(Address, Address)> {
@@ -403,23 +403,28 @@ fn load_shasta_verifiers_from_chain_spec(
         })?;
 
     Ok((
-        read_shasta_verifier(spec, taiko_chain_spec, "RISC0")?,
-        read_shasta_verifier(spec, taiko_chain_spec, "SP1")?,
+        read_verifier(spec, taiko_chain_spec, "RISC0")?,
+        read_verifier(spec, taiko_chain_spec, "SP1")?,
     ))
 }
 
-fn read_shasta_verifier(
+fn read_verifier(
     spec: &serde_json::Value,
     taiko_chain_spec: &str,
     proof_type: &str,
 ) -> Result<Address> {
-    let address = spec
-        .pointer(&format!("/verifier_address_forks/SHASTA/{proof_type}"))
+    // Prefer the active fork. Networks without an Unzen entry still use the Shasta verifiers.
+    let (fork, verifiers) = ["UNZEN", "SHASTA"]
+        .into_iter()
+        .find_map(|fork| Some((fork, spec.pointer(&format!("/verifier_address_forks/{fork}"))?)))
+        .with_context(|| format!("missing {taiko_chain_spec} verifiers"))?;
+    let address = verifiers
+        .get(proof_type)
         .and_then(serde_json::Value::as_str)
-        .with_context(|| format!("missing {taiko_chain_spec} SHASTA {proof_type} verifier"))?;
+        .with_context(|| format!("missing {taiko_chain_spec} {fork} {proof_type} verifier"))?;
 
     Address::from_str(address).with_context(|| {
-        format!("invalid {taiko_chain_spec} SHASTA {proof_type} verifier: {address}")
+        format!("invalid {taiko_chain_spec} {fork} {proof_type} verifier: {address}")
     })
 }
 
@@ -893,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn hoodi_profile_uses_l1_rpc_by_default() {
+    fn hoodi_profile_uses_l1_rpc_and_unzen_verifiers_by_default() {
         let args = RegisterImageArgs {
             profile: RegisterImageProfile::HoodiShasta,
             backend: Backend::All,
@@ -911,6 +916,14 @@ mod tests {
         assert_eq!(
             resolved.rpc_url,
             "https://ethereum-hoodi-rpc.publicnode.com"
+        );
+        assert_eq!(
+            resolved.risc0_verifier,
+            address!("8f2007dC3Bf34a1E4A4Ea5303EDC2D8e140934E9")
+        );
+        assert_eq!(
+            resolved.sp1_verifier,
+            address!("2a872461C4629D5626Cb6852e50d75Bc7702f0e2")
         );
     }
 
@@ -942,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn mainnet_profile_uses_shasta_verifiers() {
+    fn mainnet_profile_uses_unzen_verifiers() {
         let args = RegisterImageArgs {
             profile: RegisterImageProfile::MainnetShasta,
             backend: Backend::All,

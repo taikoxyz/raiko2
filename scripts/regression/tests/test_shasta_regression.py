@@ -1,4 +1,6 @@
+import contextlib
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -7,7 +9,8 @@ from pathlib import Path
 
 import requests
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+REGRESSION_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REGRESSION_DIR))
 
 from shasta_regression import load_config, output_paths
 
@@ -165,8 +168,8 @@ class TestPreflightCommand(unittest.TestCase):
             l2_end=110,
             l2_rpc_url="http://l2",
             l1_rpc_url="http://l1",
-            l2_chain_id=123,
-            l1_chain_id=1,
+            l2_chain="taiko_dev",
+            l1_chain="taiko_dev_l1",
             output_path=Path("/tmp/out.json"),
             proof_type="native",
         )
@@ -174,14 +177,46 @@ class TestPreflightCommand(unittest.TestCase):
         self.assertIn("http://l2", cmd)
         self.assertIn("--l1-rpc-url", cmd)
         self.assertIn("http://l1", cmd)
-        self.assertIn("--l2-chain-id", cmd)
-        self.assertIn("--l1-chain-id", cmd)
+        self.assertEqual(cmd[cmd.index("--network") + 1], "taiko_dev")
+        self.assertEqual(cmd[cmd.index("--l1-network") + 1], "taiko_dev_l1")
         self.assertIn("--proposal-id", cmd)
         self.assertIn("--l1-inclusion-block-number", cmd)
         self.assertIn("99", cmd)
         self.assertIn("--last-anchor-block-number", cmd)
         self.assertIn("88", cmd)
         self.assertNotIn("--debug-witness", cmd)
+
+
+class TestCheckedInConfigs(unittest.TestCase):
+    def test_proposal_metadata_run_reaches_preflight(self):
+        import shasta_regression
+
+        proposal = {
+            "proposal_id": 7,
+            "l1_inclusion_block_number": 99,
+            "last_anchor_block_number": 88,
+            "l2_start": 100,
+            "l2_end": 110,
+        }
+        for path in sorted((REGRESSION_DIR / "config").glob("*.json")):
+            with self.subTest(config=path.name), tempfile.TemporaryDirectory() as tmp:
+                metadata = Path(tmp) / "proposals.json"
+                metadata.write_text(json.dumps([proposal]))
+                argv = ["shasta_regression.py", "--config", str(path), "--out-dir", tmp]
+                argv += ["--proposal-metadata", str(metadata)]
+                argv += ["--preflight-bin", str(metadata), "--guest-launcher-bin", str(metadata)]
+                config = json.loads(path.read_text())
+                done = subprocess.CompletedProcess([], 0, "", "")
+                with (
+                    mock.patch.object(sys, "argv", argv),
+                    mock.patch.object(shasta_regression, "run_command", return_value=done) as run,
+                    contextlib.chdir(REGRESSION_DIR.parents[1]),
+                ):
+                    self.assertEqual(shasta_regression.main(), 0)
+
+                cmd = run.call_args_list[0].args[0]
+                self.assertEqual(cmd[cmd.index("--network") + 1], config["l2_chain"])
+                self.assertEqual(cmd[cmd.index("--l1-network") + 1], config["l1_chain"])
 
 
 class TestPreflightRpc(unittest.TestCase):

@@ -364,43 +364,18 @@ If a guest ELF changes and the target environment relies on onchain verifier tru
 register the new digests explicitly:
 
 ```bash
-# Registration defaults to the chain spec's SHASTA verifier entry, which is wrong on every network
-# that has activated Unzen. Derive the UNZEN verifiers and pass them explicitly. `jq -er` exits
-# non-zero when a network has no UNZEN verifier entry, so that case fails here instead of silently
-# registering against the wrong contract.
-NETWORK=taiko_hoodi        # or taiko_mainnet
 PROFILE=hoodi-shasta       # or mainnet-shasta
-SPEC=config/chain_spec_list_default.json
-
-RISC0_VERIFIER=$(jq -er --arg n "$NETWORK" \
-  '.[] | select(.name == $n) | .verifier_address_forks.UNZEN.RISC0' "$SPEC")
-SP1_VERIFIER=$(jq -er --arg n "$NETWORK" \
-  '.[] | select(.name == $n) | .verifier_address_forks.UNZEN.SP1' "$SPEC")
-echo "RISC0=$RISC0_VERIFIER SP1=$SP1_VERIFIER"   # both must be 0x... before continuing
 
 # Dry run. Previews exactly what the apply below sends.
-cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all \
-  --risc0-verifier "$RISC0_VERIFIER" \
-  --sp1-verifier "$SP1_VERIFIER"
+cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all
 
 # Apply.
-PRIVATE_KEY=0x... cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all \
-  --risc0-verifier "$RISC0_VERIFIER" \
-  --sp1-verifier "$SP1_VERIFIER" \
-  --apply
+PRIVATE_KEY=0x... cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all --apply
 ```
 
-> **Why the overrides are mandatory.** `resolve_profile` obtains both defaults from
-> `load_shasta_verifiers_from_chain_spec`, reading `/verifier_address_forks/SHASTA/<proof_type>`,
-> and `--risc0-verifier` / `--sp1-verifier` are the only things that override it
-> (`xtask/src/register_image.rs:335-347`). Running any `hoodi-shasta` or `mainnet-shasta` command
-> without them registers the guest digests against the Shasta verifier contracts. On `taiko_hoodi`
-> those are different addresses from the live Unzen ones, so the registration silently lands on the
-> obsolete contracts while the active verifiers stay unchanged. `taiko_mainnet` currently carries
-> identical addresses under both forks, so it is unaffected today, but that is incidental — the
-> `SHASTA` path is hardcoded for every profile. Fixing that hardcode is a code change tracked
-> separately.
-
+The profile takes the verifier addresses from the `UNZEN` entry of the Taiko chain spec, or from
+`SHASTA` when the network has no `UNZEN` entry. Use `--risc0-verifier` and `--sp1-verifier` to
+register on other contracts.
 
 This `register-image` flow only covers zk guest digests (`risc0` image IDs and `sp1` verifier
 digests). SGX registration is separate: read `mr_enclave` from the baked

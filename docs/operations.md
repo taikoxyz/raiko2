@@ -97,6 +97,48 @@ Supported pairs are `risc0/local`, `sp1/local`, `sp1/network`, `native/local`,
 The queue is always in-process. Durable task state and remote-provider checkpoints use the
 configured namespaced GCS runtime store.
 
+### Native mTLS for remote SGX
+
+Use a dedicated HTTPS port for each backend and release on a host. An IP endpoint needs
+an exact IP subject alternative name on the server certificate. It can work without DNS or
+SNI routing. For example, replace the following sample addresses with the selected gateway
+and ports. Primary and Canary can select different ports independently.
+
+```toml
+[prover.sgx]
+enabled = true
+base_url = "https://192.0.2.10:29090"
+
+[prover.sgx.tls]
+client_certificate_path = "/run/secrets/remote-sgx/client.crt"
+client_private_key_path = "/run/secrets/remote-sgx/client.key"
+server_ca_certificate_path = "/run/secrets/remote-sgx/server-ca.crt"
+
+[prover.sgxgeth]
+enabled = true
+base_url = "https://192.0.2.10:28090"
+
+[prover.sgxgeth.tls]
+client_certificate_path = "/run/secrets/remote-sgx/client.crt"
+client_private_key_path = "/run/secrets/remote-sgx/client.key"
+server_ca_certificate_path = "/run/secrets/remote-sgx/server-ca.crt"
+```
+
+Use independent client trust domains for different environments. Each lane can use its own
+identity. For the outbound Etna SGX connection, configure `sgx_url` in `[prover.etna]` and
+the same path fields in `[prover.etna.sgx_tls]`. This does not change API access for the lander.
+
+A TLS table requires HTTPS and both identity files. Omit the table entirely for existing
+HTTP services. The optional private server CA bundle replaces system roots for that lane.
+Clients with an identity refuse redirects and always verify server identity.
+
+Readiness and proving share a client constructed at startup for each lane. A failed remote
+health probe can make the whole service unready, including routes using other proof types.
+Monitor server, client and CA expiry at least 30 days in advance. During rotation, overlap
+trust for old and new issuers, update the mounted files, drain and restart the host. Confirm
+`/ready` and real proposal and aggregate proofs on both lanes before retiring old trust.
+A failed mTLS connection never falls back to HTTP.
+
 ## NVIDIA GPU Proving
 
 Local RISC0 and SP1 proving can run on NVIDIA GPUs. GPU support is an opt-in `cuda` Cargo feature

@@ -73,6 +73,9 @@ fixture-server = ["local-provers", "raiko2-runtime/test-utils"]
 cuda = ["local-provers", "raiko2-prover/cuda"]
 
 [dev-dependencies]
+rcgen = "0.13"
+tempfile = "3"
+tokio-rustls = "0.26"
 raiko2-runtime = { workspace = true, features = ["test-utils"] }
 tower.workspace = true
 http-body-util = "0.1"

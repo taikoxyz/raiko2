@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use raiko2_pipeline::RunnerKind;
 use raiko2_primitives::ProofType;
+use raiko2_prover::gaiko2::Gaiko2TlsConfig;
 use raiko2_prover::sp1_config::{
     ExecutionMode as Sp1ExecutionMode, ProverMode as Sp1ProverMode, Sp1Config, Sp1ConfigError,
 };
@@ -185,6 +186,12 @@ pub struct EtnaProverConfig {
     pub unsettled_limit: u64,
     pub sgx_verifier: alloy_primitives::Address,
     pub sgx_url: url::Url,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tls",
+        skip_serializing_if = "tls_unconfigured"
+    )]
+    pub sgx_tls: Gaiko2TlsConfig,
     pub comet_rpc: url::Url,
     #[serde(default = "default_etna_timeout_ms")]
     pub sgx_timeout_ms: u64,
@@ -253,6 +260,9 @@ impl EtnaProverConfig {
                 "prover.etna.{field} must be an HTTP(S) URL"
             );
         }
+        self.sgx_tls
+            .validate_for_url(&self.sgx_url, "prover.etna.sgx_tls")
+            .map_err(anyhow::Error::msg)?;
         Ok(())
     }
 
@@ -380,6 +390,21 @@ pub struct RemoteProverConfig {
     pub enabled: bool,
     pub base_url: String,
     pub timeout_ms: u64,
+    #[serde(deserialize_with = "deserialize_tls")]
+    pub tls: Gaiko2TlsConfig,
+}
+
+const fn tls_unconfigured(tls: &Gaiko2TlsConfig) -> bool {
+    !tls.is_configured()
+}
+
+// Omission keeps HTTP-compatible defaults. An explicit TLS table must never select plaintext.
+fn deserialize_tls<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Gaiko2TlsConfig, D::Error> {
+    let tls = Gaiko2TlsConfig::deserialize(data)?;
+    if !tls.is_configured() {
+        return Err(serde::de::Error::custom("empty TLS table"));
+    }
+    Ok(tls)
 }
 
 impl Default for RemoteProverConfig {
@@ -388,6 +413,7 @@ impl Default for RemoteProverConfig {
             enabled: false,
             base_url: String::new(),
             timeout_ms: 300_000,
+            tls: Gaiko2TlsConfig::default(),
         }
     }
 }
@@ -403,6 +429,15 @@ impl RemoteProverConfig {
         if self.timeout_ms == 0 {
             bail!("{field}.timeout_ms must be greater than zero");
         }
+        let base_url = url::Url::parse(&self.base_url)
+            .map_err(|error| anyhow::anyhow!("{field}.base_url is invalid: {error}"))?;
+        anyhow::ensure!(
+            matches!(base_url.scheme(), "http" | "https") && base_url.host().is_some(),
+            "{field}.base_url must be an HTTP(S) URL"
+        );
+        self.tls
+            .validate_for_url(&base_url, &format!("{field}.tls"))
+            .map_err(anyhow::Error::msg)?;
         Ok(())
     }
 }
@@ -450,7 +485,128 @@ mod tests {
     use super::{ProverConfig, ProverRoutesOverride, Sp1ExecutionMode};
     use raiko2_pipeline::RunnerKind;
     use raiko2_primitives::ProofType;
+    use raiko2_prover::gaiko2::Gaiko2TlsConfig;
     use raiko2_prover::sp1_config::ProverMode as Sp1ProverMode;
+    use std::path::PathBuf;
+
+    fn complete_tls() -> Gaiko2TlsConfig {
+        Gaiko2TlsConfig {
+            client_certificate_path: Some(PathBuf::from("/run/secrets/client.crt")),
+            client_private_key_path: Some(PathBuf::from("/run/secrets/client.key")),
+            server_ca_certificate_path: Some(PathBuf::from("/run/secrets/server-ca.crt")),
+        }
+    }
+
+    #[test]
+    fn remote_tls_defaults_absent_and_rejects_unknown_fields() {
+        let config: super::RemoteProverConfig =
+            toml::from_str("enabled = true\nbase_url = \"https://sgx.example.test\"\n")
+                .expect("remote config without TLS should parse");
+        assert_eq!(config.tls, Gaiko2TlsConfig::default());
+
+        let error = toml::from_str::<super::RemoteProverConfig>(
+            "enabled = true\nbase_url = \"https://sgx.example.test\"\n[tls]\ninsecure_skip_verify = true\n",
+        )
+        .expect_err("unknown or insecure TLS fields must fail closed");
+        assert!(error.to_string().contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn explicit_empty_tls_table_cannot_select_http() {
+        for lane in ["sgx", "sgxgeth"] {
+            let toml =
+                format!("[{lane}]\nenabled = true\nbase_url = 'http://127.0.0.1'\n[{lane}.tls]");
+            let err = toml::from_str::<super::ProverConfig>(&toml).unwrap_err();
+            assert!(err.to_string().contains("empty TLS table"), "{err}");
+        }
+        let config: super::RemoteProverConfig =
+            toml::from_str("enabled = true\nbase_url = 'ftp://127.0.0.1'").unwrap();
+        assert!(config.validate("prover.sgx").is_err());
+    }
+
+    #[test]
+    fn remote_tls_requires_https_and_a_complete_client_identity() {
+        let mut config = super::RemoteProverConfig {
+            enabled: true,
+            base_url: "https://sgx.example.test".to_string(),
+            timeout_ms: 300_000,
+            tls: complete_tls(),
+        };
+        config
+            .validate("prover.sgx")
+            .expect("complete mTLS config on HTTPS should validate");
+
+        config.tls.client_private_key_path = None;
+        let error = config
+            .validate("prover.sgx")
+            .expect_err("certificate without private key must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("client certificate and private key")
+        );
+
+        config.tls = complete_tls();
+        config.tls.client_certificate_path = None;
+        let error = config
+            .validate("prover.sgx")
+            .expect_err("private key without certificate must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("client certificate and private key")
+        );
+
+        config.tls = complete_tls();
+        config.base_url = "http://sgx.example.test".to_string();
+        let error = config
+            .validate("prover.sgx")
+            .expect_err("TLS files on HTTP must fail");
+        assert!(error.to_string().contains("requires an https base_url"));
+    }
+
+    #[test]
+    fn etna_sgx_tls_uses_the_same_strict_contract() {
+        let config: super::EtnaProverConfig = toml::from_str(
+            r#"
+inbox = "0x1111111111111111111111111111111111111111"
+staking = "0x2222222222222222222222222222222222222222"
+unsettled_limit = 3600
+sgx_verifier = "0x3333333333333333333333333333333333333333"
+sgx_url = "https://sgx.example.test"
+comet_rpc = "http://comet:26657"
+
+[sgx_tls]
+client_certificate_path = "/run/secrets/client.crt"
+client_private_key_path = "/run/secrets/client.key"
+server_ca_certificate_path = "/run/secrets/server-ca.crt"
+"#,
+        )
+        .expect("Etna mTLS config should parse");
+        assert_eq!(config.sgx_tls, complete_tls());
+        let encoded = serde_json::to_value(&config).unwrap();
+        let decoded: super::EtnaProverConfig = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.sgx_tls, config.sgx_tls);
+        #[cfg(feature = "etna-host")]
+        config.validate().expect("Etna mTLS config should validate");
+
+        let empty = r#"
+inbox = "0x1111111111111111111111111111111111111111"
+staking = "0x2222222222222222222222222222222222222222"
+unsettled_limit = 3600
+sgx_verifier = "0x3333333333333333333333333333333333333333"
+sgx_url = "https://sgx.example.test"
+comet_rpc = "http://comet:26657"
+[sgx_tls]
+"#;
+        let error = toml::from_str::<super::EtnaProverConfig>(empty).unwrap_err();
+        assert!(error.to_string().contains("empty TLS table"), "{error}");
+        let error = toml::from_str::<super::EtnaProverConfig>(&format!(
+            "{empty}insecure_skip_verify = true"
+        ))
+        .expect_err("Etna must reject unknown or insecure TLS fields");
+        assert!(error.to_string().contains("unknown field"), "{error}");
+    }
 
     #[test]
     fn etna_fallback_log_lookback_distinguishes_omission_from_zero() {

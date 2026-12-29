@@ -23,7 +23,8 @@ serde_json.workspace = true
 tracing.workspace = true
 bincode.workspace = true
 async-trait.workspace = true
-reqwest.workspace = true
+# Enable the reqwest Rustls provider fallback for hosts that never initialize GCS.
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
 tokio.workspace = true
 hex.workspace = true
 url.workspace = true
@@ -75,3 +76,7 @@ alloy-sol-types.workspace = true
 alloy-consensus.workspace = true
 reth-ethereum-primitives.workspace = true
 raiko2-guests.workspace = true
+rcgen = "0.13"
+rustls.workspace = true
+tempfile = "3"
+tokio-rustls = "0.26"

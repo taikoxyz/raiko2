@@ -365,6 +365,9 @@ mod tests {
             )
         );
         let mut invalid = serde_json::to_value(&*etna).unwrap();
+        assert!(invalid.get("sgx_tls").is_none());
+        let decoded: EtnaProverConfig = serde_json::from_value(invalid.clone()).unwrap();
+        assert_eq!(decoded.sgx_tls, etna.sgx_tls);
         invalid["l1_genesis_hash"] = json!("0x1234");
         assert!(serde_json::from_value::<EtnaProverConfig>(invalid).is_err());
 

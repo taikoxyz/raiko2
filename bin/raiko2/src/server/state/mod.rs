@@ -94,6 +94,7 @@ impl AclRateLimiter {
 pub struct AppState {
     pub config: Arc<Config>,
     pub pipelines: Arc<dyn PipelineFactory>,
+    pub(super) remote_clients: Arc<RemoteClients>,
     pub runtime: Arc<RuntimeManager>,
     pub(crate) lifecycle: ProofLifecycle,
     pub(crate) acl_rate_limiter: Arc<AclRateLimiter>,
@@ -101,7 +102,7 @@ pub struct AppState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PipelineRegistration {
+pub(super) struct PipelineRegistration {
     pipeline_key: PipelineKey,
     proof_type: ProofType,
     runner: RunnerKind,
@@ -121,7 +122,7 @@ impl PipelineRegistration {
     }
 }
 
-fn enabled_pipeline_registrations(config: &Config) -> Result<Vec<PipelineRegistration>> {
+pub(super) fn enabled_pipeline_registrations(config: &Config) -> Result<Vec<PipelineRegistration>> {
     #[cfg(not(feature = "local-provers"))]
     if config.prover.runner(ProofType::Risc0) == Some(RunnerKind::Local) {
         anyhow::bail!("prover route risc0/local requires building raiko2 with `local-provers`");
@@ -245,7 +246,46 @@ async fn initialize_runtime(config: &Config, runtime: &RuntimeManager) -> Result
     Ok(())
 }
 
+/// Proving and readiness must use the same startup identity, even after a Secret rotation.
+pub(super) type RemoteClients = HashMap<PipelineKey, Gaiko2Prover>;
+
+pub(super) fn build_remote_clients(
+    config: &Config,
+    lanes: &[PipelineRegistration],
+) -> Result<RemoteClients> {
+    let mut clients = RemoteClients::new();
+    for lane in lanes {
+        let Some(url) = &lane.remote_url else {
+            continue;
+        };
+        let remote = match lane.proof_type {
+            ProofType::Sgx => &config.prover.sgx,
+            ProofType::SgxGeth => &config.prover.sgxgeth,
+            _ => anyhow::bail!("unexpected remote prover {}", lane.proof_type),
+        };
+        let settings =
+            setup::remote_sgx_prover_config(url.clone(), remote.timeout_ms, remote.tls.clone());
+        clients.insert(
+            lane.pipeline_key,
+            Gaiko2Prover::new_for_proof_type(&settings, lane.proof_type)?,
+        );
+    }
+    if let Some(etna) = config.prover.enabled_etna() {
+        let settings = setup::remote_sgx_prover_config(
+            etna.sgx_url.to_string(),
+            etna.sgx_timeout_ms,
+            etna.sgx_tls.clone(),
+        );
+        clients.insert(
+            PipelineKey::EtnaSgx,
+            Gaiko2Prover::new_for_proof_type(&settings, ProofType::Sgx)?,
+        );
+    }
+    Ok(clients)
+}
+
 struct PipelineResources {
+    remote_clients: RemoteClients,
     #[cfg(feature = "local-provers")]
     shasta_backends: Option<ShastaBackends>,
     #[cfg(all(feature = "host", not(feature = "local-provers")))]
@@ -254,11 +294,9 @@ struct PipelineResources {
     sp1_prover: Option<Sp1Prover>,
 }
 
-#[cfg(any(feature = "host", feature = "local-provers"))]
 impl PipelineResources {
     fn prepare(config: &Config, pipelines: &[PipelineRegistration]) -> Result<Self> {
-        #[cfg(not(feature = "host"))]
-        let _ = config;
+        let remote_clients = build_remote_clients(config, pipelines)?;
 
         #[cfg(feature = "local-provers")]
         let shasta_backends = if pipelines.iter().any(|registration| {
@@ -316,6 +354,7 @@ impl PipelineResources {
         };
 
         Ok(Self {
+            remote_clients,
             #[cfg(feature = "local-provers")]
             shasta_backends,
             #[cfg(all(feature = "host", not(feature = "local-provers")))]
@@ -360,13 +399,13 @@ fn build_pipeline_factory(
     pipelines: &[PipelineRegistration],
     runtime: &Arc<RuntimeManager>,
     scheduler_config: &SchedulerConfig,
-    #[cfg(any(feature = "host", feature = "local-provers"))] resources: &PipelineResources,
-    #[cfg(not(any(feature = "host", feature = "local-provers")))] _resources: &PipelineResources,
+    resources: &PipelineResources,
 ) -> Result<StaticPipelineFactory> {
     let mut factory = StaticPipelineFactory::default();
     for pair in pairs {
         let preflight_coordinator = preflight_coordinator(config, runtime, pair);
         let registration = PairPipelineRegistration {
+            remote_clients: &resources.remote_clients,
             config,
             pair,
             pipelines,
@@ -417,14 +456,12 @@ impl AppState {
         config.validate()?;
         let pipeline_registrations = enabled_pipeline_registrations(&config)?;
         let resolved_pairs = config.rpc.resolved_pairs()?;
+        // Load provider identities before startup cleanup can discard persisted work.
+        let resources = PipelineResources::prepare(&config, &pipeline_registrations)?;
         let runtime = Arc::new(build_runtime(&config).await?);
         runtime.set_lifecycle_observer(runtime_lifecycle_observer());
         initialize_runtime(&config, &runtime).await?;
         let scheduler_config = setup::scheduler_config(&config);
-        #[cfg(any(feature = "host", feature = "local-provers"))]
-        let resources = PipelineResources::prepare(&config, &pipeline_registrations)?;
-        #[cfg(not(any(feature = "host", feature = "local-provers")))]
-        let resources = PipelineResources {};
 
         let factory = build_pipeline_factory(
             &config,
@@ -436,7 +473,7 @@ impl AppState {
         )?;
         let config = Arc::new(config);
         let pipelines: Arc<dyn PipelineFactory> = Arc::new(factory);
-        let state = Self::from_parts(config, pipelines, Arc::clone(&runtime));
+        let state = Self::with_clients(config, pipelines, runtime, resources.remote_clients);
         state.finish_initialization().await
     }
 
@@ -469,16 +506,27 @@ impl AppState {
         Ok(self)
     }
 
+    #[cfg(any(test, feature = "fixture-server"))]
     pub(crate) fn from_parts(
         config: Arc<Config>,
         pipelines: Arc<dyn PipelineFactory>,
         runtime: Arc<RuntimeManager>,
+    ) -> Self {
+        Self::with_clients(config, pipelines, runtime, RemoteClients::new())
+    }
+
+    pub(super) fn with_clients(
+        config: Arc<Config>,
+        pipelines: Arc<dyn PipelineFactory>,
+        runtime: Arc<RuntimeManager>,
+        remote_clients: RemoteClients,
     ) -> Self {
         runtime.set_lifecycle_observer(runtime_lifecycle_observer());
         let lifecycle = ProofLifecycle::new(Arc::clone(&runtime), Arc::clone(&pipelines));
         Self {
             config,
             pipelines,
+            remote_clients: Arc::new(remote_clients),
             runtime,
             lifecycle,
             acl_rate_limiter: Arc::new(AclRateLimiter::default()),
@@ -523,6 +571,7 @@ impl AppState {
 }
 
 struct PairPipelineRegistration<'a> {
+    remote_clients: &'a RemoteClients,
     config: &'a Config,
     pair: &'a ResolvedNetworkPair,
     pipelines: &'a [PipelineRegistration],
@@ -631,10 +680,11 @@ fn register_pair_pipelines(
                     RemoteSgxLane {
                         pipeline_key: pipeline.pipeline_key,
                         proof_type: pipeline.proof_type,
-                        base_url: pipeline
-                            .remote_url
-                            .clone()
-                            .expect("remote SGX route requires a selected URL"),
+                        prover: registration
+                            .remote_clients
+                            .get(&pipeline.pipeline_key)
+                            .context("missing remote SGX client")?
+                            .clone(),
                     },
                     registration.preflight_coordinator.clone(),
                 )?;
@@ -736,7 +786,7 @@ fn build_native_engine(
 struct RemoteSgxLane {
     pipeline_key: PipelineKey,
     proof_type: ProofType,
-    base_url: String,
+    prover: Gaiko2Prover,
 }
 
 fn build_remote_sgx_engine(
@@ -747,19 +797,9 @@ fn build_remote_sgx_engine(
     lane: RemoteSgxLane,
     preflight_coordinator: Option<Arc<PreflightCoordinator>>,
 ) -> Result<Engine<Gaiko2Spec>> {
-    let timeout_ms = match lane.proof_type {
-        ProofType::Sgx => config.prover.sgx.timeout_ms,
-        ProofType::SgxGeth => config.prover.sgxgeth.timeout_ms,
-        ProofType::Risc0 | ProofType::Sp1 | ProofType::Native => {
-            unreachable!("remote SGX engine requires an SGX proof type")
-        }
-    };
-    let gaiko2_config = setup::remote_sgx_prover_config(lane.base_url, timeout_ms);
-    let gaiko2_prover = Gaiko2Prover::new_for_proof_type(&gaiko2_config, lane.proof_type)?;
-
     let provider = setup::build_provider(config, pair)?;
     let context = setup::build_context(config, pair, lane.proof_type)?;
-    let spec = ShastaSpec::new(lane.pipeline_key, gaiko2_prover, NativeBackend, provider)
+    let spec = ShastaSpec::new(lane.pipeline_key, lane.prover, NativeBackend, provider)
         .with_optional_preflight_coordinator(preflight_coordinator);
     let engine = Engine::with_store_scheduler_config_and_observer(
         spec,

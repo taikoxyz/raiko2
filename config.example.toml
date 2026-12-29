@@ -133,11 +133,26 @@ enabled = true
 base_url = "http://127.0.0.1:8081"
 timeout_ms = 300000
 
+# For native mTLS change base_url to HTTPS, e.g. https://192.0.2.10:29090 with a matching IP SAN.
+# Omit the TLS table for plaintext providers. The certificate and key must be
+# configured together. Supplying a server CA bundle pins trust to that bundle instead of system
+# roots. The files are loaded once at startup, so restart raiko2 after certificate rotation.
+# [prover.sgx.tls]
+# client_certificate_path = "/run/secrets/remote-sgx/client.crt"
+# client_private_key_path = "/run/secrets/remote-sgx/client.key"
+# server_ca_certificate_path = "/run/secrets/remote-sgx/server-ca.crt"
+
 [prover.sgxgeth]
 enabled = true
 # Point this at the external geth-backed remote SGX server.
 base_url = "http://127.0.0.1:8090"
 timeout_ms = 300000
+
+# The SGX-geth gateway has its own HTTPS port, e.g. https://192.0.2.10:28090.
+# [prover.sgxgeth.tls]
+# client_certificate_path = "/run/secrets/remote-sgx/client.crt"
+# client_private_key_path = "/run/secrets/remote-sgx/client.key"
+# server_ca_certificate_path = "/run/secrets/remote-sgx/server-ca.crt"
 
 # Optional compact /v4/proof/etna admission on the main listener. Add the network's pair
 # to rpc.pairs above: taiko_dev/taiko_dev_l1 or taiko_hoodi_dev/hoodi. For a server with
@@ -170,6 +185,11 @@ timeout_ms = 300000
 # A positive value bounds each log search and checks the window at Q before
 # reading the generation's origin state. Set 0 for state lookups only.
 # max_fallback_log_blocks = 100000
+#
+# [prover.etna.sgx_tls]
+# client_certificate_path = "/run/secrets/remote-sgx/client.crt"
+# client_private_key_path = "/run/secrets/remote-sgx/client.key"
+# server_ca_certificate_path = "/run/secrets/remote-sgx/server-ca.crt"
 
 [queue]
 workers = 6

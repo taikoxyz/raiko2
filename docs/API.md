@@ -840,6 +840,15 @@ it never appends to the file configuration.
 set both SGX lane timeouts. Use the independent `prover.sgx.timeout_ms` and
 `prover.sgxgeth.timeout_ms` file values when the lanes need different timeouts.
 
+Remote SGX clients support mutual TLS in `[prover.sgx.tls]`, `[prover.sgxgeth.tls]`
+and `[prover.etna.sgx_tls]`. Each table requires `client_certificate_path` and
+`client_private_key_path` and an HTTPS endpoint (`base_url` for Shasta, `sgx_url` for Etna).
+An optional `server_ca_certificate_path` PEM bundle replaces system roots for that client.
+For an IP endpoint the certificate must include the exact IP address in its IP subject
+alternative names. The client rejects redirects. Readiness and proving share the client
+created at startup. Restart after rotating any of its files. Omit the table entirely for
+a provider that does not require a client identity.
+
 ### Dedicated SGX Runtime Key Storage
 
 This key storage policy belongs to the standalone `raiko2-sgx-prover`, rather than the host's

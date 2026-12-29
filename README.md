@@ -35,6 +35,7 @@ For offline SP1 execution and proving, see [Etna SP1](docs/etna-sp1.md).
 - Canonical routes: `native/local`, `risc0/local`, `sp1/local`, `sp1/network`
 - Default binaries include RISC Zero local proving and SP1 proving
 - Optional remote SGX routes for configured external prover providers
+- Optional [native mTLS](docs/operations.md#native-mtls-for-remote-sgx) for remote SGX, SGX-geth and Etna SGX
 - Proposal pipeline for preflight, validation, proving, and aggregation
 - Config-driven RPC pair allowlist and optional L1 beacon overrides via `rpc.pairs`
 - Exactly one live instance per isolated runtime namespace; replacements never overlap

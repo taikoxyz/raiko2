@@ -196,6 +196,7 @@ async fn run(cli: Cli) -> Result<()> {
             &Gaiko2Config {
                 base_url: url.to_string(),
                 timeout_ms: cli.prepare_timeout_seconds.saturating_mul(1_000),
+                tls: raiko2_prover::gaiko2::Gaiko2TlsConfig::default(),
             },
             ProofType::Sgx,
         )?;

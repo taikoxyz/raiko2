@@ -202,7 +202,7 @@ impl Gaiko2Prover {
 fn etna_capability_transport_error(err: reqwest::Error) -> RaikoError {
     RaikoError::Guest(format!(
         "Etna SGX capability probe failed: {}",
-        err.without_url()
+        super::transport_detail(err)
     ))
 }
 
@@ -352,7 +352,7 @@ mod tests {
 
     use super::{Gaiko2Prover, Raiko2EtnaRequest};
     use crate::{
-        gaiko2::Gaiko2Config,
+        gaiko2::{Gaiko2Config, Gaiko2TlsConfig},
         remote_prover::protocol::{RAIKO2_ETNA_REQUEST_SCHEMA, RAIKO2_PROOF_RESPONSE_SCHEMA},
     };
 
@@ -502,6 +502,7 @@ mod tests {
             &Gaiko2Config {
                 base_url: server.url("/configured/nested/path?unused=1#fragment"),
                 timeout_ms: 5_000,
+                tls: Gaiko2TlsConfig::default(),
             },
             proof_type,
         )
@@ -996,6 +997,7 @@ mod tests {
             &Gaiko2Config {
                 base_url: profile.to_string(),
                 timeout_ms: 1_000,
+                tls: Gaiko2TlsConfig::default(),
             },
             ProofType::Sgx,
         )
@@ -1045,6 +1047,7 @@ mod tests {
             &Gaiko2Config {
                 base_url,
                 timeout_ms: 1_000,
+                tls: Gaiko2TlsConfig::default(),
             },
             ProofType::Sgx,
         )
@@ -1096,6 +1099,7 @@ mod tests {
             &Gaiko2Config {
                 base_url: server.url(""),
                 timeout_ms: 700,
+                tls: Gaiko2TlsConfig::default(),
             },
             ProofType::Sgx,
         )
@@ -1172,6 +1176,7 @@ mod tests {
             &Gaiko2Config {
                 base_url: server.url(""),
                 timeout_ms: 120,
+                tls: Gaiko2TlsConfig::default(),
             },
             ProofType::Sgx,
         )
@@ -1206,6 +1211,7 @@ mod tests {
             &Gaiko2Config {
                 base_url: server.url(""),
                 timeout_ms: 700,
+                tls: Gaiko2TlsConfig::default(),
             },
             ProofType::Sgx,
         )

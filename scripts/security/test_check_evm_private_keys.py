@@ -107,13 +107,16 @@ class KeyScanTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_skips_a_submodule_but_scans_the_other_files(self):
-        # The commit of a submodule is not in the repository that uses it.
-        self.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendor")
-        self.git("commit", "--quiet", "-m", "submodule")
-        self.assertEqual(self.scan("--git-commit", "HEAD").returncode, 0)
+        def commit_submodule():
+            # The commit of a submodule is not in the repository that uses it.
+            self.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendor")
+            self.git("commit", "--quiet", "-m", "submodule")
+            self.assertEqual(self.scan("--git-commit", "HEAD").returncode, 0)
 
+        commit_submodule()
         self.git("rm", "--quiet", "--cached", "vendor")
         self.assert_key_found(self.scan("--git-commit", self.commit("vendor", self.key_line)))
+        commit_submodule()
 
     def test_accepts_an_empty_range_without_scanning_the_worktree(self):
         (self.work / "untracked").write_text(self.key_line, encoding="utf-8")

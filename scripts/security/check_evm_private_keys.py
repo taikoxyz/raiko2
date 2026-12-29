@@ -35,6 +35,7 @@ SENSITIVE_CONTEXT_RE = re.compile(
     r"(?:network[-_]?private|private|signer|secret)[-_]?key",
     re.IGNORECASE,
 )
+SUBMODULE_MODE = "160000"
 SKIP_DIR_NAMES = {
     ".cache",
     ".direnv",
@@ -275,13 +276,19 @@ def scan_worktree_files(
 
 
 def commit_paths(root: Path, commit: str) -> list[str]:
-    # -c lists the files of a merge commit that differ from every parent. A submodule is no file.
+    # -c lists the files of a merge commit that differ from every parent.
     result = git(
         root,
         ["diff-tree", "--root", "-c", "--diff-filter=d", "--no-commit-id"]
-        + ["--ignore-submodules=all", "--name-only", "-r", "-z", commit],
+        + ["--raw", "-r", "-z", commit],
     )
-    return [item.decode() for item in result.stdout.split(b"\0") if item]
+    # An entry has one colon and one mode per parent, then the mode in this commit.
+    fields = iter(result.stdout.decode().split("\0"))
+    return [
+        path
+        for entry, path in zip(fields, fields)
+        if entry.split()[entry.count(":")] != SUBMODULE_MODE
+    ]
 
 
 def commit_file_bytes(root: Path, commit: str, path: str) -> bytes:

@@ -93,6 +93,12 @@ class SgxComposeTests(unittest.TestCase):
                             "render-only-digest",
                         )
 
+    def test_a_prebuilt_image_needs_no_enclave_key_digest(self):
+        del self.environment["GRAMINE_ENCLAVE_KEY_SHA256"]
+        for base, _, _ in COMPOSE_CASES:
+            with self.subTest(base=base):
+                self.render(REPOSITORY_ROOT / "docker" / base)
+
     def test_no_mptcp_overrides_change_only_the_missing_sysctl(self):
         for base, override, providers in COMPOSE_CASES:
             with self.subTest(base=base):

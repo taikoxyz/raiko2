@@ -106,7 +106,7 @@ impl NetworkProvider {
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::B256;
+    use alloy_primitives::{B256, aliases::U48};
     use alloy_rpc_types_eth::{Block, Header as RpcHeader};
     use httpmock::{Method::POST, MockServer};
     use serde_json::{Value, json};
@@ -138,7 +138,7 @@ mod tests {
             id: proposal_id.try_into().expect("uint48"),
             proposer: Address::repeat_byte(2),
             parentProposalHash: B256::repeat_byte(3),
-            endOfSubmissionWindowTimestamp: Default::default(),
+            endOfSubmissionWindowTimestamp: U48::ZERO,
             basefeeSharingPctg: 0,
             sources: Vec::new(),
         }

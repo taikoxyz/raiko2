@@ -331,7 +331,7 @@ mod tests {
         let replacement = SecretKey::from_byte_array(&[8; 32]).expect("test key");
         let error = save_private_key_at(&root.0, &replacement).expect_err("key exists");
         assert!(error.to_string().contains("AlreadyExists"), "{error}");
-        assert!(load_private_key_at(&root.0).expect("load key") == registered);
+        assert_eq!(load_private_key_at(&root.0).expect("load key"), registered);
     }
 
     #[test]

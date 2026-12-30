@@ -1,4 +1,4 @@
-# Keep in sync with the upstream cargo-risczero 3.1.0 default guest-builder image.
+# Keep in sync with the upstream cargo-risczero 3.2.0 default guest-builder image.
 ARG RISC0_GUEST_BUILDER_TAG=r0.1.97.0
 FROM risczero/risc0-guest-builder:${RISC0_GUEST_BUILDER_TAG}
 

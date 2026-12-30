@@ -21,7 +21,7 @@ use raiko2_primitives::{
     ExecutionWitness, StatelessValidationError, WitnessHeader, WitnessStateNode,
 };
 use reth_consensus::{Consensus, ConsensusError, HeaderValidator};
-use reth_consensus_common::validation::validate_block_pre_execution;
+use reth_consensus_common::validation::post_merge_hardfork_fields;
 use reth_ethereum_consensus::validate_block_post_execution;
 use reth_ethereum_primitives::{Block, BlockBody, Receipt, TransactionSigned};
 use reth_evm::{BlockExecutionError, ConfigureEvm, Database, Executor};
@@ -747,14 +747,15 @@ pub(crate) fn validate_block_consensus(
 
     consensus.validate_header_against_parent(block.sealed_header(), &parent_header)?;
 
-    <TaikoBeaconConsensus as Consensus<Block>>::validate_body_against_header(
-        &consensus,
-        block.body(),
-        block.sealed_header(),
-    )?;
-
-    validate_block_pre_execution(block, chain_spec.as_ref())?;
-
+    // Preserve body/header presence parity even before Shanghai, when the fork checks
+    // reject body withdrawals but do not check for a stray header root.
+    if block.header().withdrawals_root.is_some() != block.body().withdrawals.is_some() {
+        return Err(ConsensusError::WithdrawalsRootUnexpected.into());
+    }
+    // Reth checks ommers, the active withdrawals root and fork-specific fields here.
+    // Taiko's pre-execution check below recomputes the transaction root from this body.
+    // The two generic validation wrappers would each rebuild the same trie again.
+    post_merge_hardfork_fields(block, chain_spec.as_ref())?;
     consensus.validate_block_pre_execution(block)?;
 
     Ok(())

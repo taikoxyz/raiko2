@@ -14,16 +14,12 @@ use raiko2_prover::risc0::build_risc0_aggregation_input;
 use serde_json::json;
 
 mod fixtures;
+#[path = "fixtures/groth16.rs"]
+mod groth16;
 
 #[test]
-fn genuine_expanded_receipt_reaches_shasta_carry_validation() {
-    let receipt_json = include_str!("fixtures/risc0-3.1.0-groth16.json");
-    let receipt: risc0_zkvm::Receipt = serde_json::from_str(receipt_json).expect("genuine receipt");
-    let image_bytes = alloy_primitives::hex::decode(
-        "691fbe91155b80f5edc7d0f3fb91b8065b84f2a3cb392312d7ace283ab23b34d",
-    )
-    .expect("image hex");
-    let image_id = risc0_zkvm::Digest::try_from(image_bytes.as_slice()).expect("image digest");
+fn genuine_released_receipt_reaches_shasta_carry_validation() {
+    let (receipt, image_id) = groth16::released_receipt();
     receipt
         .verify_with_context(
             &risc0_zkvm::VerifierContext::default().with_dev_mode(false),
@@ -43,9 +39,9 @@ fn genuine_expanded_receipt_reaches_shasta_carry_validation() {
         },
         verifier_artifacts: vec![VerifierArtifact {
             kind: "receipt_json".to_string(),
-            value: json!(receipt_json),
+            value: json!(serde_json::to_string(&receipt).expect("serialize verified receipt")),
         }],
-        // The SDK smoke has no Shasta journal or carry. It must not become a Shasta proof.
+        // The public test receipt has no Shasta journal or carry.
         carry_data: None,
         metadata: None,
     };

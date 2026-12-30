@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 raiko2-zk-gas-conformance = { path = "../../crates/zk-gas-conformance", features = ["trace"] }
-risc0-zkvm = { version = "=3.1.0", default-features = false, features = [
+risc0-zkvm = { version = "=3.2.0", default-features = false, features = [
     "std",
     "getrandom",
     "disable-dev-mode",

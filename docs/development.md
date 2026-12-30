@@ -182,15 +182,18 @@ Run [guest benchmarks](#guest-benchmarking) separately to measure the compiled E
 
 ## Build Guest ELFs
 
-Guest programs live under `guests/` as standalone crates. Use `just` by default:
+Guest programs live under `guests/` as standalone crates. Use `just` by default.
 
-The RISC0 host and guests use registry SDK 3.1.0, with circuits 4.1.0 and guest
-builder `r0.1.97.0`. The SDK bundles its recursion programs; no external
-`RECURSION_SRC_PATH` override is needed. Rebuild both RISC0 guests together when
-upgrading: the proposal's Keccak path also embeds the recursion control root.
-Groth16 encoding uses selector `0xe71e6620`, so verifier registration must match
-the new release before using its proofs. The CUDA image installs the matching
-`risc0-groth16` rzup component 0.2.0 and locks `sppark` 0.1.12 with `blst` 0.3.16.
+The RISC0 host and guests use registry SDK 3.2.0, circuits 4.2.0 and guest
+builder `r0.1.97.0`. The SDK bundles its recursion programs. Rebuild both RISC0
+guests together because the proposal's Keccak path embeds the recursion control
+root. The CUDA image uses `rzup` 0.6.1 to install the `risc0-groth16` component
+0.3.0 and locks `sppark` 0.1.12 with `blst` 0.3.16.
+
+Before enabling RISC0, check that the verifier accepts the
+[3.2.0 Groth16 selector](https://github.com/risc0/risc0-ethereum/releases/tag/v3.2.0)
+`0x2f34b762` and trusts the proposal and aggregation image IDs from the
+rebuilt guests. Regenerate any receipts from earlier versions.
 
 Persisted completed proofs are reusable by request identity, which does not include
 the SDK version or guest image ID. For a service cutover, stop the old process and

@@ -21,7 +21,7 @@ raiko2-guest-common = { path = "../../crates/guest-common", default-features = f
 raiko2-primitives = { path = "../../crates/primitives", default-features = false }
 raiko2-primitives-shasta = { path = "../../crates/primitives-shasta" }
 raiko2-protocol-shasta = { path = "../../crates/protocol-shasta" }
-risc0-zkvm = { version = "=3.1.0", default-features = false, features = [
+risc0-zkvm = { version = "=3.2.0", default-features = false, features = [
     "std",
     "getrandom",
     "disable-dev-mode",

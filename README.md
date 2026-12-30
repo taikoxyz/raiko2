@@ -69,11 +69,10 @@ and `NETWORK_PRIVATE_KEY`. RISC0 proving runs locally with `prover.risc0.enabled
 and `prover.risc0.runner = "local"`. Shasta proposals need an alethia-reth
 node with `debug_executionWitnessForTxList` as the `l2_witness_rpc` of the pair.
 
-The RISC0 backend uses the public SDK 3.1.0 release and its matching guest builder
-`r0.1.97.0`. Both guests must be rebuilt together when upgrading the SDK. Its
-Groth16 receipts use verifier selector `0xe71e6620`; the previous 3.0 verifier and
-receipts are incompatible. See [guest builds](docs/development.md#build-guest-elfs)
-for the canonical build workflow.
+The RISC0 backend uses SDK 3.2.0 and guest builder `r0.1.97.0`. Rebuild both
+guests together and regenerate proofs when upgrading. The Groth16 verifier
+selector is `0x2f34b762`. See [guest builds](docs/development.md#build-guest-elfs)
+for the build and compatibility checks.
 
 Configuration is loaded from `--config` or `RAIKO2_CONFIG`. CLI flags and environment variables
 override values from the file. The real server checks configured RPC endpoints and hosted prover

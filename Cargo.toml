@@ -85,7 +85,7 @@ taiko-client-protocol = { git = "https://github.com/taikoxyz/taiko-mono", packag
 # zkVM
 risc0-binfmt = { version = "=3.0.6" }
 risc0-zkos-v1compat = { version = "=2.2.3" }
-risc0-zkvm = { version = "=3.1.0", features = ["prove"] }
+risc0-zkvm = { version = "=3.2.0", features = ["prove"] }
 sp1-sdk = { version = "=6.8.1", features = ["blocking", "network"] }
 
 # Alethia reth
@@ -180,7 +180,7 @@ alloy-chains = { version = "0.2.23", features = ["serde"] }
 blst = "0.3"
 itertools = "0.14"
 risc0-ethereum-trie = { git = "https://github.com/risc0/risc0-ethereum.git", tag = "v3.0.1" }
-risc0-ethereum-contracts = "=3.0.1"
+risc0-ethereum-contracts = "=3.2.0"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 
 # kzg

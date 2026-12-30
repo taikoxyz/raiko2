@@ -8,6 +8,7 @@ use alloy_consensus::{SignableTransaction, TrieAccount, TxEip1559, constants::KE
 use alloy_eips::{
     eip2935::{HISTORY_STORAGE_ADDRESS, HISTORY_STORAGE_CODE},
     eip4788::{BEACON_ROOTS_ADDRESS, BEACON_ROOTS_CODE},
+    eip4895::Withdrawal,
 };
 use alloy_primitives::{Bytes, TxKind, keccak256};
 use alloy_signer::SignerSync;
@@ -277,6 +278,55 @@ fn etna_strict_replay_accepts_full_block_and_first_revert_or_out_of_gas() {
 }
 
 #[test]
+fn etna_strict_replay_binds_the_entire_signed_transaction_list() {
+    let (mut block, witness) = fixture(
+        vec![transaction(0, 40_000), transaction(1, 40_000)],
+        Bytes::from_static(&[0]),
+    );
+    // Keep both valid transactions and all execution commitments intact.
+    let full_root = block.header.transactions_root;
+    let prefix_root = proofs::calculate_transaction_root(&block.body.transactions[..1]);
+    block.header.transactions_root = prefix_root;
+    assert!(matches!(
+        validate(block, &witness),
+        Err(StatelessValidationError::ConsensusValidationFailed(
+            ConsensusError::BodyTransactionRootDiff(diff)
+        )) if diff.got == full_root && diff.expected == prefix_root
+    ));
+}
+
+#[test]
+fn etna_strict_replay_requires_matching_empty_withdrawals() {
+    let (block, witness) = fixture(vec![transaction(0, 40_000)], Bytes::from_static(&[0]));
+    let mut missing_body = block.clone();
+    missing_body.body.withdrawals = None;
+    assert!(matches!(
+        validate(missing_body, &witness),
+        Err(StatelessValidationError::ConsensusValidationFailed(
+            ConsensusError::WithdrawalsRootUnexpected
+        ))
+    ));
+
+    let mut missing_root = block.clone();
+    missing_root.header.withdrawals_root = None;
+    assert!(matches!(
+        validate(missing_root, &witness),
+        Err(StatelessValidationError::ConsensusValidationFailed(
+            ConsensusError::Other(error)
+        )) if error.to_string().contains("must commit to empty withdrawals")
+    ));
+
+    let mut nonempty = block;
+    nonempty.body.withdrawals = Some(vec![Withdrawal::default()].into());
+    assert!(matches!(
+        validate(nonempty, &witness),
+        Err(StatelessValidationError::ConsensusValidationFailed(
+            ConsensusError::BodyWithdrawalsRootDiff(_)
+        ))
+    ));
+}
+
+#[test]
 fn etna_strict_replay_rejects_invalid_interior_transaction_without_filtering() {
     let (mut block, witness) = fixture(
         vec![
@@ -325,6 +375,14 @@ fn etna_strict_replay_rejects_wrong_post_state_receipts_body_and_parent() {
     let mut wrong = block.clone();
     wrong.body.transactions.clear();
     assert!(validate(wrong, &witness).is_err());
+    let mut wrong = block.clone();
+    wrong.body.ommers.push(Header::default());
+    assert!(matches!(
+        validate(wrong, &witness),
+        Err(StatelessValidationError::ConsensusValidationFailed(
+            ConsensusError::BodyOmmersHashDiff(_)
+        ))
+    ));
     let mut wrong = block;
     wrong.header.parent_hash = B256::repeat_byte(0x93);
     assert!(validate(wrong, &witness).is_err());

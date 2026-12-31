@@ -16,7 +16,7 @@ pub use anchor::{
     AnchorTransactionValidationError, AnchorTxConstructor, AnchorTxConstructorError, AnchorV4Input,
     validate_anchor_transaction_structure,
 };
-pub use blob_coder::BlobCoder;
+pub use blob_coder::{BlobCoder, decode_blob};
 pub use derivation::{
     ParentBlockContext, ProposalMetadata, SourceDerivationError, ValidationContext,
     ValidationError, apply_inherited_metadata, manifest_is_default, prepare_source_manifest,

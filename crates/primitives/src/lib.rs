@@ -22,8 +22,8 @@ mod stateless;
 
 pub use chain_spec::{
     ChainSpec, SupportedChainSpecs, TAIKO_DEVNET_CHAIN_ID, TAIKO_HOODI_DEVNET,
-    TAIKO_HOODI_DEVNET_CHAIN_ID, builtin_taiko_chain_spec, shasta_checkpoint_store_address,
-    shasta_taiko_l2_address,
+    TAIKO_HOODI_DEVNET_CHAIN_ID, builtin_taiko_chain_spec, builtin_taiko_rules, devnet_etna_rules,
+    shasta_checkpoint_store_address, shasta_taiko_l2_address,
 };
 pub use context::{
     L2BlockRange, PreflightOptions, PreflightRpcClientConfig, PreflightRpcRetryConfig,

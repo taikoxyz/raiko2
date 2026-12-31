@@ -2,12 +2,12 @@
   "schema_version": 1,
   "backend": "sp1",
   "bench": false,
-  "source_fingerprint": "553f4722800b3132cf363ff7a044039d680ecd8854c715b465f0fa620879d2a0",
+  "source_fingerprint": "cd8a6b883e72676069ee16e4b8eac783fc6f849daf27e8fb88d1a381133ab29a",
   "artifacts": {
     "crates/guests/elf/sp1_etna_aggregation.elf": "f57b36e0a7b1bd7b4b49d4a3fe4b2283244a9e557dd70ed313a86f8434b41cdb",
     "crates/guests/elf/sp1_etna_aggregation.vk.bin": "ed4ff8f7a15412bf4c76d93c3124c72aa8dd54f21f17ccd71ff6e8b025cdbdf2",
-    "crates/guests/elf/sp1_etna_range.elf": "ff0c2d5f7c5235e6fc13df02bf982f2e3dd31f4f9d23b5f35b1efa98b1cd1511",
-    "crates/guests/elf/sp1_etna_range.vk.bin": "df06e793ecb67e68c049ed4abffbfb1a93a6be4103bbe39cfbe7b3b69dc19287",
+    "crates/guests/elf/sp1_etna_range.elf": "bd9e143a1b56c877f5ca1d25dd98e88c8b47aa91c41a8c5c79aef2c8cf7e87d3",
+    "crates/guests/elf/sp1_etna_range.vk.bin": "719b38d628ead20e543c868c950ad9d69aebec65bd966b8269191e13c991dbfc",
     "crates/guests/elf/sp1_memory_lab.elf": "46ae0bbce67beb67cf96b404af01dd6a93a590c8a3391db08ca345ea8cd13c67",
     "crates/guests/elf/sp1_memory_lab.vk.bin": "0d09722e1314e758fa5ffd09fba1ff1c8402a2695d5334f56cd4a5d1c5b9ea7d",
     "crates/guests/elf/sp1_opcode_lab.elf": "809094ceb98a363cf965fd58e97d0170a2f7fcc10276f953bb9d275a4ef0de33",
@@ -18,7 +18,7 @@
     "crates/guests/elf/sp1_revm_opcode_lab.vk.bin": "d56a37227a5728aad1bdef4a91f6cf8a5b71bc528e9934db35436589c39a009c",
     "crates/guests/elf/sp1_shasta_aggregation.elf": "209f814d6f2fbc93a8270f8c3fffe8011c96fef1a41695b425a1d019a957fa93",
     "crates/guests/elf/sp1_shasta_aggregation.vk.bin": "aceb0a7e58fe3c29de1bfd6a6d18cb52e745f8eb150785572fa9e579b7c1a72b",
-    "crates/guests/elf/sp1_shasta_proposal.elf": "ea006d93c449252b6ced38f597cf5543d374a909d4c0cc41c67cb5a435abe056",
-    "crates/guests/elf/sp1_shasta_proposal.vk.bin": "8f954ed7761f7ec6136f87d94978eb329ef7a8dcbf823306f4b5a79796f352c6"
+    "crates/guests/elf/sp1_shasta_proposal.elf": "7ec7696daa1b7429a9f2582f336ea7502a320b4e9bbf27bb781cf78da752b98b",
+    "crates/guests/elf/sp1_shasta_proposal.vk.bin": "34261b35b1cd8b774318d79324ecf0a1ffb778800f8a0c2e900dd4ce2d7821b8"
   }
 }

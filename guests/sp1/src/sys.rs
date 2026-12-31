@@ -54,5 +54,12 @@ pub unsafe extern "C" fn native_keccak256(bytes: *const u8, len: usize, output: 
     let hash = raiko2_guest_common::keccak::keccak256_with(input, |state| {
         sp1_zkvm::syscalls::syscall_keccak_permute(state);
     });
-    output.copy_from_nonoverlapping(hash.as_ptr(), hash.len());
+    let words = output.cast::<[u64; 4]>();
+    if words.is_aligned() {
+        // Four stores cost less than a call of `memcpy`.
+        let (hash, _) = hash.as_chunks::<8>();
+        words.write(core::array::from_fn(|i| u64::from_ne_bytes(hash[i])));
+    } else {
+        output.copy_from_nonoverlapping(hash.as_ptr(), hash.len());
+    }
 }

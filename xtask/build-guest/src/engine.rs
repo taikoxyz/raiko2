@@ -19,6 +19,14 @@ pub(super) const SP1_STAGE: &str = "guests/.sp1-guest";
 const RISC0_STAGE: &str = "guests/.risc0-guest";
 const ALETHIA: &str = "f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b";
 
+/// Whole files of `guests/sp1/patches` and their places in the stage.
+const SP1_FILES: [(&str, &str); 3] = [
+    ("deferred.rs", "evm2/src/bytecode/deferred.rs"),
+    ("u256.rs", "evm2/src/interpreter/instructions/u256.rs"),
+    // The entrypoint of sp1-zkvm assembles this file, which defines `memset` too.
+    ("mem.s", "zkvm/src/memcpy.s"),
+];
+
 pub(super) struct GuestStage {
     path: PathBuf,
     _lock: fs::File,
@@ -135,16 +143,26 @@ pub(super) fn prepare(root: &Path, backend: Backend) -> Result<GuestStage> {
             "1.5.1",
             &format!("git+https://github.com/taikoxyz/alethia-reth?rev={ALETHIA}#{ALETHIA}"),
         )?;
+        let zkvm = source(
+            "sp1-zkvm",
+            "6.8.1",
+            "registry+https://github.com/rust-lang/crates.io-index",
+        )?;
         copy_sources(&guest, &stage.path, &["embedded-alloc"])?;
         copy_sources(alethia, &stage.path.join("ale-evm"), &["Cargo.toml", "src"])?;
+        copy_sources(
+            zkvm,
+            &stage.path.join("zkvm"),
+            &["Cargo.toml", "build.rs", "src"],
+        )?;
         let patches = guest.join("patches");
         apply(&patches.join("evm2.patch"))?;
         apply(&patches.join("alethia-reth-evm.patch"))?;
-        fs::copy(
-            patches.join("deferred.rs"),
-            stage.path.join("evm2/src/bytecode/deferred.rs"),
-        )?;
-        "paths = [\"evm2\", \"ale-evm\"]\n"
+        for (file, target) in SP1_FILES {
+            fs::copy(patches.join(file), stage.path.join(target))
+                .with_context(|| format!("stage {target}"))?;
+        }
+        "paths = [\"evm2\", \"ale-evm\", \"zkvm\"]\n"
     } else {
         "paths = [\"evm2\"]\n"
     };
@@ -175,18 +193,22 @@ fn sp1_stage_recovers_after_interruption_and_rejects_a_live_writer() -> Result<(
 }
 
 #[test]
-fn locked_sp1_guest_resolves_both_engine_overrides() -> Result<()> {
+fn locked_sp1_guest_resolves_every_override() -> Result<()> {
     let root = crate::repo_root();
     let stage = prepare(&root, Backend::Sp1)?;
     check_overrides(
         &root,
         &stage,
         "sp1",
-        &[("evm2", "evm2"), ("alethia-reth-evm", "ale-evm")],
+        &[
+            ("evm2", "evm2"),
+            ("alethia-reth-evm", "ale-evm"),
+            ("sp1-zkvm", "zkvm"),
+        ],
     )?;
 
     // The unpatched host and a tracing build both miss the SP1 cursor fast path.
-    // Keep the stage alive and let Cargo resolve the same two path overrides here.
+    // Keep the stage alive and let Cargo resolve the same path overrides here.
     let mut test = Command::new(env!("CARGO"));
     test.current_dir(&stage.path)
         .env("EVM2_DISPATCH_BACKEND", "packed")

@@ -1,6 +1,6 @@
 use super::{G1Point, G2Point, Sp1GuestCrypto};
 use alloy_primitives::hex;
-use bls12_381::{G1Affine, G1Projective, Scalar};
+use bls12_381::{G1Affine, G1Projective, G2Affine, Scalar};
 use evm2::{Crypto, PrecompileHalt};
 
 #[derive(Debug)]
@@ -175,6 +175,16 @@ fn pairing_combines_multiple_chunks_before_testing_the_identity() {
     assert!(Sp1GuestCrypto.bls12_381_pairing_check(&pairs).unwrap());
     pairs.pop();
     assert!(!Sp1GuestCrypto.bls12_381_pairing_check(&pairs).unwrap());
+}
+
+#[test]
+fn kzg_setup_matches_the_trusted_setup() {
+    let setup = kzg_rs::get_g2_verification_points();
+    assert_eq!(
+        setup[0].to_uncompressed(),
+        G2Affine::generator().to_uncompressed()
+    );
+    assert_eq!(setup[1].to_uncompressed(), super::bls::TAU_G2);
 }
 
 #[test]

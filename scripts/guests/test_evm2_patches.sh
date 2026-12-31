@@ -27,4 +27,5 @@ test_evm2
 
 git -C "${stage}" apply "${patches}/evm2.patch"
 cp "${patches}/deferred.rs" "${stage}/evm2/src/bytecode/deferred.rs"
+cp "${patches}/u256.rs" "${stage}/evm2/src/interpreter/instructions/u256.rs"
 test_evm2

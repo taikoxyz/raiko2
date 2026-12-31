@@ -16,6 +16,14 @@ pub(super) type G2PointScalar = (G2Point, [u8; 32]);
 // four base-|x| digits suffice after reduction, including for 256-bit scalars.
 const BLS_X_ABS: u128 = 0xd201_0000_0001_0000;
 
+/// The second G2 point of the KZG setup, uncompressed. The first one is the generator.
+pub(super) const TAU_G2: [u8; 192] = hex!(
+    "15bfd7dd8cdeb128843bc287230af38926187075cbfbefa81009a2ce615ac53d2914e5870cb452d2afaaab24f3499f72"
+    "185cbfee53492714734429b7b38608e23926c911cceceac9a36851477ba4c60b087041de621000edc98edada20c1def2"
+    "1666c54b0a32529503432fcae0181b4bef79de09fc63671fda5ed1ba9bfa07899495346f3d7ac9cd23048ef30d0a154f"
+    "014353bdb96b626dd7d5ee8599d1fca2131569490e28de18e82451a496a9c9794ce26d105941f383ee689bfbbb832a99"
+);
+
 fn scalar_digits(mut scalar: [u8; 32]) -> [u64; 4] {
     scalar.reverse();
     let mut wide = [0u8; 64];
@@ -244,12 +252,11 @@ pub(super) fn verify_kzg(
     }
 
     let ([g2, tau_g2], minus_g1) = SETUP.get_or_init(|| {
-        let prepare = |point: usize| {
-            // On the host, kzg-rs links another copy of bls12_381, so the point moves as bytes.
-            let bytes = kzg_rs::get_g2_verification_points()[point].to_uncompressed();
-            G2Prepared::from(G2Affine::from_uncompressed_unchecked(&bytes).unwrap())
-        };
-        ([prepare(0), prepare(1)], g1_table(&-G1Affine::generator()))
+        let tau_g2 = G2Affine::from_uncompressed_unchecked(&TAU_G2).unwrap();
+        (
+            [G2Affine::generator(), tau_g2].map(G2Prepared::from),
+            g1_table(&-G1Affine::generator()),
+        )
     });
     let left = commitment.add_affine(&multiply_g1(&[(minus_g1, y), (&g1_table(&proof), z)]));
     let product = multi_miller_loop(&[(&left, g2), (&-proof, tau_g2)]);

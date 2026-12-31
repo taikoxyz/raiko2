@@ -33,6 +33,10 @@ path = "src/precompile_lab.rs"
 name = "sp1-revm-opcode-lab"
 path = "src/revm_opcode_lab.rs"
 
+[[bin]]
+name = "sp1-memory-lab"
+path = "src/memory_lab.rs"
+
 [[test]]
 name = "ordered_state"
 path = "../ordered-primitives/guest_tests.rs"

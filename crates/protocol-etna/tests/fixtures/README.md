@@ -21,11 +21,8 @@ headers independently and reject three- and four-field envelopes.
 
 ## Etna landing ABI vectors
 
-`land-client.hex` contains the unmodified `land_statements[1].preimage` split into ABI words.
-The [schema 13 contract vectors](https://github.com/taikoxyz/taiko-mono/blob/2b0a23fc86206d80e86ce432fcce9276f3d5cd1a/testdata/etna_vectors/vectors.json)
-cover a genesis parent and a nonzero parent. The test reconstructs the interior
-leaves at heights 1 through 17 and 7 through 17, checks both digests and compares
-the full nonzero-parent preimage with the published bytes.
+`tests/shared_vectors.rs` checks the landing statement against the vectors in the taiko-mono commit
+that `Cargo.toml` pins for `etna-core`, so no copy is kept here.
 
 `land-input.hex` and `land-statement.hex` are synthetic wide-integer vectors for the
 six-word input and fifteen-word statement. They exercise full ABI widths independently

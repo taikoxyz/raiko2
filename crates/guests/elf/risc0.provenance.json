@@ -2,9 +2,9 @@
   "schema_version": 1,
   "backend": "risc0",
   "bench": false,
-  "source_fingerprint": "4366ef2f5e19970698ea224b64674f55b0e9ff9962980005e689de4580627fcf",
+  "source_fingerprint": "219549fa448c3f7120685d86032f31cf702f064fcc83475e43ec98ff09cf9496",
   "artifacts": {
-    "crates/guests/elf/risc0_shasta_aggregation.elf": "154147d033b10388a47c8bd493357ad6d29113024f6be9601c799fa4a2085424",
-    "crates/guests/elf/risc0_shasta_proposal.elf": "ef7d8a84c2821a733fe9b923d5edb094c35af47427a4629994252acae5485a23"
+    "crates/guests/elf/risc0_shasta_aggregation.elf": "c6f0837572a79c0fd911d8ce2ef283cc1ad534f34e06e355e442757afff73109",
+    "crates/guests/elf/risc0_shasta_proposal.elf": "e461ed2124463599931b18be9b511be8ef11be99e1a861152158549f46cc3115"
   }
 }

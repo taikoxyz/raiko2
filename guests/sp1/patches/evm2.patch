@@ -585,3 +585,417 @@
          // A stop the hook set wins over the reload.
          if self.0.reload && self.0.result.is_ok() {
              cold_path();
+--- a/evm2/src/evm/mod.rs
++++ b/evm2/src/evm/mod.rs
+@@ -2151,6 +2151,10 @@
+         })
+     }
+
++    fn own_balance(&mut self, address: &Address) -> Result<Word, HostError> {
++        Ok(self.state.own_balance(address)?)
++    }
++
+     fn block_hash(&mut self, number: &Word) -> Result<B256, DatabaseError> {
+         self.state.block_hash(number)
+     }
+@@ -5978,4 +5982,60 @@
+         assert_eq!(result.stop, InstrStop::Return);
+         assert_eq!(result.output[..], [0xaa; 32]);
+     }
++
++    #[test]
++    fn selfbalance_follows_transfers_and_reverts() {
++        let contract = Address::repeat_byte(0x11);
++        let [payee, payer, reverter, reader] = [0x21, 0x22, 0x23, 0x24].map(Address::repeat_byte);
++        let return_selfbalance =
++            [op::SELFBALANCE, op::PUSH0, op::MSTORE, op::PUSH1, 32, op::PUSH0, op::RETURN];
++        let mut db = InMemoryDB::default();
++        for (address, balance, code) in [
++            (contract, 10, &[][..]),
++            (payer, 5, &[op::CALLER, op::SELFDESTRUCT]),
++            (reverter, 0, &[op::PUSH0, op::PUSH0, op::REVERT]),
++            (reader, 100, &return_selfbalance),
++        ] {
++            let info = AccountInfo::default().with_balance(Word::from(balance));
++            db.insert_account_info(&address, info.with_code(legacy_bytecode(code)));
++        }
++
++        let mut code = Vec::new();
++        let mut words = 0;
++        let mut record = |code: &mut Vec<u8>, op| {
++            code.extend([op, op::PUSH1, 32 * words, op::MSTORE]);
++            words += 1;
++        };
++        record(&mut code, op::SELFBALANCE);
++        record(&mut code, op::SELFBALANCE);
++        for (target, value) in [(payee, 3), (payer, 0), (reverter, 4), (contract, 2), (reader, 0)] {
++            code.extend([op::PUSH1, 32, op::PUSH0, op::PUSH0, op::PUSH0, op::PUSH1, value]);
++            push_address(&mut code, &target);
++            code.extend([op::GAS, op::CALL, op::POP]);
++            record(&mut code, op::SELFBALANCE);
++        }
++        record(&mut code, op::SELFBALANCE);
++        code.extend([op::PUSH2, 1, 0, op::PUSH0, op::RETURN]);
++
++        let mut evm = Evm::<BaseEvmTypes>::new(
++            SpecId::OSAKA,
++            BlockEnvExt::default(),
++            TxRegistry::new(),
++            db,
++            Precompiles::base(SpecId::OSAKA),
++        );
++        let mut message = MessageExt {
++            destination: contract,
++            code_address: contract,
++            gas_limit: 1_000_000,
++            code: legacy_bytecode(code),
++            ..MessageExt::default()
++        };
++        let result = Host::execute_message(&mut evm, &mut message).unwrap();
++
++        assert_eq!(result.stop, InstrStop::Return);
++        let balances: Vec<_> =
++            result.output.chunks(32).map(|word| Word::from_be_slice(word)).collect();
++        assert_eq!(balances, [100, 10, 7, 12, 12, 12, 12, 12].map(Word::from));
++    }
+ }
+--- a/evm2/src/evm/state/mod.rs
++++ b/evm2/src/evm/state/mod.rs
+@@ -52,7 +52,7 @@
+ #[non_exhaustive]
+ pub struct State<'a> {
+     /// Account writes plus touch and warm-access metadata for the current transaction.
+-    accounts: AddressMap<Account>,
++    accounts: Accounts,
+     /// Empty slot-map allocations retained between transactions, under fixed capacity limits.
+     storage_pool: storage_pool::StoragePool,
+     /// Transaction-scoped EIP-1153 transient storage keyed by account address and slot.
+@@ -61,6 +61,32 @@
+     inner: StateInner<'a>,
+ }
+
++/// Account overlay that keeps the last balance read by [`State::own_balance`].
++///
++/// Mutable access to the map drops the balance, so it always matches the overlay.
++#[derive(Debug, Default)]
++struct Accounts {
++    map: AddressMap<Account>,
++    own_balance: Option<(Address, Word)>,
++}
++
++impl Deref for Accounts {
++    type Target = AddressMap<Account>;
++
++    #[inline]
++    fn deref(&self) -> &Self::Target {
++        &self.map
++    }
++}
++
++impl DerefMut for Accounts {
++    #[inline]
++    fn deref_mut(&mut self) -> &mut Self::Target {
++        self.own_balance = None;
++        &mut self.map
++    }
++}
++
+ /// Owned in-memory state without a backing database.
+ ///
+ /// This can be kept across executions or sent to another thread. Restoring it requires supplying
+@@ -80,7 +106,7 @@
+     /// Restores the captured state over a backing database.
+     pub fn into_state<'a>(self, db: impl DynDatabase + 'a) -> State<'a> {
+         State {
+-            accounts: self.accounts,
++            accounts: Accounts { map: self.accounts, own_balance: None },
+             storage_pool: storage_pool::StoragePool::default(),
+             transient_storage: self.transient_storage,
+             inner: StateInner {
+@@ -110,7 +136,7 @@
+     /// Captures all in-memory state without retaining the backing database.
+     pub fn snapshot(&self) -> StateSnapshot {
+         StateSnapshot {
+-            accounts: self.accounts.clone(),
++            accounts: self.accounts.map.clone(),
+             transient_storage: self.transient_storage.clone(),
+             cache: self.database.cache.clone(),
+             bal_context: self.database.bal_context.clone(),
+@@ -141,7 +167,7 @@
+         };
+         database.commit(&self.accounts);
+         State {
+-            accounts: AddressMap::default(),
++            accounts: Accounts::default(),
+             storage_pool: storage_pool::StoragePool::default(),
+             transient_storage: StorageKeyMap::default(),
+             inner: StateInner {
+@@ -234,7 +260,7 @@
+
+     pub(crate) fn new_mono(initial: Box<dyn DynDatabase + 'a>) -> Self {
+         Self {
+-            accounts: AddressMap::default(),
++            accounts: Accounts::default(),
+             storage_pool: storage_pool::StoragePool::default(),
+             transient_storage: StorageKeyMap::default(),
+             inner: StateInner {
+@@ -673,6 +699,23 @@
+             .map(|tracked| AccountHandle::new(*address, tracked, inner, storage_pool))
+     }
+
++    /// Returns the balance of the running contract and marks its account as warm.
++    ///
++    /// Repeated reads skip the account lookup until the overlay is accessed mutably again.
++    pub(crate) fn own_balance(&mut self, address: &Address) -> DbResult<Word> {
++        if let Some((owner, balance)) = &self.accounts.own_balance
++            && owner == address
++        {
++            return Ok(*balance);
++        }
++        let mut account = self.account(address)?;
++        account.warm();
++        let balance = account.balance();
++        drop(account);
++        self.accounts.own_balance = Some((*address, balance));
++        Ok(balance)
++    }
++
+     /// Loads the owning account and returns a journaled handle to its persistent storage.
+     ///
+     /// Loading account metadata neither touches nor warms the account. Slot values remain lazy;
+@@ -966,7 +1009,7 @@
+         let eip161 = version.feature(EvmFeatures::EIP161);
+         let mut destroyed = Vec::new();
+         let mut finalize = Vec::new();
+-        for (&address, entry) in &self.accounts {
++        for (&address, entry) in &*self.accounts {
+             if entry.flags.contains(AccountFlags::DESTROYED) {
+                 destroyed.push(address);
+             } else if entry.flags.contains(AccountFlags::TOUCHED)
+@@ -1013,7 +1056,7 @@
+     /// Returns a borrowed view of the transaction layer's changes, without detaching it.
+     #[inline]
+     pub(crate) const fn transaction_changes(&self) -> TxStateChanges<'_> {
+-        TxStateChanges::new(&self.accounts)
++        TxStateChanges::new(&self.accounts.map)
+     }
+
+     /// Detaches the transaction overlay into an owned [`PendingState`].
+@@ -1021,7 +1064,7 @@
+     /// The remaining transaction scratch (journal, logs, warm sets, transient storage) is left for
+     /// [`Self::clear_transaction_state`].
+     pub(crate) fn take_pending_state(&mut self) -> PendingState {
+-        PendingState { accounts: mem::take(&mut self.accounts) }
++        PendingState { accounts: mem::take(&mut *self.accounts) }
+     }
+
+     /// Reattaches a detached [`PendingState`] as the current transaction overlay, replacing it.
+@@ -1037,7 +1080,7 @@
+         for account in self.accounts.values_mut() {
+             self.storage_pool.clear_overlay(&mut account.storage);
+         }
+-        self.accounts = pending.accounts;
++        *self.accounts = pending.accounts;
+     }
+
+     /// Accepts the current transaction's state transition into the accepted overlay.
+@@ -1813,4 +1856,39 @@
+         assert!(!state.accounts[&address].storage.slots.contains_key(&unloaded));
+         assert!(!state.take_pending_state().is_changed());
+     }
++
++    #[test]
++    fn own_balance_matches_the_overlay() {
++        let address = Address::with_last_byte(1);
++        let other = Address::with_last_byte(2);
++        let mut db = CacheDB::default();
++        db.insert_account_info(&address, AccountInfo::default().with_balance(Word::from(10)));
++        let mut state = State::new(db);
++        let checkpoint = state.checkpoint();
++        let check = |state: &mut State<'_>, expected: u64| {
++            for _ in 0..2 {
++                assert_eq!(state.own_balance(&address).unwrap(), Word::from(expected));
++                assert!(state.accounts[&address].flags.contains(AccountFlags::WARM));
++            }
++        };
++
++        assert_eq!(state.own_balance(&other).unwrap(), Word::ZERO);
++        check(&mut state, 10);
++        state.account(&address).unwrap().set_balance(Word::from(7));
++        check(&mut state, 7);
++        state.cool_loaded();
++        check(&mut state, 7);
++        let mut copy = state.clone();
++        check(&mut copy, 7);
++        state.rollback(checkpoint, EvmFeatures::empty());
++        check(&mut state, 10);
++
++        let pending = copy.take_pending_state();
++        copy.clear_transaction_state();
++        check(&mut copy, 10);
++        copy.set_pending_state(pending);
++        check(&mut copy, 7);
++        copy.commit_transaction();
++        check(&mut copy, 7);
++    }
+ }
+--- a/evm2/src/interpreter/host.rs
++++ b/evm2/src/interpreter/host.rs
+@@ -149,6 +149,11 @@
+         skip_cold_load: bool,
+     ) -> Result<AccountLoad, HostError>;
+
++    /// Returns the balance of the running contract.
++    fn own_balance(&mut self, address: &Address) -> Result<Word, HostError> {
++        Ok(self.load_account(address, false, false)?.balance)
++    }
++
+     /// Returns a historical block hash.
+     fn block_hash(&mut self, number: &Word) -> Result<B256, DatabaseError>;
+
+--- a/evm2/src/interpreter/instructions/block.rs
++++ b/evm2/src/interpreter/instructions/block.rs
+@@ -57,12 +57,7 @@
+ #[instruction]
+ pub fn selfbalance(cx: _) -> Result<out> {
+     let destination = &cx.state.message().destination;
+-    *out = cx
+-        .state
+-        .host()
+-        .load_account(destination, false, false)
+-        .map_err(|error| cx.state.fail(error))?
+-        .balance;
++    *out = cx.state.host().own_balance(destination).map_err(|error| cx.state.fail(error))?;
+ }
+
+ #[instruction]
+--- a/evm2/src/storage_key.rs
++++ b/evm2/src/storage_key.rs
+@@ -1,13 +1,9 @@
+ use crate::interpreter::Word;
+ use alloy_primitives::{
+-    Address, B256, FixedBytes,
++    Address,
+     map::{FbBuildHasher, HashMap, HashSet},
+ };
+-use core::{
+-    cmp::Ordering,
+-    hash::{Hash, Hasher},
+-    mem,
+-};
++use core::hash::{Hash, Hasher};
+
+ /// Hash map keyed by storage account and slot.
+ pub type StorageKeyMap<V> = HashMap<StorageKey, V, FbBuildHasher<52>>;
+@@ -16,69 +12,73 @@
+ pub type StorageKeySet = HashSet<StorageKey, FbBuildHasher<52>>;
+
+ /// Storage key for account-address and storage-slot pairs.
+-#[derive(Clone, Copy, Debug, Default, Eq)]
++///
++/// Orders by address, then by numeric slot. Both parts are words, so a comparison reads no bytes.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+ #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+-#[repr(C)]
+ pub struct StorageKey {
+-    address: Address,
+-    key: B256,
++    /// Big-endian words of the address. The last word holds its final four bytes.
++    address: [u64; 3],
++    key: Word,
+ }
+
+-const _: () = assert!(mem::size_of::<StorageKey>() == mem::size_of::<FixedBytes<52>>());
+-
+ impl StorageKey {
+     /// Creates a storage key from an account address and slot.
+     #[inline]
+     pub fn new(address: Address, key: Word) -> Self {
+-        Self { address, key: B256::from(key) }
++        let word = |at| u64::from(u32::from_be_bytes(core::array::from_fn(|i| address[at + i])));
++        Self { address: [word(0) << 32 | word(4), word(8) << 32 | word(12), word(16)], key }
+     }
+
+     /// Returns the account address.
+     #[inline]
+-    pub const fn address(self) -> Address {
+-        self.address
++    pub fn address(self) -> Address {
++        let [high, middle, low] = self.address;
++        let mut address = Address::ZERO;
++        address[..8].copy_from_slice(&high.to_be_bytes());
++        address[8..16].copy_from_slice(&middle.to_be_bytes());
++        address[16..].copy_from_slice(&(low as u32).to_be_bytes());
++        address
+     }
+
+     /// Returns the storage slot.
+     #[inline]
+     pub const fn key(self) -> Word {
+-        Word::from_be_bytes(self.key.0)
+-    }
+-
+-    #[inline]
+-    const fn as_fixed_bytes(&self) -> &FixedBytes<52> {
+-        // SAFETY: `StorageKey` is `repr(C)` and contains exactly an `Address` followed by a `B256`;
+-        // both are transparent fixed-byte wrappers, and the size assertion above guarantees 52
+-        // bytes.
+-        unsafe { &*(core::ptr::from_ref(self).cast::<FixedBytes<52>>()) }
++        self.key
+     }
+ }
+
+-impl PartialEq for StorageKey {
++impl Hash for StorageKey {
+     #[inline]
+-    fn eq(&self, other: &Self) -> bool {
+-        self.as_fixed_bytes() == other.as_fixed_bytes()
++    fn hash<H: Hasher>(&self, state: &mut H) {
++        let mut bytes = [0; 52];
++        bytes[..20].copy_from_slice(self.address().as_slice());
++        bytes[20..].copy_from_slice(&self.key.to_be_bytes::<32>());
++        state.write(&bytes);
+     }
+ }
+
+-/// Orders by address, then by slot: the big-endian slot bytes compare like the numeric slot.
+-impl Ord for StorageKey {
+-    #[inline]
+-    fn cmp(&self, other: &Self) -> Ordering {
+-        self.as_fixed_bytes().cmp(other.as_fixed_bytes())
+-    }
+-}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use alloc::vec::Vec;
+
+-impl PartialOrd for StorageKey {
+-    #[inline]
+-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+-        Some(self.cmp(other))
+-    }
+-}
++    #[test]
++    fn orders_by_address_then_numeric_slot() {
++        let addresses = [0, 3, 4, 7, 8, 15, 16, 19].map(|at| {
++            let mut address = Address::ZERO;
++            address[19 - at] = 1;
++            address
++        });
++        let slots = [0, 1, 63, 64, 255].map(|bit| Word::ONE << bit);
++        let keys: Vec<_> = addresses
++            .into_iter()
++            .flat_map(|address| slots.map(|slot| (StorageKey::new(address, slot), address, slot)))
++            .collect();
+
+-impl Hash for StorageKey {
+-    #[inline]
+-    fn hash<H: Hasher>(&self, state: &mut H) {
+-        state.write(self.as_fixed_bytes().as_slice());
++        for &(key, address, slot) in &keys {
++            assert_eq!((key.address(), key.key()), (address, slot));
++        }
++        assert!(keys.is_sorted_by(|(a, ..), (b, ..)| a < b));
+     }
+ }

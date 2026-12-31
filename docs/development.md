@@ -226,7 +226,8 @@ just build-guest sp1 --force
 For SP1, the build tool copies the locked evm2 and Alethia EVM sources into
 `guests/.sp1-guest` and applies the [SP1 patches](../guests/sp1/patches) there. The patches
 reuse checked witness padding, defer jump analysis, reduce per-step meter work and read
-the validated block hash window directly. During strict single-block replay, the block cache
+the validated block hash window directly. They keep the last `SELFBALANCE` result
+and compare transient storage keys by word. During strict single-block replay, the block cache
 retains storage reads, so the outer cache only stores writes. Direct execution keeps its
 read cache. The host and RISC0 builds use the original crates.
 The build includes the patches in the SP1 fingerprint and rejects a changed engine pin.

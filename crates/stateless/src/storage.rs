@@ -1,15 +1,85 @@
 //! Batch authenticated storage reads through the existing sparse witness implementation.
 
-use crate::sparse::SparseState;
+use crate::sparse::{RepeatedReads, SparseState};
 use alloy_primitives::{Address, B256, U256, keccak256};
 use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessStateNode};
+use std::cell::Cell;
 
-/// Reusable trie keys for a fixed prefix of storage reads on one account.
-/// Only key hashes survive across calls. Each nonempty batch authenticates its account and values.
-/// An empty batch still hydrates the witness but does not look up the account.
+/// The state of consecutive blocks.
+///
+/// One pool holds the nodes of all their roots. Each node is found by its hash, so a read only
+/// trusts the root it starts from.
+#[derive(Debug)]
+pub struct RangeState {
+    pub(crate) trie: SparseState,
+    /// The lowest block number whose hash a block read.
+    pub(crate) oldest_block_hash: Cell<u64>,
+}
+
+impl RangeState {
+    /// `state_root` is the authenticated root before the first block. The pool consists of
+    /// `shared_state_nodes` and the inline nodes of `witnesses`.
+    ///
+    /// # Errors
+    /// Fails if a witness refers to a node outside the pool.
+    pub fn new<'a>(
+        state_root: B256,
+        witnesses: impl IntoIterator<Item = &'a ExecutionWitness>,
+        shared_state_nodes: &[WitnessStateNode],
+    ) -> Result<Self, StatelessValidationError> {
+        Ok(Self {
+            trie: SparseState::from_pool(state_root, witnesses, shared_state_nodes)?,
+            oldest_block_hash: Cell::new(u64::MAX),
+        })
+    }
+
+    /// The lowest block number whose hash the blocks so far read, or `u64::MAX`.
+    #[must_use]
+    pub const fn oldest_block_hash(&self) -> u64 {
+        self.oldest_block_hash.get()
+    }
+
+    /// The pool nodes that the reads and blocks so far needed, in hash order. The others were not
+    /// read, or an earlier block computed them.
+    #[must_use]
+    pub fn required_nodes(&self) -> Vec<WitnessStateNode> {
+        self.trie.materialized_witness_state_nodes()
+    }
+
+    /// Declare that nothing reads the state after the next block, so its new nodes are not kept. A
+    /// read that does so fails.
+    pub fn expect_last_block(&mut self) {
+        self.trie.expect_last_transition();
+    }
+
+    /// Read `slots` of one account below `state_root`, which the caller takes from an authenticated
+    /// header and never from witness metadata.
+    ///
+    /// # Errors
+    /// Fails if the pool cannot prove the account or a slot.
+    pub fn read_storage<const N: usize>(
+        &mut self,
+        state_root: B256,
+        address: Address,
+        slots: [B256; N],
+    ) -> Result<[U256; N], StatelessValidationError> {
+        let root = self.trie.storage_root_at(state_root, keccak256(address))?;
+        let mut values = [U256::ZERO; N];
+        for (value, slot) in values.iter_mut().zip(slots) {
+            *value = self.trie.storage_at(root, keccak256(slot))?;
+        }
+        Ok(values)
+    }
+}
+
+/// Fixed slots of one account that are read after each block of a range.
+///
+/// A read authenticates every value against its root. It reuses the values below trie nodes that
+/// the previous root shares.
+#[derive(Debug)]
 pub struct StorageReadPlan {
     hashed_address: B256,
-    hashed_slots: Vec<B256>,
+    reads: RepeatedReads,
 }
 
 impl StorageReadPlan {
@@ -17,29 +87,33 @@ impl StorageReadPlan {
     pub fn new(address: Address, slots: impl IntoIterator<Item = B256>) -> Self {
         Self {
             hashed_address: keccak256(address),
-            hashed_slots: slots.into_iter().map(keccak256).collect(),
+            reads: RepeatedReads::new(slots.into_iter().map(keccak256)),
         }
     }
 
-    /// Read the fixed slots followed by this block's additional raw slots, preserving duplicates.
+    /// Read the fixed slots and this block's additional raw slots, preserving duplicates. Without
+    /// any slot there is nothing to prove.
     /// The caller supplies the authenticated header root independently of witness metadata.
     ///
     /// # Errors
-    /// Fails on invalid witness resources or any unresolved account or storage path.
+    /// Fails on any unresolved account or storage path.
     pub fn read(
-        &self,
+        &mut self,
+        state: &mut RangeState,
         state_root: B256,
-        additional_slots: impl IntoIterator<Item = B256>,
-        witness: &ExecutionWitness,
-        shared_state_nodes: &[WitnessStateNode],
-    ) -> Result<Vec<U256>, StatelessValidationError> {
-        let mut trie = SparseState::hydrate(witness, shared_state_nodes, state_root)?;
-        let slots = self
-            .hashed_slots
+        additional_slots: &[B256],
+    ) -> Result<(&[U256], Vec<U256>), StatelessValidationError> {
+        if self.reads.is_empty() && additional_slots.is_empty() {
+            return Ok((&[], Vec::new()));
+        }
+        let root = state
+            .trie
+            .storage_root_at(state_root, self.hashed_address)?;
+        let additional = additional_slots
             .iter()
-            .copied()
-            .chain(additional_slots.into_iter().map(keccak256));
-        trie.storage_batch_from_witness(self.hashed_address, slots)
+            .map(|slot| state.trie.storage_at(root, keccak256(slot)))
+            .collect::<Result<_, _>>()?;
+        Ok((state.trie.storage_again(root, &mut self.reads)?, additional))
     }
 }
 
@@ -91,53 +165,70 @@ mod tests {
     }
 
     #[test]
-    fn prepared_reads_reauthenticate_each_root_and_preserve_slot_order() {
+    fn prepared_reads_authenticate_each_root_and_preserve_slot_order() {
         let address = Address::with_last_byte(1);
         let slot = B256::with_last_byte(0xa7);
-        let reads = StorageReadPlan::new(address, [B256::ZERO, slot]);
-        for value in [U256::from(9), U256::from(10)] {
-            let (state, storage) = single_slot_tries(address, U256::from(0xa7), value);
-            let root = state.hash_slow();
-            let mut inline = ExecutionWitness {
-                state: state
-                    .rlp_nodes()
-                    .into_iter()
-                    .chain(storage.rlp_nodes())
-                    .map(WitnessStateNode::from_bytes)
-                    .collect(),
-                ..Default::default()
-            };
-            let shared = ExecutionWitness {
-                state_indices: vec![0, 1],
-                ..Default::default()
-            };
-            assert_eq!(
-                reads.read(root, [slot, B256::ZERO], &inline, &[]).unwrap(),
-                [U256::ZERO, value, value, U256::ZERO]
-            );
-            assert_eq!(
-                reads.read(root, [], &shared, &inline.state).unwrap(),
-                [U256::ZERO, value]
-            );
-            assert!(
-                reads
-                    .read(B256::repeat_byte(0xff), [], &inline, &[])
-                    .is_err()
-            );
-            inline.state.pop();
-            assert!(reads.read(root, [], &inline, &[]).is_err());
+        let values = [U256::from(9), U256::from(10)];
+        let tries = values.map(|value| single_slot_tries(address, U256::from(0xa7), value));
+        let nodes = tries
+            .iter()
+            .flat_map(|(state, storage)| [state, storage])
+            .flat_map(Trie::rlp_nodes)
+            .map(WitnessStateNode::from_bytes)
+            .collect::<Vec<_>>();
+        let inline = ExecutionWitness {
+            state: nodes.clone(),
+            ..Default::default()
+        };
+        let shared = ExecutionWitness {
+            state_indices: (0..nodes.len() as u32).collect(),
+            ..Default::default()
+        };
+        for (witness, pool) in [(&inline, &[][..]), (&shared, &nodes)] {
+            let mut state = RangeState::new(EMPTY_ROOT_HASH, [witness], pool).unwrap();
+            let mut reads = StorageReadPlan::new(address, [B256::ZERO, slot]);
+            for ((trie, _), value) in tries.iter().zip(values).cycle().take(5) {
+                let root = trie.hash_slow();
+                let (fixed, additional) =
+                    reads.read(&mut state, root, &[slot, B256::ZERO]).unwrap();
+                assert_eq!(fixed, [U256::ZERO, value]);
+                assert_eq!(additional, [value, U256::ZERO]);
+                assert_eq!(
+                    state
+                        .read_storage(root, address, [slot, B256::ZERO])
+                        .unwrap(),
+                    [value, U256::ZERO]
+                );
+                assert!(
+                    reads
+                        .read(&mut state, B256::repeat_byte(0xff), &[])
+                        .is_err()
+                );
+            }
         }
+
+        // The values of the first root prove nothing about the second one.
+        let [first, second] = tries.map(|(state, _)| state.hash_slow());
+        let partial = ExecutionWitness {
+            state: nodes[..3].to_vec(),
+            ..Default::default()
+        };
+        let mut state = RangeState::new(EMPTY_ROOT_HASH, [&partial], &[]).unwrap();
+        let mut reads = StorageReadPlan::new(address, [slot]);
+        assert_eq!(reads.read(&mut state, first, &[]).unwrap().0, [values[0]]);
+        assert!(reads.read(&mut state, second, &[]).is_err());
+        assert_eq!(reads.read(&mut state, first, &[]).unwrap().0, [values[0]]);
     }
 
     #[test]
-    fn prepared_empty_batch_still_checks_witness_indices() {
-        let reads = StorageReadPlan::new(Address::ZERO, []);
-        let witness = ExecutionWitness {
+    fn range_state_checks_the_indices_of_every_witness() {
+        let valid = ExecutionWitness::default();
+        let invalid = ExecutionWitness {
             state_indices: vec![0],
             ..Default::default()
         };
         assert!(matches!(
-            reads.read(EMPTY_ROOT_HASH, [], &witness, &[]),
+            RangeState::new(EMPTY_ROOT_HASH, [&valid, &invalid], &[]),
             Err(StatelessValidationError::SharedWitnessStateIndexOutOfBounds { index: 0, len: 0 })
         ));
     }

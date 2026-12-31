@@ -166,10 +166,12 @@ impl From<L1HistoryProof<'_>> for AnchoredL1Blocks {
 #[serde(deny_unknown_fields)]
 pub struct RangeBlockInput {
     /// Supplied Comet header using its existing transport representation.
+    #[serde(with = "crate::compact::comet_header")]
     pub comet_header: CometHeader,
     /// Original Comet transaction bytes in supplied order.
     pub comet_transactions: Vec<Vec<u8>>,
     /// Supplied execution header using its existing transport representation.
+    #[serde(with = "crate::compact::header")]
     pub execution_header: Header,
     /// Exact original EIP2718 execution transactions in supplied order.
     pub execution_transactions: Vec<Vec<u8>>,
@@ -184,6 +186,7 @@ pub struct RangeInput<B = RangeBlockInput> {
     /// Complete requested landing statement.
     pub statement: LandStatementInput,
     /// Supplied excluded execution parent, authenticated by the caller's context.
+    #[serde(with = "crate::compact::header")]
     pub parent_execution_header: Header,
     /// Q-relative L1 anchor headers and their shared authentication material.
     pub l1_history: AnchoredL1Blocks,
@@ -209,6 +212,7 @@ pub struct L1CommitteeInput<W> {
 #[serde(deny_unknown_fields)]
 pub struct ParentConsensusInput {
     /// Existing Comet header representation, hashed against the authenticated parent identity.
+    #[serde(with = "crate::compact::comet_header")]
     pub header: CometHeader,
     /// Native keys and powers that must open the parent's `validators_hash`.
     pub active: Vec<(etna_core::key::ConsensusKey, u64)>,
@@ -230,6 +234,7 @@ pub struct ConsensusInput<W> {
     /// Original canonical native Comet block bytes for every covered height.
     pub original_blocks: Vec<Vec<u8>>,
     /// Exactly the required standalone native certificates, in ascending height order.
+    #[serde(with = "crate::compact::byte_strings")]
     pub required_commits: Vec<Vec<u8>>,
     /// Preimage of the generation origin's fixed fallback hash.
     pub origin_fallback_keys: etna_core::fallback::FallbackKeys,
@@ -247,8 +252,10 @@ pub struct ConsensusInput<W> {
 #[serde(deny_unknown_fields)]
 pub struct ConsensusBlockInput {
     /// Checked against the canonical Comet block.
+    #[serde(with = "crate::compact::comet_header")]
     pub comet_header: CometHeader,
     /// Checked against the original execution item in that block.
+    #[serde(with = "crate::compact::header")]
     pub execution_header: Header,
 }
 

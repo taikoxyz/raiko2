@@ -8642,6 +8642,7 @@ dependencies = [
  "alloy-sol-types",
  "alloy-trie 0.9.9",
  "anyhow",
+ "bincode",
  "etna-core",
  "evm2",
  "flate2",

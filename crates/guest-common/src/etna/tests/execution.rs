@@ -497,30 +497,36 @@ fn native_etna_rolls_the_full_blockhash_window_after_each_verified_block() {
         fixture.verify_input(&input).unwrap(),
         input.statement.as_statement().try_digest().unwrap()
     );
+    let resources = fixture.resources(0);
+    let without_oldest = EtnaExecutionWitnesses {
+        ancestor_headers: &resources.ancestor_headers[1..],
+        ..resources
+    };
+    assert!(fixture.verify_with(&config(), without_oldest).is_err());
 }
 
 #[test]
-fn native_etna_requires_exact_history_even_without_blockhash() {
-    for parent_height in [0, 3, 255, 256] {
+fn native_etna_needs_only_the_history_that_a_block_reads() {
+    let verify = |fixture: &ExecutingRange, ancestor_headers: &[Header]| {
+        let resources = EtnaExecutionWitnesses {
+            ancestor_headers,
+            ..fixture.resources(0)
+        };
+        fixture.verify_with(&config(), resources)
+    };
+    for parent_height in [0, 3, 255, 256, 257] {
         let fixture = range_after_history(0..parent_height, None);
-        fixture.verify().unwrap();
-        let resources = fixture.resources(0);
-        let extra = &fixture.headers[..=resources.ancestor_headers.len()];
-        for ancestor_headers in std::iter::once(extra).chain(resources.ancestor_headers.get(1..)) {
-            let error = fixture
-                .verify_with(
-                    &config(),
-                    EtnaExecutionWitnesses {
-                        ancestor_headers,
-                        ..resources
-                    },
-                )
-                .unwrap_err();
-            assert!(
-                error.to_string().contains("ancestor headers before"),
-                "{error:#}"
-            );
+        let expected = fixture.verify().unwrap();
+        let all = &fixture.headers[..usize::try_from(parent_height).unwrap()];
+        if let Some(last) = all.last() {
+            // The base fee needs one ancestor.
+            assert_eq!(verify(&fixture, &[last.clone()]).unwrap(), expected);
+            assert!(verify(&fixture, &[]).is_err());
         }
+        // The parent does not belong to its own history.
+        let with_parent = &fixture.headers[all.len().min(1)..=all.len()];
+        assert!(verify(&fixture, with_parent).is_err());
+        assert_eq!(verify(&fixture, all).is_ok(), all.len() <= 255);
     }
 }
 
@@ -539,7 +545,12 @@ fn native_etna_rejects_broken_links_and_height_gaps_in_shared_history() {
 
     let gap = range_after_history([0, 0, 2], None);
     let error = gap.verify().unwrap_err();
-    assert!(error.to_string().contains("contiguous"), "{error:#}");
+    assert!(
+        error
+            .to_string()
+            .contains("linked to the authenticated parent"),
+        "{error:#}"
+    );
 }
 
 #[test]

@@ -342,7 +342,7 @@ fn independent_owned_bootstrap_presence_depends_on_authenticated_origin() {
 }
 
 #[test]
-fn independent_owned_external_execution_resources_are_complete_and_positional() {
+fn independent_owned_external_execution_resources_are_complete() {
     let fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
     let (input, source, context) = owned(&fixture, 0);
     let resources = fixture.execution.resources(0);
@@ -350,12 +350,8 @@ fn independent_owned_external_execution_resources_are_complete_and_positional() 
         max_headers: 131_072,
         max_proof_nodes: 128,
     };
-    let mut extra = resources.blocks.to_vec();
-    extra.push(extra[2].clone());
-    let mut reordered = resources.blocks.to_vec();
-    reordered.swap(0, 1);
-    for blocks in [&resources.blocks[..2], &extra, &reordered] {
-        assert!(verify_range_input_consensus(
+    let verify = |blocks| {
+        verify_range_input_consensus(
             &input,
             &source,
             &context,
@@ -365,10 +361,21 @@ fn independent_owned_external_execution_resources_are_complete_and_positional() 
             },
             limits,
             &config(),
-            &parameters()
+            &parameters(),
         )
-        .is_err());
+    };
+    let mut extra = resources.blocks.to_vec();
+    extra.push(extra[2].clone());
+    for blocks in [&resources.blocks[..2], &extra] {
+        assert!(verify(blocks).is_err());
     }
+    // Every node is found by its hash, so its position in the range has no meaning.
+    let mut reordered = resources.blocks.to_vec();
+    reordered.swap(0, 1);
+    assert_eq!(
+        verify(&reordered).unwrap(),
+        verify(resources.blocks).unwrap()
+    );
 }
 
 #[test]

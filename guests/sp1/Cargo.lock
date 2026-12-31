@@ -3747,6 +3747,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-sol-types",
  "anyhow",
+ "bincode",
  "etna-core",
  "flate2",
  "protocol",
@@ -3757,6 +3758,7 @@ dependencies = [
  "raiko2-protocol-shasta",
  "raiko2-stateless",
  "reth-ethereum-primitives",
+ "reth-primitives-traits",
  "serde",
  "serde_json",
  "tendermint",
@@ -3853,6 +3855,7 @@ dependencies = [
  "serde",
  "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "tendermint",
+ "tendermint-proto",
  "thiserror 2.0.24",
 ]
 

@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 use alloy_consensus::Header as ExecutionHeader;
 use alloy_eips::eip2718::Encodable2718;
-use alloy_primitives::B256;
+use alloy_primitives::{B256, keccak256};
 use alloy_rlp::Header as RlpHeader;
 use etna_core::{
     comet::{
@@ -224,7 +224,17 @@ pub fn verify_execution_projection<'a, T: TransactionInput>(
     execution_transactions: &[T],
     context: &ProjectionContext,
 ) -> Result<ExecutionProjection<'a>, ProjectionError> {
-    let projection = project_envelope(comet_header, comet_transactions, execution_header, context)?;
+    let [envelope] = comet_transactions else {
+        return Err(ProjectionError::CometTransactionCount);
+    };
+    let projection = project_envelope(
+        comet_header,
+        envelope,
+        execution_header,
+        context,
+        None,
+        || data_hash(comet_transactions),
+    )?;
     if execution_transactions.len() != projection.transaction_bytes.len()
         || !execution_transactions
             .iter()
@@ -238,21 +248,22 @@ pub fn verify_execution_projection<'a, T: TransactionInput>(
 
 /// Decode the ordered payload spans directly from the committed execution item.
 /// Callers with a separate transaction list must also check it against these spans.
+/// `comet_hash` is the hash of `comet_header` if the caller has it, and `data_hash` returns the one
+/// for the list with this envelope.
 pub(crate) fn project_envelope<'a>(
     comet_header: &tendermint::block::Header,
-    comet_transactions: &'a [Vec<u8>],
+    envelope: &'a [u8],
     execution_header: &ExecutionHeader,
     context: &ProjectionContext,
+    comet_hash: Option<B256>,
+    data_hash: impl FnOnce() -> Hash,
 ) -> Result<ExecutionProjection<'a>, ProjectionError> {
-    let [envelope] = comet_transactions else {
-        return Err(ProjectionError::CometTransactionCount);
-    };
     if envelope.len() > context.max_envelope_bytes {
         return Err(ProjectionError::EnvelopeSize);
     }
 
-    let comet_hash = verify_comet_context(comet_header, context)?;
-    if comet_header.data_hash != Some(data_hash(comet_transactions)) {
+    let comet_hash = verify_comet_context(comet_header, context, comet_hash)?;
+    if comet_header.data_hash != Some(data_hash()) {
         return Err(ProjectionError::DataHash);
     }
 
@@ -269,12 +280,13 @@ pub(crate) fn project_envelope<'a>(
     require_empty(fields)?;
 
     let anchor_number = verify_execution_header(execution_header, context)?;
-    let transaction_bytes = verify_execution_block(block_fields, execution_header)?;
+    let (execution_hash, transaction_bytes) =
+        verify_execution_block(block_fields, execution_header)?;
 
     Ok(ExecutionProjection {
         execution_item_bytes,
         transaction_bytes,
-        execution_hash: execution_header.hash_slow(),
+        execution_hash,
         comet_hash,
         anchor_number,
         anchor_witness,
@@ -284,6 +296,7 @@ pub(crate) fn project_envelope<'a>(
 fn verify_comet_context(
     header: &tendermint::block::Header,
     context: &ProjectionContext,
+    known_hash: Option<B256>,
 ) -> Result<B256, ProjectionError> {
     let first_height = context
         .origin_height
@@ -302,10 +315,13 @@ fn verify_comet_context(
     if header.version.app != APP_VERSION {
         return Err(ProjectionError::AppVersion);
     }
-    let Hash::Sha256(comet_hash) = header_hash(header) else {
-        return Err(ProjectionError::CometHash);
+    let comet_hash = match known_hash {
+        Some(hash) => hash,
+        None => match header_hash(header) {
+            Hash::Sha256(hash) => B256::from(hash),
+            Hash::None => return Err(ProjectionError::CometHash),
+        },
     };
-    let comet_hash = B256::from(comet_hash);
     if comet_hash != context.expected_comet_hash {
         return Err(ProjectionError::CometHash);
     }
@@ -352,7 +368,7 @@ pub(crate) fn decode_anchor_number(
 fn verify_execution_block<'a>(
     mut fields: &'a [u8],
     header: &ExecutionHeader,
-) -> Result<Vec<&'a [u8]>, ProjectionError> {
+) -> Result<(B256, Vec<&'a [u8]>), ProjectionError> {
     let (header_item, _) = list_item(&mut fields)?;
     let mut tx_items = RlpHeader::decode_bytes(&mut fields, true)?;
     require_empty(fields)?;
@@ -371,7 +387,7 @@ fn verify_execution_block<'a>(
         }
         transaction_bytes.push(committed);
     }
-    Ok(transaction_bytes)
+    Ok((keccak256(&encoded_header), transaction_bytes))
 }
 
 /// Checks that the typed header fields are represented faithfully in its RLP encoding.

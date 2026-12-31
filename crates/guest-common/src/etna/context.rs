@@ -2,7 +2,6 @@
 
 use super::{input::verify_owned_consensus, ConsensusParameters, EtnaExecutionWitnesses};
 use alethia_reth_block::config::TaikoEvmConfig;
-use alethia_reth_chainspec::TAIKO_DEVNET;
 use alloy_consensus::Header;
 use alloy_primitives::{b256, keccak256, Address, B256, U256};
 use anyhow::{bail, ensure, Context, Result};
@@ -14,8 +13,8 @@ use etna_core::{
     types::GenerationRecord,
 };
 use raiko2_primitives::{
-    ExecutionWitness, WitnessStateNode, TAIKO_DEVNET_CHAIN_ID, TAIKO_HOODI_DEVNET,
-    TAIKO_HOODI_DEVNET_CHAIN_ID,
+    builtin_taiko_rules, devnet_etna_rules, ExecutionWitness, WitnessStateNode,
+    TAIKO_DEVNET_CHAIN_ID, TAIKO_HOODI_DEVNET_CHAIN_ID,
 };
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
@@ -25,8 +24,8 @@ use raiko2_protocol_etna::{
     l1_history::L1HistoryLimits,
     range::RangeProjectionContext,
 };
-use raiko2_stateless::read_storage_batch_with_witness_resources;
-use std::{collections::BTreeMap, sync::Arc};
+use raiko2_stateless::{read_storage_batch_with_witness_resources, RangeState};
+use std::collections::BTreeMap;
 use tendermint::Time;
 
 const IMPLEMENTATION_SLOT: B256 =
@@ -111,12 +110,8 @@ impl EtnaAcceptancePolicy {
 /// Rejects unsupported chain IDs or an invalid built-in Etna activation override.
 pub fn etna_devnet_config(chain_id: u64, first_timestamp: u64) -> Result<TaikoEvmConfig> {
     let spec = match chain_id {
-        TAIKO_DEVNET_CHAIN_ID => Arc::new(
-            TAIKO_DEVNET
-                .clone_with_devnet_etna_timestamp(first_timestamp)
-                .context("invalid built-in devnet Etna activation")?,
-        ),
-        TAIKO_HOODI_DEVNET_CHAIN_ID => TAIKO_HOODI_DEVNET.clone(),
+        TAIKO_DEVNET_CHAIN_ID => devnet_etna_rules(chain_id, first_timestamp),
+        TAIKO_HOODI_DEVNET_CHAIN_ID => builtin_taiko_rules(chain_id)?,
         _ => bail!("Etna PoC supports only the built-in devnet profiles, not chain {chain_id}"),
     };
     Ok(TaikoEvmConfig::new(spec))
@@ -146,6 +141,7 @@ pub fn verify_range_input_acceptance(
     policy: &EtnaAcceptancePolicy,
 ) -> Result<B256> {
     verify_acceptance::<false>(input, source, execution_witnesses, config, policy)
+        .map(|(digest, _)| digest)
 }
 
 /// Applies the SGX signing policy to the same landing statement as [`verify_range_input_acceptance`].
@@ -162,15 +158,16 @@ pub fn verify_sgx_range_input_acceptance(
     policy: &EtnaAcceptancePolicy,
 ) -> Result<B256> {
     verify_acceptance::<true>(input, source, execution_witnesses, config, policy)
+        .map(|(digest, _)| digest)
 }
 
-fn verify_acceptance<const VERIFY_EMBEDDED_COMMITS: bool>(
+pub(super) fn verify_acceptance<const VERIFY_EMBEDDED_COMMITS: bool>(
     input: &ConsensusRangeInput<ExecutionWitness>,
     source: &InputDataSource,
     execution_witnesses: EtnaExecutionWitnesses<'_>,
     config: &TaikoEvmConfig,
     policy: &EtnaAcceptancePolicy,
-) -> Result<B256> {
+) -> Result<(B256, RangeState)> {
     let shared_state_nodes = execution_witnesses.shared_state_nodes;
     policy.chain.validate()?;
     ensure!(
@@ -247,7 +244,9 @@ fn verify_acceptance<const VERIFY_EMBEDDED_COMMITS: bool>(
         max_block_bytes: policy.max_block_bytes,
         max_commit_bytes: policy.max_commit_bytes,
     };
+    let mut state = execution_witnesses.range_state(&input.range.parent_execution_header)?;
     let digest = verify_owned_consensus::<VERIFY_EMBEDDED_COMMITS>(
+        &mut state,
         input,
         source,
         &context,
@@ -293,29 +292,18 @@ fn verify_acceptance<const VERIFY_EMBEDDED_COMMITS: bool>(
             !policy.signal_service_proxy.is_zero(),
             "missing trusted L2 SignalService proxy address"
         );
-        let execution = execution_witnesses
-            .blocks
-            .first()
-            .context("missing Etna switch-start witness")?;
-        let values = read_storage_batch_with_witness_resources(
-            parent.state_root,
-            &[
-                (
-                    policy.signal_service_proxy,
-                    U256::from_be_bytes(IMPLEMENTATION_SLOT.0),
-                ),
-                (
-                    policy.chain.staking,
-                    U256::from_be_bytes(IMPLEMENTATION_SLOT.0),
-                ),
-            ],
-            &execution.witness,
-            shared_state_nodes,
-        )?;
-        verify_implementation_word(values[0], switch.signal_service_implementation)?;
-        verify_implementation_word(values[1], switch.staking_implementation)?;
+        for (proxy, implementation) in [
+            (
+                policy.signal_service_proxy,
+                switch.signal_service_implementation,
+            ),
+            (policy.chain.staking, switch.staking_implementation),
+        ] {
+            let [word] = state.read_storage(parent.state_root, proxy, [IMPLEMENTATION_SLOT])?;
+            verify_implementation_word(word, implementation)?;
+        }
     }
-    Ok(digest)
+    Ok((digest, state))
 }
 
 fn protocol_u48(word: U256, field: &str) -> Result<u64> {

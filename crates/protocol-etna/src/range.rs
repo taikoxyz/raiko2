@@ -19,6 +19,7 @@ use etna_core::{comet::verify::header_hash, domain::DeploymentDomain, params::UI
 use tendermint::{Hash, block::Header as CometHeader};
 
 use crate::{
+    body::CheckedBody,
     projection::{
         ExecutionProjection, ProjectionContext, ProjectionError, TransactionInput,
         decode_anchor_number, project_envelope, verify_execution_header_round_trip,
@@ -32,8 +33,9 @@ use crate::{
 pub enum ExecutionTransactions<'a, T> {
     /// Require exact count, order and byte equality, including for an empty list.
     Supplied(&'a [T]),
-    /// Replay the original payloads without an independent list.
-    FromEnvelope,
+    /// Replay the original payloads from the body that the caller checked against this
+    /// `comet_header`. `comet_transactions` is unused.
+    FromBody(&'a CheckedBody<'a>),
 }
 
 /// The two supplied headers and their transaction sources at one height.
@@ -61,12 +63,24 @@ impl<'a, T: TransactionInput> RangeBlock<'a, T> {
                 txs,
                 context,
             ),
-            ExecutionTransactions::FromEnvelope => project_envelope(
+            ExecutionTransactions::FromBody(body) => project_envelope(
                 self.comet_header,
-                self.comet_transactions,
+                &body.transaction,
                 self.execution_header,
                 context,
+                Some(body.comet_hash),
+                || body.data_hash,
             ),
+        }
+    }
+
+    fn comet_hash(&self) -> Option<B256> {
+        if let ExecutionTransactions::FromBody(body) = self.execution_transactions {
+            return Some(body.comet_hash);
+        }
+        match header_hash(self.comet_header) {
+            Hash::Sha256(hash) => Some(hash.into()),
+            Hash::None => None,
         }
     }
 }
@@ -363,13 +377,12 @@ pub fn verify_range_projection<'a, T: TransactionInput>(
     let mut projections = Vec::new();
     let mut parent_comet_hash = context.parent_comet_hash;
     for (height, block) in (parent_height + 1..=context.last_height).zip(blocks) {
-        let Hash::Sha256(comet_hash) = header_hash(block.comet_header) else {
+        let Some(comet_hash) = block.comet_hash() else {
             return Err(RangeProjectionError::Projection {
                 height,
                 source: ProjectionError::CometHash,
             });
         };
-        let comet_hash = B256::from(comet_hash);
         let projection = block
             .project(&ProjectionContext {
                 domain: context.domain,

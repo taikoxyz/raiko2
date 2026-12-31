@@ -4,23 +4,34 @@ use crate::trie::StatelessTrie;
 use alloy_primitives::{Address, B256, U256};
 use evm2::{AccountInfo, bytecode::Bytecode, evm::Database};
 use reth_errors::ProviderError;
-use std::{collections::BTreeMap, format};
+use std::{borrow::Cow, cell::Cell, collections::BTreeMap, format};
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct AncestorHashes {
+pub(super) struct AncestorHashes<'a> {
     start_block_number: u64,
-    hashes: Vec<B256>,
+    hashes: Cow<'a, [B256]>,
+    oldest_read: Option<&'a Cell<u64>>,
 }
 
-impl AncestorHashes {
-    pub(super) const fn new(start_block_number: u64, hashes: Vec<B256>) -> Self {
+impl<'a> AncestorHashes<'a> {
+    pub(super) fn new(start_block_number: u64, hashes: impl Into<Cow<'a, [B256]>>) -> Self {
         Self {
             start_block_number,
-            hashes,
+            hashes: hashes.into(),
+            oldest_read: None,
         }
     }
 
-    fn get(&self, block_number: u64) -> Option<B256> {
+    /// Lowers `oldest_read` to each block number that is looked up.
+    pub(super) const fn recording(mut self, oldest_read: &'a Cell<u64>) -> Self {
+        self.oldest_read = Some(oldest_read);
+        self
+    }
+
+    pub(super) fn get(&self, block_number: u64) -> Option<B256> {
+        if let Some(oldest) = self.oldest_read {
+            oldest.set(oldest.get().min(block_number));
+        }
         let index = usize::try_from(block_number.checked_sub(self.start_block_number)?).ok()?;
         self.hashes.get(index).copied()
     }
@@ -43,7 +54,7 @@ where
 {
     /// Contiguous window of ancestor block hashes used to service the `BLOCKHASH` opcode.
     /// The window's contiguity is verified by the caller against the parent chain.
-    block_hashes: AncestorHashes,
+    block_hashes: AncestorHashes<'a>,
     /// Map of code hashes to bytecode.
     /// Used to fetch contract code needed during execution.
     bytecode: BTreeMap<B256, Bytecode>,
@@ -88,7 +99,7 @@ where
     pub(super) const fn new(
         trie: &'a T,
         bytecode: BTreeMap<B256, Bytecode>,
-        ancestor_hashes: AncestorHashes,
+        ancestor_hashes: AncestorHashes<'a>,
     ) -> Self {
         Self {
             trie,

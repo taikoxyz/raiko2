@@ -5,6 +5,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+bincode = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 etna-core.workspace = true
@@ -29,8 +30,10 @@ tendermint = { version = "0.40", default-features = false }
 anyhow = "=1.0.102"
 flate2 = { workspace = true, features = ["zlib"] }
 reth-ethereum-primitives.workspace = true
+reth-primitives-traits.workspace = true
 
 [dev-dependencies]
+bincode.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 k256 = { workspace = true, features = ["ecdsa"] }
@@ -41,7 +44,6 @@ tendermint-proto = { version = "0.40", default-features = false }
 alloy-trie.workspace = true
 reth-evm.workspace = true
 evm2.workspace = true
-reth-primitives-traits.workspace = true
 reth-trie-common.workspace = true
 raiko2-primitives = { path = "../primitives", features = ["chain-spec-json", "kzg-host"] }
 alloy-signer = { version = "2.0", default-features = false }
@@ -50,5 +52,5 @@ risc0-ethereum-trie.workspace = true
 
 [features]
 default = []
-etna-wire = ["dep:serde", "dep:serde_json"]
+etna-wire = ["dep:bincode", "dep:serde", "dep:serde_json"]
 bench = []

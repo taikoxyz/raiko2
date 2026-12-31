@@ -131,6 +131,8 @@ enum Candidate {
     Invalid,
     SameAsFallback,
     FullWidthHeight,
+    /// The system call at each block start reads the hash of the third block before it.
+    ReadsBlockhash,
 }
 
 struct FixtureContext {
@@ -336,6 +338,7 @@ impl Fixture {
                 code.push(0x17); // OR preserves the real low height but adds an invalid high bit.
                 code
             }
+            Candidate::ReadsBlockhash => vec![0x60, 3, 0x43, 0x03, 0x40, 0x50, 0x43],
             _ => vec![0x43], // NUMBER is stored by actual block-start EVM execution.
         };
         code.push(0x7f);
@@ -614,10 +617,16 @@ fn native_consensus_binds_missing_flags_and_authenticates_inherited_anchors() {
 }
 
 #[test]
-fn native_consensus_rejects_missing_interior_l2_state() {
-    let mut fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
-    fixture.execution.witnesses[1].witness.state.clear();
-    assert!(fixture.verify().is_err());
+fn native_consensus_needs_the_l2_state_before_the_range_but_computes_the_interior_state() {
+    for (block, needed) in [(0, true), (1, false), (2, false)] {
+        let mut fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
+        let expected = fixture.verify().unwrap();
+        fixture.execution.witnesses[block].witness.state.clear();
+        match fixture.verify() {
+            Ok(digest) => assert!(!needed && digest == expected),
+            Err(error) => assert!(needed, "{error:#}"),
+        }
+    }
 }
 
 // Rebuild only the terminal Comet body/header/QC after modifying its embedded LastCommit.

@@ -7,16 +7,17 @@ use alloy_consensus::Header;
 use alloy_eips::eip2718::{Decodable2718, Encodable2718};
 use alloy_primitives::{Bytes, B256, U256};
 use anyhow::{ensure, Context, Result};
-use raiko2_primitives::{ExecutionWitness, WitnessHeader, WitnessStateNode};
-use raiko2_primitives_shasta::{proposal_ancestor_header_window, ANCESTOR_HEADER_WINDOW_LIMIT};
+use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
+use raiko2_primitives_shasta::ANCESTOR_HEADER_WINDOW_LIMIT;
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
     projection::{ExecutionProjection, TransactionInput},
     range::{RangeBlock, RangeProjectionContext},
     statement::LandStatement,
 };
-use raiko2_stateless::{validate_block_with_pooled_witness, BlockWitness, WitnessCodePool};
+use raiko2_stateless::{validate_range_block, BlockHistory, RangeState, WitnessCodePool};
 use reth_ethereum_primitives::{Block, BlockBody, TransactionSigned};
+use reth_primitives_traits::{SealedBlock, SealedHeader};
 
 /// A single block's execution witness in an Etna range.
 #[derive(Clone, Debug)]
@@ -47,13 +48,24 @@ pub enum EtnaCodeFrames<'a> {
 pub struct EtnaExecutionWitnesses<'a> {
     /// One state and code witness per covered block, in order, with empty `headers`.
     pub blocks: &'a [Raiko2EtnaExecutionWitness],
-    /// Full headers before the authenticated parent, oldest first. Together with the parent
-    /// these cover the last 256 blocks, or every block since genesis if fewer exist.
+    /// Full headers immediately before the authenticated parent, oldest first, at most 255. The
+    /// replay fails if a transaction reads the hash of an earlier block in the `BLOCKHASH` window.
     pub ancestor_headers: &'a [Header],
     /// State nodes shared across execution and consensus witnesses.
     pub shared_state_nodes: &'a [WitnessStateNode],
     /// Code frames authenticated by the code hashes read from each block's state.
     pub shared_codes: EtnaCodeFrames<'a>,
+}
+
+impl EtnaExecutionWitnesses<'_> {
+    /// The state before the first block, with the nodes of the whole range.
+    pub(super) fn range_state(&self, parent_execution_header: &Header) -> Result<RangeState> {
+        Ok(RangeState::new(
+            parent_execution_header.state_root,
+            self.blocks.iter().map(|block| &block.witness),
+            self.shared_state_nodes,
+        )?)
+    }
 }
 
 /// Authenticates the Etna projection and strictly executes every matched block.
@@ -91,6 +103,32 @@ pub fn verify_blob_range_statement_execution(
     execution_witnesses: EtnaExecutionWitnesses<'_>,
     config: &TaikoEvmConfig,
 ) -> Result<B256> {
+    verify_execution(
+        &mut execution_witnesses.range_state(parent_execution_header)?,
+        source,
+        blocks,
+        context,
+        statement,
+        parent_execution_header,
+        l1_anchor_proof,
+        execution_witnesses,
+        config,
+    )
+}
+
+/// Also leaves the nodes of all roots before the last block's in `state`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_execution(
+    state: &mut RangeState,
+    source: &InputDataSource,
+    blocks: &[RangeBlock<'_, impl TransactionInput>],
+    context: &RangeProjectionContext,
+    statement: &LandStatement<'_>,
+    parent_execution_header: &Header,
+    l1_anchor_proof: L1AnchorProof<'_>,
+    execution_witnesses: EtnaExecutionWitnesses<'_>,
+    config: &TaikoEvmConfig,
+) -> Result<B256> {
     ensure!(
         U256::from(config.chain_spec().inner.chain().id()) == context.domain.l2_chain_id,
         "Etna execution config chain differs from the authenticated deployment"
@@ -104,6 +142,7 @@ pub fn verify_blob_range_statement_execution(
         l1_anchor_proof,
     )?;
     replay_projected_blocks(
+        state,
         blocks,
         &projected,
         parent_execution_header,
@@ -134,6 +173,7 @@ fn decode_committed_transactions(
 }
 
 fn replay_projected_blocks(
+    state: &mut RangeState,
     blocks: &[RangeBlock<'_, impl TransactionInput>],
     projected: &[ExecutionProjection<'_>],
     parent_execution_header: &Header,
@@ -156,32 +196,15 @@ fn replay_projected_blocks(
             .all(|block| block.witness.headers.is_empty()),
         "Etna execution witnesses must use only the shared ancestor history"
     );
-    let expected = usize::try_from(parent_execution_header.number)
-        .unwrap_or(usize::MAX)
-        .min(ANCESTOR_HEADER_WINDOW_LIMIT - 1);
     ensure!(
-        execution_witnesses.ancestor_headers.len() == expected,
-        "Etna requires {expected} ancestor headers before the authenticated parent"
+        execution_witnesses.ancestor_headers.len() < ANCESTOR_HEADER_WINDOW_LIMIT,
+        "too many Etna ancestor headers"
     );
-    let mut ancestors = Vec::with_capacity(expected + 1 + blocks.len());
-    ancestors.extend(
-        execution_witnesses
-            .ancestor_headers
-            .iter()
-            .cloned()
-            .map(WitnessHeader::from_header),
-    );
-    ancestors.push(WitnessHeader::from_header_with_hash(
-        parent_execution_header.clone(),
-        authenticated_parent_hash,
-    ));
-    ensure!(
-        ancestors
-            .windows(2)
-            .all(|pair| pair[0].number.checked_add(1) == Some(pair[1].number)
-                && pair[0].hash == pair[1].parent_hash),
-        "Etna ancestor history must be contiguous and linked to the authenticated parent"
-    );
+    let mut history = BlockHistory::new(
+        SealedHeader::new(parent_execution_header.clone(), authenticated_parent_hash),
+        execution_witnesses.ancestor_headers,
+    )
+    .context("Etna ancestor history must be linked to the authenticated parent")?;
 
     let (EtnaCodeFrames::Raw(codes) | EtnaCodeFrames::Sp1(codes)) =
         execution_witnesses.shared_codes;
@@ -198,9 +221,15 @@ fn replay_projected_blocks(
         EtnaCodeFrames::Sp1(frames) => WitnessCodePool::from_sp1_frames(frames)?,
     };
     let chain_spec = config.chain_spec();
-    for ((block, projection), execution) in
-        blocks.iter().zip(projected).zip(execution_witnesses.blocks)
+    for (index, ((block, projection), execution)) in blocks
+        .iter()
+        .zip(projected)
+        .zip(execution_witnesses.blocks)
+        .enumerate()
     {
+        if index + 1 == blocks.len() {
+            state.expect_last_block();
+        }
         let header = block.execution_header;
         ensure!(
             chain_spec.is_etna_active(header.timestamp),
@@ -218,27 +247,18 @@ fn replay_projected_blocks(
                 withdrawals: Some(Default::default()),
             },
         };
-        let verified_hash = validate_block_with_pooled_witness(
+        // The projection hashed this same header.
+        let supplied = SealedBlock::new_unchecked(supplied, projection.execution_hash());
+        validate_range_block(
             supplied,
-            BlockWitness {
-                witness: &execution.witness,
-                shared_state_nodes: execution_witnesses.shared_state_nodes,
-                code_pool: &code_pool,
-                code_indices: &execution.code_indices,
-            },
-            proposal_ancestor_header_window(&ancestors),
+            state,
+            &mut history,
+            &execution.witness.codes,
+            (&code_pool, &execution.code_indices),
             chain_spec,
             config,
         )
         .with_context(|| format!("strict Etna execution failed at height {}", header.number))?;
-        ensure!(
-            verified_hash == projection.execution_hash(),
-            "Etna verified execution hash differs from the committed projection"
-        );
-        ancestors.push(WitnessHeader::from_header_with_hash(
-            header.clone(),
-            verified_hash,
-        ));
     }
     Ok(())
 }

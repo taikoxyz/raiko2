@@ -1,4 +1,7 @@
-use super::{RlpTrie, SparseState, TriePaths, TrieUpdate, leaf_item};
+use super::{
+    NodeIndex, RepeatedReads, RlpTrie, SparseState, TriePaths, TrieUpdate, leaf_item,
+    storage_paths::MAX_CHAIN_LEN,
+};
 use crate::trie::StatelessTrie;
 use alloy_consensus::TrieAccount;
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256, map::B256Map};
@@ -9,6 +12,15 @@ use std::collections::BTreeMap;
 
 fn key(slot: u64) -> B256 {
     keccak256(B256::from(U256::from(slot)))
+}
+
+pub(super) fn index(nodes: &B256Map<Bytes>) -> NodeIndex {
+    let mut index = nodes
+        .iter()
+        .map(|(hash, node)| (*hash, node.clone()))
+        .collect::<NodeIndex>();
+    index.end_witness();
+    index
 }
 
 fn fixture(count: u64, slots: u64) -> (SparseState, RlpTrie<U256>, Vec<Address>) {
@@ -209,16 +221,18 @@ fn a_writer_needs_only_the_nodes_it_opens() {
     .collect::<Vec<_>>();
     let apply = |source: &B256Map<Bytes>| {
         let mut paths = TriePaths::default();
-        let mut created = Vec::new();
         let update = TrieUpdate {
             paths: &mut paths,
-            source,
-            created: &mut created,
+            source: &index(source),
+            created: None,
         };
         update.apply(root, &writes).map(|root| (root, paths.nodes))
     };
 
-    let mut source = sparse.nodes.borrow().by_digest.clone();
+    let mut source = B256Map::default();
+    for (hash, node) in sparse.nodes.borrow().by_digest.iter() {
+        source.insert(hash, node.clone());
+    }
     let (updated, opened) = apply(&source).unwrap();
     assert!(opened.len() < storage.size());
     storage.insert(key(8), U256::from(99));
@@ -450,11 +464,9 @@ fn partial_witness_distinguishes_absence_from_a_missing_path() {
     };
     let (mut partial, _) = SparseState::new(&witness, root).unwrap();
     assert_eq!(partial.storage(address, U256::ZERO).unwrap(), U256::ONE);
-    assert!(
-        partial
-            .storage_batch_from_witness(keccak256(address), [key(0), key(1)].into_iter())
-            .is_err()
-    );
+    let storage_root = partial.storage_root_at(root, keccak256(address)).unwrap();
+    let mut both = RepeatedReads::new([key(0), key(1)]);
+    assert!(partial.storage_again(storage_root, &mut both).is_err());
     assert!(partial.storage(address, U256::ONE).is_err());
     // Slot zero is proven for the first account only, even on a retry.
     for _ in 0..2 {
@@ -479,14 +491,15 @@ fn inline_branch_and_leaves_match_full_trie_before_and_after_collapse() {
     full.insert(a, U256::ONE);
     full.insert(b, U256::from(2));
     let root = full.inner.hash();
-    let source = full
-        .rlp_nodes()
-        .into_iter()
-        .map(|node| (keccak256(&node), node))
-        .collect();
+    let nodes = full.rlp_nodes().into_iter();
+    let source = index(&nodes.map(|node| (keccak256(&node), node)).collect());
     assert_eq!(
         paths
-            .read_batch(root, [b, a, b, B256::repeat_byte(1)].into_iter(), &source)
+            .read_again(
+                root,
+                &mut RepeatedReads::new([b, a, b, B256::repeat_byte(1)]),
+                &source
+            )
             .unwrap(),
         [U256::from(2), U256::ONE, U256::from(2), U256::ZERO]
     );
@@ -524,10 +537,11 @@ fn reads_match_a_full_trie_wherever_the_keys_diverge() {
         let probes = keys
             .into_iter()
             .chain((0..128).map(|i| with_nibble(keys[i / 64], i % 64, 2)));
+        let mut reads = RepeatedReads::new(probes.clone());
         let batch = TriePaths::default()
-            .read_batch(full.inner.hash(), probes.clone(), &source)
+            .read_again(full.inner.hash(), &mut reads, &source)
             .unwrap();
-        for (probe, batched) in probes.zip(batch) {
+        for (probe, &batched) in probes.zip(batch) {
             let expected = full.get(probe).unwrap();
             assert_eq!(
                 TriePaths::default()
@@ -661,9 +675,11 @@ fn batch_shares_branches_and_preserves_mixed_reads_in_request_order() {
         .collect::<Vec<_>>();
     #[cfg(feature = "mpt-metrics")]
     let single = sparse.clone();
-    let actual = sparse
-        .storage_batch_from_witness(keccak256(accounts[0]), slots.clone().map(key))
+    let storage_root = sparse
+        .storage_root_at(sparse.state_root, keccak256(accounts[0]))
         .unwrap();
+    let mut reads = RepeatedReads::new(slots.clone().map(key));
+    let actual = sparse.storage_again(storage_root, &mut reads).unwrap();
     assert_eq!(actual, expected);
     #[cfg(feature = "mpt-metrics")]
     {
@@ -708,7 +724,7 @@ fn cached_branch_validates_the_selected_child_lazily() {
     let mut paths = TriePaths::default();
     assert_eq!(
         paths
-            .read_batch(hash, [absent, absent].into_iter(), &source)
+            .read_again(hash, &mut RepeatedReads::new([absent; 2]), &source)
             .unwrap(),
         [U256::ZERO; 2]
     );
@@ -716,9 +732,158 @@ fn cached_branch_validates_the_selected_child_lazily() {
         let err = paths.read::<U256>(hash, slot, &source).unwrap_err();
         assert_eq!(
             paths
-                .read_batch(hash, [absent, slot].into_iter(), &source)
+                .read_again(hash, &mut RepeatedReads::new([absent, slot]), &source)
                 .unwrap_err(),
             (slot, err)
         );
+    }
+}
+
+/// Reads the same keys at root after root while the trie grows, shrinks and changes shape around
+/// them. Some reads fail in between, which must not leave stale values behind.
+#[test]
+fn repeated_reads_match_a_full_trie_at_every_root() {
+    let mut seed = 7u64;
+    let mut random = |limit: u64| {
+        seed = u64::from_be_bytes(keccak256(seed.to_be_bytes())[..8].try_into().unwrap());
+        seed % limit
+    };
+    for case in 0..150 {
+        // Keys that part at different depths. Short values make nodes that are embedded.
+        let key = |i: u64| {
+            let mut key = B256::with_last_byte((i % 4) as u8);
+            key[0] = (i / 4 % 4) as u8 * if case % 2 == 0 { 0x11 } else { 1 };
+            key[31 - (i / 16) as usize * 10] |= 0x80;
+            key
+        };
+        let mut reads = RepeatedReads::new((0..64).step_by(1 + case % 3).map(key));
+        let mut full = RlpTrie::default();
+        let mut source = B256Map::default();
+        let mut paths = TriePaths::default();
+        for _ in 0..12 {
+            for _ in 0..random(12) {
+                let key = key(random(64));
+                match random(3) {
+                    0 => {
+                        full.inner.remove(key);
+                    }
+                    1 => full.insert(key, U256::from(1 + random(3))),
+                    _ => full.insert(key, U256::from(random(3)) << 200 | U256::ONE),
+                }
+            }
+            let root = full.inner.hash();
+            let nodes = full.rlp_nodes();
+            source.extend(nodes.iter().map(|node| (keccak256(node), node.clone())));
+
+            if !nodes.is_empty() && random(4) == 0 {
+                let missing = keccak256(&nodes[random(nodes.len() as u64) as usize]);
+                let mut partial = source.clone();
+                partial.remove(&missing);
+                if let Ok(values) = paths.read_again(root, &mut reads.clone(), &index(&partial)) {
+                    let expected = paths
+                        .read_again(root, &mut reads.clone(), &index(&source))
+                        .unwrap()
+                        .to_vec();
+                    assert_eq!(values, expected);
+                } else {
+                    let _ = paths.read_again(root, &mut reads, &index(&partial));
+                }
+            }
+
+            let values = paths.read_again(root, &mut reads, &index(&source)).unwrap();
+            for (i, &value) in (0..64).step_by(1 + case % 3).zip(values) {
+                assert_eq!(value, full.get(key(i)).unwrap().unwrap_or_default());
+            }
+        }
+    }
+}
+
+/// Whoever chooses the state can grind nodes whose hashes share a prefix.
+#[test]
+fn colliding_hashes_stay_apart_in_the_node_index() {
+    let hash = |i: u64| {
+        let mut hash = B256::repeat_byte(0xab);
+        // Half of the hashes share the first word, which selects the chain.
+        if i.is_multiple_of(2) {
+            hash[..8].copy_from_slice(&i.to_le_bytes());
+        }
+        hash[24..].copy_from_slice(&i.to_be_bytes());
+        hash
+    };
+    let node = |i: u64| Bytes::from(i.to_be_bytes().to_vec());
+    let count = 40 * u64::from(MAX_CHAIN_LEN);
+    for capacity in [0, 1, 1000] {
+        let mut index = NodeIndex::with_capacity(capacity);
+        for i in 0..count {
+            assert_eq!(index.get(&hash(i)), None);
+            index.insert(hash(i), node(i));
+        }
+        index.end_witness();
+        for i in 0..count {
+            assert_eq!(index.get(&hash(i)), Some(&node(i)), "{capacity} {i}");
+        }
+        assert_eq!(index.get(&hash(count)), None);
+        assert_eq!(index.get(&hash(count + 1)), None);
+        assert_eq!(index.iter().count() as u64, count);
+    }
+    assert_eq!(NodeIndex::default().get(&B256::ZERO), None);
+}
+
+#[test]
+fn a_later_block_needs_no_witness_node_that_an_earlier_one_created() {
+    let (full, _, addresses) = fixture(3, 16);
+    let hash = keccak256(addresses[0]);
+    let change = |value| {
+        HashedPostState::default()
+            .with_accounts([(hash, Some(Account::default()))])
+            .with_storages([(hash, HashedStorage::from_iter([(key(3), value)]))])
+    };
+    let original = full.state_root;
+    let mut blocks = full.clone();
+    let first = blocks.calculate_state_root(change(U256::MAX)).unwrap();
+    // A witness for both blocks holds the nodes of both parents.
+    let mut state = blocks.materialized_witness_state_nodes();
+    for (_, node) in blocks.nodes.borrow_mut().index().iter() {
+        state.push(WitnessStateNode::from_bytes(node.clone()));
+    }
+    let witness = ExecutionWitness {
+        state,
+        ..Default::default()
+    };
+
+    let run = |witness: &ExecutionWitness| {
+        let (mut blocks, _) = SparseState::new(witness, original).unwrap();
+        assert_eq!(
+            blocks.calculate_state_root(change(U256::MAX)).unwrap(),
+            first
+        );
+        blocks.expect_last_transition();
+        let second = blocks.calculate_state_root(change(U256::from(5))).unwrap();
+        // Nothing can read the state after the last block.
+        assert!(blocks.storage(addresses[0], U256::from(3)).is_err());
+        assert!(blocks.account(addresses[0]).is_err());
+        (second, blocks.materialized_witness_state_nodes())
+    };
+    let (root, required) = run(&witness);
+    assert!(required.len() < witness.state.len() / 2);
+    let mut state = required.clone();
+    let pruned = ExecutionWitness {
+        state: required,
+        ..Default::default()
+    };
+    assert_eq!(run(&pruned), (root, state.clone()));
+    // Every remaining node is necessary.
+    let last = state.pop().unwrap();
+    for i in 0..=state.len() {
+        let mut state = state.clone();
+        if i < state.len() {
+            state[i] = last.clone();
+        }
+        let witness = ExecutionWitness {
+            state,
+            ..Default::default()
+        };
+        let (mut blocks, _) = SparseState::new(&witness, original).unwrap();
+        assert!(blocks.calculate_state_root(change(U256::MAX)).is_err());
     }
 }

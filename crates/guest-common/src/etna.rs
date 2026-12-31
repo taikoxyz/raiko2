@@ -18,7 +18,7 @@ mod input;
 pub use input::{verify_range_input_consensus, verify_range_input_execution};
 
 use alloy_consensus::Header;
-use alloy_eips::eip4844::{Blob, BYTES_PER_BLOB};
+use alloy_eips::eip4844::BYTES_PER_BLOB;
 use alloy_primitives::B256;
 use anyhow::{ensure, Context, Result};
 use flate2::{Decompress, FlushDecompress, Status};
@@ -34,7 +34,7 @@ use raiko2_protocol_etna::{
     range::{verify_range_statement_projection, RangeBlock, RangeProjectionContext},
     statement::LandStatement,
 };
-use taiko_client_protocol::shasta::BlobCoder;
+use raiko2_protocol_shasta::shasta::decode_blob;
 
 const MAX_BLOBS: usize = 6;
 const PAYLOAD_BYTES_PER_BLOB: usize = BYTES_PER_BLOB * 127 / 128 - 4;
@@ -55,21 +55,20 @@ fn decode_blob_payload(blobs: &[Vec<u8>]) -> Result<Vec<u8>> {
 
     let mut payload = Vec::with_capacity(blobs.len() * PAYLOAD_BYTES_PER_BLOB);
     for (index, raw) in blobs.iter().enumerate() {
-        let blob: &Blob = raw.as_slice().try_into().with_context(|| {
+        let blob = raw.as_slice().try_into().with_context(|| {
             format!("Etna blob {index} has invalid length, expected {BYTES_PER_BLOB} bytes")
         })?;
-        // BlobCoder checks the reserved bits after the first field element.
+        // The decoder checks the reserved bits after the first field element.
         ensure!(
-            blob[0] & 0xc0 == 0,
+            raw[0] & 0xc0 == 0,
             "Etna blob {index} has invalid first field element"
         );
-        let chunk = BlobCoder::decode_blob(blob)
+        let len = decode_blob(blob, &mut payload)
             .with_context(|| format!("invalid Etna blob encoding at index {index}"))?;
         ensure!(
-            index + 1 == blobs.len() || chunk.len() == PAYLOAD_BYTES_PER_BLOB,
+            index + 1 == blobs.len() || len == PAYLOAD_BYTES_PER_BLOB,
             "nonfinal Etna blob {index} is not full"
         );
-        payload.extend_from_slice(&chunk);
     }
     Ok(payload)
 }
@@ -321,6 +320,8 @@ pub fn verify_blob_range_statement_projection<'a>(
 mod sp1;
 #[cfg(any(test, feature = "etna-wire"))]
 pub mod wire;
+#[cfg(all(any(test, feature = "etna-wire"), not(target_os = "zkvm")))]
+pub use sp1::sp1_range_input;
 #[cfg(any(test, feature = "etna-wire"))]
 pub use sp1::{verify_sp1_range, SP1_ETNA_MAX_BLOCKS};
 

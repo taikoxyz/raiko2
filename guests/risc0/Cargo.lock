@@ -4088,6 +4088,7 @@ dependencies = [
  "raiko2-protocol-shasta",
  "raiko2-stateless",
  "reth-ethereum-primitives",
+ "reth-primitives-traits",
  "tendermint",
 ]
 
@@ -4180,6 +4181,7 @@ dependencies = [
  "serde",
  "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "tendermint",
+ "tendermint-proto",
  "thiserror 2.0.24",
 ]
 

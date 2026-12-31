@@ -355,7 +355,7 @@
 +            let commit = sign_commit(&block.comet.header, id, &self.sets[index], 1, signers);
              previous = Some(commit.clone());
              self.all_commits.push(commit);
-             self.originals.push(raw);
+             self.originals.push(raw.into());
 --- a/crates/guest-common/src/etna/tests/execution/consensus/owned/acceptance.rs
 +++ b/crates/guest-common/src/etna/tests/execution/consensus/owned/acceptance.rs
 @@ -393,7 +393,60 @@

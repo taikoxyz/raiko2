@@ -48,11 +48,15 @@ class MeasureTests(unittest.TestCase):
         return zisk.measure(self.work, self.elf, "0x" + PI.hex(), run or self.run_tool)
 
     def test_pair_by_worker_count(self):
-        for frame in (FRAME, (8).to_bytes(8, "little") + b"EP12abcd"):
+        for frame, encoding in (
+            (FRAME, "EP12"),
+            (FRAME.replace(b"EP12", b"EP10"), "EP10"),
+            ((8).to_bytes(8, "little") + b"EP12abcd", "EP12"),
+        ):
             self.packet.write_bytes(frame)
             self.assertEqual(self.measure(), {
                 "zisk_input_sha256": hashlib.sha256(frame).hexdigest(),
-                "encoding": "EP12",
+                "encoding": encoding,
                 "steps": 42,
                 "estimated_stark_seconds": {"1": 3, "16": 1.5},
             })

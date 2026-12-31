@@ -42,9 +42,10 @@ def _encoding(packet: Path) -> str:
     with packet.open("rb") as source:
         length = int.from_bytes(source.read(8), "little")
         padding = -length % 8
-        # The exporter falls back to ETN9 if the aligned packet exceeds the budget.
+        # The magic of the private SP1 packet depends on the exporter's revision. Every exporter
+        # falls back to ETN9 if the aligned packet exceeds the budget.
         magic = source.read(4)
-        if not 4 <= length <= 512 * 1024**2 or magic not in (b"EP12", b"ETN9"):
+        if not 4 <= length <= 512 * 1024**2 or magic not in (b"EP10", b"EP12", b"ETN9"):
             raise ValueError("invalid ZisK input")
         source.seek(8 + length)
         if packet.stat().st_size != 8 + length + padding or source.read(8) != bytes(padding):

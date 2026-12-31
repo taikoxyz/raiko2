@@ -40,7 +40,8 @@ the built `zisk-etna-range`.
 
 The same SP1 invocation checks the journal and exports its private input for
 ZisK. Compare runs within the same `zisk.encoding` group. The exporter normally
-uses EP12 but falls back to ETN9 when alignment exceeds the packet budget.
+uses the private SP1 encoding of its source, which is EP10 at the revision linked above
+and EP12 in this checkout. It falls back to ETN9 when alignment exceeds the packet budget.
 The runner checks the 32-byte public value and all unused output words
 before estimating. The timeout is 600 seconds per command by default. Adjust it
 with `--timeout`. Errors exit nonzero with no measurement on stdout. Track failures

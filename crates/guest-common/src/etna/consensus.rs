@@ -4,7 +4,7 @@ use super::{execution::verify_execution, EtnaExecutionWitnesses, L1AnchorProof};
 use alethia_reth_block::config::TaikoEvmConfig;
 use alloy_consensus::Header;
 use alloy_primitives::{bytes::Bytes, Address, B256, U256};
-use anyhow::{ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use etna_core::{
     comet::{
         codec::decode_canonical_commit,
@@ -478,7 +478,7 @@ fn authenticate_bodies<'a, T: TransactionInput, const VERIFY_EMBEDDED_COMMITS: b
             });
             continue;
         }
-        let (raw_block, mut decoded) = decode_and_verify_body_at_start(raw, height, origin_height)
+        let (raw_block, decoded) = decode_and_verify_body_at_start(raw, height, origin_height)
             .context("Etna original body mismatch")?;
         ensure!(
             decoded.header == *header
@@ -499,11 +499,13 @@ fn authenticate_bodies<'a, T: TransactionInput, const VERIFY_EMBEDDED_COMMITS: b
                 .map(|slot| matches!(slot, CommitSig::BlockIdFlagCommit { .. }))
                 .collect()
         });
+        let [envelope] = <[Vec<u8>; 1]>::try_from(decoded.data)
+            .map_err(|_| anyhow!("Etna block must hold exactly one envelope"))?;
         bodies.push(Body {
             checked: CheckedBody {
                 comet_hash: B256::from_slice(header_hash(header).as_bytes()),
                 data_hash: decoded.header.data_hash.context("missing Etna data hash")?,
-                transaction: decoded.data.pop().context("missing Etna envelope")?.into(),
+                transaction: envelope.into(),
                 committed,
             },
             last_commit: decoded.last_commit,

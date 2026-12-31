@@ -1170,6 +1170,23 @@ fn sp1_input_keeps_the_ancestors_that_a_block_reads() {
 }
 
 #[test]
+fn a_block_with_a_second_transaction_is_rejected() {
+    for (at, accepted) in [(None, true), (Some(0), false), (Some(1), false)] {
+        let mut fixture = fixture_with_context(3, &[]);
+        let block = &mut fixture.execution.authenticated.range.blocks[1];
+        if let Some(at) = at {
+            block.comet.data.insert(at, vec![1]);
+        }
+        block.comet.header.data_hash = Some(data_hash(&block.comet.data));
+        independent_reseal_suffix(&mut fixture, 1);
+        let request = qc_request(&fixture, 0);
+        let sp1 = verify_sp1_range(request.encode().unwrap());
+        assert_eq!(sp1.is_ok(), accepted, "{at:?}: {sp1:?}");
+        assert_eq!(sgx_digest(&request).is_ok(), accepted);
+    }
+}
+
+#[test]
 fn blockhash_is_zero_beyond_256_blocks_although_the_range_knows_the_hash() {
     UNSETTLED_LIMIT.set(258);
     let context = FixtureContext {

@@ -32,29 +32,42 @@ code and trie node frames can use the extra space. The guest keeps these frames
 as slices of the input buffer. It hashes each node and verifies the code hashes
 during execution.
 
-After native verification the CLI consumes the request to encode private
-`EP10` stdin. The external `ETN9` format and SGX requests stay unchanged.
-The range guest accepts `EP10` and `ETN9`. Recreate private `ETP9` inputs
-from the saved `ETN9` packet with the matching CLI. The Rust method
-`Raiko2EtnaRequest::encode_sp1` now takes ownership so it can move the
-original bytes out of the metadata without cloning the witness.
+After native verification the CLI calls `sp1_range_input`, which verifies the
+request like the guest and encodes private `EP12` stdin. The external `ETN9`
+format and SGX requests stay unchanged. The range guest accepts `EP12` and
+`ETN9`. Recreate private inputs with an older magic from the saved `ETN9` packet
+with the matching CLI.
 
-For a fixed statement and child, switching from `ETP9` to `EP10` preserves
-the range journal. The range program ID changes, so the wrapper journal
-also changes. Register the new range ID with the matching wrapper ID before
-deployment and regenerate proofs produced with the previous range key.
+For a fixed statement and child, the private format does not change the range
+journal. The range program ID changes, so the wrapper journal also changes.
+Register the new range ID with the matching wrapper ID before deployment and
+regenerate proofs produced with the previous range key.
 
-`EP10` starts with the four magic bytes and the little-endian u32 length of
-the JSON metadata, including space padding to eight bytes. The schema stays
-v9 with `original_blocks` and `tx_data_from_blob` set to empty arrays. The
-guest reads one original Comet block per range block, in height order, then
-one blob per commitment, in commitment order. Each frame stores its byte
-length as a little-endian u32 followed by the exact bytes and enough zeroes
-to round the whole frame up to eight bytes. The guest checks the lengths
-and padding, then applies the same consensus, DA and execution checks.
+`EP12` leaves out what the guest does not read:
 
-Aligned code frames and trie nodes follow. The guest checks each length and
-the zero padding, hashes only the original bytes and decodes them with evm2.
+- `witness.keys` and `witness.state_indices`. The guest finds every trie node by
+  its hash in one index for the whole range.
+- Trie nodes that no block reads, and nodes that the guest computes itself when
+  it executes an earlier block. The packet keeps the whole pool if an L1 opening
+  refers to it by index.
+- Ancestor headers before the oldest one whose hash a block reads. The header
+  before the parent always stays, because the base fee depends on its timestamp.
+
+A missing node or header can only make the guest reject the input.
+
+`EP12` starts with the four magic bytes and the little-endian u32 length of the
+metadata. The metadata is bincode with fixed-width little-endian integers.
+Execution headers are RLP, Comet headers are protobuf, and `original_blocks` and
+`tx_data_from_blob` are empty. Zeroes pad it to eight bytes and do not count
+toward its length. The guest reads one original Comet block per range block, in
+height order, then one blob per commitment, in commitment order. Each frame
+stores its byte length as a little-endian u32 followed by the exact bytes and
+enough zeroes to round the whole frame up to eight bytes. The guest checks the
+lengths and padding, then applies the same consensus, DA and execution checks.
+
+Aligned code frames follow, and trie nodes fill the rest of the packet. The guest
+checks each length and the zero padding, hashes only the original bytes and
+decodes them with evm2.
 If the aligned packet exceeds the metadata or packet limit, the CLI falls back
 to the ordinary v9 encoding under its original limits.
 

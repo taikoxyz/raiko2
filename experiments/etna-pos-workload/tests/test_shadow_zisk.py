@@ -11,7 +11,7 @@ import zisk
 
 PI = bytes(range(32))
 PUBLIC = PI + bytes(224)
-FRAME = (5).to_bytes(8, "little") + b"EP10!" + bytes(3)
+FRAME = (5).to_bytes(8, "little") + b"EP12!" + bytes(3)
 
 
 class MeasureTests(unittest.TestCase):
@@ -48,11 +48,11 @@ class MeasureTests(unittest.TestCase):
         return zisk.measure(self.work, self.elf, "0x" + PI.hex(), run or self.run_tool)
 
     def test_pair_by_worker_count(self):
-        for frame in (FRAME, (8).to_bytes(8, "little") + b"EP10abcd"):
+        for frame in (FRAME, (8).to_bytes(8, "little") + b"EP12abcd"):
             self.packet.write_bytes(frame)
             self.assertEqual(self.measure(), {
                 "zisk_input_sha256": hashlib.sha256(frame).hexdigest(),
-                "encoding": "EP10",
+                "encoding": "EP12",
                 "steps": 42,
                 "estimated_stark_seconds": {"1": 3, "16": 1.5},
             })
@@ -60,12 +60,12 @@ class MeasureTests(unittest.TestCase):
             self.calls.clear()
 
     def test_keep_exporter_fallback_separate(self):
-        self.packet.write_bytes(FRAME.replace(b"EP10", b"ETN9"))
+        self.packet.write_bytes(FRAME.replace(b"EP12", b"ETN9"))
         self.assertEqual(self.measure()["encoding"], "ETN9")
 
     def test_reject_bad_frame_before_emulation(self):
         for frame in (b"", FRAME[:-1], FRAME + bytes(8), FRAME[:-1] + b"!",
-                      FRAME.replace(b"EP10", b"ETP9"), bytes(8) + FRAME[8:]):
+                      FRAME.replace(b"EP12", b"ETP9"), bytes(8) + FRAME[8:]):
             self.packet.write_bytes(frame)
             with self.assertRaises(ValueError):
                 self.measure()

@@ -90,6 +90,52 @@ fn identical_roots_share_visited_paths() {
 }
 
 #[test]
+fn consecutive_storage_reads_follow_account_updates_and_deletion() {
+    let (mut sparse, _, addresses) = fixture(2, 2);
+    let address = addresses[0];
+    let hash = keccak256(address);
+    assert_eq!(sparse.storage(address, U256::ZERO).unwrap(), U256::ONE);
+
+    let value = U256::from(99);
+    let post = HashedPostState::default()
+        .with_accounts([(hash, Some(Account::default()))])
+        .with_storages([(hash, HashedStorage::from_iter([(key(0), value)]))]);
+    sparse.calculate_state_root(post.clone()).unwrap();
+    assert_eq!(sparse.storage(address, U256::ZERO).unwrap(), value);
+    // These addresses differ only in the last byte and originally shared a storage root.
+    assert_eq!(sparse.storage(addresses[1], U256::ZERO).unwrap(), U256::ONE);
+    assert_eq!(sparse.storage(address, U256::ZERO).unwrap(), value);
+
+    let deletion = HashedPostState::default().with_accounts([(hash, None)]);
+    sparse.calculate_state_root(deletion).unwrap();
+    #[cfg(feature = "mpt-metrics")]
+    let before = sparse.mpt_workload_metrics();
+    assert_eq!(sparse.storage(address, U256::ZERO).unwrap(), U256::ZERO);
+    assert_eq!(sparse.storage(address, U256::ONE).unwrap(), U256::ZERO);
+    #[cfg(feature = "mpt-metrics")]
+    {
+        // The second slot reuses the proven absence of this account.
+        let after = sparse.mpt_workload_metrics();
+        assert_eq!(
+            after.account_reads.operations - before.account_reads.operations,
+            1
+        );
+        assert_eq!(
+            after.storage_reads.operations - before.storage_reads.operations,
+            2
+        );
+    }
+
+    sparse.calculate_state_root(post).unwrap();
+    assert_eq!(sparse.storage(address, U256::ZERO).unwrap(), value);
+    assert_eq!(sparse.storage(address, U256::ONE).unwrap(), U256::ZERO);
+    assert_eq!(
+        sparse.storage(addresses[1], U256::ONE).unwrap(),
+        U256::from(2)
+    );
+}
+
+#[test]
 fn independent_writers_match_full_tries_and_preserve_unchanged_slots() {
     let (mut sparse, original, mut accounts) = fixture(5, 32);
     accounts.sort_by_key(|a| keccak256(a));
@@ -410,7 +456,11 @@ fn partial_witness_distinguishes_absence_from_a_missing_path() {
             .is_err()
     );
     assert!(partial.storage(address, U256::ONE).is_err());
-    assert!(partial.storage(addresses[1], U256::ZERO).is_err());
+    // Slot zero is proven for the first account only, even on a retry.
+    for _ in 0..2 {
+        assert!(partial.storage(addresses[1], U256::ZERO).is_err());
+    }
+    assert_eq!(partial.storage(address, U256::ZERO).unwrap(), U256::ONE);
     let hash = keccak256(address);
     let post = HashedPostState::default()
         .with_accounts([(hash, Some(Account::default()))])

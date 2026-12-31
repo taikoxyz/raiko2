@@ -170,6 +170,9 @@ pub(super) struct SparseState {
     account_paths: RefCell<TriePaths>,
     /// Only authenticated account data can populate this cheap address-to-root index.
     storage_roots: RefCell<BTreeMap<B256, B256>>,
+    /// Consecutive slot reads often share a contract. Remember one resolved root
+    /// by its full address to skip rehashing and looking up that address.
+    last_storage_root: RefCell<Option<(Address, B256)>>,
     storage_paths: RefCell<TriePaths>,
 
     nodes: RefCell<TrieNodes>,
@@ -218,6 +221,7 @@ impl SparseState {
             state_root: pre_state_root,
             account_paths: RefCell::default(),
             storage_roots: RefCell::default(),
+            last_storage_root: RefCell::default(),
             storage_paths: RefCell::default(),
             nodes: RefCell::new(TrieNodes {
                 by_digest: rlp_by_digest,
@@ -575,7 +579,17 @@ impl StatelessTrie for SparseState {
     }
 
     fn storage(&self, address: Address, slot: U256) -> Result<U256, ProviderError> {
-        let root = self.storage_root(keccak256(address))?;
+        let root = {
+            let mut last = self.last_storage_root.borrow_mut();
+            match last.as_ref() {
+                Some((previous, root)) if *previous == address => *root,
+                _ => {
+                    let root = self.storage_root(keccak256(address))?;
+                    *last = Some((address, root));
+                    root
+                }
+            }
+        };
         let hashed_slot = keccak256(B256::from(slot));
         self.storage_paths.borrow_mut().read(root, hashed_slot, self.nodes.borrow_mut().index())
             .map(Option::unwrap_or_default)
@@ -589,6 +603,9 @@ impl StatelessTrie for SparseState {
         &mut self,
         state: HashedPostState,
     ) -> Result<B256, StatelessValidationError> {
+        // Invalidate before any account can change, including on an early error.
+        *self.last_storage_root.get_mut() = None;
+
         // The mutation sequence is part of the measured workload: HashMap iteration order is not
         // portable between the native host and zkVM. Canonical sorting keeps split/merge paths and
         // their hashing work deterministic on both sides.

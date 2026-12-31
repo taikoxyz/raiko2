@@ -50,6 +50,30 @@ pub unsafe fn compare_bytes(lhs: *const u8, rhs: *const u8, len: usize) -> i32 {
             }
             offset += WORD;
         }
+    } else if len >= 2 * WORD {
+        // Join the words around each word of `lhs` in `rhs`, which starts between two of them.
+        let head = (WORD - lhs.addr() % WORD) % WORD;
+        if let Some(difference) = byte_difference(lhs, rhs, 0, head) {
+            return difference;
+        }
+        offset = head;
+        let low = (rhs.addr() + offset) % WORD;
+        // The first of these words starts before `rhs + offset`.
+        let mut next = offset + WORD - low;
+        let mut carry = 0;
+        for at in (offset..next).rev() {
+            carry = carry << 8 | u64::from(*rhs.add(at));
+        }
+        while next + WORD <= len {
+            let word = u64::from_le(rhs.add(next).cast::<u64>().read());
+            let right = carry | word << (8 * (WORD - low));
+            if u64::from_le(lhs.add(offset).cast::<u64>().read()) != right {
+                break;
+            }
+            carry = word >> (8 * low);
+            offset += WORD;
+            next += WORD;
+        }
     }
     byte_difference(lhs, rhs, offset, len).unwrap_or(0)
 }

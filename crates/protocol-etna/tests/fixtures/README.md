@@ -21,8 +21,8 @@ headers independently and reject three- and four-field envelopes.
 
 ## Etna landing ABI vectors
 
-`tests/shared_vectors.rs` checks the landing statement against the vectors that taiko-mono publishes.
-It reads them from the commit that `Cargo.toml` pins for `etna-core`, so no copy is kept here.
+`tests/shared_vectors.rs` checks the landing statement against the vectors in the taiko-mono commit
+that `Cargo.toml` pins for `etna-core`, so no copy is kept here.
 
 `land-input.hex` and `land-statement.hex` are synthetic wide-integer vectors for the
 six-word input and fifteen-word statement. They exercise full ABI widths independently

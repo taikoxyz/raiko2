@@ -1,15 +1,16 @@
 //! Checks the Etna encodings that raiko2 implements itself against the values that the contracts
 //! and the node test: `testdata/etna_vectors/vectors.json` in taiko-mono.
 //!
-//! Cargo checks out the whole taiko-mono commit that `Cargo.toml` pins for `etna-core`, so the file
-//! always comes from the same commit as `etna-core`.
+//! The file comes from the taiko-mono checkout that holds `etna-core`: Cargo fetches the whole commit
+//! that `Cargo.toml` pins.
 
 use alloy_primitives::{B256, U256, hex};
+use etna_core::{fallback::FallbackKeys, types::GenerationRecord};
 use raiko2_protocol_etna::{
     anchor::{
         ANCHOR_INBOX_SLOTS, COMMITTEE_INBOX_SLOTS, CONTEXT_INBOX_SLOTS, REFERENCE_INBOX_SLOTS,
     },
-    consensus::origin_slots,
+    consensus::{authenticate_origin, origin_slots},
     statement::{LandInput, LandStatement, cut_hash, cut_leaf},
 };
 use serde_json::Value;
@@ -26,13 +27,16 @@ static VECTORS: LazyLock<Value> = LazyLock::new(|| {
         String::from_utf8_lossy(&output.stderr)
     );
     let metadata: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let manifest = list(&metadata["packages"])
+    let manifests: Vec<_> = list(&metadata["packages"])
         .iter()
-        .find(|package| package["name"] == "etna-core")
-        .map(|package| Path::new(text(&package["manifest_path"])))
-        .unwrap();
+        .filter(|package| package["name"] == "etna-core")
+        .map(|package| text(&package["manifest_path"]))
+        .collect();
+    let [manifest] = manifests[..] else {
+        panic!("expected one etna-core in the workspace: {manifests:?}");
+    };
     // <taiko-mono>/packages/taiko-client-rs/crates/etna-core/Cargo.toml
-    let path = manifest
+    let path = Path::new(manifest)
         .ancestors()
         .nth(5)
         .unwrap()
@@ -154,17 +158,45 @@ fn inbox_slots_match() {
         ]
         .map(slot)
     );
-    assert_eq!(
-        ANCHOR_INBOX_SLOTS.to_vec(),
-        list(&inbox["anchor_slots"])
-            .iter()
-            .map(parse::<u64>)
-            .collect::<Vec<_>>()
-    );
+    let anchor_slots: Vec<u64> = list(&inbox["anchor_slots"]).iter().map(parse).collect();
+    assert_eq!(anchor_slots, ANCHOR_INBOX_SLOTS);
     for record in list(&inbox["generation_slots"]) {
         assert_eq!(
-            origin_slots(parse(&record["generation"])).to_vec(),
             hashes(&record["slots"]),
+            origin_slots(parse(&record["generation"])),
+            "generation {}",
+            record["generation"]
+        );
+    }
+}
+
+#[test]
+fn generation_records_match() {
+    for record in list(&VECTORS["generation_words"]) {
+        let fallback = list(&VECTORS["fallback_keys"]["accepted"])
+            .iter()
+            .find(|keys| keys["hash"] == record["fallback_keys_hash"])
+            .map(|keys| hex::decode(text(&keys["event"]["data"])).unwrap())
+            .map(|data| FallbackKeys::from_abi(&data).unwrap())
+            .unwrap();
+        let expected = GenerationRecord {
+            start_height: parse(&record["start_height"]),
+            l1_number: parse(&record["l1_block_number"]),
+            l1_timestamp: parse(&record["l1_timestamp"]),
+            fallback_keys_hash: parse(&record["fallback_keys_hash"]),
+            max_anchor_age: parse(&record["max_anchor_age"]),
+        };
+        // The storage order of the five words of a slot 258 record.
+        let words = [
+            U256::from(expected.start_height),
+            U256::from(expected.l1_number),
+            U256::from(expected.l1_timestamp),
+            expected.fallback_keys_hash.into(),
+            U256::from(expected.max_anchor_age),
+        ];
+        assert_eq!(
+            authenticate_origin(&words, expected.start_height, &fallback).unwrap(),
+            expected,
             "generation {}",
             record["generation"]
         );

@@ -10,6 +10,9 @@ use crate::etna::{
 };
 use bincode::Options;
 
+#[path = "../../../../../../../../experiments/etna-pos-workload/modes.rs"]
+mod workload;
+
 fn fixture_with_context(count: usize, overrides: &[(U256, U256)]) -> Fixture {
     fixture_in_generation(count, overrides, 2)
 }
@@ -699,6 +702,21 @@ fn sp1_packet(metadata: &Raiko2EtnaRequest, frames: &[u8]) -> Vec<u8> {
     packet.resize(packet.len().next_multiple_of(8), 0);
     packet.extend_from_slice(frames);
     packet
+}
+
+#[test]
+fn workload_experiment_runs_in_every_mode() {
+    let fixture = fixture_with_context(3, &[]);
+    let (input, source, context) = owned(&fixture, 0);
+    let digest = input.range.statement.as_statement().try_digest().unwrap();
+    let request = range_request(&fixture, input, source, digest, Address::repeat_byte(0x37));
+    let packet = request.encode().unwrap();
+    for mode in 0..=3 {
+        let journal = workload::run(mode, context.origin_height, 3, packet.clone());
+        assert_eq!(journal[..16], *b"ETNA-WORKLOAD-V1");
+        assert_eq!(journal[16], mode);
+        assert_eq!(journal[17..], digest[..]);
+    }
 }
 
 #[test]

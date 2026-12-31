@@ -5,6 +5,10 @@ pub mod keccak;
 mod l1;
 pub mod mem;
 
+// `etna::tests` includes a source file that names this crate.
+#[cfg(test)]
+extern crate self as raiko2_guest_common;
+
 use alethia_reth_block::config::{TaikoEvmConfig, TaikoNextBlockEnvAttributes};
 use alethia_reth_chainspec::{
     hardfork::{TaikoHardfork, TaikoHardforks},

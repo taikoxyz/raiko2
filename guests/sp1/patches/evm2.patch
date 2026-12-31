@@ -730,7 +730,16 @@
              storage_pool: storage_pool::StoragePool::default(),
              transient_storage: StorageKeyMap::default(),
              inner: StateInner {
-@@ -234,7 +260,7 @@
+@@ -164,6 +190,8 @@
+
+ impl<'a> DerefMut for State<'a> {
+     fn deref_mut(&mut self) -> &mut Self::Target {
++        // The caller can replace the pre-warmed set, see `prewarm_set_mut`.
++        self.accounts.own_balance = None;
+         &mut self.inner
+     }
+ }
+@@ -234,7 +262,7 @@
 
      pub(crate) fn new_mono(initial: Box<dyn DynDatabase + 'a>) -> Self {
          Self {
@@ -739,7 +748,7 @@
              storage_pool: storage_pool::StoragePool::default(),
              transient_storage: StorageKeyMap::default(),
              inner: StateInner {
-@@ -537,6 +563,8 @@
+@@ -537,6 +565,8 @@
      /// slots unchanged.
      #[inline]
      pub const fn prewarm_set_mut(&mut self) -> &mut PrewarmSet {
@@ -748,7 +757,7 @@
          &mut self.inner.prewarm_set
      }
 
-@@ -673,6 +701,23 @@
+@@ -673,6 +703,23 @@
              .map(|tracked| AccountHandle::new(*address, tracked, inner, storage_pool))
      }
 
@@ -772,7 +781,7 @@
      /// Loads the owning account and returns a journaled handle to its persistent storage.
      ///
      /// Loading account metadata neither touches nor warms the account. Slot values remain lazy;
-@@ -966,7 +1011,7 @@
+@@ -966,7 +1013,7 @@
          let eip161 = version.feature(EvmFeatures::EIP161);
          let mut destroyed = Vec::new();
          let mut finalize = Vec::new();
@@ -781,7 +790,7 @@
              if entry.flags.contains(AccountFlags::DESTROYED) {
                  destroyed.push(address);
              } else if entry.flags.contains(AccountFlags::TOUCHED)
-@@ -1013,7 +1058,7 @@
+@@ -1013,7 +1060,7 @@
      /// Returns a borrowed view of the transaction layer's changes, without detaching it.
      #[inline]
      pub(crate) const fn transaction_changes(&self) -> TxStateChanges<'_> {
@@ -790,7 +799,7 @@
      }
 
      /// Detaches the transaction overlay into an owned [`PendingState`].
-@@ -1021,7 +1066,7 @@
+@@ -1021,7 +1068,7 @@
      /// The remaining transaction scratch (journal, logs, warm sets, transient storage) is left for
      /// [`Self::clear_transaction_state`].
      pub(crate) fn take_pending_state(&mut self) -> PendingState {
@@ -799,7 +808,7 @@
      }
 
      /// Reattaches a detached [`PendingState`] as the current transaction overlay, replacing it.
-@@ -1037,7 +1082,7 @@
+@@ -1037,7 +1084,7 @@
          for account in self.accounts.values_mut() {
              self.storage_pool.clear_overlay(&mut account.storage);
          }
@@ -808,7 +817,7 @@
      }
 
      /// Accepts the current transaction's state transition into the accepted overlay.
-@@ -1813,4 +1858,53 @@
+@@ -1813,4 +1860,59 @@
          assert!(!state.accounts[&address].storage.slots.contains_key(&unloaded));
          assert!(!state.take_pending_state().is_changed());
      }
@@ -851,15 +860,21 @@
 +    #[test]
 +    fn own_balance_warms_an_account_that_left_the_prewarmed_set() {
 +        let address = Address::with_last_byte(1);
-+        let mut state = State::new(EmptyDB::default());
-+        state.account(&address).unwrap();
-+        state.prewarm(&address);
-+        state.own_balance(&address).unwrap();
-+        assert!(state.journal().is_empty());
-+        state.prewarm_set_mut().remove(&address);
-+        state.own_balance(&address).unwrap();
-+        assert_eq!(state.journal().len(), 1);
-+        assert!(state.account(&address).unwrap().is_warm());
++        let edits: [fn(&mut State<'_>, &Address); 2] = [
++            |state, address| state.prewarm_set_mut().remove(address),
++            |state, _| **state = State::new(EmptyDB::default()).inner,
++        ];
++        for edit in edits {
++            let mut state = State::new(EmptyDB::default());
++            state.account(&address).unwrap();
++            state.prewarm(&address);
++            state.own_balance(&address).unwrap();
++            assert!(state.journal().is_empty());
++            edit(&mut state, &address);
++            state.own_balance(&address).unwrap();
++            assert_eq!(state.journal().len(), 1);
++            assert!(state.account(&address).unwrap().is_warm());
++        }
 +    }
  }
 --- a/evm2/src/interpreter/host.rs
@@ -910,7 +925,7 @@
 
  /// Hash map keyed by storage account and slot.
  pub type StorageKeyMap<V> = HashMap<StorageKey, V, FbBuildHasher<52>>;
-@@ -16,69 +12,73 @@
+@@ -16,69 +12,74 @@
  pub type StorageKeySet = HashSet<StorageKey, FbBuildHasher<52>>;
 
  /// Storage key for account-address and storage-slot pairs.
@@ -923,8 +938,8 @@
  pub struct StorageKey {
 -    address: Address,
 -    key: B256,
-+    /// Big-endian words of the address. The last word holds its final four bytes.
-+    address: [u64; 3],
++    /// Big-endian words of the address.
++    address: (u64, u64, u32),
 +    key: Word,
  }
 
@@ -935,8 +950,9 @@
      #[inline]
      pub fn new(address: Address, key: Word) -> Self {
 -        Self { address, key: B256::from(key) }
-+        let word = |at| u64::from(u32::from_be_bytes(core::array::from_fn(|i| address[at + i])));
-+        Self { address: [word(0) << 32 | word(4), word(8) << 32 | word(12), word(16)], key }
++        let word = |at| u32::from_be_bytes(core::array::from_fn(|i| address[at + i]));
++        let pair = |at| u64::from(word(at)) << 32 | u64::from(word(at + 4));
++        Self { address: (pair(0), pair(8), word(16)), key }
      }
 
      /// Returns the account address.
@@ -944,11 +960,11 @@
 -    pub const fn address(self) -> Address {
 -        self.address
 +    pub fn address(self) -> Address {
-+        let [high, middle, low] = self.address;
++        let (high, middle, low) = self.address;
 +        let mut address = Address::ZERO;
 +        address[..8].copy_from_slice(&high.to_be_bytes());
 +        address[8..16].copy_from_slice(&middle.to_be_bytes());
-+        address[16..].copy_from_slice(&(low as u32).to_be_bytes());
++        address[16..].copy_from_slice(&low.to_be_bytes());
 +        address
      }
 

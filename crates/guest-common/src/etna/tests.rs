@@ -43,6 +43,8 @@ use taiko_client_protocol::shasta::BlobCoder;
 thread_local! {
     /// L2 chain of the fixtures that the running test builds.
     static L2_CHAIN_ID: Cell<u64> = const { Cell::new(167_001) };
+    /// Unsettled block limit of those fixtures.
+    static UNSETTLED_LIMIT: Cell<u64> = const { Cell::new(128) };
 }
 
 fn edit(bytes: &mut bytes::Bytes, change: impl FnOnce(&mut Vec<u8>)) {

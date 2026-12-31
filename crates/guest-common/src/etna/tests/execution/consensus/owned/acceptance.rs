@@ -1170,6 +1170,33 @@ fn sp1_input_keeps_the_ancestors_that_a_block_reads() {
 }
 
 #[test]
+fn blockhash_is_zero_beyond_256_blocks_although_the_range_knows_the_hash() {
+    UNSETTLED_LIMIT.set(258);
+    let context = FixtureContext {
+        generation: 2,
+        interval: 4,
+    };
+    let fixture = Fixture::with_fixture_parameters(
+        258,
+        Candidate::BlockhashWindow,
+        U256::from(1),
+        false,
+        &[],
+        U256::from(0x0701),
+        Some(context),
+    );
+    // Blocks 257 and 258 follow block 256. The history of block 258 starts at block 1.
+    let request = qc_request(&fixture, 256);
+    assert_eq!(request.payload.ancestor_headers[0].number, 1);
+    sgx_digest(&request).unwrap();
+    let packet = sp1_range_input(request.clone()).unwrap();
+    assert_eq!(
+        verify_sp1_range(packet).unwrap(),
+        verify_sp1_range(request.encode().unwrap()).unwrap()
+    );
+}
+
+#[test]
 fn sp1_input_is_only_made_for_requests_that_the_guest_accepts() {
     let request = sp1_request(1);
     sp1_range_input(request.clone()).unwrap();

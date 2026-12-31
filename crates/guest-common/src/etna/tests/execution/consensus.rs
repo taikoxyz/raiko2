@@ -60,7 +60,7 @@ fn keys() -> FallbackKeys {
 fn parameters() -> ConsensusParameters {
     ConsensusParameters {
         staking: staking(),
-        max_uncheckpointed: 128,
+        max_uncheckpointed: UNSETTLED_LIMIT.get(),
         max_block_bytes: 2_097_152,
         max_commit_bytes: 524_288,
     }
@@ -133,6 +133,8 @@ enum Candidate {
     FullWidthHeight,
     /// The system call at each block start reads the hash of the third block before it.
     ReadsBlockhash,
+    /// The system call halts unless the hash 257 blocks back is zero and the one 256 back is not.
+    BlockhashWindow,
 }
 
 struct FixtureContext {
@@ -339,6 +341,12 @@ impl Fixture {
                 code
             }
             Candidate::ReadsBlockhash => vec![0x60, 3, 0x43, 0x03, 0x40, 0x50, 0x43],
+            Candidate::BlockhashWindow => vec![
+                0x61, 1, 1, 0x43, 0x03, 0x40, 0x15, 0x60, 11, 0x57, 0xfe,
+                0x5b, // BLOCKHASH(N-257)
+                0x61, 1, 0, 0x43, 0x03, 0x40, 0x60, 22, 0x57, 0xfe, 0x5b, // BLOCKHASH(N-256)
+                0x43,
+            ],
             _ => vec![0x43], // NUMBER is stored by actual block-start EVM execution.
         };
         code.push(0x7f);

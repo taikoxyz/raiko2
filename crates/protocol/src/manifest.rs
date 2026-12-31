@@ -4,7 +4,7 @@
 //! These types describe the input data structure for zkVM guest programs.
 
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, bytes::Bytes};
 use anyhow::{Error, anyhow};
 use core::str::FromStr;
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,8 @@ impl FromStr for BlobProofType {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct InputDataSource {
     pub tx_data_from_calldata: Vec<u8>,
-    pub tx_data_from_blob: Vec<Vec<u8>>,
+    /// Encoded like `Vec<u8>`, but can share the buffer of a decoded packet.
+    pub tx_data_from_blob: Vec<Bytes>,
     pub blob_commitments: Vec<Vec<u8>>,
     pub blob_proofs: Vec<Vec<u8>>,
     pub is_forced_inclusion: bool,

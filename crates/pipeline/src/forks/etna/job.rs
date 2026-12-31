@@ -151,7 +151,7 @@ impl EtnaHostRequest {
             tx_data_from_blob: self
                 .original_blobs
                 .iter()
-                .map(|blob| blob.to_vec())
+                .map(|blob| blob.0.clone())
                 .collect(),
             blob_commitments: commitments
                 .iter()
@@ -338,7 +338,7 @@ mod tests {
                 .unwrap();
             let proof: &KzgCommitmentBytes =
                 source.blob_proofs[index].as_slice().try_into().unwrap();
-            assert_eq!(blob.as_slice(), request.original_blobs[index].as_ref());
+            assert_eq!(*blob, request.original_blobs[index].0);
             assert_eq!(
                 commitment_to_version_hash(commitment),
                 request.statement.blob_hashes[index]

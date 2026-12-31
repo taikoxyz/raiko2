@@ -348,7 +348,7 @@ fn decode_blob_backed_manifest(
         .iter()
         .enumerate()
         .map(|(index, raw)| {
-            raw.as_slice()
+            raw.as_ref()
                 .try_into()
                 .map_err(|_| SourceDerivationError::InvalidBlobLength {
                     index,
@@ -554,7 +554,7 @@ mod tests {
 
     fn blob_data_source(payload: &[u8]) -> InputDataSource {
         InputDataSource {
-            tx_data_from_blob: vec![encode_kona_blob(payload)],
+            tx_data_from_blob: vec![encode_kona_blob(payload).into()],
             ..Default::default()
         }
     }
@@ -646,7 +646,7 @@ mod tests {
         // Loose blob bytes without on-chain blob hashes are equally unbound; rejection is
         // shape-based and must not depend on the bytes decoding.
         let loose_blob_source = InputDataSource {
-            tx_data_from_blob: vec![vec![0xAB; 4]],
+            tx_data_from_blob: vec![vec![0xAB; 4].into()],
             ..Default::default()
         };
         let err = prepare_source_manifest(
@@ -822,7 +822,7 @@ mod tests {
         let mut source = DerivationSource::default();
         source.blobSlice.blobHashes = vec![alloy_primitives::B256::repeat_byte(0xAA)];
         let data_source = InputDataSource {
-            tx_data_from_blob: vec![vec![0xAB; BYTES_PER_BLOB]],
+            tx_data_from_blob: vec![vec![0xAB; BYTES_PER_BLOB].into()],
             ..Default::default()
         };
 
@@ -860,7 +860,7 @@ mod tests {
             ..Default::default()
         };
         let data_source = InputDataSource {
-            tx_data_from_blob: vec![raw],
+            tx_data_from_blob: vec![raw.into()],
             ..Default::default()
         };
 
@@ -907,7 +907,7 @@ mod tests {
         let mut source = DerivationSource::default();
         source.blobSlice.blobHashes = vec![alloy_primitives::B256::repeat_byte(0xAA)];
         let data_source = InputDataSource {
-            tx_data_from_blob: vec![vec![0u8; 10]],
+            tx_data_from_blob: vec![vec![0u8; 10].into()],
             ..Default::default()
         };
 
@@ -1070,7 +1070,7 @@ mod tests {
         // offset = MAX_MANIFEST_OFFSET + 1, which exceeds the valid range
         source.blobSlice.offset = alloy_primitives::Uint::from((MAX_MANIFEST_OFFSET as u64) + 1);
         let data_source = InputDataSource {
-            tx_data_from_blob: vec![vec![0u8; BYTES_PER_BLOB]],
+            tx_data_from_blob: vec![vec![0u8; BYTES_PER_BLOB].into()],
             ..Default::default()
         };
         let prepared = prepare_source_manifest(

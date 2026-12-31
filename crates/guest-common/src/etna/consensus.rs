@@ -3,7 +3,7 @@
 use super::{execution::verify_execution, EtnaExecutionWitnesses, L1AnchorProof};
 use alethia_reth_block::config::TaikoEvmConfig;
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{bytes::Bytes, Address, B256, U256};
 use anyhow::{ensure, Context, Result};
 use etna_core::{
     comet::{
@@ -77,7 +77,7 @@ pub struct ParentConsensusWitness<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct ConsensusWitness<'a> {
     /// Exact canonical raw blocks for every covered height, including their LastCommit bodies.
-    pub original_blocks: &'a [Vec<u8>],
+    pub original_blocks: &'a [Bytes],
     /// Exactly the required canonical standalone commits, in ascending height order.
     pub required_commits: &'a [Vec<u8>],
     /// Preimage of the generation origin's fixed fallback hash.
@@ -447,7 +447,7 @@ struct Body<'a> {
 fn authenticate_bodies<'a, T: TransactionInput, const VERIFY_EMBEDDED_COMMITS: bool>(
     input: &ConsensusBlocks<'_, T>,
     origin_height: u64,
-    originals: &'a [Vec<u8>],
+    originals: &'a [Bytes],
 ) -> Result<Vec<Body<'a>>> {
     let mut checker = BodyChecker::default();
     let mut bodies = Vec::with_capacity(originals.len());

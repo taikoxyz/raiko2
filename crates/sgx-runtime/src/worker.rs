@@ -191,7 +191,7 @@ mod tests {
             ..ServiceConfig::default()
         };
         let mut request = request();
-        request.payload.data_source.tx_data_from_blob = vec![vec![0; COLLECTION_BUDGET]];
+        request.payload.data_source.tx_data_from_blob = vec![vec![0; COLLECTION_BUDGET].into()];
         let packet = request.encode().unwrap();
         let result = dispatch(&signer, &config, Operation::Etna, packet).unwrap();
         let reply: Raiko2ProofResponse = serde_json::from_slice(&result.body).unwrap();

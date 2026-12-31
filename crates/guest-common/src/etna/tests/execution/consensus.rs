@@ -145,7 +145,7 @@ struct Fixture {
     execution: ExecutingRange,
     fallback: FallbackKeys,
     l1: ExecutionWitness,
-    originals: Vec<Vec<u8>>,
+    originals: Vec<bytes::Bytes>,
     commits: Vec<Vec<u8>>,
     all_commits: Vec<Commit>,
     sets: Vec<Validators>,
@@ -416,7 +416,7 @@ impl Fixture {
             let commit = signed_commit(&block.comet.header, id, &self.sets[index]);
             previous = Some(commit.clone());
             self.all_commits.push(commit);
-            self.originals.push(raw);
+            self.originals.push(raw.into());
         }
         range.context.last_comet_hash =
             B256::from_slice(header_hash(&range.blocks.last().unwrap().comet.header).as_bytes());
@@ -601,9 +601,9 @@ fn native_consensus_binds_missing_flags_and_authenticates_inherited_anchors() {
     fixture.verify().unwrap();
     fixture.verify_from(1).unwrap();
     let mut corrupted = Fixture::new(3, Candidate::Valid, U256::from(1), true);
-    let mut raw = RawBlock::decode(corrupted.originals[1].as_slice()).unwrap();
+    let mut raw = RawBlock::decode(corrupted.originals[1].as_ref()).unwrap();
     raw.last_commit.as_mut().unwrap().signatures[0].block_id_flag = 2;
-    corrupted.originals[1] = raw.encode_to_vec();
+    corrupted.originals[1] = raw.encode_to_vec().into();
     assert!(
         corrupted.verify().is_err(),
         "LastCommit flag mutation must be committed by header"
@@ -668,7 +668,7 @@ fn independent_reseal_suffix(fixture: &mut Fixture, start: usize) {
             part_set_header: part_set(&raw),
         };
         fixture.all_commits[index] = signed_commit(&block.comet.header, id, &fixture.sets[index]);
-        fixture.originals[index] = raw;
+        fixture.originals[index] = raw.into();
     }
     range.context.last_comet_hash =
         B256::from_slice(header_hash(&range.blocks.last().unwrap().comet.header).as_bytes());
@@ -760,7 +760,7 @@ fn a_certified_block_verifies_when_its_proposer_sent_an_unknown_field() {
         (3, 2, 1),
     ] {
         let mut fixture = Fixture::new(count, Candidate::Valid, U256::from(1), false);
-        let mut sent = fixture.originals[index].clone();
+        let mut sent = fixture.originals[index].to_vec();
         sent.extend_from_slice(&[0xf8, 0x07, 1]);
         certify_sent_bytes(&mut fixture, index, &sent);
         fixture
@@ -775,7 +775,7 @@ fn a_certified_block_verifies_when_its_proposer_sent_an_unknown_field() {
 fn a_certified_first_block_verifies_whatever_its_unsigned_last_commit_names() {
     for count in [1, 3] {
         let mut fixture = Fixture::new(count, Candidate::Valid, U256::from(1), false);
-        let mut raw = RawBlock::decode(fixture.originals[0].as_slice()).unwrap();
+        let mut raw = RawBlock::decode(fixture.originals[0].as_ref()).unwrap();
         raw.last_commit = Some(RawCommit {
             height: 0,
             round: 7,
@@ -783,7 +783,7 @@ fn a_certified_first_block_verifies_whatever_its_unsigned_last_commit_names() {
             signatures: vec![],
         });
         let sent = raw.encode_to_vec();
-        fixture.originals[0].clone_from(&sent);
+        fixture.originals[0] = sent.clone().into();
         certify_sent_bytes(&mut fixture, 0, &sent);
         fixture
             .verify()

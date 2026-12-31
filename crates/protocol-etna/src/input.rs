@@ -11,7 +11,7 @@
 
 use alloc::vec::Vec;
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, U256, bytes::Bytes};
 use serde::{Deserialize, Serialize};
 use tendermint::block::Header as CometHeader;
 
@@ -232,7 +232,8 @@ pub struct ParentConsensusInput {
 #[serde(deny_unknown_fields)]
 pub struct ConsensusInput<W> {
     /// Original canonical native Comet block bytes for every covered height.
-    pub original_blocks: Vec<Vec<u8>>,
+    /// Encoded like `Vec<u8>`, but can share the buffer of a decoded packet.
+    pub original_blocks: Vec<Bytes>,
     /// Exactly the required standalone native certificates, in ascending height order.
     #[serde(with = "crate::compact::byte_strings")]
     pub required_commits: Vec<Vec<u8>>,

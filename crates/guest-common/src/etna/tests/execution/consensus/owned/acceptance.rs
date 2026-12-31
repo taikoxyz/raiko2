@@ -753,14 +753,14 @@ fn aligned_sp1_frames_preserve_the_statement_and_reject_malformed_data() {
     for frame in blocks.iter().chain(blobs) {
         assert_eq!(offset % 8, 0);
         assert_eq!(
-            &aligned[offset..offset + 4],
-            &(frame.len() as u32).to_le_bytes()
+            &aligned[offset..offset + 8],
+            &(frame.len() as u64).to_le_bytes()
         );
-        let end = offset + 4 + frame.len();
-        assert_eq!(&aligned[offset + 4..end], frame);
+        let end = offset + 8 + frame.len();
+        assert_eq!(&aligned[offset + 8..end], frame);
         let next = end.next_multiple_of(8);
         assert!(aligned[end..next].iter().all(|&b| b == 0));
-        for cut in [offset + 3, end - 1, next - 1] {
+        for cut in [offset + 7, end - 1, next - 1] {
             assert!(Raiko2EtnaRequest::decode_sp1(aligned[..cut].to_vec()).is_err());
         }
         let missing = [&aligned[..offset], &aligned[next..]].concat();
@@ -768,21 +768,19 @@ fn aligned_sp1_frames_preserve_the_statement_and_reject_malformed_data() {
         assert!(Raiko2EtnaRequest::decode_sp1(missing).is_err());
         assert!(Raiko2EtnaRequest::decode_sp1(extra).is_err());
         let mut bad = aligned.clone();
-        bad[offset..offset + 4].fill(0xff);
+        bad[offset..offset + 8].fill(0xff);
         assert!(Raiko2EtnaRequest::decode_sp1(bad).is_err());
-        if end < next {
-            let mut bad = aligned.clone();
-            bad[end] = 1;
-            assert!(Raiko2EtnaRequest::decode_sp1(bad).is_err());
-        }
+        let mut padded = aligned.clone();
+        padded[end..next].fill(1);
+        assert_eq!(verify_sp1_range(padded).unwrap(), expected);
         let mut tampered = aligned.clone();
-        tampered[offset + 4 + 31] ^= 1;
+        tampered[offset + 8 + 31] ^= 1;
         assert!(verify_sp1_range(tampered).is_err());
         offset = next;
     }
     let mut reordered = aligned.clone();
-    let first_len = (4 + blocks[0].len()).next_multiple_of(8);
-    let second_len = (4 + blocks[1].len()).next_multiple_of(8);
+    let first_len = 8 + blocks[0].len().next_multiple_of(8);
+    let second_len = 8 + blocks[1].len().next_multiple_of(8);
     reordered[start..start + first_len + second_len].rotate_left(first_len);
     assert!(verify_sp1_range(reordered).is_err());
 

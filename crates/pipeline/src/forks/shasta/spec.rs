@@ -2513,9 +2513,9 @@ mod tests {
             }],
         };
         provider.data_sources = vec![InputDataSource {
-            tx_data_from_blob: vec![encode_kona_blob(
-                &manifest.encode_and_compress().expect("encode manifest"),
-            )],
+            tx_data_from_blob: vec![
+                encode_kona_blob(&manifest.encode_and_compress().expect("encode manifest")).into(),
+            ],
             is_forced_inclusion: false,
             ..Default::default()
         }];
@@ -2550,9 +2550,9 @@ mod tests {
             }],
         };
         provider.data_sources = vec![InputDataSource {
-            tx_data_from_blob: vec![encode_kona_blob(
-                &manifest.encode_and_compress().expect("encode manifest"),
-            )],
+            tx_data_from_blob: vec![
+                encode_kona_blob(&manifest.encode_and_compress().expect("encode manifest")).into(),
+            ],
             is_forced_inclusion: false,
             ..Default::default()
         }];
@@ -3445,11 +3445,14 @@ mod tests {
             }],
         };
         provider.data_sources.push(InputDataSource {
-            tx_data_from_blob: vec![encode_kona_blob(
-                &normal_manifest
-                    .encode_and_compress()
-                    .expect("encode normal manifest"),
-            )],
+            tx_data_from_blob: vec![
+                encode_kona_blob(
+                    &normal_manifest
+                        .encode_and_compress()
+                        .expect("encode normal manifest"),
+                )
+                .into(),
+            ],
             ..Default::default()
         });
         provider.blocks.push(normal);
@@ -3670,7 +3673,7 @@ mod tests {
         }];
         provider.data_sources = vec![InputDataSource {
             tx_data_from_calldata: Vec::new(),
-            tx_data_from_blob: vec![blob_bytes.clone()],
+            tx_data_from_blob: vec![blob_bytes.clone().into()],
             blob_commitments: vec![vec![4; 48]],
             blob_proofs: vec![vec![5; 48]],
             is_forced_inclusion: false,

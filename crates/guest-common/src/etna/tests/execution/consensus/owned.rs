@@ -190,9 +190,9 @@ fn owned_consensus_rejects_missing_extra_or_noncanonical_native_inputs() {
                 0,
                 RawCommit::from(fixture.all_commits[0].clone()).encode_to_vec(),
             ),
-            "noncanonical_original" => {
-                input.consensus.original_blocks[0].extend_from_slice(&[0xf8, 0x07, 1])
-            }
+            "noncanonical_original" => edit(&mut input.consensus.original_blocks[0], |raw| {
+                raw.extend_from_slice(&[0xf8, 0x07, 1])
+            }),
             "noncanonical_qc" => {
                 input.consensus.required_commits[0].extend_from_slice(&[0xf8, 0x07, 1])
             }
@@ -302,9 +302,9 @@ fn independent_owned_canonical_inputs_cannot_be_reordered_or_substituted() {
             }
             "transaction_projection" => {
                 let raw = &mut input.consensus.original_blocks[1];
-                let mut block = RawBlock::decode(raw.as_slice()).unwrap();
+                let mut block = RawBlock::decode(raw.as_ref()).unwrap();
                 block.data.as_mut().unwrap().txs[0].push(0);
-                *raw = block.encode_to_vec();
+                *raw = block.encode_to_vec().into();
             }
             _ => unreachable!(),
         }

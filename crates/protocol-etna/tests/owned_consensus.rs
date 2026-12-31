@@ -14,7 +14,7 @@ fn input() -> ConsensusInput<Vec<u8>> {
     .unwrap();
     let fallback = FallbackKeys::new(vec![key]).unwrap();
     ConsensusInput {
-        original_blocks: vec![vec![0, 128, 255]],
+        original_blocks: vec![vec![0, 128, 255].into()],
         required_commits: vec![vec![255, 128, 0]],
         origin_fallback_keys: fallback.clone(),
         reference_state: vec![4, 5, 6],

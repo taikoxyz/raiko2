@@ -6,7 +6,7 @@ use super::{
     BYTES_PER_BLOB, SP1_ETNA_MAX_BLOCKS,
 };
 use alloy_consensus::Header;
-use alloy_primitives::{Address, Bytes, B256};
+use alloy_primitives::{bytes, Address, Bytes, B256};
 use anyhow::{ensure, Context, Result};
 use bincode::Options;
 use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
@@ -78,11 +78,6 @@ fn read_frame<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     Ok(frame)
 }
 
-// Align the whole frame, including its u32 length, so the code and node tail stays aligned.
-fn frame_padding(len: usize) -> usize {
-    (4 + len).next_multiple_of(8) - (4 + len)
-}
-
 fn metadata_padding(len: usize) -> usize {
     (HEADER_LEN + len).next_multiple_of(8) - (HEADER_LEN + len)
 }
@@ -96,29 +91,30 @@ fn skip_padding(input: &mut &[u8], len: usize) -> Result<()> {
     Ok(())
 }
 
-fn read_sp1_frame<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
-    let frame = read_frame(input)?;
-    skip_padding(input, frame_padding(frame.len()))?;
-    Ok(frame)
-}
-
 /// Fixed-width integers, no trailing bytes.
 fn sp1_metadata() -> impl bincode::Options {
     bincode::DefaultOptions::new().with_fixint_encoding()
 }
 
-/// Read a node after its little-endian u64 length, skipping the padding to 8 bytes.
-fn read_node<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
+/// Read a frame after its little-endian u64 length, skipping the padding to 8 bytes.
+fn read_aligned_frame<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     let (len, body) = input
         .split_first_chunk::<8>()
-        .context("missing Etna node length")?;
+        .context("missing Etna frame length")?;
     let len = usize::try_from(u64::from_le_bytes(*len))?;
     let (frame, rest) = len
         .checked_next_multiple_of(8)
         .and_then(|padded| body.split_at_checked(padded))
-        .context("truncated Etna node")?;
+        .context("truncated Etna frame")?;
     *input = rest;
     Ok(&frame[..len])
+}
+
+fn write_aligned_frame(out: &mut PacketWriter, frame: &[u8]) -> Result<()> {
+    out.write_all(&(frame.len() as u64).to_le_bytes())?;
+    out.write_all(frame)?;
+    out.write_all(&[0; 7][..frame.len().next_multiple_of(8) - frame.len()])?;
+    Ok(())
 }
 
 /// Count preflight bytes or collect the packet, enforcing the same cap while writing.
@@ -215,7 +211,7 @@ impl Raiko2EtnaRequest {
         let mut frames = &bytes[HEADER_LEN + metadata.len()..];
         if aligned {
             skip_padding(&mut frames, metadata_padding(metadata.len()))?;
-            request.restore_sp1_frames(&mut frames)?;
+            request.restore_sp1_frames(&mut frames, &retain)?;
         }
         ensure!(codes <= frames.len() / 4, "missing Etna code frames");
         for _ in 0..codes {
@@ -229,14 +225,14 @@ impl Raiko2EtnaRequest {
             // One index over the pool serves the whole range, so blocks do not list their nodes.
             ensure!(nodes == 0, "indexed SP1 state");
             while !frames.is_empty() {
-                let node = retain(read_node(&mut frames)?);
+                let node = retain(read_aligned_frame(&mut frames)?);
                 pool.push(WitnessStateNode::from_bytes(node));
             }
             return Ok(request);
         }
         ensure!(nodes <= frames.len() / 8, "missing Etna node frames");
         for _ in 0..nodes {
-            let node = retain(read_node(&mut frames)?);
+            let node = retain(read_aligned_frame(&mut frames)?);
             pool.push(WitnessStateNode::from_bytes(node));
         }
         ensure!(frames.is_empty(), "trailing Etna packet bytes");
@@ -254,7 +250,11 @@ impl Raiko2EtnaRequest {
         Ok((blocks, blobs))
     }
 
-    fn restore_sp1_frames(&mut self, frames: &mut &[u8]) -> Result<()> {
+    fn restore_sp1_frames(
+        &mut self,
+        frames: &mut &[u8],
+        retain: impl Fn(&[u8]) -> Bytes,
+    ) -> Result<()> {
         let (blocks, blobs) = self.sp1_counts()?;
         let originals = &mut self.payload.input.consensus.original_blocks;
         let data = &mut self.payload.data_source.tx_data_from_blob;
@@ -263,17 +263,17 @@ impl Raiko2EtnaRequest {
             "inline SP1 blocks or blobs"
         );
         for _ in 0..blocks {
-            let frame = read_sp1_frame(frames)?;
+            let frame = read_aligned_frame(frames)?;
             ensure!(
                 (1..=DEVNET_MAX_BLOCK_BYTES).contains(&frame.len()),
                 "invalid SP1 block length"
             );
-            originals.push(frame.to_vec());
+            originals.push(retain(frame).0);
         }
         for _ in 0..blobs {
-            let frame = read_sp1_frame(frames)?;
+            let frame = read_aligned_frame(frames)?;
             ensure!(frame.len() == BYTES_PER_BLOB, "invalid SP1 blob length");
-            data.push(frame.to_vec());
+            data.push(retain(frame).0);
         }
         Ok(())
     }
@@ -342,7 +342,7 @@ impl Raiko2EtnaRequest {
         Ok(())
     }
 
-    fn raw_frames(&self) -> impl Iterator<Item = &Vec<u8>> {
+    fn raw_frames(&self) -> impl Iterator<Item = &bytes::Bytes> {
         self.payload
             .input
             .consensus
@@ -365,9 +365,7 @@ impl Raiko2EtnaRequest {
         );
         if aligned {
             for frame in self.raw_frames() {
-                out.write_all(&u32::try_from(frame.len())?.to_le_bytes())?;
-                out.write_all(frame)?;
-                out.write_all(&[0; 7][..frame_padding(frame.len())])?;
+                write_aligned_frame(out, frame)?;
             }
         }
         for code in &self.payload.shared_codes {
@@ -388,10 +386,7 @@ impl Raiko2EtnaRequest {
             }
         }
         for node in nodes {
-            let node = node.bytes();
-            out.write_all(&(node.len() as u64).to_le_bytes())?;
-            out.write_all(node)?;
-            out.write_all(&[0; 7][..node.len().next_multiple_of(8) - node.len()])?;
+            write_aligned_frame(out, node.bytes())?;
         }
         Ok(())
     }
@@ -407,19 +402,14 @@ impl Raiko2EtnaRequest {
         if size > limit {
             return false;
         }
-        for frame in self.raw_frames() {
-            size += (4 + frame.len()).next_multiple_of(8);
-            if size > limit {
-                return false;
-            }
-        }
         let codes = self.payload.shared_codes.iter();
+        let frames = self.raw_frames().map(|frame| frame.len());
         for body in codes
             .map(|code| WitnessCodePool::sp1_body_len(code.len()))
             .chain(
-                nodes
-                    .iter()
-                    .map(|node| node.bytes().len().next_multiple_of(8)),
+                frames
+                    .chain(nodes.iter().map(|node| node.bytes().len()))
+                    .map(|len| len.next_multiple_of(8)),
             )
         {
             size += 8 + body;

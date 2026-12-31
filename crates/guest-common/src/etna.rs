@@ -50,12 +50,13 @@ fn validate_blob_count(count: usize) -> Result<()> {
     Ok(())
 }
 
-fn decode_blob_payload(blobs: &[Vec<u8>]) -> Result<Vec<u8>> {
+fn decode_blob_payload(blobs: &[impl AsRef<[u8]>]) -> Result<Vec<u8>> {
     validate_blob_count(blobs.len())?;
 
     let mut payload = Vec::with_capacity(blobs.len() * PAYLOAD_BYTES_PER_BLOB);
     for (index, raw) in blobs.iter().enumerate() {
-        let blob = raw.as_slice().try_into().with_context(|| {
+        let raw = raw.as_ref();
+        let blob = raw.try_into().with_context(|| {
             format!("Etna blob {index} has invalid length, expected {BYTES_PER_BLOB} bytes")
         })?;
         // The decoder checks the reserved bits after the first field element.
@@ -131,7 +132,7 @@ fn decode_execution_payload(bytes: &[u8]) -> Result<Vec<u8>> {
 /// Returns an error if blob packing, V6 decompression or execution-list
 /// equality fails.
 pub fn verify_blob_execution_payload(
-    blobs: &[Vec<u8>],
+    blobs: &[impl AsRef<[u8]>],
     projected: &[ExecutionProjection<'_>],
 ) -> Result<()> {
     let payload = decode_blob_payload(blobs)?;

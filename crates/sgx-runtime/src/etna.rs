@@ -148,7 +148,8 @@ pub(crate) mod independent_tests {
     #[test]
     fn independent_etna_request_roundtrip_preserves_raw_bytes_and_resource_counts() {
         let mut request = request();
-        request.payload.input.consensus.original_blocks = vec![vec![0, 128, 255], vec![]];
+        request.payload.input.consensus.original_blocks =
+            vec![vec![0, 128, 255].into(), vec![].into()];
         request.payload.input.consensus.required_commits = vec![vec![255, 0]];
         request.payload.ancestor_headers = vec![reth_ethereum_primitives::Block::default().header];
         request.payload.executions = vec![

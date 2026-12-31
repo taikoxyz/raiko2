@@ -61,15 +61,18 @@ Execution headers are RLP, Comet headers are protobuf, and `original_blocks` and
 `tx_data_from_blob` are empty. Zeroes pad it to eight bytes and do not count
 toward its length. The guest reads one original Comet block per range block, in
 height order, then one blob per commitment, in commitment order. Each frame
-stores its byte length as a little-endian u32 followed by the exact bytes and
-enough zeroes to round the whole frame up to eight bytes. The guest checks the
-lengths and padding, then applies the same consensus, DA and execution checks.
+stores its byte length as a little-endian u64 followed by the exact bytes and
+enough zeroes to round it up to eight bytes, so the bytes of every frame are
+aligned. The guest reads blocks and blobs in place and applies the same
+consensus, DA and execution checks.
 
-Aligned code frames follow, and trie nodes fill the rest of the packet. The guest
-checks each length and the zero padding, hashes only the original bytes and
-decodes them with evm2.
-If the aligned packet exceeds the metadata or packet limit, the CLI falls back
-to the ordinary v9 encoding under its original limits.
+Aligned code frames follow, and trie nodes fill the rest of the packet with the
+same frames as the blocks. The guest checks each length, hashes only the
+original bytes and decodes them with evm2. It ignores the padding of block, blob
+and node frames, which is not part of any checked value.
+If the aligned packet exceeds the packet limit, the CLI falls back to the
+ordinary v9 encoding under its original limits. Metadata over its own limit is
+an error.
 
 Bit 31 of the inner length word requests early initialization of evm2's legacy
 jump table. The other 31 bits give the original code length. Without the hint,

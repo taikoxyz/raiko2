@@ -233,6 +233,7 @@ pub struct ParentConsensusInput {
 pub struct ConsensusInput<W> {
     /// Original canonical native Comet block bytes for every covered height.
     /// Encoded like `Vec<u8>`, but can share the buffer of a decoded packet.
+    #[serde(deserialize_with = "crate::compact::number_arrays")]
     pub original_blocks: Vec<Bytes>,
     /// Exactly the required standalone native certificates, in ascending height order.
     #[serde(with = "crate::compact::byte_strings")]

@@ -223,6 +223,50 @@ mod tests {
     }
 
     #[test]
+    fn blocks_and_blobs_must_be_number_arrays() {
+        let numbers = serde_json::json!([[65, 66]]);
+        let string = serde_json::json!(["AB"]);
+
+        let mut shasta = raiko2_remote_protocol::Raiko2ShastaRequest {
+            schema: raiko2_remote_protocol::RAIKO2_SHASTA_REQUEST_SCHEMA.into(),
+            ..Default::default()
+        };
+        let taiko = &mut shasta.payload.guest_input.taiko;
+        taiko.data_sources.resize_with(1, Default::default);
+        let mut shasta = serde_json::to_value(shasta).unwrap();
+        for (blobs, code) in [(&numbers, "INVALID_REQUEST"), (&string, "INVALID_JSON")] {
+            shasta["payload"]["guest_input"]["taiko"]["data_sources"][0]["tx_data_from_blob"] =
+                blobs.clone();
+            let result = dispatch(
+                &NoSignProvider::default(),
+                &ServiceConfig::default(),
+                Operation::Shasta,
+                serde_json::to_vec(&shasta).unwrap(),
+            )
+            .unwrap();
+            let reply: Raiko2ProofResponse = serde_json::from_slice(&result.body).unwrap();
+            assert_eq!(reply.error.unwrap().code, code);
+        }
+
+        let packet = request().encode().unwrap();
+        let metadata = Raiko2EtnaRequest::metadata(&packet).unwrap();
+        let frames = &packet[8 + metadata.len()..];
+        for field in [
+            "/payload/input/consensus/original_blocks",
+            "/payload/data_source/tx_data_from_blob",
+        ] {
+            for (values, accepted) in [(&numbers, true), (&string, false)] {
+                let mut metadata: serde_json::Value = serde_json::from_slice(metadata).unwrap();
+                *metadata.pointer_mut(field).unwrap() = values.clone();
+                let metadata = serde_json::to_vec(&metadata).unwrap();
+                let length = u32::try_from(metadata.len()).unwrap().to_le_bytes();
+                let packet = [&packet[..4], &length, &metadata, frames].concat();
+                assert_eq!(decode_etna(packet).is_ok(), accepted, "{field}");
+            }
+        }
+    }
+
+    #[test]
     fn invalid_payloads_are_job_errors_and_do_not_sign() {
         let signer = NoSignProvider::default();
         let config = ServiceConfig::default();

@@ -6,6 +6,7 @@
 
 use alloc::vec::Vec;
 use alloy_consensus::Header;
+use alloy_primitives::bytes::Bytes;
 use alloy_rlp::{Decodable, Encodable};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
@@ -127,4 +128,13 @@ pub mod byte_strings {
         let values = Vec::<&[u8]>::deserialize(deserializer)?;
         Ok(values.into_iter().map(<[u8]>::to_vec).collect())
     }
+}
+
+/// Byte strings that JSON carries as number arrays. `Bytes` alone would also accept a string.
+///
+/// # Errors
+/// Returns the deserializer's error.
+pub fn number_arrays<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Bytes>, D::Error> {
+    let values = Vec::<Vec<u8>>::deserialize(deserializer)?;
+    Ok(values.into_iter().map(Bytes::from).collect())
 }

@@ -7,7 +7,7 @@ use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, bytes::Bytes};
 use anyhow::{Error, anyhow};
 use core::str::FromStr;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Blob proof type for Taiko.
 #[derive(
@@ -36,10 +36,20 @@ impl FromStr for BlobProofType {
 pub struct InputDataSource {
     pub tx_data_from_calldata: Vec<u8>,
     /// Encoded like `Vec<u8>`, but can share the buffer of a decoded packet.
+    #[serde(deserialize_with = "blobs")]
     pub tx_data_from_blob: Vec<Bytes>,
     pub blob_commitments: Vec<Vec<u8>>,
     pub blob_proofs: Vec<Vec<u8>>,
     pub is_forced_inclusion: bool,
+}
+
+/// JSON carries each blob as a number array. `Bytes` alone would also accept a string.
+fn blobs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Bytes>, D::Error> {
+    if !deserializer.is_human_readable() {
+        return Vec::deserialize(deserializer);
+    }
+    let blobs = Vec::<Vec<u8>>::deserialize(deserializer)?;
+    Ok(blobs.into_iter().map(Bytes::from).collect())
 }
 
 /// Taiko prover data.

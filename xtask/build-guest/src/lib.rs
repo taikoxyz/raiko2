@@ -17,10 +17,10 @@ use sp1_sdk::{
     blocking::{Prover as _, ProverClient},
 };
 
+mod engine;
 #[cfg(feature = "digests")]
 pub mod guest_digests;
 mod provenance;
-mod sp1_engine;
 mod util;
 
 // evm2 uses core::mem::DropGuard, still gated on the guest toolchains.
@@ -811,7 +811,7 @@ fn build_sp1(root: &Path, bench: bool, sp1_docker_tag: Option<&str>) -> Result<(
     println!("[INFO] Building SP1 guest programs...");
     util::ensure_docker()?;
 
-    let _stage = sp1_engine::prepare(root)?;
+    let _stage = engine::prepare(root, Backend::Sp1)?;
     let sp1_tag = resolve_sp1_docker_tag(root, sp1_docker_tag);
     let toolchain_image =
         env::var("SP1_TOOLCHAIN_IMAGE").unwrap_or_else(|_| DEFAULT_SP1_TOOLCHAIN_IMAGE.to_string());
@@ -854,7 +854,7 @@ fn build_sp1(root: &Path, bench: bool, sp1_docker_tag: Option<&str>) -> Result<(
 
     for (features, binaries) in sp1_build_groups(&manifest, bench) {
         let mut cmd = Command::new("cargo");
-        cmd.current_dir(root.join(sp1_engine::STAGE))
+        cmd.current_dir(root.join(engine::SP1_STAGE))
             .env("CARGO_TARGET_DIR", &docker_target);
         clear_host_launcher_profile_overrides(&mut cmd);
         cmd.arg("prove")
@@ -960,7 +960,7 @@ fn build_sp1_with_toolchain_image(root: &Path, bench: bool, image: &str) -> Resu
     cmd.arg("-v")
         .arg(format!("{}:/work", root.display()))
         .arg("-w")
-        .arg(Path::new("/work").join(sp1_engine::STAGE));
+        .arg(Path::new("/work").join(engine::SP1_STAGE));
 
     if let Some(volume) = util::docker_cargo_cache_volume(root, "sp1")? {
         println!("[INFO] Using docker cargo cache volume: {volume}");

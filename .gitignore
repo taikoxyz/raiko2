@@ -2,6 +2,9 @@
 .env
 .code
 /guests/**/target
+/guests/.risc0-guest/
+/guests/.risc0-guest.lock
+/guests/.risc0-guest.stale-*/
 /guests/.sp1-guest/
 /guests/.sp1-guest.lock
 /guests/.sp1-guest.stale-*/

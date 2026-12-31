@@ -223,18 +223,27 @@ message instead of rebuilding. Use `--force` when you intentionally need a rebui
 just build-guest sp1 --force
 ```
 
-For SP1, the build tool copies the locked evm2 and Alethia EVM sources into
-`guests/.sp1-guest` and applies the [SP1 patches](../guests/sp1/patches) there. The patches
-reuse checked witness padding, defer jump analysis, reduce per-step meter work and read
-the validated block hash window directly. They keep the last `SELFBALANCE` result
-and compare transient storage keys by word. During strict single-block replay, the block cache
-retains storage reads, so the outer cache only stores writes. Direct execution keeps its
-read cache. The host and RISC0 builds use the original crates.
-The build includes the patches in the SP1 fingerprint and rejects a changed engine pin.
-When updating either dependency, review the patches and run
-`cargo test --locked -p xtask-build-guest locked_sp1_guest_resolves_both_engine_overrides`
-and `scripts/guests/test_sp1_evm2_patch.sh` before rebuilding. Use the `just` or `xtask`
-entrypoints above for SP1 guest compilation.
+The [shared evm2 patch](../guests/patches/evm2-state.patch) caches the last
+`SELFBALANCE` result and compares transient storage keys by word. The SP1 builder
+applies it to the locked evm2 source in `guests/.sp1-guest` before applying the
+[SP1 patches](../guests/sp1/patches). Those patches reuse checked witness padding,
+defer jump analysis, reduce per-step meter work and read the validated block hash
+window directly. During strict single-block replay, the block cache retains storage
+reads, so the outer cache only stores writes. Direct execution keeps its read cache.
+
+The RISC0 compatibility test applies only the shared patch in `guests/.risc0-guest`
+and runs the native ordered-state tests against the RISC0 lockfile. The host and the
+RISC0 release build still use the published evm2 crate. Only SP1 includes the patch
+in its artifact fingerprint. Before enabling it for RISC0, compare the RV32 guest
+journals and cycle counts on identical inputs and update the fingerprint inputs.
+
+When updating evm2 or the Alethia EVM, review the patches and run these checks
+before rebuilding with `just` or `xtask`.
+
+```bash
+cargo test --locked -p xtask-build-guest engine::
+scripts/guests/test_evm2_patches.sh
+```
 
 Verify both checked-in guest families without invoking Docker:
 

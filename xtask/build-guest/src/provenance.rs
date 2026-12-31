@@ -131,6 +131,9 @@ pub(crate) fn build_input_paths(
     ]);
     collect_files(&root.join("xtask/build-guest/src"), &mut paths)?;
     if backend == Backend::Sp1 {
+        // The RISC0 compatibility test stages this patch, but its release ELF
+        // still uses the registry engine.
+        paths.insert(root.join(crate::engine::STATE_PATCH));
         collect_files(&root.join("guests/sp1/patches"), &mut paths)?;
     }
     Ok(paths)
@@ -471,7 +474,12 @@ mod tests {
 
         assert!(paths.contains(&root.join("Cargo.toml")));
         assert!(paths.contains(&root.join("xtask/build-guest/src/provenance.rs")));
+        let risc0 = build_input_paths(&root, Backend::Risc0, false).unwrap();
+        let shared = root.join("guests/patches/evm2-state.patch");
+        assert!(paths.contains(&shared));
+        assert!(!risc0.contains(&shared));
         for patch in ["evm2.patch", "alethia-reth-evm.patch", "deferred.rs"] {
+            assert!(!risc0.contains(&root.join("guests/sp1/patches").join(patch)));
             assert!(paths.contains(&root.join("guests/sp1/patches").join(patch)));
         }
     }

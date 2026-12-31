@@ -1,9 +1,9 @@
 --- a/crates/guest-common/src/etna/consensus.rs
 +++ b/crates/guest-common/src/etna/consensus.rs
-@@ -362,7 +362,7 @@
-         let next = if read_snapshot {
-             let snapshot = StakingWords::from_snapshot_values(values)
-                 .context("Etna incomplete staking snapshot")?;
+@@ -364,7 +364,7 @@
+             let Some(snapshot) = StakingWords::from_snapshot_values(values) else {
+                 bail!("Etna incomplete staking snapshot");
+             };
 -            let anchor = ExtraData::decode(state_header.extra_data.as_ref())?.anchor;
 +            let anchor = ExtraData::decode(block.execution_header.extra_data.as_ref())?.anchor;
              let proven = governance

@@ -4,7 +4,7 @@ use super::{execution::verify_execution, EtnaExecutionWitnesses, L1AnchorProof};
 use alethia_reth_block::config::TaikoEvmConfig;
 use alloy_consensus::Header;
 use alloy_primitives::{bytes::Bytes, Address, B256, U256};
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use etna_core::{
     comet::{
         codec::decode_canonical_commit,
@@ -360,8 +360,10 @@ pub(super) fn verify_consensus<T: TransactionInput, const VERIFY_EMBEDDED_COMMIT
             block.execution_header.number
         );
         let next = if read_snapshot {
-            let snapshot = StakingWords::from_snapshot_values(values)
-                .context("Etna incomplete staking snapshot")?;
+            // `context` would copy the 8 KiB of words once more.
+            let Some(snapshot) = StakingWords::from_snapshot_values(values) else {
+                bail!("Etna incomplete staking snapshot");
+            };
             let anchor = ExtraData::decode(state_header.extra_data.as_ref())?.anchor;
             let proven = governance
                 .get(&anchor)

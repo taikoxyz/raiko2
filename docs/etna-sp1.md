@@ -48,8 +48,9 @@ regenerate proofs produced with the previous range key.
 - `witness.keys` and `witness.state_indices`. The guest finds every trie node by
   its hash in one index for the whole range.
 - Trie nodes that no block reads, and nodes that the guest computes itself when
-  it executes an earlier block. The packet keeps the whole pool if an L1 opening
-  refers to it by index.
+  it executes an earlier block. The packet can keep a few computed nodes whose
+  hashes share a long prefix with many others. It keeps the whole pool if an L1
+  opening refers to it by index.
 - Ancestor headers before the oldest one whose hash a block reads. The header
   before the parent always stays, because the base fee depends on its timestamp.
 

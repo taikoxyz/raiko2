@@ -1,7 +1,7 @@
 //! Etna range proofs and the wrapper that the landing contract verifies.
 
 use super::{
-    LocalSp1Client, LocalSp1Target, ProverMode, Sp1Config, Sp1NetworkError, Sp1ProgramSetup,
+    LocalSp1Client, LocalSp1Target, ProverMode, Sp1Config, Sp1ProgramSetup, Sp1ProofError,
     Sp1Prover, Sp1RequestContext, Sp1Response, blocking_sp1_join_error, build_network_prover,
     encode_sp1_aggregation_proof_payload, finished_sp1_proof, load_sp1_checkpoint, load_sp1_resume,
     prove_program_with_client, request_network_proof, sent_sp1_config,
@@ -18,7 +18,9 @@ use raiko2_primitives::{AggregationGuestInput, Proof, ProverConfig, RaikoError, 
 use raiko2_primitives_shasta::instance::sp1_contract_block_program_id;
 use raiko2_protocol_shasta::libhash::{hash_public_input, hash_two_values};
 use sp1_sdk::{HashableKey, NetworkProver, Prover as _, SP1ProofWithPublicValues, SP1Stdin};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+
+const RANGE_COLLECT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The journal that the range program commits for one statement.
 pub(crate) fn range_input(statement_hash: B256, l2_chain_id: u64, verifier: Address) -> B256 {
@@ -102,20 +104,20 @@ impl Sp1EtnaProver {
     /// Returns the proof of a paid range that the network already finished.
     ///
     /// The range was sent only after native validation, and the task identity pins its job, policy
-    /// and program, so its proof needs no new witnesses. Any other answer leaves the range to the
-    /// normal stages, which resume the same request.
+    /// and program, so its proof needs no new witnesses. A final refusal needs none either. Any
+    /// other answer leaves the range to the normal stages, which resume the same request.
     pub(crate) async fn finished_range(
         &self,
         range_pi: B256,
         config: &ProverConfig,
         observer: Option<Arc<dyn ProverProgressObserver>>,
-    ) -> Option<Proof> {
-        self.collect_range(range_pi, config, observer)
+    ) -> Result<Option<Proof>, EtnaProveError> {
+        // The SDK downloads a finished proof without a time limit of its own.
+        let collect = self.collect_range(range_pi, config, observer);
+        let collected = tokio::time::timeout(RANGE_COLLECT_TIMEOUT, collect)
             .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "could not collect a paid Etna range before preflight");
-                None
-            })
+            .unwrap_or_else(|elapsed| Err(RaikoError::Guest(elapsed.to_string()).into()));
+        keep_final_answer(collected)
     }
 
     async fn collect_range(
@@ -133,8 +135,8 @@ impl Sp1EtnaProver {
         }
         let stage = ProofStage::Proposal;
         let checkpoint = load_sp1_checkpoint(observer.as_ref()).await?;
-        let (_, _, stored) = load_sp1_resume(checkpoint, &config)
-            .map_err(|error| etna_network_error(stage, error))?;
+        let (_, _, stored) =
+            load_sp1_resume(checkpoint, &config).map_err(|error| etna_proof_error(stage, error))?;
         let Some(stored) = stored else {
             return Ok(None);
         };
@@ -149,7 +151,7 @@ impl Sp1EtnaProver {
             .await
             .map_err(|error| guest_error(error.to_string()))?;
         let finished = finished_sp1_proof(&status, proof, stage_name(stage))
-            .map_err(|error| etna_network_error(stage, error))?;
+            .map_err(|error| etna_proof_error(stage, error))?;
         let Some(proof) = finished else {
             return Ok(None);
         };
@@ -272,7 +274,8 @@ impl Sp1EtnaProver {
                 )
             })
             .await
-            .map_err(|error| blocking_sp1_join_error(name, &error))??;
+            .map_err(|error| blocking_sp1_join_error(name, &error))?
+            .map_err(|error| etna_proof_error(stage, error))?;
             return Ok((proof, None));
         }
 
@@ -290,12 +293,13 @@ impl Sp1EtnaProver {
             name,
         )
         .await
-        .map_err(|error| etna_network_error(stage, error))?;
+        .map_err(|error| etna_proof_error(stage, error))?;
         let proof = match stage {
             ProofStage::Proposal => self.verify_range(client, result.proof).await?,
             ProofStage::Aggregation => {
                 if config.verify {
-                    verify_network_aggregation_proof(config, &result.proof, &setup.vk).await?;
+                    verify_network_aggregation_proof(&result.config, &result.proof, &setup.vk)
+                        .await?;
                 }
                 result.proof
             }
@@ -340,17 +344,30 @@ fn ensure_journal(
     Ok(())
 }
 
+/// Only a proof, a dead request or a range that is too large settles a collection.
+fn keep_final_answer(
+    collected: Result<Option<Proof>, EtnaProveError>,
+) -> Result<Option<Proof>, EtnaProveError> {
+    match collected {
+        Err(EtnaProveError::Other(error)) if !matches!(error, RaikoError::EtnaResourceLimit(_)) => {
+            tracing::warn!(%error, "could not collect a paid Etna range before preflight");
+            Ok(None)
+        }
+        settled => settled,
+    }
+}
+
 /// A smaller range can fix an unexecutable range program. It cannot fix the wrapper, whose input
 /// has a fixed size, so that request is only useless.
-fn etna_network_error(stage: ProofStage, error: Sp1NetworkError) -> EtnaProveError {
+fn etna_proof_error(stage: ProofStage, error: Sp1ProofError) -> EtnaProveError {
     match (stage, error) {
-        (ProofStage::Proposal, Sp1NetworkError::Unexecutable(message)) => {
+        (ProofStage::Proposal, Sp1ProofError::Unexecutable(message)) => {
             RaikoError::EtnaResourceLimit(message).into()
         }
-        (_, Sp1NetworkError::Abandoned(message) | Sp1NetworkError::Unexecutable(message)) => {
+        (_, Sp1ProofError::Abandoned(message) | Sp1ProofError::Unexecutable(message)) => {
             EtnaProveError::SubmissionAbandoned(message)
         }
-        (_, Sp1NetworkError::Other(error)) => error.into(),
+        (_, Sp1ProofError::Other(error)) => error.into(),
     }
 }
 
@@ -360,7 +377,10 @@ mod tests {
     use crate::{
         Prover as _,
         etna::EtnaProver,
-        sp1::{ProverMode, sp1_network_failure, sp1_vk_uuid},
+        sp1::{
+            ProverMode, cuda_support::LocalProveError, local_sp1_failure, sp1_network_failure,
+            sp1_vk_uuid,
+        },
     };
     use raiko2_pipeline::{NativeBackend, forks::etna::load_sp1_etna_backend};
     use sp1_sdk::{
@@ -491,11 +511,47 @@ mod tests {
     }
 
     #[test]
+    fn only_final_answers_settle_a_collection() {
+        let limit = || RaikoError::EtnaResourceLimit("gas".to_owned()).into();
+        let dead = || EtnaProveError::SubmissionAbandoned("gone".to_owned());
+        assert!(keep_final_answer(Ok(Some(Proof::default()))).is_ok_and(|proof| proof.is_some()));
+        assert!(keep_final_answer(Err(limit())).is_err());
+        assert!(keep_final_answer(Err(dead())).is_err());
+        let unsure = Err(RaikoError::Guest("rpc down".to_owned()).into());
+        assert!(keep_final_answer(unsure).is_ok_and(|proof| proof.is_none()));
+    }
+
+    #[test]
+    fn local_limits_ask_for_a_smaller_range() {
+        let failure = |error| local_sp1_failure(error, stage_name(ProofStage::Proposal));
+        for (error, limit) in [
+            (LocalProveError::TooLarge("cycles".to_owned()), true),
+            (LocalProveError::Other("device".to_owned()), false),
+        ] {
+            let error = etna_proof_error(ProofStage::Proposal, failure(error));
+            assert_eq!(
+                matches!(
+                    error,
+                    EtnaProveError::Other(RaikoError::EtnaResourceLimit(_))
+                ),
+                limit,
+                "{error}"
+            );
+        }
+        // Shasta keeps its text.
+        let shasta = local_sp1_failure(LocalProveError::TooLarge("cycles".to_owned()), "proposal");
+        assert_eq!(
+            RaikoError::from(shasta).to_string(),
+            "There was an error with a guest prover: SP1 proposal proof generation failed: cycles"
+        );
+    }
+
+    #[test]
     fn network_failures_are_classified_for_both_stages() {
         use super::super::Sp1TerminalOutcome::{TimedOut, Unexecutable};
-        let classify = |stage, error| etna_network_error(stage, error);
+        let classify = |stage, error| etna_proof_error(stage, error);
         let unexecutable = || sp1_network_failure(Some(Unexecutable), "Etna", "no gas");
-        let abandoned = || Sp1NetworkError::Abandoned("exhausted".to_owned());
+        let abandoned = || Sp1ProofError::Abandoned("exhausted".to_owned());
 
         let error = classify(ProofStage::Proposal, unexecutable());
         assert!(
@@ -553,7 +609,7 @@ mod tests {
             assert!(check(fulfillment, Executed, proof).unwrap().is_none());
         }
         let error = check(Unfulfillable, Unexecutable, None).unwrap_err();
-        let error = etna_network_error(ProofStage::Proposal, error);
+        let error = etna_proof_error(ProofStage::Proposal, error);
         assert!(
             matches!(
                 error,

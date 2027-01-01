@@ -244,9 +244,9 @@ impl Prover<NativeBackend> for EtnaProver {
         range_input: B256,
         config: &ProverConfig,
         observer: Option<Arc<dyn ProverProgressObserver>>,
-    ) -> Option<Proof> {
+    ) -> Result<Option<Proof>, EtnaProveError> {
         match self {
-            Self::Sgx { .. } => None,
+            Self::Sgx { .. } => Ok(None),
             Self::Sp1(prover) => prover.finished_range(range_input, config, observer).await,
         }
     }

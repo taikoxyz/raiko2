@@ -93,8 +93,9 @@ On a terminal capacity failure, `data.status` is `"failed"` and
 `data.etna.error_code` is `"resource_limit"`. The host sets this field
 when its aggregate resource budget or encoded packet limit is exceeded,
 when the Etna worker returns HTTP 413 with a valid `RESOURCE_LIMIT`
-error envelope, or when the SP1 network cannot execute the range. Other
-failures and older task records omit the field.
+error envelope, when the SP1 network cannot execute the range, or when the
+range exceeds the `prover.sp1` cycle limit or an earlier GPU timeout on a local
+CUDA host. Other failures and older task records omit the field.
 The 2 MiB admission limit applies separately, before task creation.
 Check the task ID and expected statement hash before selecting a shorter
 range. Submit it as a fresh job with its own statement and blobs.

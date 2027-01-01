@@ -23,6 +23,7 @@ pub(crate) use etna::range_input as etna_range_input;
 pub use etna::{EncodedSp1Range, Sp1EtnaProver};
 pub use types::{Sp1CountMetadata, Sp1CycleMetadata, Sp1ExecutionMetadata, Sp1Response};
 
+use self::cuda_support::LocalProveError;
 use alloy::{providers::ProviderBuilder, sol};
 use alloy_primitives::{Address, B256, Bytes};
 use raiko2_guest_common::aggregate_shasta_zk_with_verifier;
@@ -889,29 +890,29 @@ struct NetworkProofRequestResult {
     config: Sp1Config,
 }
 
-/// Why a network proof did not arrive.
+/// Why an SP1 proof did not arrive.
 #[derive(Debug)]
-enum Sp1NetworkError {
+enum Sp1ProofError {
     /// The stored request can no longer give a proof, so waiting on it again is useless.
     Abandoned(String),
-    /// The network ran the program and it did not finish successfully.
+    /// The program cannot finish on this input under the limits that apply to it.
     Unexecutable(String),
     Other(RaikoError),
 }
 
-impl From<RaikoError> for Sp1NetworkError {
+impl From<RaikoError> for Sp1ProofError {
     fn from(error: RaikoError) -> Self {
         Self::Other(error)
     }
 }
 
-impl From<Sp1NetworkError> for RaikoError {
-    fn from(error: Sp1NetworkError) -> Self {
+impl From<Sp1ProofError> for RaikoError {
+    fn from(error: Sp1ProofError) -> Self {
         match error {
-            Sp1NetworkError::Abandoned(message) | Sp1NetworkError::Unexecutable(message) => {
+            Sp1ProofError::Abandoned(message) | Sp1ProofError::Unexecutable(message) => {
                 Self::Guest(message)
             }
-            Sp1NetworkError::Other(error) => error,
+            Sp1ProofError::Other(error) => error,
         }
     }
 }
@@ -1210,20 +1211,20 @@ impl LocalSp1Client {
         stdin: SP1Stdin,
         proof_mode: SP1ProofMode,
         cycle_limit: u64,
-    ) -> Result<SP1ProofWithPublicValues, String> {
+    ) -> Result<SP1ProofWithPublicValues, LocalProveError> {
         match self {
             Self::Mock(client) => client
                 .prove(pk, stdin)
                 .mode(proof_mode)
                 .cycle_limit(cycle_limit)
                 .run()
-                .map_err(|err| err.to_string()),
+                .map_err(|err| err.to_string().into()),
             Self::Cpu(client) => client
                 .prove(pk, stdin)
                 .mode(proof_mode)
                 .cycle_limit(cycle_limit)
                 .run()
-                .map_err(|err| err.to_string()),
+                .map_err(|err| err.to_string().into()),
             #[cfg(feature = "cuda")]
             Self::Cuda(target) => target.prove(pk, stdin, proof_mode, cycle_limit),
         }
@@ -1317,6 +1318,15 @@ async fn prove_proposal_with_local_client(
     .map_err(|err| blocking_sp1_join_error("proposal proof", &err))?
 }
 
+fn local_sp1_failure(error: LocalProveError, stage: &str) -> Sp1ProofError {
+    tracing::error!("Failed to generate SP1 {stage} proof: {error:?}");
+    let message = |error| format!("SP1 {stage} proof generation failed: {error}");
+    match error {
+        LocalProveError::TooLarge(error) => Sp1ProofError::Unexecutable(message(error)),
+        LocalProveError::Other(error) => RaikoError::Guest(message(error)).into(),
+    }
+}
+
 /// Proves one program locally and verifies the proof against its own key.
 fn prove_program_with_client(
     client: &LocalSp1Client,
@@ -1326,13 +1336,10 @@ fn prove_program_with_client(
     cycle_limit: u64,
     verify: bool,
     stage: &str,
-) -> RaikoResult<SP1ProofWithPublicValues> {
+) -> Result<SP1ProofWithPublicValues, Sp1ProofError> {
     let proof = client
         .prove(&setup.pk, stdin, proof_mode, cycle_limit)
-        .map_err(|e| {
-            tracing::error!("Failed to generate SP1 {stage} proof: {:?}", e);
-            RaikoError::Guest(format!("SP1 {stage} proof generation failed: {e}"))
-        })?;
+        .map_err(|error| local_sp1_failure(error, stage))?;
 
     if verify {
         client.verify(&proof, &setup.vk).map_err(|e| {
@@ -1575,7 +1582,8 @@ async fn aggregate_with_network_client(
     .await?;
 
     if config.verify {
-        verify_network_aggregation_proof(config, &request.proof, &aggregation_setup.vk).await?;
+        verify_network_aggregation_proof(&request.config, &request.proof, &aggregation_setup.vk)
+            .await?;
     }
 
     let public_values = request.proof.public_values.as_slice();
@@ -1688,38 +1696,38 @@ async fn notify_sp1_network_submission(
 fn load_sp1_resume(
     checkpoint: Option<crate::PendingProofCheckpoint>,
     config: &Sp1Config,
-) -> Result<(u64, Option<u64>, Option<Sp1NetworkSubmissionProgress>), Sp1NetworkError> {
+) -> Result<(u64, Option<u64>, Option<Sp1NetworkSubmissionProgress>), Sp1ProofError> {
     let Some(checkpoint) = checkpoint else {
         return Ok((1, None, None));
     };
     if checkpoint.deadline_secs == 0 {
-        return Err(Sp1NetworkError::Abandoned(
+        return Err(Sp1ProofError::Abandoned(
             "SP1 checkpoint has zero deadline".to_string(),
         ));
     }
     let resume = checkpoint
         .decode_payload_for::<Sp1NetworkSubmissionProgress>(crate::NetworkProverBackend::Sp1)
-        .map_err(|error| Sp1NetworkError::Abandoned(error.to_string()))?;
+        .map_err(|error| Sp1ProofError::Abandoned(error.to_string()))?;
     if resume.provider_request_id.is_empty() {
-        return Err(Sp1NetworkError::Abandoned(
+        return Err(Sp1ProofError::Abandoned(
             "SP1 checkpoint has empty provider request id".to_string(),
         ));
     }
     if resume.submitted_at != checkpoint.submitted_at_secs
         || resume.submitted_at.checked_add(resume.timeout_secs) != Some(checkpoint.deadline_secs)
     {
-        return Err(Sp1NetworkError::Abandoned(
+        return Err(Sp1ProofError::Abandoned(
             "SP1 checkpoint timestamps do not match its provider payload".to_string(),
         ));
     }
     // The request keeps the settings it was sent with. Only its network can make it unreachable.
     if resume.network_mode != config.network_mode {
-        return Err(Sp1NetworkError::Abandoned(
+        return Err(Sp1ProofError::Abandoned(
             "SP1 checkpoint provider target does not match current configuration".to_string(),
         ));
     }
     if resume.attempt != checkpoint.attempt.get() {
-        return Err(Sp1NetworkError::Abandoned(
+        return Err(Sp1ProofError::Abandoned(
             "SP1 checkpoint attempt does not match its provider payload".to_string(),
         ));
     }
@@ -1813,7 +1821,7 @@ async fn request_network_proof(
     config: &Sp1Config,
     observer: Option<std::sync::Arc<dyn ProverProgressObserver>>,
     stage: &str,
-) -> Result<NetworkProofRequestResult, Sp1NetworkError> {
+) -> Result<NetworkProofRequestResult, Sp1ProofError> {
     let checkpoint = load_sp1_checkpoint(observer.as_ref()).await?;
     let (mut request_attempt, resumed_deadline_secs, mut stored_submission) =
         load_sp1_resume(checkpoint, config)?;
@@ -1838,7 +1846,7 @@ async fn request_network_proof(
         .await?;
 
         let request_id = B256::from_str(&request_id_string).map_err(|e| {
-            Sp1NetworkError::Abandoned(format!("Invalid stored SP1 {stage} request id: {e}"))
+            Sp1ProofError::Abandoned(format!("Invalid stored SP1 {stage} request id: {e}"))
         })?;
         let (wait_timeout, check_before_wait) = sp1_resume_wait_plan(
             resuming_request,
@@ -1881,7 +1889,7 @@ async fn request_network_proof(
             }
             Sp1NetworkWaitOutcome::RetryRequest(reason) => {
                 if request_attempt >= u64::from(config.network_request_max_attempts) {
-                    return Err(Sp1NetworkError::Abandoned(format!(
+                    return Err(Sp1ProofError::Abandoned(format!(
                         "SP1 {stage} proof exhausted {} network request attempts: {reason}",
                         config.network_request_max_attempts
                     )));
@@ -1932,7 +1940,7 @@ fn finished_sp1_proof(
     status: &GetProofRequestStatusResponse,
     proof: Option<SP1ProofWithPublicValues>,
     stage: &str,
-) -> Result<Option<SP1ProofWithPublicValues>, Sp1NetworkError> {
+) -> Result<Option<SP1ProofWithPublicValues>, Sp1ProofError> {
     let fulfillment = decode_fulfillment_status(status.fulfillment_status());
     if fulfillment == FulfillmentStatus::Fulfilled && proof.is_some() {
         return Ok(proof);
@@ -1975,7 +1983,7 @@ async fn wait_sp1_network_proof(
     auction_timeout: Option<Duration>,
     stage: &str,
     request_id_string: &str,
-) -> Result<Sp1NetworkWaitOutcome, Sp1NetworkError> {
+) -> Result<Sp1NetworkWaitOutcome, Sp1ProofError> {
     let wait_started = Instant::now();
     let submission_id = RemoteSubmissionId::new();
     status_registry
@@ -2059,10 +2067,10 @@ fn sp1_network_failure(
     outcome: Option<Sp1TerminalOutcome>,
     stage: &str,
     reason: &str,
-) -> Sp1NetworkError {
+) -> Sp1ProofError {
     let message = format!("SP1 {stage} network proof failed: {reason}");
     if outcome == Some(Sp1TerminalOutcome::Unexecutable) {
-        Sp1NetworkError::Unexecutable(message)
+        Sp1ProofError::Unexecutable(message)
     } else {
         RaikoError::Guest(message).into()
     }
@@ -2246,7 +2254,7 @@ mod tests {
 
         let error = load_sp1_resume(Some(checkpoint), &Sp1Config::default())
             .expect_err("zero deadline must fail closed");
-        assert!(matches!(&error, super::Sp1NetworkError::Abandoned(_)));
+        assert!(matches!(&error, super::Sp1ProofError::Abandoned(_)));
         assert_eq!(
             raiko2_primitives::RaikoError::from(error).to_string(),
             "There was an error with a guest prover: SP1 checkpoint has zero deadline"
@@ -2290,7 +2298,7 @@ mod tests {
             (1, Some(100 + sent.timeout_secs))
         );
         let error = resume(Sp1NetworkMode::Mainnet).expect_err("another network");
-        assert!(matches!(&error, super::Sp1NetworkError::Abandoned(_)));
+        assert!(matches!(&error, super::Sp1ProofError::Abandoned(_)));
         assert_eq!(
             raiko2_primitives::RaikoError::from(error).to_string(),
             "There was an error with a guest prover: SP1 checkpoint provider target does not match \
@@ -2333,16 +2341,16 @@ mod tests {
 
     #[test]
     fn network_failures_keep_their_shasta_text() {
-        use super::{Sp1NetworkError, Sp1TerminalOutcome, sp1_network_failure};
+        use super::{Sp1ProofError, Sp1TerminalOutcome, sp1_network_failure};
         let reason = "SP1 network request is unexecutable";
         let text = "There was an error with a guest prover: SP1 proposal network proof failed: \
                     SP1 network request is unexecutable";
 
         let unexecutable =
             sp1_network_failure(Some(Sp1TerminalOutcome::Unexecutable), "proposal", reason);
-        assert!(matches!(unexecutable, Sp1NetworkError::Unexecutable(_)));
+        assert!(matches!(unexecutable, Sp1ProofError::Unexecutable(_)));
         let unknown = sp1_network_failure(None, "proposal", reason);
-        assert!(matches!(unknown, Sp1NetworkError::Other(_)));
+        assert!(matches!(unknown, Sp1ProofError::Other(_)));
         for error in [unexecutable, unknown] {
             assert_eq!(raiko2_primitives::RaikoError::from(error).to_string(), text);
         }

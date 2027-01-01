@@ -287,7 +287,7 @@ fn proof_observer_task(id: &EngineTaskId, task: &EngineTask) -> EngineTask {
             input_task: id.clone(),
         },
         EngineTaskKey::Aggregate { .. } => task.publication_source().clone(),
-        EngineTaskKey::Etna { request } => EngineTask::Etna {
+        EngineTaskKey::Etna { request, .. } => EngineTask::Etna {
             request: request.clone(),
             stage: Some(ProposalStage::Prove),
         },
@@ -746,7 +746,7 @@ where
             delay: Duration::from_secs(1),
         };
         let node = ExecutionNode {
-            id: request.task_id(),
+            id: request.task_id(self.inner.spec.pipeline_key()),
             task: NewTask {
                 priority: PROPOSAL_TASK_PRIORITY,
                 payload: EngineTask::Etna {
@@ -1842,7 +1842,11 @@ where
             .inner
             .spec
             .prover()
-            .prove_etna_encoded(encoded.output)
+            .prove_etna_encoded(
+                encoded.output,
+                &self.inner.context.config,
+                self.progress_observer(task_id, &prove, permit),
+            )
             .await
             .map_err(|error| TaskExecutionError::etna(&error, &prove))?;
         Ok(PipelineStageResult::new(PipelineStage::Prove, proof))

@@ -487,4 +487,87 @@ mod tests {
         override_job["l1_genesis_hash"] = json!(reset.l1_genesis_hash);
         assert!(serde_json::from_value::<EtnaHostRequest>(override_job).is_err());
     }
+
+    /// These values name stored artifacts and live tasks. A change orphans both.
+    #[test]
+    fn sgx_identities_are_pinned() {
+        use crate::server::task_metadata::{
+            etna_proof_ref, stage_task_ref, stage_task_ref_for_stage,
+        };
+        use raiko2_engine::ProposalStage;
+
+        let config = test_config();
+        let etna = config.prover.etna.as_ref().unwrap();
+        let hash = alloy_primitives::B256::repeat_byte;
+        let request = EtnaTaskRequest {
+            parent: 2,
+            last: 3,
+            reference_number: 16,
+            reference_hash: hash(0x11),
+            statement_hash: hash(0x12),
+            input_hash: hash(0x13),
+            policy_hash: EtnaSpec::policy_hash(
+                &etna.policy(),
+                etna.sgx_verifier,
+                etna.l1_genesis_hash(),
+            ),
+        };
+        let input_ref =
+            "etna-input-05d2552b081783c0b4e89a6c4aeac47268426da41c2fe821df90241224b5b95d";
+        let proof_ref = "proof_0x5824d3165d07905494a59aa6df9bd3586aba52e0c7e521888b7d047412a51832";
+        assert_eq!(
+            request.policy_hash.to_string(),
+            "0x59640aa38949ce3ab9f72d6cd5faeca0f538c840664aca7cac2c94cd3d8e55ed"
+        );
+        assert_eq!(request.input_ref(), input_ref);
+        assert_eq!(etna_proof_ref(&request), proof_ref);
+
+        let task = request.task_id(PipelineKey::EtnaSgx);
+        assert_eq!(task.0.pipeline_key(), PipelineKey::EtnaSgx);
+        assert_eq!(stage_task_ref(&task), proof_ref);
+        for (stage, expected) in [
+            (
+                ProposalStage::Preflight,
+                "stage_0x86a934268349c3485a7f24f48b4088328b6435a8e75b4bbfdb25d6c514ee75b1",
+            ),
+            (
+                ProposalStage::Validation,
+                "stage_0xdd2ace851c2e3b5cb1516d2a8dbf13aa37e397203f177a9961562c1bdab1e462",
+            ),
+            (
+                ProposalStage::Encode,
+                "stage_0x3593ed0b96cf28e13158f6d6879fff35f25287278cd7205cd61f240fc7f3a5b8",
+            ),
+            (
+                ProposalStage::Prove,
+                "stage_0x998416be785b4a623d75d16b75d91567488a5001004aae2e6ccb38edf3776899",
+            ),
+        ] {
+            assert_eq!(stage_task_ref_for_stage(&task, stage), expected);
+        }
+
+        let pair = config
+            .rpc
+            .resolve_pair("taiko_dev", "taiko_dev_l1")
+            .unwrap();
+        let runtime =
+            raiko2_runtime::RuntimeManager::new_memory("golden".into(), "etna".into()).unwrap();
+        let registration = registration_for_job(&runtime, &pair, &request).unwrap();
+        assert_eq!(
+            registration.task_id,
+            "task_18d6139cdb20ab6365ad545c9b0bd0fc7f250a31ab64c2b9aaf10e5c2ab3c21b"
+        );
+        assert_eq!(
+            registration.request_fingerprint,
+            "0x18d6139cdb20ab6365ad545c9b0bd0fc7f250a31ab64c2b9aaf10e5c2ab3c21b"
+        );
+        assert_eq!(registration.task_kind, "etna_range");
+        assert_eq!(registration.pipeline_key.as_str(), "etna-sgx-remote");
+        assert_eq!(registration.route.to_string(), "sgx/remote");
+        assert_eq!(registration.artifact_refs, [proof_ref, input_ref]);
+        assert_eq!(
+            registration.metadata.to_string(),
+            r#"{"aggregate_requested":false,"etna":{"environment":"golden","namespace":"etna","request":{"input_hash":"0x1313131313131313131313131313131313131313131313131313131313131313","last":3,"parent":2,"policy_hash":"0x59640aa38949ce3ab9f72d6cd5faeca0f538c840664aca7cac2c94cd3d8e55ed","reference_hash":"0x1111111111111111111111111111111111111111111111111111111111111111","reference_number":16,"statement_hash":"0x1212121212121212121212121212121212121212121212121212121212121212"}},"l1_network":"taiko_dev_l1","network":"taiko_dev","network_pair":"taiko_dev/taiko_dev_l1","proof_type":"sgx","proposals":[],"requested_proof_type":"sgx","runtime":{}}"#
+        );
+    }
 }

@@ -366,7 +366,7 @@ impl TaskMetadata {
                 .proposals
                 .iter()
                 .any(|proposal| proposal.engine_task_id(*pipeline) == *task_id),
-            EngineTaskKey::Etna { request } => self
+            EngineTaskKey::Etna { request, .. } => self
                 .etna
                 .as_ref()
                 .is_some_and(|metadata| metadata.request == *request),
@@ -579,7 +579,7 @@ pub(crate) fn stage_task_ref(task_id: &EngineTaskId) -> String {
         EngineTaskKey::Proposal { pipeline, request } => {
             stable_stage_ref(*pipeline, request, ProposalStage::Prove)
         }
-        EngineTaskKey::Etna { request } => etna_proof_ref(request),
+        EngineTaskKey::Etna { request, .. } => etna_proof_ref(request),
         EngineTaskKey::Aggregate { pipeline, request } => aggregate_task_ref(*pipeline, request),
     }
 }
@@ -589,7 +589,7 @@ pub(crate) fn stage_task_ref_for_stage(task_id: &EngineTaskId, stage: ProposalSt
         EngineTaskKey::Proposal { pipeline, request } => {
             stable_stage_ref(*pipeline, request, stage)
         }
-        EngineTaskKey::Etna { request } => stable_ref(
+        EngineTaskKey::Etna { request, .. } => stable_ref(
             "stage",
             &serde_json::json!({ "kind": "etna_range", "request": request, "stage": stage }),
         ),

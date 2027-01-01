@@ -500,9 +500,7 @@ async fn independent_etna_configured_profile_rejects_rehashed_wrong_chain_or_inb
 #[tokio::test]
 async fn etna_capacity_survives_an_interrupted_poll_and_exact_repost() -> anyhow::Result<()> {
     use super::state::RuntimeObserver;
-    use raiko2_engine::{
-        EngineObserver, EngineTaskId, EngineTaskKey, ProposalStage, TaskFailure, tasks::EngineTask,
-    };
+    use raiko2_engine::{EngineObserver, ProposalStage, TaskFailure, tasks::EngineTask};
 
     for (failure, limited) in [
         (
@@ -524,9 +522,7 @@ async fn etna_capacity_survives_an_interrupted_poll_and_exact_repost() -> anyhow
         let task_id = admitted["data"]["task_id"].as_str().unwrap();
         let request = engine.plans.lock().unwrap()[0].etna.clone().unwrap();
         let digest = request.statement_hash;
-        let id = EngineTaskId::new(EngineTaskKey::Etna {
-            request: request.clone(),
-        });
+        let id = request.task_id(raiko2_pipeline::PipelineKey::EtnaSgx);
         let task = EngineTask::Etna {
             request,
             stage: Some(ProposalStage::Prove),

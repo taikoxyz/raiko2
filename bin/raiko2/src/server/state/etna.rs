@@ -47,7 +47,7 @@ fn build_spec(
         verifier: config.sgx_verifier,
         l1_genesis_hash: config.l1_genesis_hash(),
         prepare_timeout: Duration::from_millis(config.prepare_timeout_ms),
-        prover: EtnaProver {
+        prover: EtnaProver::Sgx {
             client,
             max_blocks: config.max_blocks,
         },

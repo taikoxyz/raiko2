@@ -495,7 +495,7 @@ pub fn validate_aggregate_proof_metadata(
 ) -> Result<(), RaikoError> {
     for (index, proof) in proofs.iter().enumerate() {
         match pipeline_key {
-            raiko2_pipeline::PipelineKey::EtnaSgx => {
+            raiko2_pipeline::PipelineKey::EtnaSgx | raiko2_pipeline::PipelineKey::EtnaSp1 => {
                 return Err(RaikoError::InvalidRequestConfig(
                     "Etna aggregation is unsupported".to_owned(),
                 ));
@@ -556,23 +556,28 @@ where
     /// Returns an error if the input cannot be encoded.
     fn encode(&self, input: &Self::GuestInput, config: &ProverConfig) -> RaikoResult<Bytes>;
 
-    /// Encode a validated Etna request for the SGX backend.
+    /// Encode a validated Etna request for the configured backend.
     ///
     /// # Errors
     /// Returns an error for an unsupported prover or invalid request bytes.
     #[cfg(feature = "etna-host")]
-    fn encode_etna(&self, _input: &Self::GuestInput) -> RaikoResult<gaiko2::EncodedEtnaRequest> {
+    fn encode_etna(&self, _input: &Self::GuestInput) -> RaikoResult<etna::EncodedEtnaRange> {
         Err(RaikoError::InvalidRequestConfig(
             "Etna requires an Etna prover".to_owned(),
         ))
     }
 
-    /// Submit Etna request bytes already bound to the SGX signature domain.
+    /// Prove an encoded Etna range that is already bound to its verifier domain.
     ///
     /// # Errors
     /// Returns an error for an unsupported prover, failed submission or invalid response.
     #[cfg(feature = "etna-host")]
-    async fn prove_etna_encoded(&self, _input: gaiko2::EncodedEtnaRequest) -> RaikoResult<Proof> {
+    async fn prove_etna_encoded(
+        &self,
+        _input: etna::EncodedEtnaRange,
+        _config: &ProverConfig,
+        _observer: Option<Arc<dyn ProverProgressObserver>>,
+    ) -> RaikoResult<Proof> {
         Err(RaikoError::InvalidRequestConfig(
             "Etna requires an Etna prover".to_owned(),
         ))

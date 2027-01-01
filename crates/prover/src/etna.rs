@@ -1,6 +1,6 @@
 //! Etna stages for the ordinary Raiko2 proof engine.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use alloy_primitives::{Address, B256, Bytes, keccak256};
 pub use raiko2_guest_common::etna::EtnaAcceptancePolicy;
@@ -16,14 +16,14 @@ use raiko2_provider::{
 };
 
 use crate::{
-    Prover,
+    Prover, ProverProgressObserver,
     gaiko2::{EncodedEtnaRequest, Gaiko2Prover},
     remote_prover::{
         EtnaHostSources, Raiko2EtnaRequest, prepare_etna_request, verify_native_etna_request,
     },
 };
 
-/// Operator-owned fork profile and sources used by an Etna SGX engine.
+/// Operator-owned fork profile and sources used by an Etna engine.
 pub struct EtnaSpec {
     pub l2: NetworkProvider,
     pub comet: Box<dyn EtnaCometSource>,
@@ -86,7 +86,9 @@ impl PipelineSpec for EtnaSpec {
     type Provider = NetworkProvider;
 
     fn pipeline_key(&self) -> PipelineKey {
-        PipelineKey::EtnaSgx
+        match self.prover {
+            EtnaProver::Sgx { .. } => PipelineKey::EtnaSgx,
+        }
     }
     fn prover(&self) -> &Self::Prover {
         &self.prover
@@ -135,10 +137,17 @@ impl PipelineSpec for EtnaSpec {
     }
 }
 
-/// Adapts the existing Gaiko2 Etna sender to the ordinary proving stage.
-pub struct EtnaProver {
-    pub client: Gaiko2Prover,
-    pub max_blocks: usize,
+/// Backend that proves the Etna ranges of one engine.
+pub enum EtnaProver {
+    Sgx {
+        client: Gaiko2Prover,
+        max_blocks: usize,
+    },
+}
+
+/// Range input encoded for the backend that proves it.
+pub enum EncodedEtnaRange {
+    Sgx(EncodedEtnaRequest),
 }
 
 #[async_trait::async_trait]
@@ -158,12 +167,25 @@ impl Prover<NativeBackend> for EtnaProver {
         Err(wrong_fork())
     }
 
-    fn encode_etna(&self, input: &Self::GuestInput) -> RaikoResult<EncodedEtnaRequest> {
-        self.client.encode_etna_request(input, self.max_blocks)
+    fn encode_etna(&self, input: &Self::GuestInput) -> RaikoResult<EncodedEtnaRange> {
+        match self {
+            Self::Sgx { client, max_blocks } => client
+                .encode_etna_request(input, *max_blocks)
+                .map(EncodedEtnaRange::Sgx),
+        }
     }
 
-    async fn prove_etna_encoded(&self, input: EncodedEtnaRequest) -> RaikoResult<Proof> {
-        self.client.prove_encoded_etna_request(input).await
+    async fn prove_etna_encoded(
+        &self,
+        input: EncodedEtnaRange,
+        _config: &ProverConfig,
+        _observer: Option<Arc<dyn ProverProgressObserver>>,
+    ) -> RaikoResult<Proof> {
+        match (self, input) {
+            (Self::Sgx { client, .. }, EncodedEtnaRange::Sgx(input)) => {
+                client.prove_encoded_etna_request(input).await
+            }
+        }
     }
 
     async fn aggregate(

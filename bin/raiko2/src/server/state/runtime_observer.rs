@@ -166,7 +166,7 @@ impl RuntimeObserver {
 
     fn root_task_ref(id: &EngineTaskId) -> String {
         match &id.0 {
-            EngineTaskKey::Etna { request } => {
+            EngineTaskKey::Etna { request, .. } => {
                 crate::server::task_metadata::etna_proof_ref(request)
             }
             EngineTaskKey::Proposal {
@@ -1325,7 +1325,7 @@ impl EngineObserver for RuntimeObserver {
         id: &EngineTaskId,
         execution_permit: &TaskExecutionPermit,
     ) -> std::result::Result<alloy_primitives::Bytes, EngineObserverError> {
-        let EngineTaskKey::Etna { request } = &id.0 else {
+        let EngineTaskKey::Etna { request, .. } = &id.0 else {
             return Err(EngineObserverError::ProofInvalidated(
                 "Etna input requested for a different pipeline".to_owned(),
             ));

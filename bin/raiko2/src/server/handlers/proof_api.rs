@@ -917,7 +917,7 @@ async fn load_task_data_from_lookup(
     let etna_state_present = if let Some(etna) = &lookup.metadata.etna {
         lookup
             .engine
-            .get_status(etna.request.task_id())
+            .get_status(etna.request.task_id(record.pipeline_key))
             .await
             .map_err(|err| ApiError::internal(format!("failed to read Etna task status: {err}")))?
             .is_some()
@@ -1338,7 +1338,7 @@ fn metadata_queue_task_ids(
 ) -> HashSet<EngineTaskId> {
     let mut task_ids = HashSet::new();
     if let Some(etna) = &metadata.etna {
-        task_ids.insert(etna.request.task_id());
+        task_ids.insert(etna.request.task_id(pipeline_key));
     }
     for proposal in &metadata.proposals {
         let task_id = proposal.engine_task_id(pipeline_key);

@@ -174,19 +174,23 @@ impl TaskExecutionError {
 
 #[cfg(feature = "etna-host")]
 impl TaskExecutionError {
-    fn etna(error: &raiko2_primitives::RaikoError, task: &EngineTask) -> Self {
+    fn etna(error: impl Into<raiko2_prover::EtnaProveError>, task: &EngineTask) -> Self {
+        use raiko2_primitives::RaikoError;
+        use raiko2_prover::EtnaProveError;
+        let error = error.into();
         let terminal = !matches!(
             error,
-            raiko2_primitives::RaikoError::RPC(_)
-                | raiko2_primitives::RaikoError::RpcWithContext { .. }
-                | raiko2_primitives::RaikoError::Preflight(_)
+            EtnaProveError::Other(
+                RaikoError::RPC(_) | RaikoError::RpcWithContext { .. } | RaikoError::Preflight(_)
+            )
         );
+        let message = error.to_string();
         Self::Stage {
             error: match error {
-                raiko2_primitives::RaikoError::EtnaResourceLimit(_) => {
-                    TaskFailure::EtnaResourceLimit(error.to_string())
+                EtnaProveError::Other(RaikoError::EtnaResourceLimit(_)) => {
+                    TaskFailure::EtnaResourceLimit(message)
                 }
-                _ => TaskFailure::Other(error.to_string()),
+                _ => TaskFailure::Other(message),
             },
             observer_task: Box::new(task.clone()),
             terminal,
@@ -1741,7 +1745,7 @@ where
         Pipeline::new(&self.inner.spec)
             .preflight_etna(&job)
             .await
-            .map_err(|error| TaskExecutionError::etna(&error, task))
+            .map_err(|error| TaskExecutionError::etna(error, task))
     }
 
     #[cfg(feature = "etna-host")]
@@ -1790,7 +1794,7 @@ where
             .await
             .map_err(|error| TaskExecutionError::stage(error.to_string(), validation.clone()))?
             .map_err(|error| TaskExecutionError::stage(error.to_string(), validation.clone()))?;
-            result.map_err(|error| TaskExecutionError::etna(&error, &validation))
+            result.map_err(|error| TaskExecutionError::etna(error, &validation))
         };
         let validated = self
             .execute_input_stage(
@@ -1816,7 +1820,7 @@ where
                     let blocking = Arc::clone(blocking).lock_owned().await;
                     let result = tokio::task::spawn_blocking(move || {
                         let _blocking = blocking;
-                        inner.spec.prover().encode_etna(&validated.output)
+                        inner.spec.prover().encode_etna(validated.output)
                     })
                     .await
                     .map_err(|error| {
@@ -1824,7 +1828,7 @@ where
                     })?;
                     result
                         .map(|output| PipelineStageResult::new(PipelineStage::Encode, output))
-                        .map_err(|error| TaskExecutionError::etna(&error, &encode))
+                        .map_err(|error| TaskExecutionError::etna(error, &encode))
                 },
             )
             .await?;
@@ -1848,7 +1852,7 @@ where
                 self.progress_observer(task_id, &prove, permit),
             )
             .await
-            .map_err(|error| TaskExecutionError::etna(&error, &prove))?;
+            .map_err(|error| TaskExecutionError::etna(error, &prove))?;
         Ok(PipelineStageResult::new(PipelineStage::Prove, proof))
     }
 
@@ -2709,7 +2713,8 @@ mod tests {
             (RaikoError::RPC("RESOURCE_LIMIT".into()), false, false),
             (RaikoError::Preflight("RESOURCE_LIMIT".into()), false, false),
         ] {
-            let stage = TaskExecutionError::etna(&error, &task);
+            let message = error.to_string();
+            let stage = TaskExecutionError::etna(error, &task);
             assert_eq!(
                 matches!(stage, TaskExecutionError::Stage { terminal: true, .. }),
                 terminal
@@ -2719,7 +2724,7 @@ mod tests {
                 matches!(failure, TaskFailure::EtnaResourceLimit(_)),
                 capacity
             );
-            assert_eq!(failure.message(), error.to_string());
+            assert_eq!(failure.message(), message);
         }
     }
 

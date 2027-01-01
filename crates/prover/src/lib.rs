@@ -495,10 +495,17 @@ pub fn validate_aggregate_proof_metadata(
 ) -> Result<(), RaikoError> {
     for (index, proof) in proofs.iter().enumerate() {
         match pipeline_key {
-            raiko2_pipeline::PipelineKey::EtnaSgx | raiko2_pipeline::PipelineKey::EtnaSp1 => {
+            raiko2_pipeline::PipelineKey::EtnaSgx => {
                 return Err(RaikoError::InvalidRequestConfig(
                     "Etna aggregation is unsupported".to_owned(),
                 ));
+            }
+            raiko2_pipeline::PipelineKey::EtnaSp1 => {
+                if proof.quote.is_none() || proof.input.is_none() || proof.uuid.is_none() {
+                    return Err(RaikoError::InvalidRequestConfig(format!(
+                        "proof {index} is missing Etna SP1 range metadata"
+                    )));
+                }
             }
             raiko2_pipeline::PipelineKey::ShastaNative => {
                 if proof.input.is_none() || proof.extra_data.is_none() {
@@ -543,6 +550,21 @@ pub fn validate_aggregate_proof_metadata(
     Ok(())
 }
 
+fn etna_prover_required() -> RaikoError {
+    RaikoError::InvalidRequestConfig("Etna requires an Etna prover".to_owned())
+}
+
+/// Why an Etna range or its wrapper has no proof.
+#[derive(Debug, thiserror::Error)]
+pub enum EtnaProveError {
+    /// The stored network request can no longer give a proof. The caller must start a new request
+    /// instead of resuming this one.
+    #[error("Etna proof request abandoned: {0}")]
+    SubmissionAbandoned(String),
+    #[error(transparent)]
+    Other(#[from] RaikoError),
+}
+
 /// Common prover trait for all proving backends.
 #[async_trait::async_trait]
 pub trait Prover<B>: Send + Sync
@@ -561,10 +583,8 @@ where
     /// # Errors
     /// Returns an error for an unsupported prover or invalid request bytes.
     #[cfg(feature = "etna-host")]
-    fn encode_etna(&self, _input: &Self::GuestInput) -> RaikoResult<etna::EncodedEtnaRange> {
-        Err(RaikoError::InvalidRequestConfig(
-            "Etna requires an Etna prover".to_owned(),
-        ))
+    fn encode_etna(&self, _input: Self::GuestInput) -> RaikoResult<etna::EncodedEtnaRange> {
+        Err(etna_prover_required())
     }
 
     /// Prove an encoded Etna range that is already bound to its verifier domain.
@@ -577,10 +597,21 @@ where
         _input: etna::EncodedEtnaRange,
         _config: &ProverConfig,
         _observer: Option<Arc<dyn ProverProgressObserver>>,
-    ) -> RaikoResult<Proof> {
-        Err(RaikoError::InvalidRequestConfig(
-            "Etna requires an Etna prover".to_owned(),
-        ))
+    ) -> Result<Proof, EtnaProveError> {
+        Err(etna_prover_required().into())
+    }
+
+    /// Wrap the proof of one Etna range into the proof that lands on L1.
+    ///
+    /// # Errors
+    /// Returns an error for an unsupported prover, failed submission or invalid range proof.
+    async fn wrap_etna_range(
+        &self,
+        _input: AggregationGuestInput,
+        _config: &ProverConfig,
+        _observer: Option<Arc<dyn ProverProgressObserver>>,
+    ) -> Result<Proof, EtnaProveError> {
+        Err(etna_prover_required().into())
     }
 
     /// Generate a proof for the given input.
@@ -704,6 +735,28 @@ mod tests {
             parse_shasta_proposal_input_hash(&public_values).expect("parse proposal input hash"),
             subproof_input_hash
         );
+    }
+
+    #[test]
+    fn etna_sp1_wrapper_needs_the_range_quote_input_and_program() {
+        let range = Proof {
+            quote: Some("quote".to_owned()),
+            input: Some(B256::ZERO),
+            uuid: Some("uuid".to_owned()),
+            ..Default::default()
+        };
+        let accepts = |key, proof: Proof| validate_aggregate_proof_metadata(key, &[proof]).is_ok();
+        assert!(accepts(PipelineKey::EtnaSp1, range.clone()));
+        assert!(!accepts(PipelineKey::EtnaSgx, range.clone()));
+        for drop_field in [
+            |proof: &mut Proof| proof.quote = None,
+            |proof: &mut Proof| proof.input = None,
+            |proof: &mut Proof| proof.uuid = None,
+        ] {
+            let mut proof = range.clone();
+            drop_field(&mut proof);
+            assert!(!accepts(PipelineKey::EtnaSp1, proof));
+        }
     }
 
     #[test]

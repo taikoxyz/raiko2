@@ -48,7 +48,10 @@ use sp1_sdk::{
     },
     network::{
         FulfillmentStrategy, NetworkMode as Sp1SdkNetworkMode,
-        proto::types::{ExecutionStatus, FulfillmentStatus},
+        proto::{
+            GetProofRequestStatusResponse,
+            types::{ExecutionStatus, FulfillmentStatus},
+        },
         signer::NetworkSigner,
     },
 };
@@ -69,6 +72,7 @@ use crate::{
 const SP1_NETWORK_WAIT_RETRY_DELAY: Duration = Duration::from_secs(15);
 const SP1_NETWORK_REQUEST_RETRY_DELAY: Duration = Duration::from_secs(15);
 const SP1_STATUS_POLL_CONCURRENCY: usize = 4;
+const SP1_UNEXECUTABLE: &str = "SP1 network request is unexecutable";
 const SP1_MAINNET_RPC_URL: &str = "https://rpc.mainnet.succinct.xyz";
 const SP1_RESERVED_RPC_URL: &str = "https://rpc.production.succinct.xyz";
 
@@ -218,9 +222,7 @@ impl Sp1StatusSource {
             } else if execution_status == ExecutionStatus::Unexecutable {
                 (
                     RemoteStatus::Unrecoverable,
-                    Some(RemoteStatusReason::new(
-                        "SP1 network request is unexecutable",
-                    )),
+                    Some(RemoteStatusReason::new(SP1_UNEXECUTABLE)),
                     Some(Sp1TerminalOutcome::Unexecutable),
                 )
             } else if fulfillment_status == FulfillmentStatus::Unfulfillable {
@@ -1845,14 +1847,12 @@ async fn request_network_proof(
             timeout,
         );
         if check_before_wait {
-            let proof = fulfilled_sp1_proof(client, request_id)
-                .await
-                .map_err(|err| {
-                    RaikoError::Guest(format!(
-                        "Failed to check expired SP1 {stage} request {request_id_string}: {err}"
-                    ))
-                })?;
-            if let Some(proof) = proof {
+            let (status, proof) = client.get_proof_status(request_id).await.map_err(|err| {
+                RaikoError::Guest(format!(
+                    "Failed to check expired SP1 {stage} request {request_id_string}: {err}"
+                ))
+            })?;
+            if let Some(proof) = finished_sp1_proof(&status, proof, stage)? {
                 return Ok(NetworkProofRequestResult {
                     request_id: request_id_string,
                     proof,
@@ -1927,15 +1927,21 @@ fn sent_sp1_config(config: &Sp1Config, stored: Option<&Sp1NetworkSubmissionProgr
     sent
 }
 
-/// Asks the network once whether a request already has its proof.
-async fn fulfilled_sp1_proof(
-    client: &NetworkProver,
-    request_id: B256,
-) -> anyhow::Result<Option<SP1ProofWithPublicValues>> {
-    let (status, proof) = client.get_proof_status(request_id).await?;
-    let fulfilled =
-        decode_fulfillment_status(status.fulfillment_status()) == FulfillmentStatus::Fulfilled;
-    Ok(proof.filter(|_| fulfilled))
+/// The proof of a request that the network already finished. An unexecutable request never has one.
+fn finished_sp1_proof(
+    status: &GetProofRequestStatusResponse,
+    proof: Option<SP1ProofWithPublicValues>,
+    stage: &str,
+) -> Result<Option<SP1ProofWithPublicValues>, Sp1NetworkError> {
+    let fulfillment = decode_fulfillment_status(status.fulfillment_status());
+    if fulfillment == FulfillmentStatus::Fulfilled && proof.is_some() {
+        return Ok(proof);
+    }
+    if decode_execution_status(status.execution_status()) == ExecutionStatus::Unexecutable {
+        let outcome = Some(Sp1TerminalOutcome::Unexecutable);
+        return Err(sp1_network_failure(outcome, stage, SP1_UNEXECUTABLE));
+    }
+    Ok(None)
 }
 
 const fn sp1_resume_wait_plan(

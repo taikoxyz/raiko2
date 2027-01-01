@@ -3,8 +3,8 @@
 use super::{
     LocalSp1Client, LocalSp1Target, ProverMode, Sp1Config, Sp1NetworkError, Sp1ProgramSetup,
     Sp1Prover, Sp1RequestContext, Sp1Response, blocking_sp1_join_error, build_network_prover,
-    encode_sp1_aggregation_proof_payload, fulfilled_sp1_proof, load_sp1_checkpoint,
-    load_sp1_resume, prove_program_with_client, request_network_proof, sent_sp1_config,
+    encode_sp1_aggregation_proof_payload, finished_sp1_proof, load_sp1_checkpoint, load_sp1_resume,
+    prove_program_with_client, request_network_proof, sent_sp1_config,
     sp1_image_id_words_from_uuid, sp1_vk_digest, verify_network_aggregation_proof,
     with_sp1_network_metadata, write_compressed_subproofs,
 };
@@ -144,10 +144,13 @@ impl Sp1EtnaProver {
             .parse()
             .map_err(|error| guest_error(format!("invalid request id: {error}")))?;
         let client = build_network_prover(&config).await?;
-        let Some(proof) = fulfilled_sp1_proof(&client, id)
+        let (status, proof) = client
+            .get_proof_status(id)
             .await
-            .map_err(|error| guest_error(error.to_string()))?
-        else {
+            .map_err(|error| guest_error(error.to_string()))?;
+        let finished = finished_sp1_proof(&status, proof, stage_name(stage))
+            .map_err(|error| etna_network_error(stage, error))?;
+        let Some(proof) = finished else {
             return Ok(None);
         };
         let proof = self.verify_range(client, proof).await?;
@@ -521,6 +524,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn one_status_check_tells_finished_from_unexecutable_requests() {
+        use sp1_sdk::network::proto::types::{
+            ExecutionStatus::{self, Executed, Unexecutable},
+            FulfillmentStatus::{self, Assigned, Fulfilled, Unfulfillable},
+            GetProofRequestStatusResponse,
+        };
+        let proof = SP1ProofWithPublicValues::create_mock_proof(
+            &prover(ProverMode::Mock).range.vk,
+            sp1_sdk::SP1PublicValues::from(&[1][..]),
+            SP1ProofMode::Compressed,
+            "test",
+        );
+        let check = |fulfillment: FulfillmentStatus, execution: ExecutionStatus, proof| {
+            let status = GetProofRequestStatusResponse {
+                fulfillment_status: fulfillment.into(),
+                execution_status: execution.into(),
+                ..Default::default()
+            };
+            finished_sp1_proof(&status.into(), proof, "Etna range")
+        };
+        let finished = check(Fulfilled, Executed, Some(proof.clone())).unwrap();
+        assert!(finished.is_some());
+        for (fulfillment, proof) in [(Assigned, Some(proof)), (Fulfilled, None)] {
+            assert!(check(fulfillment, Executed, proof).unwrap().is_none());
+        }
+        let error = check(Unfulfillable, Unexecutable, None).unwrap_err();
+        let error = etna_network_error(ProofStage::Proposal, error);
+        assert!(
+            matches!(
+                error,
+                EtnaProveError::Other(RaikoError::EtnaResourceLimit(_))
+            ),
+            "{error}"
+        );
     }
 
     /// Run `native_acceptance_verifies_genuine_ranges_and_exports_sgx_request` in

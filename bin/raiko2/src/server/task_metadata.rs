@@ -115,7 +115,7 @@ impl RuntimeMetadata {
         self.last_event.as_deref() == Some(Self::ETNA_RESOURCE_LIMIT_EVENT)
     }
 
-    /// The provider requests that another run of a failed job on the same route can still use.
+    /// The provider requests that another run of a finished job on the same route can still use.
     #[cfg(feature = "etna-host")]
     pub(crate) fn live_provider_requests(mut self) -> Self {
         // Only the request of the failed stage is abandoned.

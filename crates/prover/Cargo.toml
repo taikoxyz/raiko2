@@ -42,6 +42,8 @@ risc0-ethereum-contracts = { workspace = true, optional = true }
 
 # SP1 dependencies (optional)
 sp1-sdk = { workspace = true, optional = true }
+# The gRPC status type in `sp1-sdk` network errors, so its version follows `sp1-sdk`.
+tonic = { version = "0.12.3", default-features = false, optional = true }
 # CUDA watchdog: kill a hung `sp1-gpu-server`; real client errors for classification tests.
 rustix = { version = "1", default-features = false, features = ["std", "process"], optional = true }
 sp1-cuda = { version = "=6.8.1", optional = true }
@@ -54,7 +56,7 @@ default = ["chain-spec-json", "risc0", "sp1"]
 test-utils = []
 chain-spec-json = ["raiko2-primitives/chain-spec-json", "raiko2-pipeline/chain-spec-json"]
 risc0 = ["dep:risc0-zkvm", "dep:risc0-ethereum-contracts"]
-sp1 = ["dep:sp1-sdk"]
+sp1 = ["dep:sp1-sdk", "dep:tonic"]
 # Local NVIDIA GPU proving for RISC0 (in-process CUDA kernels; needs nvcc at build time) and SP1
 # (`sp1-gpu-server` sidecar process). Opt-in: the default build stays CPU-only.
 cuda = ["risc0", "sp1", "risc0-zkvm/cuda", "sp1-sdk/cuda", "dep:rustix", "dep:sp1-cuda", "dep:sp1-primitives"]
@@ -80,4 +82,5 @@ raiko2-guests.workspace = true
 rcgen = "0.13"
 rustls.workspace = true
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = "0.26"

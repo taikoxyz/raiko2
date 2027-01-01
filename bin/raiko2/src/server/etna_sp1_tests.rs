@@ -650,13 +650,15 @@ async fn repost_keeps_a_paid_request_when_stored_objects_are_gone() {
 }
 
 #[tokio::test]
-async fn repost_proves_again_when_the_bucket_lost_proof_contents() {
+async fn repost_recovers_when_the_bucket_lost_proof_contents() {
     let store = Arc::new(
         MemoryProofArtifactStore::new("etna".into(), uuid::Uuid::new_v4().to_string()).unwrap(),
     );
     let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
     let job = Job::admit(runtime, ProverMode::Network).await;
+    job.submitted(&job.range, "0xrange").await;
     job.succeed(&job.range, range_proof()).await;
+    job.submitted(&job.wrapper, "0xwrapper").await;
     job.succeed(&job.wrapper, wrapper_proof()).await;
     let completed = job.record().await;
     assert_eq!(completed.runner_status, RunnerStatus::Completed);
@@ -672,6 +674,9 @@ async fn repost_proves_again_when_the_bucket_lost_proof_contents() {
     let retried = submit_ok(&job.service.app, "sp1").await;
     assert_ne!(retried["status"], "completed", "{retried}");
     assert_eq!(job.service.sp1.plans().len(), 2);
+    for (stage, paid) in [(&job.range, "0xrange"), (&job.wrapper, "0xwrapper")] {
+        assert_eq!(job.checkpoint(stage).await.as_deref(), Some(paid));
+    }
     let range = Proof {
         quote: Some(r#"{"Compressed":{"other":1}}"#.to_owned()),
         ..range_proof()

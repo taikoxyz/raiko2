@@ -5,8 +5,8 @@ use super::{
     Sp1Prover, Sp1RequestContext, Sp1Response, blocking_sp1_join_error, build_network_prover,
     encode_sp1_aggregation_proof_payload, finished_sp1_proof, load_sp1_checkpoint, load_sp1_resume,
     prove_program_with_client, request_network_proof, sent_sp1_config,
-    sp1_image_id_words_from_uuid, sp1_vk_digest, verify_network_aggregation_proof,
-    with_sp1_network_metadata, write_compressed_subproofs,
+    sp1_image_id_words_from_uuid, sp1_proof_status, sp1_vk_digest,
+    verify_network_aggregation_proof, with_sp1_network_metadata, write_compressed_subproofs,
 };
 use crate::{
     EtnaProveError, ProverProgressObserver,
@@ -18,9 +18,7 @@ use raiko2_primitives::{AggregationGuestInput, Proof, ProverConfig, RaikoError, 
 use raiko2_primitives_shasta::instance::sp1_contract_block_program_id;
 use raiko2_protocol_shasta::libhash::{hash_public_input, hash_two_values};
 use sp1_sdk::{HashableKey, NetworkProver, Prover as _, SP1ProofWithPublicValues, SP1Stdin};
-use std::{sync::Arc, time::Duration};
-
-const RANGE_COLLECT_TIMEOUT: Duration = Duration::from_secs(300);
+use std::sync::Arc;
 
 /// The journal that the range program commits for one statement.
 pub(crate) fn range_input(statement_hash: B256, l2_chain_id: u64, verifier: Address) -> B256 {
@@ -112,12 +110,7 @@ impl Sp1EtnaProver {
         config: &ProverConfig,
         observer: Option<Arc<dyn ProverProgressObserver>>,
     ) -> Result<Option<Proof>, EtnaProveError> {
-        // The SDK downloads a finished proof without a time limit of its own.
-        let collect = self.collect_range(range_pi, config, observer);
-        let collected = tokio::time::timeout(RANGE_COLLECT_TIMEOUT, collect)
-            .await
-            .unwrap_or_else(|elapsed| Err(RaikoError::Guest(elapsed.to_string()).into()));
-        keep_final_answer(collected)
+        keep_final_answer(self.collect_range(range_pi, config, observer).await)
     }
 
     async fn collect_range(
@@ -146,10 +139,12 @@ impl Sp1EtnaProver {
             .parse()
             .map_err(|error| guest_error(format!("invalid request id: {error}")))?;
         let client = build_network_prover(&config).await?;
-        let (status, proof) = client
-            .get_proof_status(id)
+        let Some((status, proof)) = sp1_proof_status(&client, id)
             .await
-            .map_err(|error| guest_error(error.to_string()))?;
+            .map_err(|error| guest_error(error.to_string()))?
+        else {
+            return Ok(None);
+        };
         let finished = finished_sp1_proof(&status, proof, stage_name(stage))
             .map_err(|error| etna_proof_error(stage, error))?;
         let Some(proof) = finished else {

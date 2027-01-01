@@ -201,8 +201,9 @@ async fn admit(
         )
     {
         let mut registration = registration;
-        // The provider can still deliver a paid request, so the next run must wait for it.
-        if same_route && root.runner_status == RunnerStatus::Failed {
+        // The provider can still deliver a paid request, so the next run must wait for it. That
+        // includes the request of a proof that was stored and then lost.
+        if same_route {
             let metadata = TaskMetadata {
                 runtime: persisted.runtime.clone().live_provider_requests(),
                 ..persisted.clone()

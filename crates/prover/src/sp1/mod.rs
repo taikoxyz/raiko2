@@ -1702,14 +1702,8 @@ fn load_sp1_resume(
             "SP1 checkpoint timestamps do not match its provider payload".to_string(),
         ));
     }
-    let target_matches = resume.network_mode == config.network_mode
-        && resume.fulfillment_strategy == config.fulfillment_strategy
-        && resume.skip_simulation == config.skip_simulation
-        && resume.cycle_limit == config.cycle_limit
-        && resume.timeout_secs == config.timeout_secs
-        && resume.max_price_per_pgu == config.max_price_per_pgu
-        && resume.auction_timeout_secs == config.auction_timeout_secs;
-    if !target_matches {
+    // The request keeps the settings it was sent with. Only its network can make it unreachable.
+    if resume.network_mode != config.network_mode {
         return Err(Sp1NetworkError::Abandoned(
             "SP1 checkpoint provider target does not match current configuration".to_string(),
         ));
@@ -2214,31 +2208,42 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_provider_target_must_match_current_config() {
-        let config = Sp1Config::default();
-        let resume = Sp1NetworkSubmissionProgress {
-            provider_request_id: "0x1234".into(),
-            submitted_at: 100,
-            network_mode: Sp1NetworkMode::Mainnet,
-            fulfillment_strategy: Sp1FulfillmentStrategy::Auction,
-            skip_simulation: config.skip_simulation,
-            cycle_limit: config.cycle_limit,
-            timeout_secs: config.timeout_secs,
-            attempt: 1,
-            max_price_per_pgu: config.max_price_per_pgu,
-            auction_timeout_secs: config.auction_timeout_secs,
+    fn checkpoint_resumes_on_its_network_whatever_the_submission_settings_are() {
+        let sent = Sp1Config::default();
+        let resume = |network_mode| {
+            let submission = Sp1NetworkSubmissionProgress {
+                network_mode,
+                ..super::sp1_network_submission_progress("0x1234".into(), 100, &sent, 1)
+            };
+            let checkpoint = crate::PendingProofCheckpoint::from_payload(
+                crate::NetworkProverBackend::Sp1,
+                NonZeroU32::new(1).expect("non-zero attempt"),
+                100,
+                100 + sent.timeout_secs,
+                &submission,
+            )
+            .expect("checkpoint");
+            let config = Sp1Config {
+                fulfillment_strategy: Sp1FulfillmentStrategy::Hosted,
+                skip_simulation: !sent.skip_simulation,
+                cycle_limit: sent.cycle_limit + 1,
+                timeout_secs: sent.timeout_secs + 1,
+                max_price_per_pgu: Some(1),
+                auction_timeout_secs: Some(1),
+                ..sent.clone()
+            };
+            load_sp1_resume(Some(checkpoint), &config).map(|(attempt, deadline, stored)| {
+                let stored = stored.expect("stored submission");
+                assert_eq!(stored, submission);
+                (attempt, deadline)
+            })
         };
-        let checkpoint = crate::PendingProofCheckpoint::from_payload(
-            crate::NetworkProverBackend::Sp1,
-            NonZeroU32::new(1).expect("non-zero attempt"),
-            100,
-            100 + config.timeout_secs,
-            &resume,
-        )
-        .expect("checkpoint");
 
-        let error = load_sp1_resume(Some(checkpoint), &config)
-            .expect_err("provider target drift must fail closed");
+        assert_eq!(
+            resume(sent.network_mode).expect("same network"),
+            (1, Some(100 + sent.timeout_secs))
+        );
+        let error = resume(Sp1NetworkMode::Mainnet).expect_err("another network");
         assert!(matches!(&error, super::Sp1NetworkError::Abandoned(_)));
         assert_eq!(
             raiko2_primitives::RaikoError::from(error).to_string(),

@@ -1,6 +1,7 @@
 use alloy_primitives::Address;
 use anyhow::{Context, Result, bail};
 use raiko2_primitives::{ChainSpec, SupportedChainSpecs};
+use raiko2_prover::sp1_config::{Sp1RemoteVerifyConfig, Sp1SystemConfig};
 use raiko2_provider::{L2ProviderKind, RpcClientConfig};
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -70,6 +71,16 @@ impl ResolvedNetworkPair {
     #[must_use]
     pub const fn l2_chain_id(&self) -> u64 {
         self.l2_spec.chain_id()
+    }
+
+    /// Contract that checks network SP1 proofs of this pair before they are returned.
+    pub(crate) fn sp1_system(&self) -> Option<Sp1SystemConfig> {
+        Some(Sp1SystemConfig {
+            remote_verify: Some(Sp1RemoteVerifyConfig {
+                rpc_url: self.sp1_verifier_rpc_url.clone()?,
+                verifier_address: self.sp1_verifier_address.clone()?,
+            }),
+        })
     }
 }
 

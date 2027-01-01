@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use alloy_primitives::{Address, B256, Bytes, keccak256};
-pub use raiko2_guest_common::etna::EtnaAcceptancePolicy;
+pub use raiko2_guest_common::etna::{EtnaAcceptancePolicy, SP1_ETNA_MAX_BLOCKS};
 use raiko2_pipeline::{
     NativeBackend, PipelineKey, PipelineSpec, Preflight, Validation, forks::etna::EtnaHostRequest,
 };

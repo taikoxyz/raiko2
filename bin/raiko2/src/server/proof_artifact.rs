@@ -18,6 +18,10 @@ pub(crate) enum ProofArtifactPayload {
 impl ProofArtifactPayload {
     pub(crate) fn accepts(self, pipeline_key: PipelineKey, proof: &Proof) -> bool {
         match self {
+            // The wrapper is the only reader of an Etna SP1 range proof.
+            Self::Proposal if matches!(pipeline_key, PipelineKey::EtnaSp1) => {
+                Self::AggregateInput.accepts(pipeline_key, proof)
+            }
             Self::Proposal => {
                 proof.proof.is_some()
                     || (matches!(pipeline_key, PipelineKey::ShastaSp1)
@@ -128,6 +132,43 @@ mod tests {
         assert!(!ProofArtifactPayload::Proposal.accepts(PipelineKey::ShastaRisc0, &compressed_sp1));
         assert!(ProofArtifactPayload::Proposal.accepts(PipelineKey::ShastaSp1, &final_proof));
         assert!(ProofArtifactPayload::Final.accepts(PipelineKey::ShastaSp1, &final_proof));
+    }
+
+    #[test]
+    fn etna_sp1_range_needs_the_wrapper_input_and_the_root_needs_a_proof() {
+        let range = Proof {
+            input: Some(alloy_primitives::B256::ZERO),
+            quote: Some(r#"{"Compressed":{}}"#.to_string()),
+            uuid: Some("sp1-verifying-key".to_string()),
+            ..Proof::default()
+        };
+        let wrapper = Proof {
+            proof: Some("0xproof".to_string()),
+            ..Proof::default()
+        };
+        let accepts = |payload: ProofArtifactPayload, proof: &Proof| {
+            payload.accepts(PipelineKey::EtnaSp1, proof)
+        };
+        assert!(accepts(ProofArtifactPayload::Proposal, &range));
+        assert!(!accepts(ProofArtifactPayload::Final, &range));
+        assert!(accepts(ProofArtifactPayload::Final, &wrapper));
+        for incomplete in [
+            wrapper,
+            Proof {
+                input: None,
+                ..range.clone()
+            },
+            Proof {
+                quote: None,
+                ..range.clone()
+            },
+            Proof {
+                uuid: None,
+                ..range
+            },
+        ] {
+            assert!(!accepts(ProofArtifactPayload::Proposal, &incomplete));
+        }
     }
 
     #[tokio::test]

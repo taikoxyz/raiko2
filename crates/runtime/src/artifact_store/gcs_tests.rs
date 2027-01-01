@@ -706,19 +706,14 @@ async fn etna_review_exact_repost_repairs_content_behind_current_manifest() -> R
         })
         .await?;
 
-    let submit = || {
-        runtime.ensure_active_etna_input_bytes(
-            &key.network_pair,
-            &key.proof_ref,
-            root.incarnation_id,
-            &bytes,
-        )
-    };
+    let submit = || runtime.ensure_active_etna_input_bytes(&key, root.incarnation_id, &bytes);
     submit().await?;
     let first = store.get(&key).await?.expect("first immutable input");
     let content = store.content_name(&key, &first.content_hash);
+    assert!(runtime.has_etna_input_bytes(&key, &bytes).await?);
     transport.remove(&content)?;
     assert_eq!(store.get_descriptor(&key).await?, Some(first.descriptor()));
+    assert!(!runtime.has_etna_input_bytes(&key, &bytes).await?);
     submit().await?;
     let repaired = store.get(&key).await?.expect("reposted immutable input");
     assert_eq!(repaired.bytes, bytes);
@@ -733,6 +728,7 @@ async fn etna_review_exact_repost_repairs_content_behind_current_manifest() -> R
         .await
         .expect_err("corrupted immutable bytes must not be replaced");
     assert!(error.to_string().contains("hash mismatch"), "{error}");
+    assert!(runtime.has_etna_input_bytes(&key, &bytes).await.is_err());
     assert_eq!(
         transport
             .read(&content)

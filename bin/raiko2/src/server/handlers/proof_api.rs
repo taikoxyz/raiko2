@@ -7,8 +7,7 @@ use raiko2_pipeline::{PipelineKey, PipelineRoute, RunnerKind};
 use raiko2_primitives::{L2BlockRange, Proof, ProofType};
 use raiko2_primitives_shasta::instance::SHASTA_PROPOSAL_ID_MAX;
 use raiko2_prover::sp1_config::{
-    ExecutionMode as Sp1ExecutionMode, ProverMode as Sp1ProverMode, Sp1RemoteVerifyConfig,
-    Sp1RequestContext, Sp1SystemConfig,
+    ExecutionMode as Sp1ExecutionMode, ProverMode as Sp1ProverMode, Sp1RequestContext,
 };
 use raiko2_queue::RootOwner;
 use raiko2_runtime::{
@@ -46,8 +45,9 @@ use crate::server::task_cleanup::{
 };
 use crate::server::task_metadata::{
     ProofArtifactKind, ProposalTask, ProverType, RuntimeMetadata, TaskMetadata,
-    TaskRuntimeMetadata, aggregate_task_ref, format_proposal_ids, proposal_proof_artifact_refs,
-    proposal_task_ref, publication_proof_artifact_refs, root_proof_artifact_refs, stage_task_ref,
+    TaskRuntimeMetadata, aggregate_request_id, aggregate_task_ref, format_proposal_ids,
+    proposal_proof_artifact_refs, proposal_task_ref, publication_proof_artifact_refs,
+    root_proof_artifact_refs, stage_task_ref,
 };
 use crate::server::telemetry::{self, MetricContext};
 
@@ -174,7 +174,7 @@ fn build_canonical_batch_submission(
     let route = route_for_proof_type(state, proof_type)?;
     let prover_config = ProverTaskConfig {
         sp1: None,
-        sp1_system: pair_sp1_system_config(&pair),
+        sp1_system: pair.sp1_system(),
     };
     let prover_type = match proof_type {
         ProofType::Sp1 => Some(sp1_prover_type(
@@ -197,21 +197,6 @@ fn build_canonical_batch_submission(
         prover_type,
         prover,
     })
-}
-
-fn pair_sp1_system_config(pair: &ResolvedNetworkPair) -> Option<Sp1SystemConfig> {
-    match (
-        pair.sp1_verifier_rpc_url.as_ref(),
-        pair.sp1_verifier_address.as_ref(),
-    ) {
-        (Some(rpc_url), Some(verifier_address)) => Some(Sp1SystemConfig {
-            remote_verify: Some(Sp1RemoteVerifyConfig {
-                rpc_url: rpc_url.clone(),
-                verifier_address: verifier_address.clone(),
-            }),
-        }),
-        _ => None,
-    }
 }
 
 fn sp1_prover_type(
@@ -952,6 +937,7 @@ async fn load_task_data_from_lookup(
     let etna = etna_task_status(
         &lookup.metadata,
         &mut root_state,
+        record.error.as_ref(),
         root_proof.is_some(),
         signed_input,
     );
@@ -979,6 +965,7 @@ async fn load_task_data_from_lookup(
 fn etna_task_status(
     metadata: &TaskMetadata,
     root_state: &mut RootTaskState,
+    runtime_error: Option<&String>,
     has_proof: bool,
     signed_input: Option<alloy_primitives::B256>,
 ) -> Option<EtnaTaskStatus> {
@@ -987,6 +974,10 @@ fn etna_task_status(
         let error_code = (matches!(root_state.status, ProofStatus::Failed)
             && metadata.runtime.etna_resource_limit())
         .then_some("resource_limit");
+        // The wrapper of a failed range only knows that its dependency failed.
+        if matches!(root_state.status, ProofStatus::Failed) && runtime_error.is_some() {
+            root_state.error = runtime_error.cloned();
+        }
         if matches!(root_state.status, ProofStatus::Completed) && !has_proof {
             root_state.status = ProofStatus::Failed;
             root_state.error =
@@ -1865,10 +1856,6 @@ fn task_runtime_view(
         sp1_cycle_limit: runtime.sp1_cycle_limit,
         sp1_timeout_secs: runtime.sp1_timeout_secs,
     })
-}
-
-fn aggregate_request_id(request_fingerprint: &str) -> String {
-    format!("request:{request_fingerprint}")
 }
 
 fn resolve_engine(

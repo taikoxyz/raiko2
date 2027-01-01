@@ -25,6 +25,12 @@ pub trait EngineHandle: Send + Sync {
         true
     }
 
+    /// Policy that an Etna engine proves under, `None` for every other engine.
+    #[cfg(feature = "etna-host")]
+    fn etna_policy_hash(&self) -> Option<alloy_primitives::B256> {
+        None
+    }
+
     fn get_status(
         &self,
         id: EngineTaskId,
@@ -191,6 +197,11 @@ where
 
     fn workers_healthy(&self) -> bool {
         Engine::workers_healthy(self)
+    }
+
+    #[cfg(feature = "etna-host")]
+    fn etna_policy_hash(&self) -> Option<alloy_primitives::B256> {
+        Engine::etna_policy_hash(self)
     }
 
     fn get_status(

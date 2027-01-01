@@ -1410,6 +1410,13 @@ where
         last_success != 0 && now_millis().saturating_sub(last_success) <= max_age_ms
     }
 
+    /// Policy that an Etna spec proves under, `None` for every other fork.
+    #[cfg(feature = "etna-host")]
+    #[must_use]
+    pub fn etna_policy_hash(&self) -> Option<alloy_primitives::B256> {
+        self.inner.spec.etna_policy_hash()
+    }
+
     /// Report whether every registered worker group is still running.
     ///
     /// An engine with no worker groups registered reports `true`; liveness of a never-started

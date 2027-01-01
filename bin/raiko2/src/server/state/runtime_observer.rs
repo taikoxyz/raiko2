@@ -1296,7 +1296,8 @@ impl RuntimeObserver {
         pipeline_key: raiko2_pipeline::PipelineKey,
     ) -> bool {
         match &id.0 {
-            EngineTaskKey::Aggregate { .. } | EngineTaskKey::Etna { .. } => true,
+            EngineTaskKey::Aggregate { .. } => true,
+            EngineTaskKey::Etna { .. } => !metadata.aggregate_requested,
             EngineTaskKey::Proposal { .. }
                 if !metadata.aggregate_requested && metadata.aggregate_task_id.is_none() =>
             {
@@ -1688,10 +1689,11 @@ impl EngineObserver for RuntimeObserver {
                         let applied_new_submission = match progress {
                             ProverProgress::Sp1NetworkSubmission(submission) => {
                                 match task.publication_source() {
-                                    EngineTask::ProveProposal { .. } => metadata
-                                        .upsert_proposal_sp1_network_runtime(
+                                    EngineTask::ProveProposal { .. } | EngineTask::Etna { .. } => {
+                                        metadata.upsert_proposal_sp1_network_runtime(
                                             &task_id, submission, updated_at,
-                                        ),
+                                        )
+                                    }
                                     EngineTask::Aggregate { .. } => metadata
                                         .upsert_aggregate_sp1_network_runtime(
                                             submission, updated_at,
@@ -1699,7 +1701,6 @@ impl EngineObserver for RuntimeObserver {
                                     EngineTask::Preflight { .. }
                                     | EngineTask::Validate { .. }
                                     | EngineTask::Encode { .. }
-                                    | EngineTask::Etna { .. }
                                     | EngineTask::Proposal { .. }
                                     | EngineTask::PublishProof { .. } => unreachable!(),
                                 }
@@ -1914,12 +1915,13 @@ impl EngineObserver for RuntimeObserver {
         let permanent = |message: String| ProgressPersistenceError::Permanent(message);
         let source = task.publication_source();
         match source {
-            EngineTask::ProveProposal { .. } | EngineTask::Aggregate { .. } => {}
+            EngineTask::ProveProposal { .. }
+            | EngineTask::Etna { .. }
+            | EngineTask::Aggregate { .. } => {}
             EngineTask::Preflight { .. }
             | EngineTask::Validate { .. }
             | EngineTask::Encode { .. }
-            | EngineTask::Proposal { .. }
-            | EngineTask::Etna { .. } => return Ok(None),
+            | EngineTask::Proposal { .. } => return Ok(None),
             EngineTask::PublishProof { .. } => {
                 unreachable!()
             }
@@ -1943,13 +1945,14 @@ impl EngineObserver for RuntimeObserver {
                 permanent(format!("runtime checkpoint metadata is invalid: {error}"))
             })?;
             let runtime = match source {
-                EngineTask::ProveProposal { .. } => metadata.proposal_runtime(&task_id),
+                EngineTask::ProveProposal { .. } | EngineTask::Etna { .. } => {
+                    metadata.proposal_runtime(&task_id)
+                }
                 EngineTask::Aggregate { .. } => metadata.aggregate_runtime(),
                 EngineTask::Preflight { .. }
                 | EngineTask::Validate { .. }
                 | EngineTask::Encode { .. }
                 | EngineTask::Proposal { .. }
-                | EngineTask::Etna { .. }
                 | EngineTask::PublishProof { .. } => unreachable!(),
             };
             let Some(runtime) = runtime.filter(|runtime| runtime.has_remote_submission_progress())

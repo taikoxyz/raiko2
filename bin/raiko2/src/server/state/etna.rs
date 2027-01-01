@@ -1,13 +1,10 @@
 use super::{PairPipelineRegistration, RuntimeObserver, setup};
 use crate::config::{EtnaProverConfig, ResolvedNetworkPair, RpcConfig};
+use alloy_primitives::Address;
 use anyhow::{Context, Result};
 use raiko2_engine::Engine;
-use raiko2_pipeline::PipelineKey;
-use raiko2_primitives::ProofType;
-use raiko2_prover::{
-    etna::{EtnaProver, EtnaSpec},
-    gaiko2::Gaiko2Prover,
-};
+use raiko2_pipeline::{PipelineKey, PipelineRoute};
+use raiko2_prover::etna::{EtnaProver, EtnaSpec};
 use raiko2_provider::{
     NetworkProvider,
     etna::{EtnaCometProvider, EtnaL1Provider},
@@ -19,7 +16,8 @@ fn build_spec(
     rpc: &RpcConfig,
     pair: &ResolvedNetworkPair,
     config: &EtnaProverConfig,
-    client: Gaiko2Prover,
+    prover: EtnaProver,
+    verifier: Address,
 ) -> Result<EtnaSpec> {
     let rpc = &rpc.client;
     let timeout = Duration::from_millis(rpc.timeout_ms);
@@ -44,28 +42,59 @@ fn build_spec(
             config.max_fallback_log_blocks,
         )?),
         policy: config.policy(),
-        verifier: config.sgx_verifier,
+        verifier,
         l1_genesis_hash: config.l1_genesis_hash(),
         prepare_timeout: Duration::from_millis(config.prepare_timeout_ms),
-        prover: EtnaProver::Sgx {
-            client,
-            max_blocks: config.max_blocks,
-        },
+        prover,
     })
+}
+
+fn build_prover(
+    registration: &PairPipelineRegistration<'_>,
+    config: &EtnaProverConfig,
+    key: PipelineKey,
+) -> Result<(EtnaProver, Address)> {
+    match key {
+        PipelineKey::EtnaSgx => {
+            let client = registration
+                .remote_clients
+                .get(&key)
+                .context("missing Etna SGX client")?
+                .clone();
+            let prover = EtnaProver::Sgx {
+                client,
+                max_blocks: config.max_blocks,
+            };
+            Ok((prover, config.sgx_verifier))
+        }
+        #[cfg(feature = "host")]
+        PipelineKey::EtnaSp1 => {
+            let prover = registration
+                .sp1_etna_prover
+                .context("missing Etna SP1 prover")?
+                .clone();
+            let verifier = config.sp1_verifier.context("missing Etna SP1 verifier")?;
+            Ok((EtnaProver::Sp1(prover), verifier))
+        }
+        _ => anyhow::bail!("{key} is not an Etna lane of this build"),
+    }
 }
 
 pub(super) fn build_engine(
     registration: &PairPipelineRegistration<'_>,
     config: &EtnaProverConfig,
+    key: PipelineKey,
+    route: PipelineRoute,
 ) -> Result<Engine<EtnaSpec>> {
     let pair = registration.pair;
-    let client = registration
-        .remote_clients
-        .get(&PipelineKey::EtnaSgx)
-        .context("missing Etna SGX client")?
-        .clone();
-    let spec = build_spec(&registration.config.rpc, pair, config, client)?;
-    let context = setup::build_context(registration.config, pair, ProofType::Sgx)?;
+    let (prover, verifier) = build_prover(registration, config, key)?;
+    let spec = build_spec(&registration.config.rpc, pair, config, prover, verifier)?;
+    let mut context = setup::build_context(registration.config, pair, key.proof_type())?;
+    if key == PipelineKey::EtnaSp1
+        && let Some(system) = pair.sp1_system()
+    {
+        context.config["sp1_system"] = serde_json::to_value(system)?;
+    }
     let scheduler = registration.scheduler_config.clone();
     Ok(Engine::with_store_scheduler_config_and_observer(
         spec,
@@ -75,7 +104,7 @@ pub(super) fn build_engine(
         Some(Arc::new(RuntimeObserver::new(
             Arc::clone(&registration.runtime),
             pair.key.clone(),
-            PipelineKey::EtnaSgx.route(),
+            route,
         ))),
     ))
 }
@@ -84,6 +113,8 @@ pub(super) fn build_engine(
 mod tests {
     use super::*;
     use raiko2_pipeline::PipelineSpec;
+    use raiko2_primitives::ProofType;
+    use raiko2_prover::gaiko2::Gaiko2Prover;
     use serde_json::json;
 
     #[test]
@@ -116,7 +147,11 @@ mod tests {
             ),
             ProofType::Sgx,
         )?;
-        let spec = build_spec(&rpc, &pair, &config, client)?;
+        let prover = EtnaProver::Sgx {
+            client,
+            max_blocks: config.max_blocks,
+        };
+        let spec = build_spec(&rpc, &pair, &config, prover, config.sgx_verifier)?;
         assert_eq!(spec.l1_genesis_hash, genesis);
         assert_eq!(
             spec.etna_policy_hash(),

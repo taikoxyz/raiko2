@@ -882,7 +882,10 @@ async fn metadata_round_trips_and_rejects_a_foreign_wrapper() {
 }
 
 /// Real engines on a pair without any reachable RPC: only a stored range can get past preflight.
-#[cfg(feature = "host")]
+///
+/// `AppState::new` also links the RISC0 prover in a `local-provers` build. CI builds that one
+/// without the RISC0 kernels, so this test runs in the SP1-only build.
+#[cfg(all(feature = "host", not(feature = "local-provers")))]
 #[tokio::test]
 async fn replaced_root_reuses_the_published_range() {
     for prover in [ProverMode::Local, ProverMode::Network] {
@@ -929,7 +932,7 @@ async fn replaced_root_reuses_the_published_range() {
     }
 }
 
-#[cfg(feature = "host")]
+#[cfg(all(feature = "host", not(feature = "local-provers")))]
 async fn lost_range_runs_again_before_its_paid_wrapper(
     state: &AppState,
     app: &Router,
@@ -968,7 +971,7 @@ async fn lost_range_runs_again_before_its_paid_wrapper(
     assert_eq!(runtime["aggregate"]["provider_request_id"], "0xwrapper");
 }
 
-#[cfg(feature = "host")]
+#[cfg(all(feature = "host", not(feature = "local-provers")))]
 async fn wait_for_failure(state: &AppState, task_id: &str) -> (RuntimeTaskRecord, String) {
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {

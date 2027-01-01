@@ -424,6 +424,12 @@ jobs:
           --example prepare_etna_request --example prove_etna_sp1
           --no-default-features --features sp1,etna-host,chain-spec-json
 
+      # The fixture server lane skips the RISC0 kernels, so it cannot link the real engines.
+      - name: test Etna SP1 service without RISC0
+        run: >
+          cargo test --locked -p raiko2 --bin raiko2
+          --no-default-features --features host,etna-host -- etna
+
       - name: test guest launcher
         run: cargo test -p guest-launcher --bin guest-launcher
 

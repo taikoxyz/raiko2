@@ -132,11 +132,13 @@ the proof bytes of the [`SP1_RETH` subproof](etna-sp1.md#landing-contract) in he
 and `data.etna.signed_input` is absent. If the range fails, `data.error` gives
 the cause.
 
-An exact repost of a failed task continues an SP1 network request that can
-still return a proof, so the host does not pay for it again. It replaces a
+An exact repost of a failed task continues every SP1 network request that can
+still return a proof, so the host does not pay for it again. It replaces only a
 request that can no longer succeed. Both cases reuse a finished range proof.
-The request stays valid after a change of `prover.sp1` limits, but not of the SP1
-network mode or the prover route.
+If the network already finished the range, the host collects that proof before
+preflight, so the original witnesses may be gone by then. A request keeps the
+`prover.sp1` limits that it was sent with. It does not survive a change of the
+SP1 network mode or the prover route.
 
 Task identity includes the SP1 verifier and both program IDs, so a guest
 upgrade creates new tasks. Stored SP1 tasks use the pipeline key `etna-sp1-local`.

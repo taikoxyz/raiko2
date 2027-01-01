@@ -538,6 +538,15 @@ pub trait PipelineSpec: Send + Sync {
         None
     }
 
+    /// Public input of a range proof, for a backend that can collect a proof without new witnesses.
+    #[cfg(feature = "etna-host")]
+    fn etna_range_input(
+        &self,
+        _statement_hash: alloy_primitives::B256,
+    ) -> Option<alloy_primitives::B256> {
+        None
+    }
+
     #[cfg(feature = "etna-host")]
     fn preflight_etna(
         &self,

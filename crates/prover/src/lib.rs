@@ -587,6 +587,18 @@ where
         Err(etna_prover_required())
     }
 
+    /// Return the proof of a paid Etna range that the network already finished, if there is one.
+    /// `range_input` is the public input that the proof must commit.
+    #[cfg(feature = "etna-host")]
+    async fn finished_etna_range(
+        &self,
+        _range_input: B256,
+        _config: &ProverConfig,
+        _observer: Option<Arc<dyn ProverProgressObserver>>,
+    ) -> Option<Proof> {
+        None
+    }
+
     /// Prove an encoded Etna range that is already bound to its verifier domain.
     ///
     /// # Errors

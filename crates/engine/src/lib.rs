@@ -1783,6 +1783,30 @@ where
             .map_err(|error| TaskExecutionError::etna(error, task))
     }
 
+    /// Collects a range that the network already proved, before any witness is fetched again.
+    #[cfg(feature = "etna-host")]
+    async fn finished_etna_range(
+        &self,
+        task_id: &EngineTaskId,
+        request: &EtnaTaskRequest,
+        prove: &EngineTask,
+        worker: &str,
+        permit: &Arc<TaskExecutionPermit>,
+    ) -> Option<Proof> {
+        let spec = &self.inner.spec;
+        if spec.etna_policy_hash() != Some(request.policy_hash) {
+            return None;
+        }
+        let range_input = spec.etna_range_input(request.statement_hash)?;
+        let progress = self.progress_observer(task_id, prove, permit);
+        let proof = spec
+            .prover()
+            .finished_etna_range(range_input, &self.inner.context.config, progress)
+            .await?;
+        notify_stage_started(self.inner.observer.as_ref(), task_id, prove, worker, permit).await;
+        Some(proof)
+    }
+
     #[cfg(feature = "etna-host")]
     async fn execute_etna(
         &self,
@@ -1798,6 +1822,14 @@ where
             request: request.clone(),
             stage: Some(stage),
         };
+        let prove = stage(ProposalStage::Prove);
+        if let Some(proof) = self
+            .finished_etna_range(task_id, &request, &prove, worker, permit)
+            .await
+        {
+            return Ok(PipelineStageResult::new(PipelineStage::Prove, proof));
+        }
+
         let preflight_task = stage(ProposalStage::Preflight);
         let loaded = self.preflight_etna(task_id, &request, permit, &preflight_task);
         let preflight = self
@@ -1868,7 +1900,6 @@ where
             )
             .await?;
 
-        let prove = stage(ProposalStage::Prove);
         notify_stage_started(
             self.inner.observer.as_ref(),
             task_id,
@@ -1877,15 +1908,10 @@ where
             permit,
         )
         .await;
-        let proof = self
-            .inner
-            .spec
-            .prover()
-            .prove_etna_encoded(
-                encoded.output,
-                &self.inner.context.config,
-                self.progress_observer(task_id, &prove, permit),
-            )
+        let prover = self.inner.spec.prover();
+        let progress = self.progress_observer(task_id, &prove, permit);
+        let proof = prover
+            .prove_etna_encoded(encoded.output, &self.inner.context.config, progress)
             .await
             .map_err(|error| TaskExecutionError::etna(error, &prove))?;
         Ok(PipelineStageResult::new(PipelineStage::Prove, proof))
@@ -2588,6 +2614,14 @@ mod tests {
         }
 
         #[cfg(feature = "etna-host")]
+        fn etna_range_input(
+            &self,
+            statement_hash: alloy_primitives::B256,
+        ) -> Option<alloy_primitives::B256> {
+            (self.pipeline_key == PipelineKey::EtnaSp1).then_some(statement_hash)
+        }
+
+        #[cfg(feature = "etna-host")]
         async fn preflight_etna(
             &self,
             _job: &raiko2_prover::remote_prover::EtnaHostRequest,
@@ -2882,12 +2916,28 @@ mod tests {
     #[derive(Default)]
     struct EtnaObserver {
         input: Option<Bytes>,
+        stages: Mutex<Vec<crate::ProposalStage>>,
         proofs: Mutex<Vec<EngineTaskId>>,
         failures: Mutex<Vec<(EngineTaskId, String)>>,
     }
 
     #[async_trait::async_trait]
     impl EngineObserver for EtnaObserver {
+        async fn on_task_started(
+            &self,
+            _id: &EngineTaskId,
+            task: &EngineTask,
+            _worker: &str,
+            _permit: &crate::TaskExecutionPermit,
+        ) {
+            if let EngineTask::Etna {
+                stage: Some(stage), ..
+            } = task
+            {
+                self.stages.lock().unwrap().push(*stage);
+            }
+        }
+
         #[cfg(feature = "etna-host")]
         async fn load_etna_input(
             &self,
@@ -2942,6 +2992,8 @@ mod tests {
 
     struct FailingEtnaProver {
         error: EtnaError,
+        /// The public input of a range that the network already proved.
+        finished_range: Option<alloy_primitives::B256>,
         wrapper_runs: Arc<AtomicUsize>,
     }
 
@@ -2989,6 +3041,16 @@ mod tests {
             Err((self.error)("no range".to_owned()))
         }
 
+        #[cfg(feature = "etna-host")]
+        async fn finished_etna_range(
+            &self,
+            range_input: alloy_primitives::B256,
+            _config: &ProverConfig,
+            _observer: Option<Arc<dyn raiko2_prover::ProverProgressObserver>>,
+        ) -> Option<Proof> {
+            (self.finished_range == Some(range_input)).then(Proof::default)
+        }
+
         async fn wrap_etna_range(
             &self,
             input: AggregationGuestInput,
@@ -3024,6 +3086,7 @@ mod tests {
             let engine = test_engine(
                 TestSpec::new(FailingEtnaProver {
                     error,
+                    finished_range: None,
                     wrapper_runs: Arc::clone(&wrapper_runs),
                 })
                 .with_pipeline_key(PipelineKey::EtnaSp1),
@@ -3126,6 +3189,7 @@ mod tests {
             let engine = test_engine(
                 TestSpec::new(FailingEtnaProver {
                     error,
+                    finished_range: None,
                     wrapper_runs: Arc::clone(&wrapper_runs),
                 })
                 .with_pipeline_key(PipelineKey::EtnaSp1),
@@ -3166,6 +3230,55 @@ mod tests {
             assert_eq!(*id, range);
             assert!(failure.starts_with(kind), "{failure}");
             assert!(failure.contains("no range"), "{failure}");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "etna-host")]
+    #[tokio::test]
+    async fn finished_etna_range_needs_no_witnesses_under_the_same_policy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ProposalStage;
+
+        for (same_policy, stage) in [
+            (true, ProposalStage::Prove),
+            (false, ProposalStage::Preflight),
+        ] {
+            let (mut request, input) = etna_input();
+            if !same_policy {
+                request.policy_hash = alloy_primitives::B256::repeat_byte(0xee);
+            }
+            let observer = Arc::new(EtnaObserver {
+                input: Some(input),
+                ..Default::default()
+            });
+            let engine = test_engine(
+                TestSpec::new(FailingEtnaProver {
+                    error: |text| RaikoError::Guest(text).into(),
+                    finished_range: Some(request.statement_hash),
+                    wrapper_runs: Arc::default(),
+                })
+                .with_pipeline_key(PipelineKey::EtnaSp1),
+                NO_RETRY,
+                Some(observer.clone()),
+            );
+            let range = request.task_id(PipelineKey::EtnaSp1);
+            engine
+                .attach_execution_plan(
+                    RootOwner::new("etna-finished".to_owned(), uuid::Uuid::new_v4()),
+                    EngineExecutionPlan {
+                        proposals: Vec::new(),
+                        aggregate: Some(etna_wrapper(vec![range.clone()])),
+                        etna: Some(request),
+                    },
+                )
+                .await?;
+            assert!(engine.run_one("range").await?);
+
+            assert_eq!(*observer.stages.lock().unwrap(), [stage]);
+            let proofs = observer.proofs.lock().unwrap();
+            assert_eq!(proofs.contains(&range), same_policy);
+            assert_eq!(observer.failures.lock().unwrap().is_empty(), same_policy);
         }
         Ok(())
     }

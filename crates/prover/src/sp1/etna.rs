@@ -3,7 +3,8 @@
 use super::{
     LocalSp1Client, LocalSp1Target, ProverMode, Sp1Config, Sp1NetworkError, Sp1ProgramSetup,
     Sp1Prover, Sp1RequestContext, Sp1Response, blocking_sp1_join_error, build_network_prover,
-    encode_sp1_aggregation_proof_payload, prove_program_with_client, request_network_proof,
+    encode_sp1_aggregation_proof_payload, fulfilled_sp1_proof, load_sp1_checkpoint,
+    load_sp1_resume, prove_program_with_client, request_network_proof, sent_sp1_config,
     sp1_image_id_words_from_uuid, sp1_vk_digest, verify_network_aggregation_proof,
     with_sp1_network_metadata, write_compressed_subproofs,
 };
@@ -16,8 +17,13 @@ use raiko2_pipeline::{ProofStage, forks::etna::Sp1EtnaBackend};
 use raiko2_primitives::{AggregationGuestInput, Proof, ProverConfig, RaikoError, RaikoResult};
 use raiko2_primitives_shasta::instance::sp1_contract_block_program_id;
 use raiko2_protocol_shasta::libhash::{hash_public_input, hash_two_values};
-use sp1_sdk::{HashableKey, Prover as _, SP1ProofWithPublicValues, SP1Stdin};
+use sp1_sdk::{HashableKey, NetworkProver, Prover as _, SP1ProofWithPublicValues, SP1Stdin};
 use std::sync::Arc;
+
+/// The journal that the range program commits for one statement.
+pub(crate) fn range_input(statement_hash: B256, l2_chain_id: u64, verifier: Address) -> B256 {
+    hash_public_input(statement_hash, l2_chain_id, verifier, Address::ZERO)
+}
 
 /// Range program stdin and the journal that program must commit.
 pub struct EncodedSp1Range {
@@ -36,11 +42,10 @@ impl EncodedSp1Range {
                 "Etna SP1 verifier address must be nonzero".to_owned(),
             ));
         }
-        let range_pi = hash_public_input(
+        let range_pi = range_input(
             payload.expected_statement_hash,
             chain_id,
             payload.verifier_address,
-            Address::ZERO,
         );
         let stdin = request
             .encode_sp1()
@@ -91,12 +96,99 @@ impl Sp1EtnaProver {
         let (proof, extra_data) = self
             .prove_stage(ProofStage::Proposal, stdin, &config, observer)
             .await?;
-        ensure_journal(ProofStage::Proposal, &proof, input.range_pi)?;
+        self.range_response(proof, input.range_pi, extra_data)
+    }
+
+    /// Returns the proof of a paid range that the network already finished.
+    ///
+    /// The range was sent only after native validation, and the task identity pins its job, policy
+    /// and program, so its proof needs no new witnesses. Any other answer leaves the range to the
+    /// normal stages, which resume the same request.
+    pub(crate) async fn finished_range(
+        &self,
+        range_pi: B256,
+        config: &ProverConfig,
+        observer: Option<Arc<dyn ProverProgressObserver>>,
+    ) -> Option<Proof> {
+        self.collect_range(range_pi, config, observer)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not collect a paid Etna range before preflight");
+                None
+            })
+    }
+
+    async fn collect_range(
+        &self,
+        range_pi: B256,
+        config: &ProverConfig,
+        observer: Option<Arc<dyn ProverProgressObserver>>,
+    ) -> Result<Option<Proof>, EtnaProveError> {
+        let config = self.prover.resolve_config_for_request(
+            config,
+            Sp1RequestContext::ProposalBatch { aggregate: true },
+        )?;
+        if config.prover != ProverMode::Network {
+            return Ok(None);
+        }
+        let stage = ProofStage::Proposal;
+        let checkpoint = load_sp1_checkpoint(observer.as_ref()).await?;
+        let (_, _, stored) = load_sp1_resume(checkpoint, &config)
+            .map_err(|error| etna_network_error(stage, error))?;
+        let Some(stored) = stored else {
+            return Ok(None);
+        };
+        let request_id = &stored.provider_request_id;
+        let guest_error = |error: String| RaikoError::Guest(format!("{request_id}: {error}"));
+        let id = request_id
+            .parse()
+            .map_err(|error| guest_error(format!("invalid request id: {error}")))?;
+        let client = build_network_prover(&config).await?;
+        let Some(proof) = fulfilled_sp1_proof(&client, id)
+            .await
+            .map_err(|error| guest_error(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let proof = self.verify_range(client, proof).await?;
+        let sent = sent_sp1_config(&config, Some(&stored));
+        let extra_data = with_sp1_network_metadata(None, request_id.clone(), &sent)?;
+        tracing::info!(request_id, "Collected a finished SP1 Etna range");
+        self.range_response(proof, range_pi, extra_data).map(Some)
+    }
+
+    /// The contract cannot check a compressed proof, and the wrapper costs money.
+    async fn verify_range(
+        &self,
+        client: NetworkProver,
+        proof: SP1ProofWithPublicValues,
+    ) -> RaikoResult<SP1ProofWithPublicValues> {
+        let name = stage_name(ProofStage::Proposal);
+        let setup = Arc::clone(&self.range);
+        tokio::task::spawn_blocking(move || {
+            client
+                .verify(&proof, &setup.vk, None)
+                .map(|()| proof)
+                .map_err(|error| {
+                    RaikoError::Guest(format!("SP1 {name} proof verification failed: {error}"))
+                })
+        })
+        .await
+        .map_err(|error| blocking_sp1_join_error(name, &error))?
+    }
+
+    fn range_response(
+        &self,
+        proof: SP1ProofWithPublicValues,
+        range_pi: B256,
+        extra_data: Option<serde_json::Value>,
+    ) -> Result<Proof, EtnaProveError> {
+        ensure_journal(ProofStage::Proposal, &proof, range_pi)?;
         let vk = &self.range.vk;
         Ok(Sp1Response {
             proof: None,
             vkey_hash: Some(sp1_vk_digest(vk)),
-            input: input.range_pi,
+            input: range_pi,
             sp1_proof: Some(proof),
             vkey: Some(vk.clone()),
             extra_data,
@@ -197,17 +289,7 @@ impl Sp1EtnaProver {
         .await
         .map_err(|error| etna_network_error(stage, error))?;
         let proof = match stage {
-            // The contract cannot check a compressed proof, and the wrapper costs money.
-            ProofStage::Proposal => tokio::task::spawn_blocking(move || {
-                client
-                    .verify(&result.proof, &setup.vk, None)
-                    .map(|()| result.proof)
-                    .map_err(|error| {
-                        RaikoError::Guest(format!("SP1 {name} proof verification failed: {error}"))
-                    })
-            })
-            .await
-            .map_err(|error| blocking_sp1_join_error(name, &error))??,
+            ProofStage::Proposal => self.verify_range(client, result.proof).await?,
             ProofStage::Aggregation => {
                 if config.verify {
                     verify_network_aggregation_proof(config, &result.proof, &setup.vk).await?;
@@ -217,7 +299,7 @@ impl Sp1EtnaProver {
         };
         Ok((
             proof,
-            with_sp1_network_metadata(None, result.request_id, config)?,
+            with_sp1_network_metadata(None, result.request_id, &result.config)?,
         ))
     }
 }
@@ -393,6 +475,16 @@ mod tests {
         let aggregated = etna.aggregate(wrapper_input(vec![]), &config, &NativeBackend);
         let error = aggregated.await.unwrap_err().to_string();
         assert!(error.contains("aggregation is unsupported"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn range_without_a_stored_request_is_left_to_the_normal_stages() {
+        for mode in [ProverMode::Local, ProverMode::Mock, ProverMode::Network] {
+            let found = prover(mode)
+                .collect_range(B256::repeat_byte(1), &ProverConfig::default(), None)
+                .await;
+            assert!(found.unwrap().is_none());
+        }
     }
 
     #[test]

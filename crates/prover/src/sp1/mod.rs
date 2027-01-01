@@ -18,6 +18,8 @@ pub use crate::sp1_config::{
 #[cfg(feature = "cuda")]
 pub use cuda::{cuda_device_failures, shutdown_cuda_devices, validate_cuda_server_binary};
 #[cfg(feature = "etna-host")]
+pub(crate) use etna::range_input as etna_range_input;
+#[cfg(feature = "etna-host")]
 pub use etna::{EncodedSp1Range, Sp1EtnaProver};
 pub use types::{Sp1CountMetadata, Sp1CycleMetadata, Sp1ExecutionMetadata, Sp1Response};
 
@@ -881,6 +883,8 @@ where
 struct NetworkProofRequestResult {
     request_id: String,
     proof: SP1ProofWithPublicValues,
+    /// The settings that the request was sent with.
+    config: Sp1Config,
 }
 
 /// Why a network proof did not arrive.
@@ -1411,7 +1415,11 @@ async fn prove_proposal_with_network_client(
         input: input_hash,
         sp1_proof: Some(request.proof),
         vkey: Some(setup.vk.clone()),
-        extra_data: with_sp1_network_metadata(base_extra_data, request.request_id, config)?,
+        extra_data: with_sp1_network_metadata(
+            base_extra_data,
+            request.request_id,
+            &request.config,
+        )?,
     }
     .into())
 }
@@ -1582,7 +1590,7 @@ async fn aggregate_with_network_client(
         input: agg_input_hash,
         sp1_proof: Some(request.proof),
         vkey: Some(aggregation_setup.vk.clone()),
-        extra_data: with_sp1_network_metadata(None, request.request_id, config)?,
+        extra_data: with_sp1_network_metadata(None, request.request_id, &request.config)?,
     }
     .into())
 }
@@ -1739,7 +1747,7 @@ async fn submit_or_resume_sp1_request(
         tracing::info!(
             stage,
             request_id = %request_id,
-            timeout_secs = submission.timeout_secs,
+            timeout_secs = config.timeout_secs,
             "Resuming SP1 network proof wait"
         );
         return Ok((request_id, true));
@@ -1804,26 +1812,22 @@ async fn request_network_proof(
     observer: Option<std::sync::Arc<dyn ProverProgressObserver>>,
     stage: &str,
 ) -> Result<NetworkProofRequestResult, Sp1NetworkError> {
-    let timeout = Duration::from_secs(config.timeout_secs);
-    let checkpoint = if let Some(observer) = observer.as_ref() {
-        observer
-            .load_pending_proof_checkpoint(crate::NetworkProverBackend::Sp1)
-            .await
-            .map_err(|error| RaikoError::Guest(error.to_string()))?
-    } else {
-        None
-    };
+    let checkpoint = load_sp1_checkpoint(observer.as_ref()).await?;
     let (mut request_attempt, resumed_deadline_secs, mut stored_submission) =
         load_sp1_resume(checkpoint, config)?;
 
     loop {
-        let auction_timeout = sp1_auction_timeout(config, stored_submission.as_ref());
+        let sent = sent_sp1_config(config, stored_submission.as_ref());
+        let timeout = Duration::from_secs(sent.timeout_secs);
+        let auction_timeout = (sent.network_mode == Sp1NetworkMode::Mainnet)
+            .then(|| sent.auction_timeout_secs.map(Duration::from_secs))
+            .flatten();
         let (request_id_string, resuming_request) = submit_or_resume_sp1_request(
             client,
             pk,
             &stdin,
             proof_mode,
-            config,
+            &sent,
             observer.as_ref(),
             stage,
             request_attempt,
@@ -1841,19 +1845,18 @@ async fn request_network_proof(
             timeout,
         );
         if check_before_wait {
-            let (status, maybe_proof) =
-                client.get_proof_status(request_id).await.map_err(|err| {
+            let proof = fulfilled_sp1_proof(client, request_id)
+                .await
+                .map_err(|err| {
                     RaikoError::Guest(format!(
                         "Failed to check expired SP1 {stage} request {request_id_string}: {err}"
                     ))
                 })?;
-            if decode_fulfillment_status(status.fulfillment_status())
-                == FulfillmentStatus::Fulfilled
-                && let Some(proof) = maybe_proof
-            {
+            if let Some(proof) = proof {
                 return Ok(NetworkProofRequestResult {
                     request_id: request_id_string,
                     proof,
+                    config: sent,
                 });
             }
         }
@@ -1873,6 +1876,7 @@ async fn request_network_proof(
                 return Ok(NetworkProofRequestResult {
                     request_id: request_id_string,
                     proof: *proof,
+                    config: sent,
                 });
             }
             Sp1NetworkWaitOutcome::RetryRequest(reason) => {
@@ -1896,16 +1900,42 @@ async fn request_network_proof(
     }
 }
 
-/// How long an unassigned request may wait for a prover. A stored request keeps its own limit.
-fn sp1_auction_timeout(
-    config: &Sp1Config,
-    stored: Option<&Sp1NetworkSubmissionProgress>,
-) -> Option<Duration> {
-    let secs = stored.map_or(config.auction_timeout_secs, |stored| {
-        stored.auction_timeout_secs
-    });
-    secs.filter(|_| config.network_mode == Sp1NetworkMode::Mainnet)
-        .map(Duration::from_secs)
+async fn load_sp1_checkpoint(
+    observer: Option<&Arc<dyn ProverProgressObserver>>,
+) -> RaikoResult<Option<crate::PendingProofCheckpoint>> {
+    let Some(observer) = observer else {
+        return Ok(None);
+    };
+    observer
+        .load_pending_proof_checkpoint(crate::NetworkProverBackend::Sp1)
+        .await
+        .map_err(|error| RaikoError::Guest(error.to_string()))
+}
+
+/// A stored request keeps the settings it was sent with. A new one uses the current settings.
+fn sent_sp1_config(config: &Sp1Config, stored: Option<&Sp1NetworkSubmissionProgress>) -> Sp1Config {
+    let mut sent = config.clone();
+    if let Some(stored) = stored {
+        sent.network_mode = stored.network_mode;
+        sent.fulfillment_strategy = stored.fulfillment_strategy;
+        sent.skip_simulation = stored.skip_simulation;
+        sent.cycle_limit = stored.cycle_limit;
+        sent.timeout_secs = stored.timeout_secs;
+        sent.max_price_per_pgu = stored.max_price_per_pgu;
+        sent.auction_timeout_secs = stored.auction_timeout_secs;
+    }
+    sent
+}
+
+/// Asks the network once whether a request already has its proof.
+async fn fulfilled_sp1_proof(
+    client: &NetworkProver,
+    request_id: B256,
+) -> anyhow::Result<Option<SP1ProofWithPublicValues>> {
+    let (status, proof) = client.get_proof_status(request_id).await?;
+    let fulfilled =
+        decode_fulfillment_status(status.fulfillment_status()) == FulfillmentStatus::Fulfilled;
+    Ok(proof.filter(|_| fulfilled))
 }
 
 const fn sp1_resume_wait_plan(
@@ -2263,22 +2293,36 @@ mod tests {
     }
 
     #[test]
-    fn stored_request_keeps_its_auction_timeout() {
-        let config = |network_mode, auction_timeout_secs| Sp1Config {
-            network_mode,
-            auction_timeout_secs,
+    fn stored_request_keeps_the_settings_it_was_sent_with() {
+        let sent = Sp1Config {
+            network_mode: Sp1NetworkMode::Mainnet,
+            fulfillment_strategy: Sp1FulfillmentStrategy::Auction,
             ..Sp1Config::default()
         };
-        let mainnet = |secs| config(Sp1NetworkMode::Mainnet, secs);
-        for (sent, current) in [(None, Some(1)), (Some(600), Some(1)), (Some(600), None)] {
-            let stored =
-                super::sp1_network_submission_progress("0x1234".into(), 100, &mainnet(sent), 1);
-            let limit = |stored| super::sp1_auction_timeout(&mainnet(current), stored);
-            assert_eq!(limit(Some(&stored)), sent.map(Duration::from_secs));
-            assert_eq!(limit(None), current.map(Duration::from_secs));
-        }
-        let reserved = config(Sp1NetworkMode::Reserved, Some(1));
-        assert_eq!(super::sp1_auction_timeout(&reserved, None), None);
+        let current = Sp1Config {
+            skip_simulation: !sent.skip_simulation,
+            cycle_limit: sent.cycle_limit + 1,
+            timeout_secs: sent.timeout_secs + 1,
+            max_price_per_pgu: Some(1),
+            auction_timeout_secs: Some(1),
+            ..sent.clone()
+        };
+        let stored = super::sp1_network_submission_progress("0x1234".into(), 100, &sent, 1);
+        let metadata = |config: Sp1Config| {
+            serde_json::to_value(super::Sp1NetworkMetadata::from_config(
+                "0x1234".into(),
+                &config,
+            ))
+            .expect("metadata")
+        };
+        assert_eq!(
+            metadata(super::sent_sp1_config(&current, Some(&stored))),
+            metadata(sent)
+        );
+        assert_eq!(
+            metadata(super::sent_sp1_config(&current, None)),
+            metadata(current)
+        );
     }
 
     #[test]

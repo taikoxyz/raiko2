@@ -154,6 +154,13 @@ impl PipelineSpec for EtnaSpec {
         })
     }
 
+    #[cfg(feature = "sp1")]
+    fn etna_range_input(&self, statement_hash: B256) -> Option<B256> {
+        let chain_id = self.policy.chain.l2_chain_id;
+        matches!(self.prover, EtnaProver::Sp1(_))
+            .then(|| crate::sp1::etna_range_input(statement_hash, chain_id, self.verifier))
+    }
+
     async fn preflight_etna(&self, job: &EtnaHostRequest) -> RaikoResult<Self::GuestInput> {
         let sources = EtnaHostSources {
             l2: &self.l2,
@@ -228,6 +235,19 @@ impl Prover<NativeBackend> for EtnaProver {
                 .map(EncodedEtnaRange::Sgx),
             #[cfg(feature = "sp1")]
             Self::Sp1(_) => EncodedSp1Range::new(input).map(EncodedEtnaRange::Sp1),
+        }
+    }
+
+    #[cfg(feature = "sp1")]
+    async fn finished_etna_range(
+        &self,
+        range_input: B256,
+        config: &ProverConfig,
+        observer: Option<Arc<dyn ProverProgressObserver>>,
+    ) -> Option<Proof> {
+        match self {
+            Self::Sgx { .. } => None,
+            Self::Sp1(prover) => prover.finished_range(range_input, config, observer).await,
         }
     }
 

@@ -235,6 +235,10 @@ impl MemoryProofArtifactStore {
     }
 
     /// Drops an object's content and keeps its manifest. A published payload is never empty.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the object is not stored.
     #[cfg(any(test, feature = "test-utils"))]
     pub fn lose_content(&self, key: &ProofArtifactKey) {
         let mut inner = self.inner.lock().expect("memory store");

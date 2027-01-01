@@ -194,6 +194,15 @@ pub enum EncodedEtnaRange {
     Sp1(EncodedSp1Range),
 }
 
+#[cfg(feature = "test-utils")]
+impl EncodedEtnaRange {
+    /// A range without any bytes, for provers that only return an error.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::Sgx(EncodedEtnaRequest::empty())
+    }
+}
+
 #[cfg_attr(not(feature = "sp1"), allow(unused_variables))]
 #[async_trait::async_trait]
 impl Prover<NativeBackend> for EtnaProver {

@@ -329,7 +329,7 @@ jobs:
       # Disabling default features avoids compiling the RISC0 and SP1 prover stacks
       # in the PR gate.
       - name: test engine core
-        run: cargo test -p raiko2-engine --no-default-features
+        run: cargo test -p raiko2-engine --no-default-features --features etna-host
 
       # The HTTP service and native worker run without RISC0/SP1 SDK artifacts.
       - name: test SGX runtime

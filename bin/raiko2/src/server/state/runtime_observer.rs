@@ -25,8 +25,8 @@ use crate::server::proof_artifact::ProofArtifactPayload;
 #[cfg(test)]
 use crate::server::task_metadata::publication_proof_artifact_refs;
 use crate::server::task_metadata::{
-    RemoteSubmissionConflict, TaskMetadata, TaskRuntimeMetadata, format_proposal_ids,
-    proposal_task_ref, stage_task_ref_for_stage,
+    RemoteSubmissionConflict, RuntimeMetadata, TaskMetadata, TaskRuntimeMetadata,
+    format_proposal_ids, proposal_task_ref, stage_task_ref_for_stage,
 };
 use crate::server::telemetry::{self, MetricContext};
 #[cfg(test)]
@@ -1850,8 +1850,9 @@ impl EngineObserver for RuntimeObserver {
     ) -> std::result::Result<TerminalFailureProjection, EngineObserverError> {
         let error = failure.message();
         let event = match failure {
-            TaskFailure::EtnaResourceLimit(_) => {
-                crate::server::task_metadata::RuntimeMetadata::ETNA_RESOURCE_LIMIT_EVENT
+            TaskFailure::EtnaResourceLimit(_) => RuntimeMetadata::ETNA_RESOURCE_LIMIT_EVENT,
+            TaskFailure::EtnaSubmissionAbandoned(_) => {
+                RuntimeMetadata::ETNA_SUBMISSION_ABANDONED_EVENT
             }
             TaskFailure::Other(_) => "failed",
         };

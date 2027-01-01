@@ -115,15 +115,17 @@ impl RuntimeMetadata {
         self.last_event.as_deref() == Some(Self::ETNA_RESOURCE_LIMIT_EVENT)
     }
 
-    /// The stored network request can never return a proof.
+    /// The provider requests that another run of a failed job on the same route can still use.
     #[cfg(feature = "etna-host")]
-    pub(crate) fn etna_submission_abandoned(&self) -> bool {
-        self.last_event.as_deref() == Some(Self::ETNA_SUBMISSION_ABANDONED_EVENT)
-    }
-
-    /// Only the provider requests, for another run of the same job on the same route.
-    #[cfg(feature = "etna-host")]
-    pub(crate) fn provider_requests(self) -> Self {
+    pub(crate) fn live_provider_requests(mut self) -> Self {
+        // Only the request of the failed stage is abandoned.
+        if self.last_event.as_deref() == Some(Self::ETNA_SUBMISSION_ABANDONED_EVENT) {
+            if self.active_stage.as_deref() == Some("aggregate") {
+                self.aggregate = None;
+            } else {
+                self.proposals.clear();
+            }
+        }
         Self {
             proposals: self.proposals,
             aggregate: self.aggregate,

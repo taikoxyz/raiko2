@@ -183,16 +183,16 @@ async fn admit(
     {
         return Ok(task_id);
     }
-    // The proof that completes the root is the first reference.
-    let (proof, intermediates) = registration.artifact_refs.split_at(1);
-    forget_lost_artifacts(runtime, &registration, proof).await?;
+    // The proof that completes the root is the first reference, on the route that stored it.
+    let refs = &registration.artifact_refs;
+    forget_lost_artifacts(runtime, &registration, root.route, &refs[..1]).await?;
     if root.runner_status == RunnerStatus::Completed
         && !super::super::completed_root_artifact_missing(runtime, &root, &persisted).await?
     {
         return Ok(task_id);
     }
-    forget_lost_artifacts(runtime, &registration, intermediates).await?;
-    let input = artifact_key(&registration, job.request.input_ref());
+    forget_lost_artifacts(runtime, &registration, registration.route, refs).await?;
+    let input = artifact_key(&registration, registration.route, job.request.input_ref());
     let same_route = root.route == registration.route;
     if !same_route
         || matches!(
@@ -202,12 +202,9 @@ async fn admit(
     {
         let mut registration = registration;
         // The provider can still deliver a paid request, so the next run must wait for it.
-        if same_route
-            && root.runner_status == RunnerStatus::Failed
-            && !persisted.runtime.etna_submission_abandoned()
-        {
+        if same_route && root.runner_status == RunnerStatus::Failed {
             let metadata = TaskMetadata {
-                runtime: persisted.runtime.clone().provider_requests(),
+                runtime: persisted.runtime.clone().live_provider_requests(),
                 ..persisted.clone()
             };
             registration.metadata = serde_json::to_value(metadata)
@@ -249,11 +246,15 @@ async fn admit(
     Ok(task_id)
 }
 
-fn artifact_key(registration: &TaskRegistration, proof_ref: String) -> ProofArtifactKey {
+fn artifact_key(
+    registration: &TaskRegistration,
+    route: PipelineRoute,
+    proof_ref: String,
+) -> ProofArtifactKey {
     ProofArtifactKey {
         network_pair: registration.network_pair.clone(),
         pipeline_key: registration.pipeline_key,
-        route: registration.route,
+        route,
         proof_ref,
     }
 }
@@ -262,6 +263,7 @@ fn artifact_key(registration: &TaskRegistration, proof_ref: String) -> ProofArti
 async fn forget_lost_artifacts(
     runtime: &raiko2_runtime::RuntimeManager,
     registration: &TaskRegistration,
+    route: PipelineRoute,
     proof_refs: &[String],
 ) -> Result<(), ApiError> {
     if registration.pipeline_key != PipelineKey::EtnaSp1 {
@@ -269,7 +271,7 @@ async fn forget_lost_artifacts(
     }
     for proof_ref in proof_refs {
         runtime
-            .forget_lost_proof_artifact(&artifact_key(registration, proof_ref.clone()))
+            .forget_lost_proof_artifact(&artifact_key(registration, route, proof_ref.clone()))
             .await
             .map_err(|error| {
                 ApiError::internal(format!("failed to check Etna artifacts: {error}"))

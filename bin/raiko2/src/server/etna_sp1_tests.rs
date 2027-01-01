@@ -574,6 +574,41 @@ async fn repost_keeps_a_paid_request_unless_it_is_abandoned() {
 }
 
 #[tokio::test]
+async fn abandoned_request_does_not_drop_the_request_of_the_other_stage() {
+    for range_abandoned in [false, true] {
+        let job = Job::admit(memory_runtime(), ProverMode::Network).await;
+        job.submitted(&job.range, "0xrange").await;
+        job.succeed(&job.range, range_proof()).await;
+        job.submitted(&job.wrapper, "0xwrapper").await;
+        let abandoned = if range_abandoned {
+            // The range runs again because its proof was lost while the wrapper was waiting.
+            job.fail(&job.wrapper, TaskFailure::Other("rpc down".to_owned()))
+                .await;
+            let range_ref = job.record().await.artifact_refs[1].clone();
+            job.remove(&range_ref).await;
+            submit_ok(&job.service.app, "sp1").await;
+            &job.range
+        } else {
+            &job.wrapper
+        };
+        let failure = TaskFailure::EtnaSubmissionAbandoned("unfulfillable".to_owned());
+        job.fail(abandoned, failure).await;
+
+        submit_ok(&job.service.app, "sp1").await;
+        let kept = [
+            job.checkpoint(&job.range).await,
+            job.checkpoint(&job.wrapper).await,
+        ];
+        let expected = if range_abandoned {
+            [None, Some("0xwrapper".to_owned())]
+        } else {
+            [Some("0xrange".to_owned()), None]
+        };
+        assert_eq!(kept, expected);
+    }
+}
+
+#[tokio::test]
 async fn repost_keeps_a_paid_request_when_stored_objects_are_gone() {
     for (name, wrapping, lost) in [
         ("range", false, vec!["input"]),
@@ -650,6 +685,30 @@ async fn repost_proves_again_when_the_bucket_lost_proof_contents() {
     let done = submit_ok(&job.service.app, "sp1").await;
     assert_eq!(done["status"], "completed", "{done}");
     assert_eq!(done["proof"], "0x5151");
+}
+
+#[tokio::test]
+async fn lost_proof_contents_do_not_block_a_route_change() {
+    let store = Arc::new(
+        MemoryProofArtifactStore::new("etna".into(), uuid::Uuid::new_v4().to_string()).unwrap(),
+    );
+    let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
+    let job = Job::admit(runtime, ProverMode::Network).await;
+    job.succeed(&job.range, range_proof()).await;
+    job.succeed(&job.wrapper, wrapper_proof()).await;
+    let completed = job.record().await;
+    store.lose_content(&ProofArtifactKey {
+        network_pair: PAIR.to_owned(),
+        pipeline_key: completed.pipeline_key,
+        route: completed.route,
+        proof_ref: completed.artifact_refs[0].clone(),
+    });
+
+    let local = service(&job.runtime, sp1_config(ProverMode::Local));
+    let moved = submit_ok(&local.app, "sp1").await;
+    assert_eq!(moved["route"], "sp1/local");
+    assert_ne!(moved["status"], "completed", "{moved}");
+    assert_eq!(local.sp1.plans().len(), 1);
 }
 
 #[tokio::test]

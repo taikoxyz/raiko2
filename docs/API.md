@@ -27,8 +27,8 @@ the unused `native`, `risc0`, `sp1`, `sgx` and `sgxgeth` lanes under
 `[prover]`. Enabled legacy lanes still undergo their usual readiness checks.
 See the [configuration example](../config.example.toml). An explicit
 `--prover-routes` or `RAIKO2_PROVER_ROUTES` override must include `sgx/remote`
-to enable this route. The override also applies to the legacy SGX lane, which
-uses its own endpoint configuration.
+to keep SGX ranges enabled. The override also applies to the legacy SGX lane,
+which uses its own endpoint configuration. [SP1 ranges](#sp1-ranges) are optional.
 
 The lander selects a single Q. Preflight authenticates the requested anchors
 using [execution headers and EIP-2935 openings](etna-client-integration.md#l1-ancestry-profile).
@@ -59,7 +59,7 @@ The JSON body has the two fields below.
 
 | Field | Value |
 | --- | --- |
-| `proof_type` | `"sgx"` |
+| `proof_type` | `"sgx"`, or `"sp1"` when the operator enables it |
 | `job` | Compact [EtnaHostRequest](etna-client-handoff.md#compact-job-json) using schema `raiko2-etna-host-request-v1` |
 
 The lander keeps the v1 schema tag and supplies a six-field `statement.input`.
@@ -70,8 +70,8 @@ with Keccak-256. Both former forced-inclusion fields are rejected even when zero
 Regenerate legacy jobs before resubmitting.
 
 The route checks the same `prover.submit` ACL and rate limit as proposal
-submission first. If Etna SGX is not configured or a routes override disables
-it, the route returns HTTP 400 `unsupported_proof_type` without reading or
+submission first. If Etna is not configured or a routes override disables both
+of its lanes, the route returns HTTP 400 `unsupported_proof_type` without reading or
 decoding the body. When enabled, the body is capped at 2 MiB. Unknown fields,
 unsupported proof types and jobs for another network or Inbox are rejected
 at admission. The `/v4/proof/proposal` route retains its existing 1 MiB limit
@@ -83,24 +83,25 @@ On admission the server returns `{"status":"ok","data":{...}}`. Use
 `data.task_id` with `GET /v4/tasks/{id}`. The usual root status, runtime stage,
 proof and error fields apply. The `data.etna` object reports the exact
 `parent`, `last`, `reference_number`, `reference_hash` and
-`expected_statement_hash`. The `proposals` array is empty. On success,
-`data.proof` is the raw 89-byte SGX subproof in hex and
+`expected_statement_hash`. The `proposals` array is empty. On success for SGX,
+`data.proof` is the raw 89-byte subproof in hex and
 `data.etna.signed_input` is the signature-domain hash. The expected statement
-hash is the bare landing digest. Status and clear with `proof_type=sgx`
-include Etna SGX tasks.
+hash is the bare landing digest. Status and clear with `proof_type=sgx` or
+`proof_type=sp1` include the Etna tasks of that type.
 
 On a terminal capacity failure, `data.status` is `"failed"` and
 `data.etna.error_code` is `"resource_limit"`. The host sets this field
 when its aggregate resource budget or encoded packet limit is exceeded,
-or when the Etna worker returns HTTP 413 with a valid `RESOURCE_LIMIT`
-error envelope. Other failures and older task records omit the field.
+when the Etna worker returns HTTP 413 with a valid `RESOURCE_LIMIT`
+error envelope, or when the SP1 network cannot execute the range. Other
+failures and older task records omit the field.
 The 2 MiB admission limit applies separately, before task creation.
 Check the task ID and expected statement hash before selecting a shorter
 range. Submit it as a fresh job with its own statement and blobs.
 
 The queue keeps the compact job in its immutable runtime object storage.
 Preflight fetches L2 execution, Comet and L1 execution witnesses and binds the
-original blobs. Complete native acceptance precedes SGX submission. Supported
+original blobs. Complete native acceptance precedes proving. Supported
 unlanded parents remain eligible for proving. Missing resources and validation
 failures surface in task status. An exact repost reuses the same task identity
 and can reattach a dormant task or retry an ordinary failed task. A stored
@@ -110,14 +111,47 @@ Use GCS runtime storage
 for persistence across server restarts. The proof conditions stay tied to the
 original range, reference and blobs.
 
+### SP1 ranges
+
+`[prover.etna].sp1_verifier` enables `proof_type: "sp1"`. Set it to the Taiko
+SP1 child verifier that lands the proof, because the range proof is bound to
+that address. SP1 ranges use the `[prover.sp1]` settings even when
+`prover.sp1.enabled = false`, which only turns off SP1 proposals. Startup
+requires `mode = "prove"`, `verify = true`, a `local` or `network` prover and
+`[prover.etna].max_blocks` of at most 120. Readiness checks the GPU or the
+`NETWORK_PRIVATE_KEY` as for SP1 proposals.
+
+A `network` prover also requires `sp1_verifier_rpc_url` and
+`sp1_verifier_address` on the Etna RPC pair. That address is the SP1 contract
+that checks a network proof before the task completes. Under a routes override,
+`sp1/local` or `sp1/network` keeps SP1 ranges enabled.
+
+The host proves the range, then wraps it in a Plonk proof. `data.aggregate`
+reports the wrapper, and the task completes only with it. `data.proof` holds
+the proof bytes of the [`SP1_RETH` subproof](etna-sp1.md#landing-contract) in hex,
+and `data.etna.signed_input` is absent. If the range fails, `data.error` gives
+the cause.
+
+An exact repost of a failed task continues an SP1 network request that can
+still return a proof, so the host does not pay for it again. It replaces a
+request that can no longer succeed. Both cases reuse a finished range proof.
+If the stored job of an unfinished range is gone, the repost starts a new request.
+
+Task identity includes the SP1 verifier and both program IDs, so a guest
+upgrade creates new tasks. Stored SP1 tasks use the pipeline key `etna-sp1-local`.
+A host without this lane cannot read them, so give it another
+`runtime.namespace` when you roll back.
+
+### SGX backend and readiness
+
 Etna workers can collect and validate ranges concurrently. The host sends one
-encoded request at a time to its configured Etna SGX backend. The
+encoded SGX request at a time to its configured Etna SGX backend. The
 `[prover.etna].sgx_timeout_ms` deadline covers waiting for that slot, submission
 and transient retries. HTTP 408 upload timeouts, rate limits and transient
 server errors retry the same encoded request within that deadline.
 
-Etna readiness checks the configured backend's existing proof-route capability
-without submitting a proof. The probe accepts the route's idle method response
+With SGX ranges enabled, readiness checks the backend's existing proof-route
+capability without submitting a proof. The probe accepts the route's idle method response
 or its canonical busy response, and rejects a healthy Shasta-only backend. It
 does not check the backend schema version. Drain tasks using older packets and upgrade
 the host and Etna SGX backend together. The compact job and landing digest are
@@ -344,7 +378,7 @@ Endpoint responsibilities:
 - `POST /v4/proof/proposal` registers or polls one proof task. `aggregate=false` accepts exactly
   one proposal. `aggregate=true` accepts one or more contiguous proposals and registers the
   aggregation stage for that same proposal batch.
-- [`POST /v4/proof/etna`](#etna-range-tasks) registers a compact SGX range job.
+- [`POST /v4/proof/etna`](#etna-range-tasks) registers a compact SGX or SP1 range job.
 - `GET /v4/tasks/{id}` polls Etna task progress and returns the completed proof.
   It also exposes proposal and aggregate task details.
 
@@ -654,6 +688,7 @@ SP1 proposal artifacts and final aggregate artifacts have different payload cont
 - A proposal artifact is readable when it contains a non-null `proof`, or, only for
   `PipelineKey::ShastaSp1`, when it contains the complete Compressed payload fields `quote`,
   `input`, `uuid`, and `extra_data`.
+- An Etna SP1 range artifact must contain `quote`, `input` and `uuid` for its wrapper.
 - An aggregate artifact is readable only when it contains a non-null final `proof`.
 - Artifact validation is derived from the proposal or aggregate task identity. Whether the task is
   currently referenced by a standalone root, an aggregate root, or both does not change the

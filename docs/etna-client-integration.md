@@ -34,8 +34,9 @@ envelope size. Each cut hashes the interior height, EL hash and Comet hash.
 The host derives no FI cursors. The shared blob source must have its legacy
 `is_forced_inclusion` flag clear.
 
-The internal-devnet HTTP path uses SGX. The [local SP1 prover](etna-sp1.md)
-uses the same v9 packet and the dedicated Etna programs. Existing
+The internal-devnet HTTP path uses SGX, and [SP1](API.md#sp1-ranges) when the
+operator enables it. The [offline SP1 prover](etna-sp1.md)
+uses the same v9 packet and the same dedicated Etna programs. Existing
 `shasta` API and pipeline names cover the Unzen path. Etna reuses its execution,
 witness, signer, quote and response infrastructure with an explicit Etna request
 because the statement and consensus inputs differ.

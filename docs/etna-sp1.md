@@ -1,7 +1,8 @@
 # Etna SP1 single-range proving
 
-This offline path covers one contiguous devnet range. The HTTP
-endpoint and the lander still use SGX. The caller chooses the range, the L1
+This offline path covers one contiguous devnet range. The HTTP endpoint runs
+the same two programs for [`proof_type: "sp1"`](API.md#sp1-ranges) and always
+returns a Plonk proof. The caller chooses the range, the L1
 reference Q and the ordered blobs. [Prepare a v9 packet](etna-client-handoff.md)
 without submitting it to SGX, then pass its filename as `ETNA_PACKET`.
 

@@ -1739,7 +1739,7 @@ async fn submit_or_resume_sp1_request(
         tracing::info!(
             stage,
             request_id = %request_id,
-            timeout_secs = config.timeout_secs,
+            timeout_secs = submission.timeout_secs,
             "Resuming SP1 network proof wait"
         );
         return Ok((request_id, true));
@@ -1805,9 +1805,6 @@ async fn request_network_proof(
     stage: &str,
 ) -> Result<NetworkProofRequestResult, Sp1NetworkError> {
     let timeout = Duration::from_secs(config.timeout_secs);
-    let auction_timeout = (config.network_mode == Sp1NetworkMode::Mainnet)
-        .then(|| config.auction_timeout_secs.map(Duration::from_secs))
-        .flatten();
     let checkpoint = if let Some(observer) = observer.as_ref() {
         observer
             .load_pending_proof_checkpoint(crate::NetworkProverBackend::Sp1)
@@ -1820,6 +1817,7 @@ async fn request_network_proof(
         load_sp1_resume(checkpoint, config)?;
 
     loop {
+        let auction_timeout = sp1_auction_timeout(config, stored_submission.as_ref());
         let (request_id_string, resuming_request) = submit_or_resume_sp1_request(
             client,
             pk,
@@ -1896,6 +1894,18 @@ async fn request_network_proof(
             }
         }
     }
+}
+
+/// How long an unassigned request may wait for a prover. A stored request keeps its own limit.
+fn sp1_auction_timeout(
+    config: &Sp1Config,
+    stored: Option<&Sp1NetworkSubmissionProgress>,
+) -> Option<Duration> {
+    let secs = stored.map_or(config.auction_timeout_secs, |stored| {
+        stored.auction_timeout_secs
+    });
+    secs.filter(|_| config.network_mode == Sp1NetworkMode::Mainnet)
+        .map(Duration::from_secs)
 }
 
 const fn sp1_resume_wait_plan(
@@ -2250,6 +2260,25 @@ mod tests {
             "There was an error with a guest prover: SP1 checkpoint provider target does not match \
              current configuration"
         );
+    }
+
+    #[test]
+    fn stored_request_keeps_its_auction_timeout() {
+        let config = |network_mode, auction_timeout_secs| Sp1Config {
+            network_mode,
+            auction_timeout_secs,
+            ..Sp1Config::default()
+        };
+        let mainnet = |secs| config(Sp1NetworkMode::Mainnet, secs);
+        for (sent, current) in [(None, Some(1)), (Some(600), Some(1)), (Some(600), None)] {
+            let stored =
+                super::sp1_network_submission_progress("0x1234".into(), 100, &mainnet(sent), 1);
+            let limit = |stored| super::sp1_auction_timeout(&mainnet(current), stored);
+            assert_eq!(limit(Some(&stored)), sent.map(Duration::from_secs));
+            assert_eq!(limit(None), current.map(Duration::from_secs));
+        }
+        let reserved = config(Sp1NetworkMode::Reserved, Some(1));
+        assert_eq!(super::sp1_auction_timeout(&reserved, None), None);
     }
 
     #[test]

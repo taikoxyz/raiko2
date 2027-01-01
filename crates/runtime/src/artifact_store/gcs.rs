@@ -1,12 +1,11 @@
 use super::{
-    CANONICAL_PREFLIGHT_SCHEMA_V2, CanonicalPreflightDeleteResult, CanonicalPreflightDescriptor,
-    CanonicalPreflightKeyV1, CanonicalPreflightObject, CanonicalPreflightPutResult,
-    CanonicalPreflightStore, ExactDeleteResult, ProofArtifactConflict, ProofArtifactContentMissing,
+    CanonicalPreflightDeleteResult, CanonicalPreflightDescriptor, CanonicalPreflightKeyV1,
+    CanonicalPreflightObject, CanonicalPreflightPutResult, CanonicalPreflightStore,
+    ExactDeleteResult, ProofArtifactConflict, ProofArtifactContentMissing,
     ProofArtifactDeleteResult, ProofArtifactDescriptor, ProofArtifactKey, ProofArtifactObject,
     ProofArtifactPutResult, ProofObjectStore, RuntimeStateObject, RuntimeStateStore,
-    RuntimeStateWriteResult, RuntimeStoreScope, StartupCleanupMask, StartupCleanupReport,
-    StartupCleanupScope, StartupCleanupScopeReport, content_hash, encode_component,
-    validate_scope_component,
+    RuntimeStateWriteResult, RuntimeStoreScope, StartupCleanupReport, StartupCleanupScope,
+    content_hash, encode_component, validate_canonical_preflight_key, validate_scope_component,
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -40,8 +39,7 @@ struct GcsObjectPage {
     next_page_token: Option<String>,
 }
 
-const RESET_DELETE_CONCURRENCY: usize = 16;
-const RESET_LIST_PAGE_SIZE: i32 = 1_000;
+const LIST_PAGE_SIZE: i32 = 1_000;
 const STARTUP_CLEANUP_DELETE_CONCURRENCY: usize = 64;
 
 fn gcs_error_is_not_found(error: &google_cloud_storage::Error) -> bool {
@@ -132,14 +130,14 @@ impl GcsTransport for GoogleGcsTransport {
             .list_objects()
             .set_parent(&self.bucket_resource)
             .set_prefix(prefix)
-            .set_page_size(RESET_LIST_PAGE_SIZE);
+            .set_page_size(LIST_PAGE_SIZE);
         if let Some(page_token) = page_token {
             request = request.set_page_token(page_token);
         }
         let response = request
             .send()
             .await
-            .context("failed to list GCS objects for runtime namespace reset")?;
+            .context("failed to list GCS objects for startup cleanup")?;
         let objects = response
             .objects
             .into_iter()
@@ -321,7 +319,7 @@ impl GcsProofArtifactStore {
     }
 
     fn canonical_preflight_base_name(&self, key: &CanonicalPreflightKeyV1) -> Result<String> {
-        Self::validate_canonical_preflight_key(key)?;
+        validate_canonical_preflight_key(key)?;
         Ok(format!(
             "{}/{:x}",
             self.canonical_preflight_version_prefix(key.schema),
@@ -340,103 +338,20 @@ impl GcsProofArtifactStore {
         ))
     }
 
-    fn validate_canonical_preflight_key(key: &CanonicalPreflightKeyV1) -> Result<()> {
-        anyhow::ensure!(
-            key.schema == CANONICAL_PREFLIGHT_SCHEMA_V2,
-            "unsupported canonical preflight key schema {}",
-            key.schema
-        );
-        Ok(())
-    }
-
     fn is_manifest_object(name: &str) -> bool {
         name.ends_with("/manifest.manifest.json")
     }
 
-    fn validate_reset_object(scope_prefix: &str, object: &GcsObjectMetadata) -> Result<()> {
+    fn validate_cleanup_object(scope_prefix: &str, object: &GcsObjectMetadata) -> Result<()> {
         anyhow::ensure!(
             object.name.starts_with(scope_prefix),
-            "GCS namespace reset list returned object outside configured scope"
+            "GCS startup cleanup list returned object outside configured scope"
         );
         anyhow::ensure!(
             object.generation > 0,
-            "GCS namespace reset list returned object without a generation"
+            "GCS startup cleanup list returned object without a generation"
         );
         Ok(())
-    }
-
-    async fn delete_reset_object(
-        &self,
-        scope_prefix: &str,
-        object: GcsObjectMetadata,
-    ) -> Result<()> {
-        Self::validate_reset_object(scope_prefix, &object)?;
-        match self
-            .transport
-            .delete_if_generation(&object.name, Some(object.generation))
-            .await
-            .with_context(|| {
-                format!(
-                    "failed to delete GCS runtime namespace object {}",
-                    object.name
-                )
-            })? {
-            ProofArtifactDeleteResult::Removed | ProofArtifactDeleteResult::Missing => Ok(()),
-        }
-    }
-
-    async fn delete_reset_page(
-        &self,
-        scope_prefix: &str,
-        phase: &'static str,
-        objects: Vec<GcsObjectMetadata>,
-    ) -> Result<usize> {
-        if objects.is_empty() {
-            return Ok(0);
-        }
-        let mut deletions = stream::iter(objects)
-            .map(|object| self.delete_reset_object(scope_prefix, object))
-            .buffer_unordered(RESET_DELETE_CONCURRENCY);
-        let mut cleared = 0;
-        while let Some(result) = deletions.next().await {
-            result?;
-            cleared += 1;
-        }
-        tracing::info!(
-            phase,
-            cleared,
-            "cleared GCS runtime namespace reset objects"
-        );
-        Ok(cleared)
-    }
-
-    async fn clear_reset_prefix<F>(
-        &self,
-        scope_prefix: &str,
-        list_prefix: &str,
-        phase: &'static str,
-        select: F,
-    ) -> Result<usize>
-    where
-        F: Fn(&GcsObjectMetadata) -> bool,
-    {
-        let mut page_token = None;
-        let mut cleared = 0;
-        loop {
-            let page = self
-                .transport
-                .list_prefix_page(list_prefix, page_token.as_deref())
-                .await?;
-            for object in &page.objects {
-                Self::validate_reset_object(scope_prefix, object)?;
-            }
-            let objects = page.objects.into_iter().filter(&select).collect::<Vec<_>>();
-            cleared += self.delete_reset_page(scope_prefix, phase, objects).await?;
-            let Some(next_page_token) = page.next_page_token else {
-                return Ok(cleared);
-            };
-            page_token = Some(next_page_token);
-        }
     }
 
     async fn delete_cleanup_object(
@@ -444,7 +359,7 @@ impl GcsProofArtifactStore {
         scope_prefix: &str,
         object: GcsObjectMetadata,
     ) -> Result<ProofArtifactDeleteResult> {
-        Self::validate_reset_object(scope_prefix, &object)?;
+        Self::validate_cleanup_object(scope_prefix, &object)?;
         self.transport
             .delete_if_generation(&object.name, Some(object.generation))
             .await
@@ -469,7 +384,7 @@ impl GcsProofArtifactStore {
                 .list_prefix_page(list_prefix, page_token.as_deref())
                 .await?;
             for object in &page.objects {
-                Self::validate_reset_object(scope_prefix, object)?;
+                Self::validate_cleanup_object(scope_prefix, object)?;
             }
             let objects = page.objects.into_iter().filter(&select).collect::<Vec<_>>();
             matched += objects.len();
@@ -574,7 +489,7 @@ impl GcsProofArtifactStore {
         &self,
         key: &CanonicalPreflightKeyV1,
     ) -> Result<Option<CanonicalPreflightObject>> {
-        Self::validate_canonical_preflight_key(key)?;
+        validate_canonical_preflight_key(key)?;
         let name = self.canonical_preflight_object_name(key)?;
         let Some(object) = self.transport.read(&name).await? else {
             return Ok(None);
@@ -617,7 +532,7 @@ impl CanonicalPreflightStore for GcsProofArtifactStore {
         key: &CanonicalPreflightKeyV1,
         bytes: &[u8],
     ) -> Result<CanonicalPreflightPutResult> {
-        Self::validate_canonical_preflight_key(key)?;
+        validate_canonical_preflight_key(key)?;
         let key_digest = key.digest()?;
         let hash = content_hash(bytes);
         let object_name = self.canonical_preflight_object_name(key)?;
@@ -653,7 +568,7 @@ impl CanonicalPreflightStore for GcsProofArtifactStore {
         key: &CanonicalPreflightKeyV1,
         descriptor: &CanonicalPreflightDescriptor,
     ) -> Result<CanonicalPreflightDeleteResult> {
-        Self::validate_canonical_preflight_key(key)?;
+        validate_canonical_preflight_key(key)?;
         let key_digest = key.digest()?;
         if descriptor.key_digest != key_digest {
             return Ok(CanonicalPreflightDeleteResult::Stale);
@@ -881,82 +796,51 @@ impl RuntimeStateStore for GcsProofArtifactStore {
 
     async fn cleanup_before_start(
         &self,
-        scopes: StartupCleanupMask,
+        scope: StartupCleanupScope,
     ) -> Result<StartupCleanupReport> {
+        let started_at = Instant::now();
         let scope_prefix = format!("{}/", self.scope_prefix());
-        let mut report = StartupCleanupReport::default();
-        if scopes.contains(StartupCleanupMask::PROOF) {
-            let started_at = Instant::now();
-            let mut matched = 0;
-            let mut removed = 0;
-            let runtime_state_name = self.runtime_state_name();
-            if let Some(runtime_state) = self.transport.read(&runtime_state_name).await? {
-                matched += 1;
-                if self
-                    .transport
-                    .delete_if_generation(&runtime_state_name, Some(runtime_state.generation))
-                    .await
-                    .context("failed to delete runtime state during proof startup cleanup")?
-                    == ProofArtifactDeleteResult::Removed
-                {
-                    removed += 1;
+        let mut matched = 0;
+        let mut removed = 0;
+        let (cleared_matched, cleared_removed) = match scope {
+            StartupCleanupScope::Proof => {
+                let runtime_state_name = self.runtime_state_name();
+                if let Some(runtime_state) = self.transport.read(&runtime_state_name).await? {
+                    matched += 1;
+                    if self
+                        .transport
+                        .delete_if_generation(&runtime_state_name, Some(runtime_state.generation))
+                        .await
+                        .context("failed to delete runtime state during proof startup cleanup")?
+                        == ProofArtifactDeleteResult::Removed
+                    {
+                        removed += 1;
+                    }
                 }
-            }
-            let proofs_prefix = format!("{scope_prefix}proofs/");
-            let (manifest_matched, manifest_removed) = self
-                .clear_cleanup_prefix(&scope_prefix, &proofs_prefix, |object| {
+                let proofs_prefix = format!("{scope_prefix}proofs/");
+                self.clear_cleanup_prefix(&scope_prefix, &proofs_prefix, |object| {
                     Self::is_manifest_object(&object.name)
                 })
-                .await?;
-            matched += manifest_matched;
-            removed += manifest_removed;
-            report.scopes.push(StartupCleanupScopeReport {
-                scope: StartupCleanupScope::Proof,
-                matched,
-                removed,
-                failed: 0,
-                duration: started_at.elapsed(),
-            });
-        }
-        if scopes.contains(StartupCleanupMask::PREFLIGHT) {
-            let started_at = Instant::now();
-            let preflights_prefix = format!("{scope_prefix}preflights/");
-            let (matched, removed) = self
-                .clear_cleanup_prefix(&scope_prefix, &preflights_prefix, |object| {
+                .await?
+            }
+            StartupCleanupScope::Preflight => {
+                let preflights_prefix = format!("{scope_prefix}preflights/");
+                self.clear_cleanup_prefix(&scope_prefix, &preflights_prefix, |object| {
                     Self::is_manifest_object(&object.name)
                         || object.name.ends_with(".preflight.bincode")
                 })
-                .await?;
-            report.scopes.push(StartupCleanupScopeReport {
-                scope: StartupCleanupScope::Preflight,
-                matched,
-                removed,
-                failed: 0,
-                duration: started_at.elapsed(),
-            });
-        }
-        Ok(report)
-    }
-
-    async fn reset_namespace(&self) -> Result<usize> {
-        let scope_prefix = format!("{}/", self.scope_prefix());
-        let work_prefix = format!("{scope_prefix}work/");
-        let proofs_prefix = format!("{scope_prefix}proofs/");
-
-        // Remove the authoritative state before proof objects. If a later phase
-        // fails, no live task record can reference an object it has already removed.
-        let mut cleared = self
-            .clear_reset_prefix(&scope_prefix, &work_prefix, "runtime_state", |_| true)
-            .await?;
-        cleared += self
-            .clear_reset_prefix(&scope_prefix, &proofs_prefix, "proof_manifests", |object| {
-                Self::is_manifest_object(&object.name)
-            })
-            .await?;
-        cleared += self
-            .clear_reset_prefix(&scope_prefix, &scope_prefix, "remaining_objects", |_| true)
-            .await?;
-        Ok(cleared)
+                .await?
+            }
+        };
+        matched += cleared_matched;
+        removed += cleared_removed;
+        Ok(StartupCleanupReport {
+            scope,
+            matched,
+            removed,
+            failed: 0,
+            duration: started_at.elapsed(),
+        })
     }
 }
 

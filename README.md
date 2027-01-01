@@ -35,6 +35,7 @@ For offline SP1 execution and proving, see [Etna SP1](docs/etna-sp1.md).
 - Canonical routes: `native/local`, `risc0/local`, `sp1/local`, `sp1/network`
 - Default binaries include RISC Zero local proving and SP1 proving
 - Optional remote SGX routes for configured external prover providers
+- Optional [native mTLS](docs/operations.md#native-mtls-for-remote-sgx) for remote SGX, SGX-geth and Etna SGX
 - Proposal pipeline for preflight, validation, proving, and aggregation
 - Config-driven RPC pair allowlist and optional L1 beacon overrides via `rpc.pairs`
 - Exactly one live instance per isolated runtime namespace; replacements never overlap
@@ -65,13 +66,13 @@ cargo run -r -p raiko2 -- --config config.toml
 per-proof-type tables enabled and fill every setting, credential, and endpoint they require. For
 example, SP1 network proving requires `prover.sp1.enabled = true`, `prover.sp1.prover = "network"`,
 and `NETWORK_PRIVATE_KEY`. RISC0 proving runs locally with `prover.risc0.enabled = true`
-and `prover.risc0.runner = "local"`.
+and `prover.risc0.runner = "local"`. Shasta proposals need an alethia-reth
+node with `debug_executionWitnessForTxList` as the `l2_witness_rpc` of the pair.
 
-The RISC0 backend uses the public SDK 3.1.0 release and its matching guest builder
-`r0.1.97.0`. Both guests must be rebuilt together when upgrading the SDK. Its
-Groth16 receipts use verifier selector `0xe71e6620`; the previous 3.0 verifier and
-receipts are incompatible. See [guest builds](docs/development.md#build-guest-elfs)
-for the canonical build workflow.
+The RISC0 backend uses SDK 3.2.0 and guest builder `r0.1.97.0`. Rebuild both
+guests together and regenerate proofs when upgrading. The Groth16 verifier
+selector is `0x2f34b762`. See [guest builds](docs/development.md#build-guest-elfs)
+for the build and compatibility checks.
 
 Configuration is loaded from `--config` or `RAIKO2_CONFIG`. CLI flags and environment variables
 override values from the file. The real server checks configured RPC endpoints and hosted prover
@@ -128,7 +129,6 @@ The runtime is governed by these invariants:
 6. Proof manifests are create-only and first-valid-wins. Content is immutable and addressed by
    SHA-256; invalidation binds to one manifest generation and content hash.
 7. Remote proving resumes a request identifier only after its submission checkpoint is durable.
-   Request-level retry settings may lower, but never raise, operator-owned limits.
 8. Durable deployments use separate state and proof-object repository semantics over one configured
    GCS namespace; memory mode is explicitly ephemeral and requires an opt-in outside local
    environments. The service does not dual-write or automatically fail over between backends.
@@ -199,16 +199,12 @@ flowchart LR
 
 ## API Compatibility
 
-- V4 is the active public API. Legacy v3 and `/proof/*` compatibility routes are not mounted by
-  the server while clients are using v4.
-- The legacy v3 contract remains documented and covered by compatibility tests while the code is
-  still present.
-- Single-proof aggregation is allowed for compatibility with existing `raiko` clients.
+- V4 is the public API. The server has no v3 or `/proof/*` routes.
+- Aggregation of a single proposal is allowed for compatibility with existing `raiko` clients.
 - Proposal manifests support `blob_proof_type = "proof_of_equivalence"` only; legacy
   `kzg_versioned_hash` manifests are rejected.
-- Public batch request proof types are `native`, `risc0`, `sp1`, `sgx`, `sgxgeth`, and
-  admission-time `zk_any` for proposal sampling. V4 accepts `native` for smoke tests and
-  regression when `prover.native.enabled = true`; it always resolves to `native/local`.
+- Public proof types are `native`, `risc0`, `sp1`, `sgx` and `sgxgeth`. `native` serves smoke tests
+  and regression when `prover.native.enabled = true`; it always resolves to `native/local`.
 - Hosted SP1 proposal proving emits Compressed proposal artifacts and SP1 aggregation emits Plonk
   final proofs. A standalone SP1 proposal may therefore complete with `proof = null` while its
   readable artifact carries `quote`, `input`, `uuid`, and `extra_data`; aggregate completion always

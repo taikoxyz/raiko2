@@ -1,9 +1,4 @@
-use alloy_primitives::{hex, keccak256};
-use axum::{
-    Json,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
+use axum::http::StatusCode;
 use raiko2_engine::{
     AggregateProofInput, AggregationTaskRequest, EngineAggregationPlan, EngineExecutionPlan,
     EngineTaskId, ProofArtifactRef, ProposalTaskRequest, ProverTaskConfig,
@@ -15,7 +10,6 @@ use raiko2_prover::sp1_config::{
     ExecutionMode as Sp1ExecutionMode, ProverMode as Sp1ProverMode, Sp1RemoteVerifyConfig,
     Sp1RequestContext, Sp1SystemConfig,
 };
-use raiko2_prover::validate_external_aggregate_proofs;
 use raiko2_queue::RootOwner;
 use raiko2_runtime::{
     RunnerStatus as RuntimeRunnerStatus, RuntimeManager, RuntimeMutationOutcome, TaskRegistration,
@@ -29,21 +23,14 @@ use super::super::auth::{
     authorize_acl_feature_with_rate_limit, authorize_optional_acl_feature_with_rate_limit,
 };
 use super::super::errors::ApiError;
-use super::proof_route::{
-    BatchProofDecision, CanonicalProofRoute, decide_batch_proof_type,
-    public_task_id_from_fingerprint, route_for_proof_type, unsupported_proof_type,
-};
-#[path = "proof_api/v3.rs"]
-pub(crate) mod v3;
+use super::proof_route::{CanonicalProofRoute, route_for_proof_type};
 #[path = "proof_api/v4.rs"]
 pub(crate) mod v4;
 
 use super::proof_types::{
-    AggregateProofRequest, AggregateStatus, ApiData, ApiOk, BatchProofType, BatchShastaRequest,
-    CanonicalProposal, ClearProverStatus, EtnaTaskStatus, LegacyProofData, LegacyProofEnvelope,
-    LegacyProofError, LegacyTaskStatus, ProposalStatus, ProverNetworkStatus,
-    ProverSkippedStatusCounts, ProverStatus, ProverTaskStatusCounts, PruneStatus, PublicProverArgs,
-    RootRuntime, RootTaskState, ShastaProposal, TaskData, TaskRuntime,
+    AggregateStatus, ApiData, ApiOk, CanonicalProposal, EtnaTaskStatus, ProposalStatus,
+    ProverNetworkStatus, ProverSkippedStatusCounts, ProverStatus, ProverTaskStatusCounts,
+    RootRuntime, RootTaskState, TaskData, TaskRuntime, v4::ClearProverData,
 };
 use crate::config::{ResolvedNetworkPair, ServerAclFeature};
 use crate::server::lifecycle::RecoveryOutcome;
@@ -58,10 +45,9 @@ use crate::server::task_cleanup::{
     proposal_task_chain_ids, proposal_task_id, reconcile_runtime_task_from_artifacts,
 };
 use crate::server::task_metadata::{
-    AggregateInputProofArtifact, BuildTaskMetadataParams, ProofArtifactKind, ProposalTask,
-    ProverType, RuntimeMetadata, TaskMetadata, TaskRuntimeMetadata, aggregate_input_proof_ref,
-    aggregate_task_ref, format_proposal_ids, proposal_proof_artifact_refs, proposal_task_ref,
-    publication_proof_artifact_refs, root_proof_artifact_refs, stage_task_ref,
+    ProofArtifactKind, ProposalTask, ProverType, RuntimeMetadata, TaskMetadata,
+    TaskRuntimeMetadata, aggregate_task_ref, format_proposal_ids, proposal_proof_artifact_refs,
+    proposal_task_ref, publication_proof_artifact_refs, root_proof_artifact_refs, stage_task_ref,
 };
 use crate::server::telemetry::{self, MetricContext};
 
@@ -70,15 +56,11 @@ struct CanonicalBatchSubmission {
     public_task_id: String,
     pair: ResolvedNetworkPair,
     route: CanonicalProofRoute,
-    requested_proof_type: BatchProofType,
     proposals: Vec<CanonicalProposal>,
     aggregate_requested: bool,
     prover_config: ProverTaskConfig,
     prover_type: Option<ProverType>,
-    blob_proof_type: Option<String>,
     prover: Option<String>,
-    graffiti: Option<String>,
-    execution_mode: Option<Sp1ExecutionMode>,
 }
 
 #[derive(Clone)]
@@ -102,46 +84,10 @@ struct SubmissionPlan {
     aggregate_inputs: Vec<AggregateProofInput>,
 }
 
-struct ExternalAggregateSubmission {
-    pair: ResolvedNetworkPair,
-    route: CanonicalProofRoute,
-    prover_type: Option<ProverType>,
-    public_task_id: String,
-    request: AggregationTaskRequest,
-    inputs: Vec<AggregateProofInput>,
-    input_artifacts: Vec<AggregateInputProofArtifact>,
-    input_bytes: Vec<Vec<u8>>,
-    request_fingerprint: String,
-}
-
-struct PreparedExternalAggregateInputs {
-    inputs: Vec<AggregateProofInput>,
-    artifacts: Vec<AggregateInputProofArtifact>,
-    bytes: Vec<Vec<u8>>,
-}
-
 struct TaskLookup {
     record: raiko2_runtime::RuntimeTaskRecord,
     metadata: TaskMetadata,
     engine: Arc<dyn EngineHandle>,
-}
-
-#[derive(Clone, Copy)]
-enum ProverTaskScope {
-    ZkAny,
-    ProofType(BatchProofType),
-}
-
-impl ProverTaskScope {
-    fn matches(self, metadata: &TaskMetadata) -> bool {
-        match self {
-            Self::ZkAny => is_zk_any_metadata(metadata),
-            Self::ProofType(proof_type) => {
-                // V4 filters by the requested concrete backend, not by any fallback that may run.
-                metadata.requested_proof_type.as_deref() == Some(proof_type.as_str())
-            }
-        }
-    }
 }
 
 struct DuplicateTaskLogContext {
@@ -193,12 +139,16 @@ struct ProofLocation {
     proof_uri: Option<String>,
 }
 
-fn build_canonical_batch_submission(
-    state: &AppState,
-    req: BatchShastaRequest,
-) -> Result<Option<CanonicalBatchSubmission>, ApiError> {
-    validate_request_shape(&req)?;
-    let pair = resolved_pair(state, req.network.as_deref(), req.l1_network.as_deref())?;
+/// Resolves the pair that serves proposal requests, which name no network themselves.
+fn proposal_pair(state: &AppState) -> Result<ResolvedNetworkPair, ApiError> {
+    let pair = state
+        .config
+        .rpc
+        .resolved_pairs()
+        .map_err(|err| ApiError::bad_request(err.to_string()))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::internal("rpc.pairs must contain at least one network pair"))?;
     if state
         .config
         .prover
@@ -210,123 +160,43 @@ fn build_canonical_batch_submission(
             "this pair serves Etna; submit a compact Etna range",
         ));
     }
-    let requested_prover_config = augment_system_prover_config(
-        &pair,
-        validate_public_prover_args(req.proof_type, &req.prover_args)?,
-    );
-    let proposals = req
-        .proposals
-        .iter()
-        .map(canonicalize_proposal)
-        .collect::<Result<Vec<_>, _>>()?;
-    let selected_proof_type = match decide_batch_proof_type(state, &req)? {
-        BatchProofDecision::Selected(proof_type) => proof_type,
-        BatchProofDecision::NotDrawn => return Ok(None),
-    };
-    let sp1_context = Sp1RequestContext::ProposalBatch {
-        aggregate: req.aggregate,
-    };
-    let route = route_for_proof_type(
-        state,
-        selected_proof_type,
-        &requested_prover_config,
-        sp1_context,
-    )?;
-    let prover_type = prover_type_for_proof_type(
-        state,
-        selected_proof_type,
-        route.route,
-        &requested_prover_config,
-        sp1_context,
-    )?;
-    validate_route_specific_request(
-        state,
-        &pair,
-        route.proof_type(),
-        req.aggregate,
-        &requested_prover_config,
-    )?;
+    Ok(pair)
+}
 
-    let execution_mode = requested_prover_config
-        .sp1
-        .as_ref()
-        .and_then(|config| config.mode);
+fn build_canonical_batch_submission(
+    state: &AppState,
+    pair: ResolvedNetworkPair,
+    proof_type: ProofType,
+    aggregate_requested: bool,
+    prover: Option<String>,
+    proposals: Vec<CanonicalProposal>,
+) -> Result<CanonicalBatchSubmission, ApiError> {
+    let route = route_for_proof_type(state, proof_type)?;
+    let prover_config = ProverTaskConfig {
+        sp1: None,
+        sp1_system: pair_sp1_system_config(&pair),
+    };
+    let prover_type = match proof_type {
+        ProofType::Sp1 => Some(sp1_prover_type(
+            state,
+            &pair,
+            &prover_config,
+            aggregate_requested,
+        )?),
+        ProofType::Risc0 => Some(risc0_prover_type(state, route.route)),
+        ProofType::Native | ProofType::Sgx | ProofType::SgxGeth => None,
+    };
 
-    Ok(Some(CanonicalBatchSubmission {
+    Ok(CanonicalBatchSubmission {
         public_task_id: String::new(),
         pair,
         route,
-        requested_proof_type: req.proof_type,
         proposals,
-        aggregate_requested: req.aggregate,
-        prover_config: requested_prover_config,
+        aggregate_requested,
+        prover_config,
         prover_type,
-        blob_proof_type: req.blob_proof_type,
-        prover: req.prover,
-        graffiti: req.graffiti,
-        execution_mode,
-    }))
-}
-
-fn validate_request_shape(req: &BatchShastaRequest) -> Result<(), ApiError> {
-    if req.proposals.is_empty() {
-        return Err(ApiError::bad_request("proposals must not be empty"));
-    }
-    if req.aggregate && matches!(req.proof_type, BatchProofType::ZkAny) {
-        return Err(ApiError::bad_request(
-            "proof_type=zk_any is not supported for aggregate requests",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_public_prover_args(
-    proof_type: BatchProofType,
-    args: &PublicProverArgs,
-) -> Result<ProverTaskConfig, ApiError> {
-    if matches!(proof_type, BatchProofType::ZkAny) && !args.is_empty() {
-        return Err(ApiError::bad_request(
-            "proof_type=zk_any does not support prover args",
-        ));
-    }
-    if args.native.is_some() {
-        return Err(ApiError::bad_request(
-            "native prover args are not supported in this API",
-        ));
-    }
-    if args.risc0.is_some() {
-        return Err(ApiError::bad_request(
-            "risc0 prover args are not supported in this API",
-        ));
-    }
-    if args.sgx.is_some() {
-        return Err(ApiError::bad_request(
-            "sgx prover args are not supported in this API",
-        ));
-    }
-    if args.sgxgeth.is_some() {
-        return Err(ApiError::bad_request(
-            "sgxgeth prover args are not supported in this API",
-        ));
-    }
-    if args.sp1.is_some() && !matches!(proof_type, BatchProofType::Sp1 | BatchProofType::ZkAny) {
-        return Err(ApiError::bad_request(
-            "sp1 prover args require proof_type=sp1",
-        ));
-    }
-
-    Ok(ProverTaskConfig {
-        sp1: args.sp1.clone(),
-        sp1_system: None,
+        prover,
     })
-}
-
-fn augment_system_prover_config(
-    pair: &ResolvedNetworkPair,
-    mut prover_config: ProverTaskConfig,
-) -> ProverTaskConfig {
-    prover_config.sp1_system = pair_sp1_system_config(pair);
-    prover_config
 }
 
 fn pair_sp1_system_config(pair: &ResolvedNetworkPair) -> Option<Sp1SystemConfig> {
@@ -344,37 +214,27 @@ fn pair_sp1_system_config(pair: &ResolvedNetworkPair) -> Option<Sp1SystemConfig>
     }
 }
 
-fn prover_type_for_proof_type(
+fn sp1_prover_type(
     state: &AppState,
-    proof_type: BatchProofType,
-    route: PipelineRoute,
+    pair: &ResolvedNetworkPair,
     prover_config: &ProverTaskConfig,
-    sp1_context: Sp1RequestContext,
-) -> Result<Option<ProverType>, ApiError> {
-    match proof_type {
-        BatchProofType::Sp1 => {
-            let effective_config = state
-                .config
-                .prover
-                .sp1
-                .resolve_request_config(prover_config.sp1.as_ref(), sp1_context)
-                .map_err(|err| ApiError::bad_request(err.to_string()))?;
-            Ok(Some(sp1_prover_type(effective_config.prover)))
-        }
-        BatchProofType::Risc0 => Ok(Some(risc0_prover_type(state, route))),
-        BatchProofType::Native | BatchProofType::Sgx | BatchProofType::SgxGeth => Ok(None),
-        BatchProofType::ZkAny => Err(ApiError::bad_request(
-            "proof_type=zk_any must be resolved before prover type selection",
-        )),
+    aggregate: bool,
+) -> Result<ProverType, ApiError> {
+    let mut config = state
+        .config
+        .prover
+        .sp1
+        .resolve_request_config(None, Sp1RequestContext::ProposalBatch { aggregate })
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    if let Some(system) = &prover_config.sp1_system {
+        config = system.applied_to(&config);
     }
-}
-
-const fn sp1_prover_type(prover: Sp1ProverMode) -> ProverType {
-    match prover {
+    validate_hosted_sp1_posture(pair, &config)?;
+    Ok(match config.prover {
         Sp1ProverMode::Mock => ProverType::Mock,
         Sp1ProverMode::Local => ProverType::Local,
         Sp1ProverMode::Network => ProverType::Network,
-    }
+    })
 }
 
 fn risc0_prover_type(state: &AppState, route: PipelineRoute) -> ProverType {
@@ -392,68 +252,6 @@ const fn prover_type_label(prover_type: Option<ProverType>) -> &'static str {
         Some(kind) => kind.as_str(),
         None => "none",
     }
-}
-
-fn validate_route_specific_request(
-    state: &AppState,
-    pair: &ResolvedNetworkPair,
-    proof_type: ProofType,
-    aggregate: bool,
-    prover_config: &ProverTaskConfig,
-) -> Result<(), ApiError> {
-    if matches!(proof_type, ProofType::Sp1) {
-        let effective_config = state
-            .config
-            .prover
-            .sp1
-            .resolve_request_config(
-                prover_config.sp1.as_ref(),
-                Sp1RequestContext::ProposalBatch { aggregate },
-            )
-            .map_err(|err| ApiError::bad_request(err.to_string()))?;
-        let effective_config = prover_config
-            .sp1_system
-            .as_ref()
-            .map_or(effective_config.clone(), |system| {
-                system.applied_to(&effective_config)
-            });
-        validate_hosted_sp1_posture(pair, &effective_config)?;
-    } else if prover_config.sp1.is_some() {
-        return Err(ApiError::bad_request(
-            "sp1 prover args require proof_type=sp1",
-        ));
-    }
-
-    Ok(())
-}
-
-fn validate_aggregate_route_specific_request(
-    state: &AppState,
-    pair: &ResolvedNetworkPair,
-    proof_type: ProofType,
-    prover_config: &ProverTaskConfig,
-) -> Result<(), ApiError> {
-    if matches!(proof_type, ProofType::Sp1) {
-        let effective_config = state
-            .config
-            .prover
-            .sp1
-            .resolve_request_config(prover_config.sp1.as_ref(), Sp1RequestContext::Aggregation)
-            .map_err(|err| ApiError::bad_request(err.to_string()))?;
-        let effective_config = prover_config
-            .sp1_system
-            .as_ref()
-            .map_or(effective_config.clone(), |system| {
-                system.applied_to(&effective_config)
-            });
-        validate_hosted_sp1_posture(pair, &effective_config)?;
-    } else if prover_config.sp1.is_some() {
-        return Err(ApiError::bad_request(
-            "sp1 prover args require proof_type=sp1",
-        ));
-    }
-
-    Ok(())
 }
 
 fn validate_hosted_sp1_posture(
@@ -485,41 +283,6 @@ fn validate_hosted_sp1_posture(
     Ok(())
 }
 
-fn canonicalize_proposal(proposal: &ShastaProposal) -> Result<CanonicalProposal, ApiError> {
-    validate_shasta_proposal_id("proposal.proposal_id", proposal.proposal_id)?;
-    Ok(CanonicalProposal {
-        proposal_id: proposal.proposal_id,
-        checkpoint: proposal.checkpoint,
-        l1_inclusion_block_number: proposal.l1_inclusion_block_number,
-        l2_block_numbers: proposal.l2_block_numbers.clone(),
-        l2_block_range: validate_l2_block_numbers(&proposal.l2_block_numbers)?,
-        last_anchor_block_number: proposal.last_anchor_block_number,
-    })
-}
-
-fn validate_aggregate_request_shape(req: &AggregateProofRequest) -> Result<(), ApiError> {
-    if matches!(req.proof_type, BatchProofType::ZkAny) {
-        return Err(ApiError::bad_request(
-            "proof_type=zk_any is not supported for aggregate requests",
-        ));
-    }
-    if !req.proof_type.is_concrete_public_proof_type() {
-        return Err(unsupported_proof_type(req.proof_type));
-    }
-    if req.proofs.is_empty() {
-        return Err(ApiError::bad_request("proofs must not be empty"));
-    }
-    if !req.aggregation_ids.is_empty() && req.aggregation_ids.len() != req.proofs.len() {
-        return Err(ApiError::bad_request(
-            "aggregation_ids must be empty or match proofs length",
-        ));
-    }
-    for proposal_id in &req.aggregation_ids {
-        validate_shasta_proposal_id("aggregation_ids[]", *proposal_id)?;
-    }
-    Ok(())
-}
-
 fn validate_shasta_proposal_id(field: &str, proposal_id: u64) -> Result<(), ApiError> {
     if proposal_id > SHASTA_PROPOSAL_ID_MAX {
         return Err(ApiError::bad_request(format!(
@@ -527,135 +290,6 @@ fn validate_shasta_proposal_id(field: &str, proposal_id: u64) -> Result<(), ApiE
         )));
     }
     Ok(())
-}
-
-async fn build_external_aggregate_submission(
-    state: &AppState,
-    req: AggregateProofRequest,
-) -> Result<ExternalAggregateSubmission, ApiError> {
-    validate_aggregate_request_shape(&req)?;
-    let pair = resolved_pair(state, req.network.as_deref(), req.l1_network.as_deref())?;
-    let prover_config = augment_system_prover_config(
-        &pair,
-        validate_public_prover_args(req.proof_type, &req.prover_args)?,
-    );
-    let sp1_context = Sp1RequestContext::Aggregation;
-    let route = route_for_proof_type(state, req.proof_type, &prover_config, sp1_context)?;
-    let prover_type = prover_type_for_proof_type(
-        state,
-        req.proof_type,
-        route.route,
-        &prover_config,
-        sp1_context,
-    )?;
-    validate_aggregate_route_specific_request(state, &pair, route.proof_type(), &prover_config)?;
-    validate_external_aggregate_proofs(route.pipeline_key(), pair.l2_spec.chain_id, &req.proofs)
-        .map_err(|err| ApiError::bad_request(err.to_string()))?;
-    let request_fingerprint = external_aggregate_request_fingerprint(
-        state.runtime.environment(),
-        state.runtime.namespace(),
-        &pair,
-        route,
-        prover_type,
-        &req,
-        &prover_config,
-    )?;
-    let public_task_id = public_task_id_from_fingerprint(&request_fingerprint);
-    let request = AggregationTaskRequest {
-        request_id: aggregate_request_id(&request_fingerprint),
-        proposal_ids: req.aggregation_ids.clone(),
-        prover_config,
-    };
-    let prepared =
-        prepare_external_aggregate_inputs(&pair.key, route, &request_fingerprint, &req.proofs)?;
-    let _ = (&req.graffiti, &req.prover, &req.blob_proof_type);
-
-    Ok(ExternalAggregateSubmission {
-        pair,
-        route,
-        prover_type,
-        public_task_id,
-        request,
-        inputs: prepared.inputs,
-        input_artifacts: prepared.artifacts,
-        input_bytes: prepared.bytes,
-        request_fingerprint,
-    })
-}
-
-fn prepare_external_aggregate_inputs(
-    network_pair: &str,
-    route: CanonicalProofRoute,
-    request_fingerprint: &str,
-    proofs: &[Proof],
-) -> Result<PreparedExternalAggregateInputs, ApiError> {
-    let mut inputs = Vec::with_capacity(proofs.len());
-    let mut input_artifacts = Vec::with_capacity(proofs.len());
-    let mut input_bytes = Vec::with_capacity(proofs.len());
-    for (index, proof) in proofs.iter().enumerate() {
-        let proof_ref = aggregate_input_proof_ref(request_fingerprint, index);
-        input_bytes.push(serde_json::to_vec(proof).map_err(|err| {
-            ApiError::internal(format!("failed to serialize aggregate input proof: {err}"))
-        })?);
-        inputs.push(AggregateProofInput::ProofArtifact(ProofArtifactRef {
-            network_pair: network_pair.to_string(),
-            pipeline_key: route.pipeline_key(),
-            route: route.route,
-            proof_ref: proof_ref.clone(),
-        }));
-        input_artifacts.push(AggregateInputProofArtifact { proof_ref });
-    }
-    Ok(PreparedExternalAggregateInputs {
-        inputs,
-        artifacts: input_artifacts,
-        bytes: input_bytes,
-    })
-}
-
-async fn persist_external_aggregate_input_artifacts(
-    runtime: &RuntimeManager,
-    network_pair: &str,
-    pipeline_key: PipelineKey,
-    route: PipelineRoute,
-    input_artifacts: &[AggregateInputProofArtifact],
-    input_bytes: &[Vec<u8>],
-    owner_incarnation: uuid::Uuid,
-) -> Result<(), ApiError> {
-    if input_artifacts.len() != input_bytes.len() {
-        return Err(ApiError::internal(
-            "aggregate input artifact and payload counts differ",
-        ));
-    }
-    for (artifact, bytes) in input_artifacts.iter().zip(input_bytes) {
-        let publication = runtime
-            .publish_active_proof_artifact_bytes(
-                network_pair,
-                pipeline_key,
-                route,
-                &artifact.proof_ref,
-                owner_incarnation,
-                bytes,
-            )
-            .await
-            .map_err(|err| {
-                ApiError::internal(format!("failed to write aggregate input proof: {err}"))
-            })?;
-        publication.try_object().ok_or_else(|| {
-            ApiError::internal("aggregate input proof conflict references missing content")
-        })?;
-    }
-    Ok(())
-}
-
-async fn planned_external_aggregate_task(
-    _runtime: &RuntimeManager,
-    submission: &ExternalAggregateSubmission,
-) -> Result<PlannedAggregateTask, ApiError> {
-    let task_ref = aggregate_task_ref(submission.route.pipeline_key(), &submission.request);
-    Ok(PlannedAggregateTask {
-        task_ref,
-        request: submission.request.clone(),
-    })
 }
 
 fn validate_l2_block_numbers(numbers: &[u64]) -> Result<L2BlockRange, ApiError> {
@@ -695,13 +329,17 @@ fn build_submission_plan(
         .iter()
         .cloned()
         .map(|proposal| -> Result<PlannedProposalTask, ApiError> {
-            let request = proposal_task_request(
-                &proposal,
-                submission.blob_proof_type.clone(),
-                submission.prover.clone(),
-                submission.graffiti.clone(),
-                submission.prover_config.clone(),
-            );
+            let request = ProposalTaskRequest {
+                proposal_id: proposal.proposal_id,
+                l2_block_range: Some(proposal.l2_block_range),
+                l1_inclusion_block_number: proposal.l1_inclusion_block_number,
+                last_anchor_block_number: proposal.last_anchor_block_number,
+                checkpoint: proposal.checkpoint,
+                blob_proof_type: None,
+                prover: submission.prover.clone(),
+                graffiti: None,
+                prover_config: submission.prover_config.clone(),
+            };
             let task_id = proposal_task_id(submission.route.pipeline_key(), request.clone());
             Ok(PlannedProposalTask {
                 task_ref: proposal_task_ref(submission.route.pipeline_key(), &request),
@@ -716,7 +354,7 @@ fn build_submission_plan(
     if submission.aggregate_requested {
         aggregate_inputs.reserve(proposals.len());
         for proposal in &proposals {
-            aggregate_inputs.push(AggregateProofInput::PendingProofArtifact {
+            aggregate_inputs.push(AggregateProofInput {
                 artifact: proof_artifact_ref(
                     &submission.pair.key,
                     submission.route.pipeline_key(),
@@ -757,26 +395,6 @@ fn planned_batch_aggregate(
     Some(PlannedAggregateTask { request, task_ref })
 }
 
-const fn proposal_task_request(
-    proposal: &CanonicalProposal,
-    blob_proof_type: Option<String>,
-    prover: Option<String>,
-    graffiti: Option<String>,
-    prover_config: ProverTaskConfig,
-) -> ProposalTaskRequest {
-    ProposalTaskRequest {
-        proposal_id: proposal.proposal_id,
-        l2_block_range: Some(proposal.l2_block_range),
-        l1_inclusion_block_number: proposal.l1_inclusion_block_number,
-        last_anchor_block_number: proposal.last_anchor_block_number,
-        checkpoint: proposal.checkpoint,
-        blob_proof_type,
-        prover,
-        graffiti,
-        prover_config,
-    }
-}
-
 async fn register_batch_task(
     state: &AppState,
     submission: &CanonicalBatchSubmission,
@@ -797,20 +415,7 @@ fn build_batch_task_registration(
     plan: &SubmissionPlan,
     request_fingerprint: &str,
 ) -> Result<TaskRegistration, ApiError> {
-    let metadata = build_task_metadata(
-        &submission.pair,
-        BuildTaskMetadataParams {
-            network: &submission.pair.network,
-            l1_network: &submission.pair.l1_network,
-            proof_type: submission.route.proof_type(),
-            requested_proof_type: Some(submission.requested_proof_type.as_str()),
-            prover_type: submission.prover_type,
-            execution_mode: submission.execution_mode,
-            aggregate_requested: submission.aggregate_requested,
-        },
-        &plan.proposals,
-        plan.aggregate.as_ref(),
-    );
+    let metadata = build_task_metadata(submission, plan);
     let artifact_refs = publication_proof_artifact_refs(&metadata, submission.route.pipeline_key());
 
     Ok(TaskRegistration {
@@ -826,162 +431,22 @@ fn build_batch_task_registration(
     })
 }
 
-async fn register_external_aggregate_task(
-    state: &AppState,
-    submission: &ExternalAggregateSubmission,
-    aggregate: &PlannedAggregateTask,
-) -> Result<TaskRegistrationOutcome, ApiError> {
-    let requested_proof_type = submission.route.proof_type();
-    let requested_proof_type = requested_proof_type.to_string();
-    let mut metadata = build_task_metadata(
-        &submission.pair,
-        BuildTaskMetadataParams {
-            network: &submission.pair.network,
-            l1_network: &submission.pair.l1_network,
-            proof_type: submission.route.proof_type(),
-            // Runtime metadata is persisted as strings, but the request path keeps
-            // proof type typed.
-            requested_proof_type: Some(&requested_proof_type),
-            prover_type: submission.prover_type,
-            execution_mode: None,
-            aggregate_requested: true,
-        },
-        &[],
-        Some(aggregate),
-    );
-    metadata.aggregate_input_artifacts = submission.input_artifacts.clone();
-    let artifact_refs = publication_proof_artifact_refs(&metadata, submission.route.pipeline_key());
-
-    state
-        .runtime
-        .register_task_if_absent(TaskRegistration {
-            task_id: submission.public_task_id.clone(),
-            pipeline_key: submission.route.pipeline_key(),
-            route: submission.route.route,
-            task_kind: "hoodi_aggregate".to_string(),
-            network_pair: submission.pair.key.clone(),
-            artifact_refs,
-            metadata: serde_json::to_value(metadata).map_err(|err| {
-                ApiError::internal(format!("failed to serialize metadata: {err}"))
-            })?,
-            request_fingerprint: submission.request_fingerprint.clone(),
-        })
-        .await
-        .map_err(|err| ApiError::internal(format!("failed to register runtime task: {err}")))
-}
-
-const fn external_aggregate_inputs_need_persistence(outcome: &TaskRegistrationOutcome) -> bool {
-    match outcome {
-        TaskRegistrationOutcome::Created(_) => true,
-        TaskRegistrationOutcome::Existing(record) => {
-            existing_external_aggregate_inputs_need_persistence(record.runner_status)
-        }
-    }
-}
-
-const fn existing_external_aggregate_inputs_need_persistence(status: RuntimeRunnerStatus) -> bool {
-    matches!(
-        status,
-        RuntimeRunnerStatus::Allocated | RuntimeRunnerStatus::Failed
-    )
-}
-
-async fn persist_registered_external_aggregate_inputs(
-    state: &AppState,
-    submission: &ExternalAggregateSubmission,
-    registration: &mut TaskRegistrationOutcome,
-) -> Result<(), ApiError> {
-    let mut reopened_failed = None;
-    if let TaskRegistrationOutcome::Existing(record) = registration
-        && record.runner_status == RuntimeRunnerStatus::Failed
-    {
-        let original = record.clone();
-        let prepared = reset_runtime_task_to_allocated(state, &original).await?;
-        *record = prepared.clone();
-        reopened_failed = Some((original, prepared));
-    }
-    let owner_incarnation = match &*registration {
-        TaskRegistrationOutcome::Created(record) | TaskRegistrationOutcome::Existing(record) => {
-            record.incarnation_id
-        }
-    };
-    let persist_inputs = external_aggregate_inputs_need_persistence(registration);
-    let persistence = if persist_inputs {
-        persist_external_aggregate_input_artifacts(
-            &state.runtime,
-            &submission.pair.key,
-            submission.route.pipeline_key(),
-            submission.route.route,
-            &submission.input_artifacts,
-            &submission.input_bytes,
-            owner_incarnation,
-        )
-        .await
-    } else {
-        Ok(())
-    };
-    if let Some((original, prepared)) = &reopened_failed {
-        let outcome = state
-            .runtime
-            .restore_task_after_recovery_if_unchanged(prepared, original)
-            .await
-            .map_err(|error| {
-                ApiError::internal(format!(
-                    "failed to restore aggregate root after input repair: {error}"
-                ))
-            })?;
-        if outcome != RuntimeMutationOutcome::Applied {
-            return Err(ApiError::internal(format!(
-                "aggregate root changed during input repair: {outcome:?}"
-            )));
-        }
-        if let TaskRegistrationOutcome::Existing(record) = registration {
-            *record = original.clone();
-        }
-    }
-    if let Err(error) = persistence {
-        if let TaskRegistrationOutcome::Created(record) = registration {
-            match state
-                .runtime
-                .fail_task_if_unchanged(record, error.message.clone())
-                .await
-            {
-                Ok(RuntimeMutationOutcome::Applied) => {}
-                Ok(outcome) => warn!(
-                    task_id = record.task_id,
-                    outcome = ?outcome,
-                    "aggregate root changed before input persistence failure was recorded"
-                ),
-                Err(failure_error) => warn!(
-                    task_id = record.task_id,
-                    error = %failure_error,
-                    "failed to record aggregate input persistence failure"
-                ),
-            }
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-
 fn build_task_metadata(
-    pair: &ResolvedNetworkPair,
-    params: BuildTaskMetadataParams<'_>,
-    proposals: &[PlannedProposalTask],
-    aggregate: Option<&PlannedAggregateTask>,
+    submission: &CanonicalBatchSubmission,
+    plan: &SubmissionPlan,
 ) -> TaskMetadata {
-    let runtime = RuntimeMetadata::current();
+    let proof_type = submission.route.proof_type();
     TaskMetadata {
         etna: None,
-        network_pair: pair.key.clone(),
-        network: params.network.to_string(),
-        l1_network: params.l1_network.to_string(),
-        proof_type: params.proof_type,
-        requested_proof_type: params.requested_proof_type.map(str::to_string),
-        prover_type: params.prover_type,
-        execution_mode: params.execution_mode,
-        aggregate_requested: params.aggregate_requested,
-        proposals: proposals
+        network_pair: submission.pair.key.clone(),
+        network: submission.pair.network.clone(),
+        l1_network: submission.pair.l1_network.clone(),
+        proof_type,
+        requested_proof_type: Some(proof_type.to_string()),
+        prover_type: submission.prover_type,
+        aggregate_requested: submission.aggregate_requested,
+        proposals: plan
+            .proposals
             .iter()
             .map(|proposal| ProposalTask {
                 proposal_id: proposal.proposal.proposal_id,
@@ -993,10 +458,9 @@ fn build_task_metadata(
                 request: proposal.request.clone(),
             })
             .collect(),
-        aggregate_task_id: aggregate.map(|task| task.task_ref.clone()),
-        aggregate_request: aggregate.map(|task| task.request.clone()),
-        aggregate_input_artifacts: Vec::new(),
-        runtime,
+        aggregate_task_id: plan.aggregate.as_ref().map(|task| task.task_ref.clone()),
+        aggregate_request: plan.aggregate.as_ref().map(|task| task.request.clone()),
+        runtime: RuntimeMetadata::current(),
     }
 }
 
@@ -1038,8 +502,8 @@ async fn handle_existing_batch_task(
     state: &AppState,
     submission: &CanonicalBatchSubmission,
     existing: raiko2_runtime::RuntimeTaskRecord,
-    replacement_request_fingerprint: Option<&str>,
-) -> Result<Response, ApiError> {
+    request_fingerprint: &str,
+) -> Result<(), ApiError> {
     let existing_metadata = parse_task_metadata(&existing)?;
     let log_context = duplicate_task_log_context(&existing, &existing_metadata);
     info!(
@@ -1073,70 +537,44 @@ async fn handle_existing_batch_task(
     if existing.pipeline_key != submission.route.pipeline_key()
         || canonical_persisted_route(&existing)? != submission.route.route
     {
-        return replace_existing_batch_task(
-            state,
-            submission,
-            &existing,
-            replacement_request_fingerprint,
-        )
-        .await;
+        return replace_existing_batch_task(state, submission, &existing, request_fingerprint)
+            .await;
     }
-    if let Some(response) =
-        readable_completed_response(state, &existing, missing_completed_artifact).await?
+    if !missing_completed_artifact
+        && !should_reenqueue_existing_submission(&existing, &existing_metadata)
     {
-        return Ok(response);
+        return Ok(());
     }
-    if missing_completed_artifact
-        || should_reenqueue_existing_submission(&existing, &existing_metadata)
+    // Reading the task completes a root whose proof is already published.
+    let task = load_task_data(state, &existing.task_id).await?;
+    if matches!(task.status, ProofStatus::Completed) && !missing_completed_artifact {
+        return Ok(());
+    }
+    match recover_existing_task(state, &existing, || {
+        batch_recovery_execution_plan(&existing, &existing_metadata)
+            .map_err(|error| anyhow::anyhow!(error.message))
+    })
+    .await
     {
-        let response = compatibility_response_for_task(state, &existing.task_id).await?;
-        if response_is_completed(&response) && !missing_completed_artifact {
-            return Ok(response);
+        Ok(ExistingTaskRecovery::Reenqueued | ExistingTaskRecovery::Active) => Ok(()),
+        Ok(ExistingTaskRecovery::TaskChanged) if !missing_completed_artifact => Ok(()),
+        Ok(ExistingTaskRecovery::TaskChanged) => {
+            replace_existing_batch_task(state, submission, &existing, request_fingerprint).await
         }
-        match recover_existing_task(state, &existing, || {
-            batch_recovery_execution_plan(&existing, &existing_metadata)
-                .map_err(|error| anyhow::anyhow!(error.message))
-        })
-        .await
-        {
-            Ok(ExistingTaskRecovery::Reenqueued) => {}
-            Ok(ExistingTaskRecovery::Active) => {
-                return compatibility_response_for_task(state, &existing.task_id).await;
-            }
-            Ok(ExistingTaskRecovery::TaskChanged) if !missing_completed_artifact => {
-                return compatibility_response_for_task(state, &existing.task_id).await;
-            }
-            Ok(ExistingTaskRecovery::TaskChanged) => {
-                return replace_existing_batch_task(
-                    state,
-                    submission,
-                    &existing,
-                    replacement_request_fingerprint,
-                )
-                .await;
-            }
-            Err(err) => {
-                if existing_metadata.has_remote_submission_progress() {
-                    return Err(checkpointed_recovery_error(&existing, submission, err));
-                }
-                warn!(
-                    task_id = existing.task_id,
-                    existing_pipeline = %existing.pipeline_key,
-                    requested_pipeline = %submission.route.pipeline_key(),
-                    error = %err.message,
-                    "failed to recover reenqueueable task; replacing from scratch"
-                );
-                return replace_existing_batch_task(
-                    state,
-                    submission,
-                    &existing,
-                    replacement_request_fingerprint,
-                )
-                .await;
-            }
+        Err(err) if existing_metadata.has_remote_submission_progress() => {
+            Err(checkpointed_recovery_error(&existing, submission, err))
+        }
+        Err(err) => {
+            warn!(
+                task_id = existing.task_id,
+                existing_pipeline = %existing.pipeline_key,
+                requested_pipeline = %submission.route.pipeline_key(),
+                error = %err.message,
+                "failed to recover reenqueueable task; replacing from scratch"
+            );
+            replace_existing_batch_task(state, submission, &existing, request_fingerprint).await
         }
     }
-    compatibility_response_for_task(state, &existing.task_id).await
 }
 
 fn checkpointed_recovery_error(
@@ -1154,45 +592,20 @@ fn checkpointed_recovery_error(
     error
 }
 
-async fn readable_completed_response(
-    state: &AppState,
-    existing: &raiko2_runtime::RuntimeTaskRecord,
-    missing_completed_artifact: bool,
-) -> Result<Option<Response>, ApiError> {
-    if existing.runner_status != RuntimeRunnerStatus::Completed || missing_completed_artifact {
-        return Ok(None);
-    }
-    let response = compatibility_response_for_task(state, &existing.task_id).await?;
-    Ok(response_is_completed(&response).then_some(response))
-}
-
 async fn replace_existing_batch_task(
     state: &AppState,
     submission: &CanonicalBatchSubmission,
     existing: &raiko2_runtime::RuntimeTaskRecord,
-    replacement_request_fingerprint: Option<&str>,
-) -> Result<Response, ApiError> {
-    let request_fingerprint = replacement_request_fingerprint
-        .map(ToOwned::to_owned)
-        .map_or_else(
-            || {
-                batch_request_fingerprint(
-                    state.runtime.environment(),
-                    state.runtime.namespace(),
-                    submission,
-                )
-            },
-            Ok,
-        )?;
-    let plan = build_submission_plan(submission, &request_fingerprint)?;
+    request_fingerprint: &str,
+) -> Result<(), ApiError> {
+    let plan = build_submission_plan(submission, request_fingerprint)?;
     let engine = resolve_engine(state, &submission.pair.key, submission.route.pipeline_key())?;
-    let registration = build_batch_task_registration(submission, &plan, &request_fingerprint)?;
+    let registration = build_batch_task_registration(submission, &plan, request_fingerprint)?;
     let Some(_replacement) = state
         .lifecycle
         .replace(
             existing,
             registration.clone(),
-            &[],
             &engine,
             execution_plan(&plan),
         )
@@ -1212,7 +625,7 @@ async fn replace_existing_batch_task(
             TaskRegistrationOutcome::Existing(current)
                 if current.request_fingerprint == request_fingerprint =>
             {
-                compatibility_response_for_task(state, &current.task_id).await
+                Ok(())
             }
             TaskRegistrationOutcome::Existing(occupying) => Err(ApiError::conflict(format!(
                 "task {} changed to a different request while replacement was in progress",
@@ -1221,27 +634,8 @@ async fn replace_existing_batch_task(
         };
     };
 
-    Ok(registered_batch_response(submission))
-}
-
-#[cfg(test)]
-async fn reenqueue_existing_batch_task(
-    state: &AppState,
-    existing: &raiko2_runtime::RuntimeTaskRecord,
-    existing_metadata: &TaskMetadata,
-) -> Result<(), ApiError> {
-    let engine = resolve_engine(state, &existing.network_pair, existing.pipeline_key)?;
-    let recovery_plan = batch_recovery_execution_plan(existing, existing_metadata)?;
-    state
-        .lifecycle
-        .attach(existing, &engine, recovery_plan)
-        .await
-        .map_err(|err| {
-            ApiError::internal(format!(
-                "failed to recover dormant task {}: {}",
-                existing.task_id, err
-            ))
-        })
+    record_registered_batch(submission);
+    Ok(())
 }
 
 fn batch_recovery_execution_plan(
@@ -1263,7 +657,7 @@ fn build_recovery_plan_from_metadata(
     if metadata.aggregate_requested {
         aggregate_inputs.reserve(proposals.len());
         for proposal in &proposals {
-            aggregate_inputs.push(AggregateProofInput::PendingProofArtifact {
+            aggregate_inputs.push(AggregateProofInput {
                 artifact: proof_artifact_ref(
                     &existing.network_pair,
                     existing.pipeline_key,
@@ -1330,14 +724,15 @@ async fn handle_created_batch_task(
     submission: &CanonicalBatchSubmission,
     plan: &SubmissionPlan,
     root: &raiko2_runtime::RuntimeTaskRecord,
-) -> Result<Response, ApiError> {
+) -> Result<(), ApiError> {
     let engine = resolve_engine(state, &submission.pair.key, submission.route.pipeline_key())?;
     attach_submission_plan(state, &engine, root, plan).await?;
 
-    Ok(registered_batch_response(submission))
+    record_registered_batch(submission);
+    Ok(())
 }
 
-fn registered_batch_response(submission: &CanonicalBatchSubmission) -> Response {
+fn record_registered_batch(submission: &CanonicalBatchSubmission) {
     telemetry::record_request_registered(
         &MetricContext::new(
             submission.route.route.to_string(),
@@ -1352,111 +747,17 @@ fn registered_batch_response(submission: &CanonicalBatchSubmission) -> Response 
         .iter()
         .map(|proposal| proposal.proposal_id)
         .collect::<Vec<_>>();
-    let log_context = registered_task_log_context(submission);
     info!(
         task_id = %submission.public_task_id,
         aggregate = submission.aggregate_requested,
         proposal_ids = %format_proposal_ids(&proposal_ids),
         proposal_count = proposal_ids.len(),
         route = %submission.route.route,
-        proof_type = %log_context.proof_type,
-        requested_proof_type = log_context.requested_proof_type.as_str(),
-        prover_type = submission.prover_type.map_or("none", ProverType::as_str),
-        network_pair = %submission.pair.key,
-        "registered shasta proof task"
-    );
-
-    registered_response(
-        hoodi_response_proof_type(submission),
-        submission.public_task_id.clone(),
-    )
-    .into_response()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RegisteredTaskLogContext {
-    proof_type: ProofType,
-    requested_proof_type: BatchProofType,
-}
-
-const fn registered_task_log_context(
-    submission: &CanonicalBatchSubmission,
-) -> RegisteredTaskLogContext {
-    RegisteredTaskLogContext {
-        proof_type: submission.route.proof_type(),
-        requested_proof_type: submission.requested_proof_type,
-    }
-}
-
-async fn handle_existing_external_aggregate_task(
-    state: &AppState,
-    _engine: &Arc<dyn EngineHandle>,
-    submission: &ExternalAggregateSubmission,
-    existing: raiko2_runtime::RuntimeTaskRecord,
-) -> Result<Response, ApiError> {
-    let existing_metadata = parse_task_metadata(&existing)?;
-    let log_context = duplicate_task_log_context(&existing, &existing_metadata);
-    info!(
-        task_id = %existing.task_id,
-        aggregate = true,
-        proposal_ids = %log_context.proposal_ids,
-        proposal_count = log_context.proposal_count,
-        runner_status = %existing.runner_status.as_str(),
-        active_stage = %log_context.active_stage,
-        last_event = %log_context.last_event,
-        error = %log_context.error,
-        updated_at = existing.updated_at,
-        route = %submission.route.route,
         proof_type = %submission.route.proof_type(),
         prover_type = %prover_type_label(submission.prover_type),
         network_pair = %submission.pair.key,
-        "detected duplicate shasta aggregate request"
+        "registered shasta proof task"
     );
-    let missing_completed_artifact =
-        completed_root_artifact_missing(state.runtime.as_ref(), &existing, &existing_metadata)
-            .await?;
-    telemetry::record_duplicate_request(
-        &MetricContext::new(
-            submission.route.route.to_string(),
-            submission.route.proof_type(),
-            submission.pair.key.clone(),
-            true,
-        ),
-        duplicate_runner_status_label(existing.runner_status, missing_completed_artifact),
-    );
-    if missing_completed_artifact
-        || should_reenqueue_existing_submission(&existing, &existing_metadata)
-    {
-        let response = compatibility_response_for_task(state, &existing.task_id).await?;
-        if response_is_completed(&response) && !missing_completed_artifact {
-            return Ok(response);
-        }
-        let recovery = recover_existing_task(state, &existing, || {
-            external_aggregate_recovery_execution_plan(
-                Some(&submission.inputs),
-                &existing,
-                &existing_metadata,
-            )
-            .map_err(|error| anyhow::anyhow!(error.message))
-        })
-        .await?;
-        match recovery {
-            ExistingTaskRecovery::Reenqueued => {}
-            ExistingTaskRecovery::Active => {
-                return compatibility_response_for_task(state, &existing.task_id).await;
-            }
-            ExistingTaskRecovery::TaskChanged if !missing_completed_artifact => {
-                return compatibility_response_for_task(state, &existing.task_id).await;
-            }
-            ExistingTaskRecovery::TaskChanged => {
-                return Err(ApiError::internal(format!(
-                    "task {} changed while recovering its missing completed artifact",
-                    existing.task_id
-                )));
-            }
-        }
-    }
-    compatibility_response_for_task(state, &existing.task_id).await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1488,61 +789,6 @@ where
         RecoveryOutcome::Active => Ok(ExistingTaskRecovery::Active),
         RecoveryOutcome::TaskChanged => Ok(ExistingTaskRecovery::TaskChanged),
     }
-}
-
-async fn reset_runtime_task_to_allocated(
-    state: &AppState,
-    record: &raiko2_runtime::RuntimeTaskRecord,
-) -> Result<raiko2_runtime::RuntimeTaskRecord, ApiError> {
-    let reopened = state
-        .runtime
-        .prepare_task_for_recovery_if_unchanged(record)
-        .await
-        .map_err(|err| {
-            ApiError::internal(format!(
-                "failed to reset recovered task {}: {err}",
-                record.task_id
-            ))
-        })?;
-    reopened.ok_or_else(|| {
-        ApiError::internal(format!(
-            "task {} is no longer eligible for failed-task recovery",
-            record.task_id
-        ))
-    })
-}
-
-fn external_aggregate_recovery_execution_plan(
-    fallback_inputs: Option<&[AggregateProofInput]>,
-    existing: &raiko2_runtime::RuntimeTaskRecord,
-    existing_metadata: &TaskMetadata,
-) -> Result<EngineExecutionPlan, ApiError> {
-    let request = existing_metadata
-        .aggregate_request
-        .clone()
-        .ok_or_else(|| ApiError::internal("existing aggregate task missing aggregate_request"))?;
-    let inputs = if existing_metadata.aggregate_input_artifacts.is_empty() {
-        fallback_inputs
-            .map(<[AggregateProofInput]>::to_vec)
-            .ok_or_else(|| {
-                ApiError::internal(format!(
-                    "existing aggregate task {} has no persisted input artifacts",
-                    existing.task_id
-                ))
-            })?
-    } else {
-        aggregate_inputs_from_artifacts(
-            &existing.network_pair,
-            existing.pipeline_key,
-            existing.route,
-            &existing_metadata.aggregate_input_artifacts,
-        )
-    };
-    Ok(EngineExecutionPlan {
-        etna: None,
-        proposals: Vec::new(),
-        aggregate: Some(EngineAggregationPlan { request, inputs }),
-    })
 }
 
 pub(crate) async fn validate_persisted_runtime_task_metadata(
@@ -1627,150 +873,6 @@ pub(crate) async fn restore_pending_runtime_state(state: &AppState) -> anyhow::R
         }
     }
     Ok(restored)
-}
-
-fn aggregate_inputs_from_artifacts(
-    network_pair: &str,
-    pipeline_key: PipelineKey,
-    route: PipelineRoute,
-    artifacts: &[AggregateInputProofArtifact],
-) -> Vec<AggregateProofInput> {
-    artifacts
-        .iter()
-        .map(|artifact| {
-            AggregateProofInput::ProofArtifact(ProofArtifactRef {
-                network_pair: network_pair.to_string(),
-                pipeline_key,
-                route,
-                proof_ref: artifact.proof_ref.clone(),
-            })
-        })
-        .collect()
-}
-
-#[cfg(test)]
-async fn recover_external_aggregate_input_artifacts(
-    runtime: &RuntimeManager,
-    record: &raiko2_runtime::RuntimeTaskRecord,
-    metadata: &TaskMetadata,
-) -> Result<(), ApiError> {
-    let mut bytes = Vec::with_capacity(metadata.aggregate_input_artifacts.len());
-    for artifact in &metadata.aggregate_input_artifacts {
-        let pending = runtime
-            .get_recoverable_pending_proof_publication(
-                &record.network_pair,
-                record.pipeline_key,
-                record.route,
-                &artifact.proof_ref,
-            )
-            .await
-            .map_err(|err| {
-                ApiError::internal(format!("failed to read pending aggregate input: {err}"))
-            })?;
-        let payload = if let Some(pending) = pending {
-            pending.bytes
-        } else {
-            let registration = runtime
-                .get_proof_artifact(
-                    &record.network_pair,
-                    record.pipeline_key,
-                    record.route,
-                    &artifact.proof_ref,
-                )
-                .await
-                .map_err(|err| {
-                    ApiError::internal(format!(
-                        "failed to read aggregate input registration: {err}"
-                    ))
-                })?
-                .ok_or_else(|| {
-                    ApiError::internal(format!(
-                        "aggregate input {} has no owned pending or active registration",
-                        artifact.proof_ref
-                    ))
-                })?;
-            let object = runtime
-                .read_proof_artifact_bytes(
-                    &record.network_pair,
-                    record.pipeline_key,
-                    record.route,
-                    &artifact.proof_ref,
-                )
-                .await
-                .map_err(|err| {
-                    ApiError::internal(format!("failed to read aggregate input: {err}"))
-                })?
-                .ok_or_else(|| {
-                    ApiError::internal(format!(
-                        "active aggregate input {} is missing content",
-                        artifact.proof_ref
-                    ))
-                })?;
-            if object.descriptor() != registration.descriptor() {
-                return Err(ApiError::internal(format!(
-                    "active aggregate input {} descriptor changed",
-                    artifact.proof_ref
-                )));
-            }
-            object.bytes
-        };
-        bytes.push(payload);
-    }
-    persist_external_aggregate_input_artifacts(
-        runtime,
-        &record.network_pair,
-        record.pipeline_key,
-        record.route,
-        &metadata.aggregate_input_artifacts,
-        &bytes,
-        record.incarnation_id,
-    )
-    .await
-}
-
-async fn handle_created_external_aggregate_task(
-    state: &AppState,
-    engine: &Arc<dyn EngineHandle>,
-    submission: &ExternalAggregateSubmission,
-) -> Result<Response, ApiError> {
-    let root = state
-        .runtime
-        .get_task(&submission.public_task_id)
-        .await
-        .map_err(|err| ApiError::internal(format!("failed to load registered task: {err}")))?
-        .ok_or_else(|| ApiError::internal("registered runtime task disappeared"))?;
-    state
-        .lifecycle
-        .attach(
-            &root,
-            engine,
-            EngineExecutionPlan {
-                etna: None,
-                proposals: Vec::new(),
-                aggregate: Some(EngineAggregationPlan {
-                    request: submission.request.clone(),
-                    inputs: submission.inputs.clone(),
-                }),
-            },
-        )
-        .await
-        .map_err(|err| ApiError::internal(format!("failed to attach aggregation plan: {err}")))?;
-
-    telemetry::record_request_registered(
-        &MetricContext::new(
-            submission.route.route.to_string(),
-            submission.route.proof_type(),
-            submission.pair.key.clone(),
-            true,
-        ),
-        true,
-    );
-
-    Ok(registered_response(
-        BatchProofType::from_canonical(submission.route.proof_type()),
-        submission.public_task_id.clone(),
-    )
-    .into_response())
 }
 
 async fn load_task_data(state: &AppState, id: &str) -> Result<TaskData, ApiError> {
@@ -1858,7 +960,6 @@ async fn load_task_data_from_lookup(
         etna,
         route: canonical_persisted_route(&lookup.record)?.to_string(),
         prover_type: lookup.metadata.prover_type_str(),
-        execution_mode: lookup.metadata.execution_mode_str(),
         status: root_state.status.clone(),
         network: lookup.metadata.network.clone(),
         l1_network: lookup.metadata.l1_network.clone(),
@@ -2002,22 +1103,9 @@ fn root_proof_location(
     record_location()
 }
 
-async fn load_all_task_data(state: &AppState) -> Result<Vec<TaskData>, ApiError> {
-    let records = state
-        .runtime
-        .list_tasks()
-        .await
-        .map_err(|err| ApiError::internal(format!("failed to list runtime tasks: {err}")))?;
-    let mut tasks = Vec::with_capacity(records.len());
-    for record in records {
-        tasks.push(load_task_data(state, &record.task_id).await?);
-    }
-    Ok(tasks)
-}
-
 async fn collect_prover_status(
     state: &AppState,
-    scope: ProverTaskScope,
+    proof_type: ProofType,
 ) -> Result<
     (
         ProverTaskStatusCounts,
@@ -2050,7 +1138,7 @@ async fn collect_prover_status(
                 continue;
             }
         };
-        if !scope.matches(&metadata) {
+        if !requested_proof_type_is(&metadata, proof_type) {
             continue;
         }
 
@@ -2107,18 +1195,17 @@ async fn collect_prover_status(
 #[allow(clippy::too_many_lines)]
 async fn clear_prover_tasks(
     state: &AppState,
-    scope: ProverTaskScope,
-) -> Result<ClearProverStatus, ApiError> {
+    proof_type: ProofType,
+) -> Result<ClearProverData, ApiError> {
     let records = state
         .runtime
         .list_tasks()
         .await
         .map_err(|err| ApiError::internal(format!("failed to list runtime tasks: {err}")))?;
-    let mut status = ClearProverStatus {
-        status: "ok",
+    let mut cleared = ClearProverData {
         cancelled: 0,
-        failed: 0,
         skipped: ProverSkippedStatusCounts::default(),
+        failed: 0,
     };
 
     for record in records {
@@ -2129,7 +1216,8 @@ async fn clear_prover_tasks(
         let metadata = match parse_task_metadata(&record) {
             Ok(metadata) => metadata,
             Err(err) => {
-                status.skipped.invalid_metadata = status.skipped.invalid_metadata.saturating_add(1);
+                cleared.skipped.invalid_metadata =
+                    cleared.skipped.invalid_metadata.saturating_add(1);
                 warn!(
                     task_id = %record.task_id,
                     error = %err.message,
@@ -2139,11 +1227,11 @@ async fn clear_prover_tasks(
             }
         };
 
-        if !scope.matches(&metadata) {
+        if !requested_proof_type_is(&metadata, proof_type) {
             continue;
         }
         if metadata.has_remote_submission_progress() {
-            status.skipped.remote_progress = status.skipped.remote_progress.saturating_add(1);
+            cleared.skipped.remote_progress = cleared.skipped.remote_progress.saturating_add(1);
             warn!(
                 task_id = %record.task_id,
                 "skipping prover clear record with remote submission progress"
@@ -2157,8 +1245,7 @@ async fn clear_prover_tasks(
                 RuntimeMutationOutcome::AlreadyApplied
                 | RuntimeMutationOutcome::Blocked
                 | RuntimeMutationOutcome::Missing
-                | RuntimeMutationOutcome::Stale
-                | RuntimeMutationOutcome::Conflict,
+                | RuntimeMutationOutcome::Stale,
             ) => false,
             Err(err) => {
                 match state.runtime.get_task(&record.task_id).await {
@@ -2166,7 +1253,7 @@ async fn clear_prover_tasks(
                         if current.incarnation_id == record.incarnation_id
                             && current.runner_status == RuntimeRunnerStatus::Cancelled =>
                     {
-                        status.cancelled = status.cancelled.saturating_add(1);
+                        cleared.cancelled = cleared.cancelled.saturating_add(1);
                     }
                     Ok(_) => {}
                     Err(read_error) => warn!(
@@ -2175,7 +1262,7 @@ async fn clear_prover_tasks(
                         "failed to confirm runtime root after prover clear error"
                     ),
                 }
-                status.failed = status.failed.saturating_add(1);
+                cleared.failed = cleared.failed.saturating_add(1);
                 warn!(
                     task_id = %record.task_id,
                     error = %err,
@@ -2189,17 +1276,20 @@ async fn clear_prover_tasks(
             .get(&record.network_pair, record.pipeline_key)
             .is_none()
         {
-            status.skipped.unavailable_pipeline =
-                status.skipped.unavailable_pipeline.saturating_add(1);
+            cleared.skipped.unavailable_pipeline =
+                cleared.skipped.unavailable_pipeline.saturating_add(1);
         }
         if !cancelled {
             continue;
         }
-        status.cancelled = status.cancelled.saturating_add(1);
+        cleared.cancelled = cleared.cancelled.saturating_add(1);
     }
 
-    status.status = operation_status(status.failed);
-    Ok(status)
+    Ok(cleared)
+}
+
+fn requested_proof_type_is(metadata: &TaskMetadata, proof_type: ProofType) -> bool {
+    metadata.requested_proof_type.as_deref() == Some(proof_type.to_string().as_str())
 }
 
 const fn operation_status(failed: usize) -> &'static str {
@@ -2240,10 +1330,6 @@ const fn is_terminal_runtime_status(status: RuntimeRunnerStatus) -> bool {
             | RuntimeRunnerStatus::Failed
             | RuntimeRunnerStatus::Cancelled
     )
-}
-
-fn is_zk_any_metadata(metadata: &TaskMetadata) -> bool {
-    metadata.requested_proof_type.as_deref() == Some("zk_any")
 }
 
 fn metadata_queue_task_ids(
@@ -2781,98 +1867,6 @@ fn task_runtime_view(
     })
 }
 
-fn resolved_pair(
-    state: &AppState,
-    network: Option<&str>,
-    l1_network: Option<&str>,
-) -> Result<ResolvedNetworkPair, ApiError> {
-    match (network, l1_network) {
-        (Some(network), Some(l1_network)) => {
-            return state
-                .config
-                .rpc
-                .resolve_pair(network, l1_network)
-                .map_err(|err| ApiError::bad_request(err.to_string()));
-        }
-        (None, None) => {}
-        _ => {
-            return Err(ApiError::bad_request(
-                "network and l1_network must be provided together",
-            ));
-        }
-    }
-
-    let resolved_pairs = state
-        .config
-        .rpc
-        .resolved_pairs()
-        .map_err(|err| ApiError::bad_request(err.to_string()))?;
-    resolved_pairs
-        .first()
-        .cloned()
-        .ok_or_else(|| ApiError::internal("rpc.pairs must contain at least one network pair"))
-}
-
-fn batch_request_fingerprint(
-    environment: &str,
-    namespace: &str,
-    submission: &CanonicalBatchSubmission,
-) -> Result<String, ApiError> {
-    let payload = serde_json::json!({
-        "environment": environment,
-        "namespace": namespace,
-        "pair_key": submission.pair.key.as_str(),
-        "route": submission.route.route.to_string(),
-        "requested_proof_type": submission.requested_proof_type.as_str(),
-        "proof_type": submission.route.proof_type().to_string(),
-        "prover_type": submission.prover_type.map(ProverType::as_str),
-        "aggregate_requested": submission.aggregate_requested,
-        "execution_mode": submission
-            .execution_mode
-            .map(|mode| mode.as_str()),
-        "blob_proof_type": submission.blob_proof_type.as_deref(),
-        "prover": submission.prover.as_deref(),
-        "graffiti": submission.graffiti.as_deref(),
-        "prover_config": &submission.prover_config,
-        "proposals": &submission.proposals,
-    });
-    let encoded = serde_json::to_vec(&payload).map_err(|err| {
-        ApiError::internal(format!("failed to serialize request fingerprint: {err}"))
-    })?;
-    Ok(hex::encode_prefixed(keccak256(encoded).as_slice()))
-}
-
-fn external_aggregate_request_fingerprint(
-    environment: &str,
-    namespace: &str,
-    pair: &ResolvedNetworkPair,
-    route: CanonicalProofRoute,
-    prover_type: Option<ProverType>,
-    req: &AggregateProofRequest,
-    prover_config: &ProverTaskConfig,
-) -> Result<String, ApiError> {
-    let payload = serde_json::json!({
-        "environment": environment,
-        "namespace": namespace,
-        "pair_key": pair.key.as_str(),
-        "route": route.route.to_string(),
-        "prover_type": prover_type.map(ProverType::as_str),
-        "proof_type": route.proof_type().to_string(),
-        "aggregation_ids": &req.aggregation_ids,
-        "prover_config": prover_config,
-        "proofs": &req.proofs,
-        "graffiti": req.graffiti.as_deref(),
-        "prover": req.prover.as_deref(),
-        "blob_proof_type": req.blob_proof_type.as_deref(),
-    });
-    let encoded = serde_json::to_vec(&payload).map_err(|err| {
-        ApiError::internal(format!(
-            "failed to serialize aggregate request fingerprint: {err}"
-        ))
-    })?;
-    Ok(hex::encode_prefixed(keccak256(encoded).as_slice()))
-}
-
 fn aggregate_request_id(request_fingerprint: &str) -> String {
     format!("request:{request_fingerprint}")
 }
@@ -2888,42 +1882,6 @@ fn resolve_engine(
         .ok_or_else(|| {
             ApiError::not_found(format!("pipeline not available: {}", pipeline_key.as_str()))
         })
-}
-
-const fn hoodi_response_proof_type(submission: &CanonicalBatchSubmission) -> BatchProofType {
-    match submission.route.proof_type() {
-        ProofType::Native => BatchProofType::Native,
-        ProofType::Sp1 => BatchProofType::Sp1,
-        ProofType::Sgx => BatchProofType::Sgx,
-        ProofType::SgxGeth => BatchProofType::SgxGeth,
-        ProofType::Risc0 => BatchProofType::Risc0,
-    }
-}
-
-fn registration_response(
-    proof_type: &str,
-    status: LegacyTaskStatus,
-    batch_id: Option<u64>,
-) -> Response {
-    Json(LegacyProofEnvelope {
-        status: "ok",
-        proof_type: proof_type.to_string(),
-        batch_id,
-        data: LegacyProofData::Status { status },
-    })
-    .into_response()
-}
-
-fn registered_response(proof_type: BatchProofType, _public_task_id: String) -> Response {
-    registration_response(proof_type.as_str(), LegacyTaskStatus::Registered, None)
-}
-
-fn zk_any_not_drawn_response(batch_id: Option<u64>) -> Response {
-    registration_response(
-        BatchProofType::ZkAny.as_str(),
-        LegacyTaskStatus::ZkAnyNotDrawn,
-        batch_id,
-    )
 }
 
 fn should_reenqueue_existing_submission(
@@ -2964,14 +1922,6 @@ fn failed_stage_is_reenqueueable(
         }
         None => !metadata.has_remote_submission_progress(),
     }
-}
-
-#[cfg(test)]
-fn should_reenqueue_existing_submission_without_engine(
-    record: &raiko2_runtime::RuntimeTaskRecord,
-    metadata: &TaskMetadata,
-) -> bool {
-    should_reenqueue_existing_submission(record, metadata)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3082,123 +2032,6 @@ const fn duplicate_runner_status_label(
     }
 }
 
-fn response_is_completed(response: &Response) -> bool {
-    response
-        .extensions()
-        .get::<CompatibilityResponseStatus>()
-        .is_some_and(|status| status.completed)
-}
-
-async fn compatibility_response_for_task(
-    state: &AppState,
-    task_id: &str,
-) -> Result<Response, ApiError> {
-    let lookup = load_task_lookup(state, task_id).await?;
-    let proof_type = BatchProofType::from_canonical(lookup.metadata.proof_type);
-    let task = load_task_data_from_lookup(state, task_id, &lookup).await?;
-
-    let status = task.status.clone();
-    let response = match task.status {
-        ProofStatus::Pending => legacy_status_response(proof_type, LegacyTaskStatus::Registered),
-        ProofStatus::Proving => {
-            legacy_status_response(proof_type, LegacyTaskStatus::WorkInProgress)
-        }
-        ProofStatus::Completed => legacy_proof_response(
-            proof_type,
-            legacy_root_proof_material(
-                state.runtime.as_ref(),
-                &lookup.record,
-                &lookup.metadata,
-                task.proof,
-            )
-            .await?,
-        ),
-        ProofStatus::Failed => legacy_status_response(
-            proof_type,
-            LegacyTaskStatus::AnyhowError(
-                task.error
-                    .unwrap_or_else(|| format!("task {task_id} failed")),
-            ),
-        ),
-        ProofStatus::Cancelled => legacy_status_response(proof_type, LegacyTaskStatus::Cancelled),
-    };
-    Ok(with_compatibility_status(response, &status))
-}
-
-#[derive(Clone)]
-struct CompatibilityResponseStatus {
-    completed: bool,
-}
-
-fn with_compatibility_status(mut response: Response, status: &ProofStatus) -> Response {
-    response
-        .extensions_mut()
-        .insert(CompatibilityResponseStatus {
-            completed: matches!(status, ProofStatus::Completed),
-        });
-    response
-}
-
-async fn legacy_root_proof_material(
-    runtime: &RuntimeManager,
-    record: &raiko2_runtime::RuntimeTaskRecord,
-    metadata: &TaskMetadata,
-    fallback_proof: Option<String>,
-) -> Result<Proof, ApiError> {
-    if root_proof_artifact_refs(metadata, record.pipeline_key).is_some()
-        && let Some(proof) = load_persisted_root_proof_material(runtime, record, metadata).await?
-    {
-        return Ok(proof);
-    }
-
-    Ok(Proof {
-        proof: fallback_proof,
-        ..Proof::default()
-    })
-}
-
-fn legacy_status_response(proof_type: BatchProofType, status: LegacyTaskStatus) -> Response {
-    Json(LegacyProofEnvelope {
-        status: "ok",
-        proof_type: proof_type.as_str().to_string(),
-        batch_id: None,
-        data: LegacyProofData::Status { status },
-    })
-    .into_response()
-}
-
-fn legacy_proof_response(proof_type: BatchProofType, proof: Proof) -> Response {
-    Json(LegacyProofEnvelope {
-        status: "ok",
-        proof_type: proof_type.as_str().to_string(),
-        batch_id: None,
-        data: LegacyProofData::Proof { proof },
-    })
-    .into_response()
-}
-
-fn legacy_error_response(error: &'static str, message: String) -> Response {
-    (
-        StatusCode::OK,
-        Json(LegacyProofError {
-            status: "error",
-            error,
-            message,
-        }),
-    )
-        .into_response()
-}
-
-fn legacy_api_error_response(err: ApiError) -> Response {
-    let error = match err.status {
-        StatusCode::BAD_REQUEST => "invalid_request_config",
-        StatusCode::NOT_FOUND => "not_found",
-        StatusCode::SERVICE_UNAVAILABLE => "service_unavailable",
-        _ => "anyhow_error",
-    };
-    legacy_error_response(error, err.message)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3216,7 +2049,6 @@ mod tests {
             RuntimeMutationOutcome::Stale,
             RuntimeMutationOutcome::Blocked,
             RuntimeMutationOutcome::Missing,
-            RuntimeMutationOutcome::Conflict,
         ] {
             let error = validate_legacy_sgxgeth_cancellation("task-test", outcome)
                 .expect_err("startup must fail when migration cancellation is not confirmed");
@@ -3225,91 +2057,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn aggregate_ids_must_match_proof_count_when_present() {
-        let request = AggregateProofRequest {
-            aggregation_ids: vec![1, 2],
-            proofs: vec![valid_native_proof()],
-            proof_type: BatchProofType::Risc0,
-            network: None,
-            l1_network: None,
-            graffiti: None,
-            prover: None,
-            blob_proof_type: None,
-            prover_args: PublicProverArgs::default(),
-        };
-
-        let error = validate_aggregate_request_shape(&request)
-            .expect_err("mismatched aggregate ids must be rejected");
-        assert_eq!(error.status, StatusCode::BAD_REQUEST);
-        assert!(error.message.contains("match proofs length"));
-    }
-
-    #[tokio::test]
-    async fn external_aggregate_admission_rejects_mismatched_carry_chain_id() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "aggregate-carry-chain-mismatch",
-        ))?);
-        let mut config = Config::default();
-        config.prover.sgx.enabled = true;
-        config.prover.sgx.base_url = "http://sgx.example".to_string();
-        let state = AppState::from_parts(
-            Arc::new(config),
-            Arc::new(StaticPipelineFactory::default()),
-            runtime,
-        );
-
-        let hoodi_carry = raiko2_protocol_shasta::shasta::ProofCarryData {
-            chain_id: 167_013,
-            ..Default::default()
-        };
-        let mismatched_chain_carry = raiko2_protocol_shasta::shasta::ProofCarryData {
-            chain_id: 167_011,
-            ..Default::default()
-        };
-        let proof_with_carry = |carry| Proof {
-            proof: Some("0xproof".to_string()),
-            input: Some(alloy_primitives::B256::ZERO),
-            extra_data: Some(
-                raiko2_primitives_shasta::encode_proof_carry_data(carry)
-                    .expect("encode proof carry"),
-            ),
-            ..Proof::default()
-        };
-        let request = AggregateProofRequest {
-            aggregation_ids: Vec::new(),
-            proofs: vec![
-                proof_with_carry(&hoodi_carry),
-                proof_with_carry(&mismatched_chain_carry),
-            ],
-            proof_type: BatchProofType::Sgx,
-            network: Some("taiko_hoodi".to_string()),
-            l1_network: Some("hoodi".to_string()),
-            graffiti: None,
-            prover: None,
-            blob_proof_type: None,
-            prover_args: PublicProverArgs::default(),
-        };
-
-        let error = match build_external_aggregate_submission(&state, request).await {
-            Ok(_) => panic!("mismatched carry chain_id must not be admitted"),
-            Err(error) => error,
-        };
-
-        assert_eq!(error.status, StatusCode::BAD_REQUEST);
-        assert!(
-            error
-                .message
-                .contains("proof 1 carry chain_id mismatch: expected 167013, got 167011"),
-            "unexpected admission error: {}",
-            error.message
-        );
-        Ok(())
-    }
     use crate::config::{Config, ServerAclKey};
-    use crate::server::state::{EngineHandle, StaticPipelineFactory};
+    use crate::server::request_identity::RequestFingerprint;
+    use crate::server::state::{
+        BoxFuture, EngineHandle, StaticPipelineFactory, idle_engine_methods,
+    };
+    use alloy_primitives::hex;
     use anyhow::{Context, Result, anyhow};
     use axum::{
+        Json,
         body::Body,
         extract::{Path, State},
         http::{HeaderMap, Request},
@@ -3319,21 +2075,36 @@ mod tests {
     use raiko2_primitives::SupportedChainSpecs;
     use raiko2_queue::TaskStoreError;
     use raiko2_runtime::{
-        ProofArtifactRegistration, RunnerStatus as RuntimeRunnerStatus, RuntimeManager,
-        RuntimeTaskRecord,
+        RunnerStatus as RuntimeRunnerStatus, RuntimeManager, RuntimeTaskRecord,
+        test_support::{publish_proof, remove_task},
     };
-    use std::future::Future;
-    use std::pin::Pin;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     };
 
-    type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-    fn batch_request_fingerprint_for_test(submission: &CanonicalBatchSubmission) -> Result<String> {
-        batch_request_fingerprint("test", "raiko2-test", submission)
+    fn request_identity_for_test(
+        submission: &CanonicalBatchSubmission,
+    ) -> Result<RequestFingerprint> {
+        v4::proposal_request_fingerprint("test", "raiko2-test", submission)
             .map_err(|err| anyhow!(err.message))
+    }
+
+    fn request_fingerprint_for_test(submission: &CanonicalBatchSubmission) -> Result<String> {
+        Ok(request_identity_for_test(submission)?.as_str().to_string())
+    }
+
+    async fn register_test_batch(
+        runtime: &RuntimeManager,
+        submission: &CanonicalBatchSubmission,
+    ) -> Result<(SubmissionPlan, RuntimeTaskRecord)> {
+        let fingerprint = request_fingerprint_for_test(submission)?;
+        let plan = build_submission_plan(submission, &fingerprint)
+            .map_err(|error| anyhow!(error.message))?;
+        let registration = build_batch_task_registration(submission, &plan, &fingerprint)
+            .map_err(|error| anyhow!(error.message))?;
+        let record = runtime.register_task(registration).await?;
+        Ok((plan, record))
     }
 
     #[test]
@@ -3370,26 +2141,12 @@ mod tests {
     struct NoopEngine;
 
     impl EngineHandle for NoopEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn has_active_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-        ) -> BoxFuture<'_, Result<bool, TaskStoreError>> {
-            Box::pin(async { Ok(false) })
-        }
+        idle_engine_methods!(
+            get_status,
+            get_task_state,
+            has_active_execution,
+            detach_execution
+        );
 
         fn attach_execution_plan(
             &self,
@@ -3398,40 +2155,12 @@ mod tests {
         ) -> BoxFuture<'_, Result<raiko2_queue::AttachOutcome, TaskStoreError>> {
             Box::pin(async { panic!("unexpected execution attachment") })
         }
-
-        fn detach_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-            mode: raiko2_queue::DetachMode,
-        ) -> BoxFuture<'_, Result<raiko2_queue::DetachOutcome<EngineTaskKey>, TaskStoreError>>
-        {
-            Box::pin(async move { Ok(raiko2_queue::DetachOutcome::not_attached(mode)) })
-        }
     }
 
     struct CancelFailEngine;
 
     impl EngineHandle for CancelFailEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn has_active_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-        ) -> BoxFuture<'_, Result<bool, TaskStoreError>> {
-            Box::pin(async { Ok(false) })
-        }
+        idle_engine_methods!(get_status, get_task_state, has_active_execution);
 
         fn attach_execution_plan(
             &self,
@@ -3461,26 +2190,12 @@ mod tests {
     }
 
     impl EngineHandle for FailFirstAttachEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn has_active_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-        ) -> BoxFuture<'_, Result<bool, TaskStoreError>> {
-            Box::pin(async { Ok(false) })
-        }
+        idle_engine_methods!(
+            get_status,
+            get_task_state,
+            has_active_execution,
+            detach_execution
+        );
 
         fn attach_execution_plan(
             &self,
@@ -3496,15 +2211,6 @@ mod tests {
                 }
                 Ok(raiko2_queue::AttachOutcome::Attached)
             })
-        }
-
-        fn detach_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-            mode: raiko2_queue::DetachMode,
-        ) -> BoxFuture<'_, Result<raiko2_queue::DetachOutcome<EngineTaskKey>, TaskStoreError>>
-        {
-            Box::pin(async move { Ok(raiko2_queue::DetachOutcome::not_attached(mode)) })
         }
     }
 
@@ -3539,12 +2245,7 @@ mod tests {
     }
 
     impl EngineHandle for ListingEngine {
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
+        idle_engine_methods!(get_status);
 
         fn get_task_state(
             &self,
@@ -3592,7 +2293,7 @@ mod tests {
     }
 
     struct RecordingEngine {
-        proposals: Mutex<Vec<(ProposalTaskRequest, Vec<EngineTaskId>)>>,
+        proposals: Mutex<Vec<ProposalTaskRequest>>,
         aggregate_inputs: Mutex<Vec<AggregateProofInput>>,
         attached: Mutex<Vec<raiko2_queue::RootOwner>>,
         detached: Mutex<Vec<raiko2_queue::RootOwner>>,
@@ -3610,6 +2311,8 @@ mod tests {
     }
 
     impl EngineHandle for RecordingEngine {
+        idle_engine_methods!(get_status, get_task_state);
+
         fn attach_execution_plan(
             &self,
             owner: raiko2_queue::RootOwner,
@@ -3620,11 +2323,10 @@ mod tests {
                     .lock()
                     .expect("attached owners mutex")
                     .push(owner);
-                let mut proposals = self.proposals.lock().expect("proposal submissions mutex");
-                for request in plan.proposals {
-                    proposals.push((request, Vec::new()));
-                }
-                drop(proposals);
+                self.proposals
+                    .lock()
+                    .expect("proposal submissions mutex")
+                    .extend(plan.proposals);
                 if let Some(aggregate) = plan.aggregate {
                     *self
                         .aggregate_inputs
@@ -3633,20 +2335,6 @@ mod tests {
                 }
                 Ok(raiko2_queue::AttachOutcome::Attached)
             })
-        }
-
-        fn get_status(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineStatusView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn get_task_state(
-            &self,
-            _id: EngineTaskId,
-        ) -> BoxFuture<'_, Result<Option<EngineQueueTaskView>, TaskStoreError>> {
-            Box::pin(async { Ok(None) })
         }
 
         fn has_active_execution(
@@ -3711,7 +2399,6 @@ mod tests {
             public_task_id: format!("task-{aggregate_requested}"),
             pair: resolved_pair(),
             route,
-            requested_proof_type: BatchProofType::Risc0,
             proposals: vec![CanonicalProposal {
                 proposal_id: 7,
                 checkpoint: None,
@@ -3723,10 +2410,7 @@ mod tests {
             aggregate_requested,
             prover_config: ProverTaskConfig::default(),
             prover_type: None,
-            blob_proof_type: None,
             prover: None,
-            graffiti: None,
-            execution_mode: None,
         }
     }
 
@@ -3775,21 +2459,6 @@ mod tests {
         )
     }
 
-    #[test]
-    fn registered_task_log_context_distinguishes_selected_lane_from_request() {
-        let route = CanonicalProofRoute::new(
-            PipelineRoute::new(crate::config::GuestSystem::Sp1, RunnerKind::Local),
-            PipelineKey::ShastaSp1,
-        );
-        let mut submission = canonical_submission(route, false);
-        submission.requested_proof_type = BatchProofType::ZkAny;
-
-        let context = registered_task_log_context(&submission);
-
-        assert_eq!(context.proof_type, ProofType::Sp1);
-        assert_eq!(context.requested_proof_type, BatchProofType::ZkAny);
-    }
-
     fn legacy_sgxgeth_record(
         submission: &CanonicalBatchSubmission,
         runner_status: RuntimeRunnerStatus,
@@ -3799,26 +2468,13 @@ mod tests {
             PipelineRoute::new(crate::config::GuestSystem::Sgx, RunnerKind::Remote),
             PipelineKey::ShastaSgxGeth,
         );
-        historical_submission.requested_proof_type = BatchProofType::SgxGeth;
-        let request_fingerprint = batch_request_fingerprint_for_test(&historical_submission)?;
+        let identity = request_identity_for_test(&historical_submission)?;
+        let request_fingerprint = identity.as_str().to_string();
         let plan = build_submission_plan(&historical_submission, &request_fingerprint)
             .map_err(|err| anyhow!(err.message))?;
-        let mut metadata = build_task_metadata(
-            &historical_submission.pair,
-            BuildTaskMetadataParams {
-                network: &historical_submission.pair.network,
-                l1_network: &historical_submission.pair.l1_network,
-                proof_type: historical_submission.route.proof_type(),
-                requested_proof_type: Some(historical_submission.requested_proof_type.as_str()),
-                prover_type: historical_submission.prover_type,
-                execution_mode: historical_submission.execution_mode,
-                aggregate_requested: historical_submission.aggregate_requested,
-            },
-            &plan.proposals,
-            plan.aggregate.as_ref(),
-        );
+        let mut metadata = build_task_metadata(&historical_submission, &plan);
         let mut record = runtime_record(runner_status, &metadata);
-        record.task_id = public_task_id_from_fingerprint(&request_fingerprint);
+        record.task_id = identity.public_task_id();
         align_runtime_record_identity(
             &mut record,
             &mut metadata,
@@ -3864,30 +2520,16 @@ mod tests {
         proof_ref: &str,
         proof: &Proof,
     ) -> Result<()> {
-        let publication = runtime
-            .publish_proof_artifact_bytes(
-                network_pair,
-                pipeline_key,
-                route,
-                proof_ref,
-                &serde_json::to_vec(proof)?,
-            )
-            .await?;
-        let artifact = publication
-            .try_object()
-            .expect("proof publication should materialize content");
-        runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: network_pair.to_string(),
-                proof_ref: proof_ref.to_string(),
-                pipeline_key,
-                route,
-                proof_uri: artifact.proof_uri.clone(),
-                content_hash: artifact.content_hash.clone(),
-                generation: artifact.generation,
-            })
-            .await?;
-        Ok(())
+        let artifact = publish_proof(
+            runtime,
+            network_pair,
+            pipeline_key,
+            route,
+            proof_ref,
+            &serde_json::to_vec(proof)?,
+        )
+        .await?;
+        runtime.upsert_proof_artifact(artifact).await
     }
 
     fn test_state(runtime: Arc<RuntimeManager>, engine: Arc<dyn EngineHandle>) -> AppState {
@@ -3995,7 +2637,6 @@ mod tests {
             proof_type: ProofType::Sp1,
             requested_proof_type: None,
             prover_type: None,
-            execution_mode: None,
             aggregate_requested: false,
             proposals: vec![ProposalTask {
                 proposal_id: 42,
@@ -4008,7 +2649,6 @@ mod tests {
             }],
             aggregate_task_id: None,
             aggregate_request: None,
-            aggregate_input_artifacts: Vec::new(),
             runtime: RuntimeMetadata {
                 active_stage: stage.map(str::to_string),
                 ..RuntimeMetadata::default()
@@ -4016,9 +2656,9 @@ mod tests {
         }
     }
 
-    fn zk_any_metadata(stage: Option<&str>) -> TaskMetadata {
+    fn sp1_requested_metadata(stage: Option<&str>) -> TaskMetadata {
         let mut metadata = task_metadata_with_stage(stage);
-        metadata.requested_proof_type = Some("zk_any".to_string());
+        metadata.requested_proof_type = Some("sp1".to_string());
         metadata
     }
 
@@ -4129,7 +2769,7 @@ mod tests {
     async fn upsert_invalid_metadata_record(runtime: &RuntimeManager, task_id: &str) -> Result<()> {
         let mut record = runtime_record(
             RuntimeRunnerStatus::Running,
-            &zk_any_metadata(Some("prove")),
+            &sp1_requested_metadata(Some("prove")),
         );
         record.task_id = task_id.to_string();
         record.request_fingerprint = format!("fingerprint-{task_id}");
@@ -4156,12 +2796,25 @@ mod tests {
         AppState::from_parts(Arc::new(config), Arc::new(factory), runtime)
     }
 
+    async fn clear_sp1_prover(
+        state: AppState,
+        api_key: &'static str,
+    ) -> std::result::Result<Json<ApiOk<ClearProverData>>, v4::Error> {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", axum::http::HeaderValue::from_static(api_key));
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v4/prover/clear")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"proof_type":"sp1"}"#))
+            .expect("clear request");
+        v4::clear_prover(State(state), headers, request).await
+    }
+
     #[tokio::test]
     async fn prover_status_skips_invalid_metadata_and_missing_pipeline() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "prover-status-skips",
-        ))?);
-        let metadata = zk_any_metadata(Some("prove"));
+        let runtime = Arc::new(RuntimeManager::new("prover-status-skips")?);
+        let metadata = sp1_requested_metadata(Some("prove"));
         let mut missing_pipeline_metadata = metadata.clone();
         missing_pipeline_metadata.network_pair = "missing/ethereum".to_string();
         missing_pipeline_metadata.network = "missing".to_string();
@@ -4176,7 +2829,7 @@ mod tests {
         .await?;
 
         let state = test_state_with_engines(runtime, Vec::new());
-        let (tasks, network, skipped) = collect_prover_status(&state, ProverTaskScope::ZkAny)
+        let (tasks, network, skipped) = collect_prover_status(&state, ProofType::Sp1)
             .await
             .map_err(|err| anyhow!(err.message))?;
 
@@ -4190,11 +2843,9 @@ mod tests {
 
     #[tokio::test]
     async fn prover_status_counts_missing_queue_task_as_orphaned() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "prover-status-orphaned",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("prover-status-orphaned")?);
         let request = test_proposal_request(42);
-        let mut metadata = zk_any_metadata(Some("prove"));
+        let mut metadata = sp1_requested_metadata(Some("prove"));
         metadata.proposals[0].request = request;
         upsert_test_record(
             &runtime,
@@ -4212,7 +2863,7 @@ mod tests {
                 Arc::new(NoopEngine) as Arc<dyn EngineHandle>,
             )],
         );
-        let (tasks, network, skipped) = collect_prover_status(&state, ProverTaskScope::ZkAny)
+        let (tasks, network, skipped) = collect_prover_status(&state, ProofType::Sp1)
             .await
             .map_err(|err| anyhow!(err.message))?;
 
@@ -4225,11 +2876,9 @@ mod tests {
 
     #[tokio::test]
     async fn prover_status_counts_terminal_queue_task_as_orphaned() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "prover-status-terminal-queue",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("prover-status-terminal-queue")?);
         let request = test_proposal_request(42);
-        let mut metadata = zk_any_metadata(Some("prove"));
+        let mut metadata = sp1_requested_metadata(Some("prove"));
         metadata.proposals[0].request = request.clone();
         let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
             pipeline: PipelineKey::ShastaSp1,
@@ -4255,7 +2904,7 @@ mod tests {
                 Arc::clone(&engine) as Arc<dyn EngineHandle>,
             )],
         );
-        let (tasks, network, skipped) = collect_prover_status(&state, ProverTaskScope::ZkAny)
+        let (tasks, network, skipped) = collect_prover_status(&state, ProofType::Sp1)
             .await
             .map_err(|err| anyhow!(err.message))?;
 
@@ -4271,11 +2920,9 @@ mod tests {
 
     #[tokio::test]
     async fn prover_status_lists_queue_once_per_engine_and_counts_unique_tasks() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "prover-status-list-once",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("prover-status-list-once")?);
         let request = test_proposal_request(42);
-        let mut metadata = zk_any_metadata(Some("prove"));
+        let mut metadata = sp1_requested_metadata(Some("prove"));
         metadata.proposals[0].request = request.clone();
         let task_id = EngineTaskId::new(EngineTaskKey::Proposal {
             pipeline: PipelineKey::ShastaSp1,
@@ -4315,7 +2962,7 @@ mod tests {
                 Arc::clone(&engine) as Arc<dyn EngineHandle>,
             )],
         );
-        let (tasks, network, skipped) = collect_prover_status(&state, ProverTaskScope::ZkAny)
+        let (tasks, network, skipped) = collect_prover_status(&state, ProofType::Sp1)
             .await
             .map_err(|err| anyhow!(err.message))?;
 
@@ -4329,10 +2976,8 @@ mod tests {
 
     #[tokio::test]
     async fn clear_prover_reports_skipped_records_and_keeps_clearing() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "clear-prover-skips",
-        ))?);
-        let metadata = zk_any_metadata(Some("prove"));
+        let runtime = Arc::new(RuntimeManager::new("clear-prover-skips")?);
+        let metadata = sp1_requested_metadata(Some("prove"));
         let mut missing_pipeline_metadata = metadata.clone();
         missing_pipeline_metadata.network_pair = "missing/ethereum".to_string();
         missing_pipeline_metadata.network = "missing".to_string();
@@ -4375,18 +3020,15 @@ mod tests {
                 Arc::new(NoopEngine) as Arc<dyn EngineHandle>,
             )],
         );
-        let mut headers = HeaderMap::new();
-        headers.insert("x-api-key", axum::http::HeaderValue::from_static("secret"));
-
-        let Json(status) = v3::clear_prover(State(state), headers)
+        let Json(response) = clear_sp1_prover(state, "secret")
             .await
             .expect("clear prover should not fail on skipped records");
 
-        assert_eq!(status.cancelled, 2);
-        assert_eq!(status.failed, 0);
-        assert_eq!(status.skipped.invalid_metadata, 1);
-        assert_eq!(status.skipped.unavailable_pipeline, 1);
-        assert_eq!(status.skipped.remote_progress, 1);
+        assert_eq!(response.data.cancelled, 2);
+        assert_eq!(response.data.failed, 0);
+        assert_eq!(response.data.skipped.invalid_metadata, 1);
+        assert_eq!(response.data.skipped.unavailable_pipeline, 1);
+        assert_eq!(response.data.skipped.remote_progress, 1);
         let missing_pipeline = runtime
             .get_task("missing-pipeline")
             .await?
@@ -4413,11 +3055,9 @@ mod tests {
 
     #[tokio::test]
     async fn clear_prover_keeps_runtime_cancelled_when_queue_cancel_fails() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "clear-prover-queue-fail",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("clear-prover-queue-fail")?);
         let request = test_proposal_request(42);
-        let mut metadata = zk_any_metadata(Some("prove"));
+        let mut metadata = sp1_requested_metadata(Some("prove"));
         metadata.proposals[0].request = request;
         upsert_test_record(
             &runtime,
@@ -4435,15 +3075,12 @@ mod tests {
                 Arc::new(CancelFailEngine) as Arc<dyn EngineHandle>,
             )],
         );
-        let mut headers = HeaderMap::new();
-        headers.insert("x-api-key", axum::http::HeaderValue::from_static("secret"));
-
-        let Json(status) = v3::clear_prover(State(state), headers)
+        let Json(response) = clear_sp1_prover(state, "secret")
             .await
             .expect("clear prover should preserve runtime cancellation");
 
-        assert_eq!(status.cancelled, 1);
-        assert_eq!(status.failed, 1);
+        assert_eq!(response.data.cancelled, 1);
+        assert_eq!(response.data.failed, 1);
         let cleared = runtime
             .get_task("clearable")
             .await?
@@ -4457,21 +3094,13 @@ mod tests {
 
     #[tokio::test]
     async fn clear_prover_rejects_oversized_api_key() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "oversized-api-key",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("oversized-api-key")?);
         let state = test_state_with_acl(Arc::clone(&runtime), []);
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-api-key",
-            axum::http::HeaderValue::from_static("secret-with-extra-bytes"),
-        );
-
-        let Err(err) = v3::clear_prover(State(state), headers).await else {
+        let Err(err) = clear_sp1_prover(state, "secret-with-extra-bytes").await else {
             panic!("oversized API key should fail");
         };
         assert_eq!(err.status, StatusCode::UNAUTHORIZED);
-        assert_eq!(err.message, "invalid API key");
+        assert_eq!(err.code, "unauthorized");
         Ok(())
     }
 
@@ -4488,7 +3117,7 @@ mod tests {
             record.pipeline_key = pipeline_key;
 
             assert!(
-                should_reenqueue_existing_submission_without_engine(&record, &metadata),
+                should_reenqueue_existing_submission(&record, &metadata),
                 "{pipeline_key}"
             );
         }
@@ -4506,9 +3135,7 @@ mod tests {
         );
         let record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
 
-        assert!(!should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(!should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -4516,9 +3143,7 @@ mod tests {
         let metadata = task_metadata_with_stage(Some("prove"));
         let record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -4535,9 +3160,7 @@ mod tests {
         );
         let metadata = TaskMetadata::decode_for_record(&record).expect("canonical SP1 root");
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -4547,9 +3170,7 @@ mod tests {
         let mut record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         record.pipeline_key = PipelineKey::ShastaSp1;
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -4585,14 +3206,11 @@ mod tests {
             PipelineRoute::new(crate::config::GuestSystem::Sp1, RunnerKind::Network),
             PipelineKey::ShastaSp1,
         );
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "remote-progress-duplicate",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("remote-progress-duplicate")?);
         let mut submission = canonical_submission(route, false);
-        submission.requested_proof_type = BatchProofType::Sp1;
         let mut metadata = task_metadata_with_stage(Some("prove"));
         metadata.proof_type = ProofType::Sp1;
-        metadata.requested_proof_type = Some(BatchProofType::Sp1.as_str().to_string());
+        metadata.requested_proof_type = Some("sp1".to_string());
         metadata.aggregate_requested = false;
         set_test_proposal_runtime(
             &mut metadata,
@@ -4606,7 +3224,7 @@ mod tests {
             PipelineKey::ShastaSp1,
             PipelineRoute::new(crate::config::GuestSystem::Sp1, RunnerKind::Network),
         );
-        record.request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
+        record.request_fingerprint = request_fingerprint_for_test(&submission)?;
         runtime.upsert_task(&record).await?;
         submission.public_task_id.clone_from(&record.task_id);
 
@@ -4618,11 +3236,14 @@ mod tests {
                 engine.clone() as Arc<dyn EngineHandle>,
             )],
         );
-        let response = handle_existing_batch_task(&state, &submission, record.clone(), None)
-            .await
-            .map_err(|error| anyhow!(error.message))?;
-
-        assert!(!response_is_completed(&response));
+        handle_existing_batch_task(
+            &state,
+            &submission,
+            record.clone(),
+            &record.request_fingerprint,
+        )
+        .await
+        .map_err(|error| anyhow!(error.message))?;
         assert_eq!(engine.attached.lock().expect("attached owners").len(), 1);
         assert_eq!(
             runtime
@@ -4640,9 +3261,7 @@ mod tests {
         let pipeline = PipelineKey::ShastaSp1;
         let network_route = "sp1/network".parse().expect("SP1 network route");
         let route = CanonicalProofRoute::new(network_route, pipeline);
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "remote-progress-recovery-failure",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("remote-progress-recovery-failure")?);
         let mut submission = canonical_submission(route, false);
         let mut metadata = task_metadata_with_stage(Some("prove"));
         set_test_proposal_runtime(
@@ -4652,7 +3271,7 @@ mod tests {
         let mut record = runtime_record(RuntimeRunnerStatus::Running, &metadata);
         record.task_id.clone_from(&submission.public_task_id);
         align_runtime_record_identity(&mut record, &mut metadata, pipeline, network_route);
-        record.request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
+        record.request_fingerprint = request_fingerprint_for_test(&submission)?;
         runtime.upsert_task(&record).await?;
         submission.public_task_id.clone_from(&record.task_id);
 
@@ -4661,9 +3280,14 @@ mod tests {
             Arc::clone(&runtime),
             [(pipeline, engine.clone() as Arc<dyn EngineHandle>)],
         );
-        let error = handle_existing_batch_task(&state, &submission, record.clone(), None)
-            .await
-            .expect_err("checkpointed recovery failure must not replace the root");
+        let error = handle_existing_batch_task(
+            &state,
+            &submission,
+            record.clone(),
+            &record.request_fingerprint,
+        )
+        .await
+        .expect_err("checkpointed recovery failure must not replace the root");
 
         assert!(error.message.contains("attach failed"));
         assert_eq!(engine.attempts.load(Ordering::Relaxed), 1);
@@ -4679,11 +3303,9 @@ mod tests {
 
     #[tokio::test]
     async fn prover_status_skips_terminal_network_inflight_roots() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "terminal-network-status",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("terminal-network-status")?);
         let mut metadata = task_metadata_with_stage(Some("prove"));
-        metadata.requested_proof_type = Some("zk_any".to_string());
+        metadata.requested_proof_type = Some("sp1".to_string());
         set_test_proposal_runtime(
             &mut metadata,
             test_sp1_runtime_with_deadline("0x1234", 123_000, 123_456),
@@ -4692,7 +3314,7 @@ mod tests {
         runtime.upsert_task(&record).await?;
         let state = test_state(Arc::clone(&runtime), Arc::new(NoopEngine));
 
-        let (tasks, network, skipped) = collect_prover_status(&state, ProverTaskScope::ZkAny)
+        let (tasks, network, skipped) = collect_prover_status(&state, ProofType::Sp1)
             .await
             .map_err(|err| anyhow!(err.message))?;
 
@@ -4707,22 +3329,15 @@ mod tests {
     #[tokio::test]
     async fn stale_recovery_returns_cached_artifact_before_reenqueue() -> Result<()> {
         let route = native_local_route();
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "stale-cache-before-reenqueue",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("stale-cache-before-reenqueue")?);
         let submission = canonical_submission(route, false);
         let mut metadata = task_metadata_with_stage(Some("prove"));
         metadata.proof_type = ProofType::Native;
         metadata.aggregate_requested = false;
-        let request = proposal_task_request(
-            &submission.proposals[0],
-            submission.blob_proof_type.clone(),
-            submission.prover.clone(),
-            submission.graffiti.clone(),
-            submission.prover_config.clone(),
-        );
-        let proof_ref = proposal_task_ref(PipelineKey::ShastaNative, &request);
-        metadata.proposals[0].request = request;
+        let plan = build_submission_plan(&submission, "0xfingerprint")
+            .map_err(|err| anyhow!(err.message))?;
+        let proof_ref = plan.proposals[0].task_ref.clone();
+        metadata.proposals[0].request = plan.proposals[0].request.clone();
         let mut record = runtime_record(RuntimeRunnerStatus::Running, &metadata);
         align_runtime_record_identity(
             &mut record,
@@ -4741,11 +3356,14 @@ mod tests {
         .await?;
         let state = test_state(Arc::clone(&runtime), Arc::new(NoopEngine));
 
-        let response = handle_existing_batch_task(&state, &submission, record.clone(), None)
-            .await
-            .map_err(|err| anyhow::anyhow!(err.message))?;
-
-        assert!(response_is_completed(&response));
+        handle_existing_batch_task(
+            &state,
+            &submission,
+            record.clone(),
+            &record.request_fingerprint,
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!(err.message))?;
         let stored = runtime
             .get_task(&record.task_id)
             .await?
@@ -4759,9 +3377,7 @@ mod tests {
     #[tokio::test]
     async fn completed_duplicate_with_missing_artifact_is_reenqueued() -> Result<()> {
         let route = native_local_route();
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "completed-missing-artifact-reenqueue",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("completed-missing-artifact-reenqueue")?);
         let mut submission = canonical_submission(route, false);
         let mut metadata = task_metadata_with_stage(None);
         metadata.proof_type = ProofType::Native;
@@ -4774,17 +3390,20 @@ mod tests {
             PipelineKey::ShastaNative,
             PipelineKey::ShastaNative.route(),
         );
-        record.request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
+        record.request_fingerprint = request_fingerprint_for_test(&submission)?;
         runtime.upsert_task(&record).await?;
         submission.public_task_id.clone_from(&record.task_id);
         let recorder = Arc::new(RecordingEngine::new());
         let state = test_state(Arc::clone(&runtime), recorder.clone());
 
-        let response = handle_existing_batch_task(&state, &submission, record.clone(), None)
-            .await
-            .map_err(|err| anyhow::anyhow!(err.message))?;
-
-        assert!(!response_is_completed(&response));
+        handle_existing_batch_task(
+            &state,
+            &submission,
+            record.clone(),
+            &record.request_fingerprint,
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!(err.message))?;
         assert_eq!(
             recorder
                 .proposals
@@ -4804,9 +3423,7 @@ mod tests {
     #[tokio::test]
     async fn active_allocated_duplicate_is_not_reenqueued() -> Result<()> {
         let route = native_local_route();
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "active-allocated-duplicate",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("active-allocated-duplicate")?);
         let mut submission = canonical_submission(route, false);
         let mut metadata = task_metadata_with_stage(None);
         metadata.proof_type = ProofType::Native;
@@ -4819,7 +3436,7 @@ mod tests {
             PipelineKey::ShastaNative,
             PipelineKey::ShastaNative.route(),
         );
-        record.request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
+        record.request_fingerprint = request_fingerprint_for_test(&submission)?;
         runtime.upsert_task(&record).await?;
         submission.public_task_id.clone_from(&record.task_id);
 
@@ -4834,11 +3451,14 @@ mod tests {
             ));
         let state = test_state(Arc::clone(&runtime), recorder.clone());
 
-        let response = handle_existing_batch_task(&state, &submission, record.clone(), None)
-            .await
-            .map_err(|err| anyhow::anyhow!(err.message))?;
-
-        assert!(!response_is_completed(&response));
+        handle_existing_batch_task(
+            &state,
+            &submission,
+            record.clone(),
+            &record.request_fingerprint,
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!(err.message))?;
         assert_eq!(
             recorder
                 .attached
@@ -4864,9 +3484,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_skips_reenqueue_when_task_changed() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "recover-task-changed",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("recover-task-changed")?);
         let metadata = task_metadata_with_stage(Some("preflight"));
         let mut record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         record.pipeline_key = PipelineKey::ShastaNative;
@@ -4903,9 +3521,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_plan_failure_restores_previous_runtime_status() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "recover-rollback",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("recover-rollback")?);
         let metadata = task_metadata_with_stage(Some("preflight"));
         let mut record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         record.pipeline_key = PipelineKey::ShastaNative;
@@ -4930,9 +3546,7 @@ mod tests {
 
     #[tokio::test]
     async fn inconsistent_sgx_record_is_rejected_before_pipeline_replacement() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "stale-sgx-to-sgxgeth-retry",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("stale-sgx-to-sgxgeth-retry")?);
         let sgx_engine = Arc::new(RecordingEngine::new());
         let sgxgeth_engine = Arc::new(RecordingEngine::new());
         let state = test_state_with_engines(
@@ -4953,23 +3567,10 @@ mod tests {
             PipelineKey::ShastaSgxGeth,
         );
         let submission = canonical_submission(route, false);
-        let request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
+        let request_fingerprint = request_fingerprint_for_test(&submission)?;
         let plan = build_submission_plan(&submission, &request_fingerprint)
             .map_err(|err| anyhow!(err.message))?;
-        let metadata = build_task_metadata(
-            &submission.pair,
-            BuildTaskMetadataParams {
-                network: &submission.pair.network,
-                l1_network: &submission.pair.l1_network,
-                proof_type: submission.route.proof_type(),
-                requested_proof_type: Some(submission.requested_proof_type.as_str()),
-                prover_type: submission.prover_type,
-                execution_mode: submission.execution_mode,
-                aggregate_requested: false,
-            },
-            &plan.proposals,
-            plan.aggregate.as_ref(),
-        );
+        let metadata = build_task_metadata(&submission, &plan);
         let mut record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         record.task_id.clone_from(&submission.public_task_id);
         record.pipeline_key = PipelineKey::ShastaSgx;
@@ -4978,9 +3579,14 @@ mod tests {
         record.request_fingerprint = request_fingerprint;
         runtime.upsert_task(&record).await?;
 
-        let error = handle_existing_batch_task(&state, &submission, record.clone(), None)
-            .await
-            .expect_err("inconsistent durable identity must fail closed");
+        let error = handle_existing_batch_task(
+            &state,
+            &submission,
+            record.clone(),
+            &record.request_fingerprint,
+        )
+        .await
+        .expect_err("inconsistent durable identity must fail closed");
         assert!(error.message.contains("proof_type does not match"));
 
         let stored = runtime
@@ -5008,9 +3614,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_sgxgeth_record_projects_canonical_route() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "legacy-sgxgeth-request",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("legacy-sgxgeth-request")?);
         let state = test_state_with_engines(
             Arc::clone(&runtime),
             [(
@@ -5042,9 +3646,9 @@ mod tests {
             ("allocated", RuntimeRunnerStatus::Allocated),
             ("running", RuntimeRunnerStatus::Running),
         ] {
-            let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(&format!(
+            let runtime = Arc::new(RuntimeManager::new(&format!(
                 "startup-legacy-sgxgeth-{label}"
-            )))?);
+            ))?);
             let submission = canonical_submission(sgxgeth_remote_route(), false);
             let (_metadata, record) = legacy_sgxgeth_record(&submission, status)?;
             runtime.upsert_task(&record).await?;
@@ -5087,9 +3691,9 @@ mod tests {
             ("completed", RuntimeRunnerStatus::Completed),
             ("cancelled", RuntimeRunnerStatus::Cancelled),
         ] {
-            let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(&format!(
+            let runtime = Arc::new(RuntimeManager::new(&format!(
                 "startup-legacy-sgxgeth-{label}"
-            )))?);
+            ))?);
             let submission = canonical_submission(sgxgeth_remote_route(), false);
             let (_metadata, mut record) = legacy_sgxgeth_record(&submission, status)?;
             if status == RuntimeRunnerStatus::Failed {
@@ -5127,9 +3731,9 @@ mod tests {
     #[test]
     fn legacy_and_canonical_sgxgeth_batch_identities_are_distinct() -> Result<()> {
         let mut canonical = canonical_submission(sgxgeth_remote_route(), false);
-        canonical.requested_proof_type = BatchProofType::SgxGeth;
-        let canonical_fingerprint = batch_request_fingerprint_for_test(&canonical)?;
-        canonical.public_task_id = public_task_id_from_fingerprint(&canonical_fingerprint);
+        let canonical_identity = request_identity_for_test(&canonical)?;
+        let canonical_fingerprint = canonical_identity.as_str();
+        canonical.public_task_id = canonical_identity.public_task_id();
         let (_metadata, legacy) = legacy_sgxgeth_record(&canonical, RuntimeRunnerStatus::Running)?;
 
         assert_ne!(legacy.request_fingerprint, canonical_fingerprint);
@@ -5139,20 +3743,18 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_and_canonical_sgxgeth_tasks_register_without_conflict() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "legacy-canonical-sgxgeth-coexist",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("legacy-canonical-sgxgeth-coexist")?);
         let mut canonical = canonical_submission(sgxgeth_remote_route(), false);
-        canonical.requested_proof_type = BatchProofType::SgxGeth;
-        let canonical_fingerprint = batch_request_fingerprint_for_test(&canonical)?;
-        canonical.public_task_id = public_task_id_from_fingerprint(&canonical_fingerprint);
+        let canonical_identity = request_identity_for_test(&canonical)?;
+        let canonical_fingerprint = canonical_identity.as_str();
+        canonical.public_task_id = canonical_identity.public_task_id();
         let (_metadata, legacy) =
             legacy_sgxgeth_record(&canonical, RuntimeRunnerStatus::Cancelled)?;
         runtime.upsert_task(&legacy).await?;
-        let plan = build_submission_plan(&canonical, &canonical_fingerprint)
+        let plan = build_submission_plan(&canonical, canonical_fingerprint)
             .map_err(|err| anyhow!(err.message))?;
 
-        let registration = build_batch_task_registration(&canonical, &plan, &canonical_fingerprint)
+        let registration = build_batch_task_registration(&canonical, &plan, canonical_fingerprint)
             .map_err(|err| anyhow!(err.message))?;
         let canonical_record = runtime.register_task(registration).await?;
 
@@ -5165,60 +3767,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn legacy_and_canonical_sgxgeth_aggregate_fingerprints_are_distinct() {
-        let request = AggregateProofRequest {
-            aggregation_ids: vec![1],
-            proofs: vec![valid_native_proof()],
-            proof_type: BatchProofType::SgxGeth,
-            network: None,
-            l1_network: None,
-            graffiti: None,
-            prover: None,
-            blob_proof_type: None,
-            prover_args: PublicProverArgs::default(),
-        };
-        let pair = resolved_pair();
-        let canonical = sgxgeth_remote_route();
-        let legacy = CanonicalProofRoute::new(
-            PipelineRoute::new(crate::config::GuestSystem::Sgx, RunnerKind::Remote),
-            PipelineKey::ShastaSgxGeth,
-        );
-        let prover_config = ProverTaskConfig::default();
-
-        let legacy_fingerprint = external_aggregate_request_fingerprint(
-            "test",
-            "raiko2-test",
-            &pair,
-            legacy,
-            None,
-            &request,
-            &prover_config,
-        )
-        .expect("legacy fingerprint");
-        let canonical_fingerprint = external_aggregate_request_fingerprint(
-            "test",
-            "raiko2-test",
-            &pair,
-            canonical,
-            None,
-            &request,
-            &prover_config,
-        )
-        .expect("canonical fingerprint");
-
-        assert_ne!(legacy_fingerprint, canonical_fingerprint);
-        assert_ne!(
-            public_task_id_from_fingerprint(&legacy_fingerprint),
-            public_task_id_from_fingerprint(&canonical_fingerprint)
-        );
-    }
-
     #[tokio::test]
     async fn running_sp1_network_record_is_replaced_after_local_route_change() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "running-sp1-network-to-local",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("running-sp1-network-to-local")?);
         let recorder = Arc::new(RecordingEngine::new());
         let state = test_state_with_engines(
             Arc::clone(&runtime),
@@ -5231,25 +3782,11 @@ mod tests {
             PipelineRoute::new(crate::config::GuestSystem::Sp1, RunnerKind::Local),
             PipelineKey::ShastaSp1,
         );
-        let mut submission = canonical_submission(requested_route, false);
-        submission.requested_proof_type = BatchProofType::Sp1;
-        let request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
+        let submission = canonical_submission(requested_route, false);
+        let request_fingerprint = request_fingerprint_for_test(&submission)?;
         let plan = build_submission_plan(&submission, &request_fingerprint)
             .map_err(|err| anyhow!(err.message))?;
-        let mut metadata = build_task_metadata(
-            &submission.pair,
-            BuildTaskMetadataParams {
-                network: &submission.pair.network,
-                l1_network: &submission.pair.l1_network,
-                proof_type: submission.route.proof_type(),
-                requested_proof_type: Some(submission.requested_proof_type.as_str()),
-                prover_type: submission.prover_type,
-                execution_mode: submission.execution_mode,
-                aggregate_requested: false,
-            },
-            &plan.proposals,
-            plan.aggregate.as_ref(),
-        );
+        let mut metadata = build_task_metadata(&submission, &plan);
         metadata.runtime.proposals.insert(
             plan.proposals[0].task_ref.clone(),
             test_sp1_runtime("sp1-request", 1, 7_200),
@@ -5265,11 +3802,14 @@ mod tests {
         record.request_fingerprint = request_fingerprint;
         runtime.upsert_task(&record).await?;
 
-        let response = handle_existing_batch_task(&state, &submission, record, None)
-            .await
-            .map_err(|err| anyhow!(err.message))?;
-
-        assert!(!response_is_completed(&response));
+        handle_existing_batch_task(
+            &state,
+            &submission,
+            record.clone(),
+            &record.request_fingerprint,
+        )
+        .await
+        .map_err(|err| anyhow!(err.message))?;
         let stored = runtime
             .get_task(&submission.public_task_id)
             .await?
@@ -5282,15 +3822,12 @@ mod tests {
 
     #[tokio::test]
     async fn completed_sp1_artifact_is_not_reused_across_routes() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "completed-sp1-local-to-network",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("completed-sp1-local-to-network")?);
         let requested_route = CanonicalProofRoute::new(
             PipelineRoute::new(crate::config::GuestSystem::Sp1, RunnerKind::Network),
             PipelineKey::ShastaSp1,
         );
-        let mut submission = canonical_submission(requested_route, false);
-        submission.requested_proof_type = BatchProofType::Sp1;
+        let submission = canonical_submission(requested_route, false);
         let mut metadata = task_metadata_with_stage(None);
         metadata.proof_type = ProofType::Sp1;
         metadata.aggregate_requested = false;
@@ -5321,11 +3858,14 @@ mod tests {
             )],
         );
 
-        let response = handle_existing_batch_task(&state, &submission, record.clone(), None)
-            .await
-            .map_err(|err| anyhow!(err.message))?;
-
-        assert!(!response_is_completed(&response));
+        handle_existing_batch_task(
+            &state,
+            &submission,
+            record.clone(),
+            &record.request_fingerprint,
+        )
+        .await
+        .map_err(|err| anyhow!(err.message))?;
         let stored = runtime
             .get_task(&record.task_id)
             .await?
@@ -5337,9 +3877,7 @@ mod tests {
 
     #[tokio::test]
     async fn completed_sp1_root_accepts_compressed_proposal_artifact() -> Result<()> {
-        let runtime = RuntimeManager::new(unique_test_runtime_root(
-            "completed-sp1-compressed-proposal",
-        ))?;
+        let runtime = RuntimeManager::new("completed-sp1-compressed-proposal")?;
         let route = PipelineRoute::new(crate::config::GuestSystem::Sp1, RunnerKind::Network);
         let mut metadata = task_metadata_with_stage(None);
         metadata.proof_type = ProofType::Sp1;
@@ -5410,7 +3948,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn clearing_aggregate_outboxes_preserves_shared_proposal_until_last_root() -> Result<()> {
-        let runtime = RuntimeManager::new(unique_test_runtime_root("shared-proposal-outbox"))?;
+        let runtime = RuntimeManager::new("shared-proposal-outbox")?;
         let pipeline = PipelineKey::ShastaNative;
         let route = pipeline.route();
         let mut aggregate_metadata = task_metadata_with_stage(Some("aggregate"));
@@ -5507,18 +4045,7 @@ mod tests {
             );
         }
 
-        assert!(matches!(
-            runtime
-                .retire_task_if_unchanged(&aggregate_record, None)
-                .await?,
-            RuntimeMutationOutcome::Applied
-        ));
-        assert!(matches!(
-            runtime
-                .remove_task_if_current(&aggregate_record.lifetime())
-                .await?,
-            RuntimeMutationOutcome::Applied
-        ));
+        remove_task(&runtime, &aggregate_record.task_id).await?;
         runtime
             .release_task_pending_publications(&proposal_record)
             .await?;
@@ -5549,9 +4076,9 @@ mod tests {
 
     #[tokio::test]
     async fn replacement_swaps_only_the_observed_root_projection() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
+        let runtime = Arc::new(RuntimeManager::new(
             "replacement-preserves-shared-proposal",
-        ))?);
+        )?);
         let pipeline = PipelineKey::ShastaNative;
         let request = test_proposal_request(42);
         let shared_task_ref = proposal_task_ref(pipeline, &request);
@@ -5600,7 +4127,6 @@ mod tests {
                     metadata: first.metadata.clone(),
                     request_fingerprint: "replacement-fingerprint".to_string(),
                 },
-                &[],
                 &replacement_engine,
                 EngineExecutionPlan {
                     etna: None,
@@ -5654,9 +4180,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_replacement_commits_one_successor_projection() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "concurrent-root-replacement",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("concurrent-root-replacement")?);
         let pipeline = PipelineKey::ShastaNative;
         let request = test_proposal_request(42);
         let proof_ref = proposal_task_ref(pipeline, &request);
@@ -5727,7 +4251,6 @@ mod tests {
                     .replace(
                         expected_ref,
                         registration_a,
-                        &[],
                         &engine,
                         EngineExecutionPlan {
                             etna: None,
@@ -5748,7 +4271,6 @@ mod tests {
                     .replace(
                         expected_ref,
                         registration_b,
-                        &[],
                         &engine,
                         EngineExecutionPlan {
                             etna: None,
@@ -5794,12 +4316,7 @@ mod tests {
                 .is_none(),
             "the winning replacement must clean the predecessor publication intent"
         );
-        assert_eq!(
-            runtime
-                .reconcile_unowned_pending_proof_publications()
-                .await?,
-            0,
-        );
+        assert_eq!(runtime.runtime_state_stats().await.pending_publications, 0);
         assert!(
             runtime
                 .read_proof_artifact_bytes(
@@ -5817,21 +4334,11 @@ mod tests {
 
     #[tokio::test]
     async fn stale_replacement_does_not_return_a_conflicting_root() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "stale-replacement-conflict",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("stale-replacement-conflict")?);
         let route = native_local_route();
         let mut submission = canonical_submission(route, false);
         submission.public_task_id = "replacement-conflict-root".to_string();
-        let request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &request_fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let stale = runtime
-            .register_task(
-                build_batch_task_registration(&submission, &plan, &request_fingerprint)
-                    .map_err(|error| anyhow!(error.message))?,
-            )
-            .await?;
+        let (_, stale) = register_test_batch(&runtime, &submission).await?;
         let mut occupying = stale.clone();
         occupying.request_fingerprint = "concurrent-request".to_string();
         occupying.updated_at = occupying.updated_at.saturating_add(1);
@@ -5839,7 +4346,7 @@ mod tests {
 
         let state = test_state(Arc::clone(&runtime), Arc::new(RecordingEngine::new()));
         let error =
-            replace_existing_batch_task(&state, &submission, &stale, Some(&request_fingerprint))
+            replace_existing_batch_task(&state, &submission, &stale, &stale.request_fingerprint)
                 .await
                 .expect_err("a stale replacement must not adopt another request");
 
@@ -5858,50 +4365,28 @@ mod tests {
     #[tokio::test]
     async fn replacement_registers_fresh_task_when_retention_removed_the_observed_root()
     -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "replacement-after-retention",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("replacement-after-retention")?);
         let route = native_local_route();
         let mut submission = canonical_submission(route, false);
         submission.public_task_id = "replacement-after-retention-root".to_string();
-        let request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &request_fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let mut stale = runtime
-            .register_task(
-                build_batch_task_registration(&submission, &plan, &request_fingerprint)
-                    .map_err(|error| anyhow!(error.message))?,
-            )
-            .await?;
+        let (_, mut stale) = register_test_batch(&runtime, &submission).await?;
         stale.runner_status = RuntimeRunnerStatus::Completed;
         runtime.upsert_task(&stale).await?;
-        assert_eq!(
-            runtime.retire_task_if_unchanged(&stale, None).await?,
-            RuntimeMutationOutcome::Applied
-        );
-        let retired = runtime
-            .get_task(&stale.task_id)
-            .await?
-            .context("retired root")?;
-        assert_eq!(
-            runtime.remove_task_if_current(&retired.lifetime()).await?,
-            RuntimeMutationOutcome::Applied
-        );
+        remove_task(&runtime, &stale.task_id).await?;
 
         let recorder = Arc::new(RecordingEngine::new());
         let state = test_state(Arc::clone(&runtime), recorder.clone());
-        let response =
-            replace_existing_batch_task(&state, &submission, &stale, Some(&request_fingerprint))
-                .await
-                .map_err(|error| anyhow!(error.message))?;
 
-        assert_eq!(response.status(), StatusCode::OK);
+        replace_existing_batch_task(&state, &submission, &stale, &stale.request_fingerprint)
+            .await
+            .map_err(|error| anyhow!(error.message))?;
+
         let replacement = runtime
             .get_task(&submission.public_task_id)
             .await?
             .context("fresh replacement root")?;
         assert_ne!(replacement.incarnation_id, stale.incarnation_id);
-        assert_eq!(replacement.request_fingerprint, request_fingerprint);
+        assert_eq!(replacement.request_fingerprint, stale.request_fingerprint);
         assert_eq!(
             recorder
                 .attached
@@ -5912,69 +4397,6 @@ mod tests {
                 replacement.task_id,
                 replacement.incarnation_id,
             )]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn stale_retirement_cannot_remove_a_reopened_attached_root() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "stale-retirement-after-recovery",
-        ))?);
-        let pipeline = PipelineKey::ShastaNative;
-        let metadata = task_metadata_with_stage(Some("prove"));
-        let mut stale = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
-        stale.task_id = "recovered-root".to_string();
-        stale.pipeline_key = pipeline;
-        stale.route = pipeline.route();
-        stale.request_fingerprint = "recovered-root-fingerprint".to_string();
-        runtime.upsert_task(&stale).await?;
-
-        let recovered = runtime
-            .prepare_task_for_recovery_if_unchanged(&stale)
-            .await?
-            .context("reopened root")?;
-        let recorder = Arc::new(RecordingEngine::new());
-        let state = test_state_with_engines(
-            Arc::clone(&runtime),
-            [(pipeline, recorder.clone() as Arc<dyn EngineHandle>)],
-        );
-        let engine: Arc<dyn EngineHandle> = recorder.clone();
-        state
-            .lifecycle
-            .attach(
-                &recovered,
-                &engine,
-                EngineExecutionPlan {
-                    etna: None,
-                    proposals: Vec::new(),
-                    aggregate: None,
-                },
-            )
-            .await?;
-
-        assert_eq!(
-            state
-                .lifecycle
-                .remove(&stale, raiko2_queue::DetachMode::Remove)
-                .await?
-                .0,
-            RuntimeMutationOutcome::Blocked,
-        );
-        assert!(
-            recorder
-                .detached
-                .lock()
-                .expect("detached owners")
-                .is_empty()
-        );
-        assert_eq!(
-            runtime
-                .get_task(&stale.task_id)
-                .await?
-                .context("current root")?
-                .runner_status,
-            RuntimeRunnerStatus::Allocated,
         );
         Ok(())
     }
@@ -5992,9 +4414,7 @@ mod tests {
         let mut record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         record.pipeline_key = PipelineKey::ShastaNative;
 
-        assert!(!should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(!should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -6002,9 +4422,7 @@ mod tests {
         let metadata = task_metadata_with_stage(Some("aggregate"));
         let record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -6018,9 +4436,7 @@ mod tests {
         let record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         let metadata = TaskMetadata::decode_for_record(&record).expect("canonical aggregate root");
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
     #[test]
@@ -6039,33 +4455,20 @@ mod tests {
         let record = runtime_record(RuntimeRunnerStatus::Failed, &metadata);
         let metadata = TaskMetadata::decode_for_record(&record).expect("canonical aggregate root");
 
-        assert!(should_reenqueue_existing_submission_without_engine(
-            &record, &metadata
-        ));
+        assert!(should_reenqueue_existing_submission(&record, &metadata));
     }
 
-    #[tokio::test]
-    async fn native_proposal_task_id_is_reused_across_aggregate_flags() {
+    #[test]
+    fn native_proposal_task_id_is_reused_across_aggregate_flags() {
         let route = native_local_route();
-        let runtime =
-            RuntimeManager::new(unique_test_runtime_root("plan-task-id")).expect("runtime manager");
         let single_submission = canonical_submission(route, false);
         let single_fingerprint =
-            batch_request_fingerprint("test", "raiko2-test", &single_submission)
-                .expect("single fingerprint");
+            request_fingerprint_for_test(&single_submission).expect("single fingerprint");
         let single = build_submission_plan(&single_submission, &single_fingerprint)
             .expect("single submission plan");
-        runtime
-            .register_task(
-                build_batch_task_registration(&single_submission, &single, &single_fingerprint)
-                    .expect("single task registration"),
-            )
-            .await
-            .expect("register single task");
         let aggregate_submission = canonical_submission(route, true);
         let aggregate_fingerprint =
-            batch_request_fingerprint("test", "raiko2-test", &aggregate_submission)
-                .expect("aggregate fingerprint");
+            request_fingerprint_for_test(&aggregate_submission).expect("aggregate fingerprint");
         let aggregate = build_submission_plan(&aggregate_submission, &aggregate_fingerprint)
             .expect("aggregate submission plan");
 
@@ -6077,10 +4480,10 @@ mod tests {
     #[test]
     fn request_fingerprint_is_scoped_to_environment() {
         let submission = canonical_submission(native_local_route(), false);
-        let dev =
-            batch_request_fingerprint("dev", "raiko2-a", &submission).expect("dev fingerprint");
-        let prod =
-            batch_request_fingerprint("prod", "raiko2-a", &submission).expect("prod fingerprint");
+        let dev = v4::proposal_request_fingerprint("dev", "raiko2-a", &submission)
+            .expect("dev fingerprint");
+        let prod = v4::proposal_request_fingerprint("prod", "raiko2-a", &submission)
+            .expect("prod fingerprint");
 
         assert_ne!(dev, prod);
     }
@@ -6088,9 +4491,9 @@ mod tests {
     #[test]
     fn request_fingerprint_is_scoped_to_namespace() {
         let submission = canonical_submission(native_local_route(), false);
-        let first = batch_request_fingerprint("dev", "raiko2-a", &submission)
+        let first = v4::proposal_request_fingerprint("dev", "raiko2-a", &submission)
             .expect("first namespace fingerprint");
-        let second = batch_request_fingerprint("dev", "raiko2-b", &submission)
+        let second = v4::proposal_request_fingerprint("dev", "raiko2-b", &submission)
             .expect("second namespace fingerprint");
 
         assert_ne!(first, second);
@@ -6098,18 +4501,9 @@ mod tests {
 
     #[tokio::test]
     async fn startup_recovery_restores_pending_runtime_task_without_attachment() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "startup-pending-recovery",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("startup-pending-recovery")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = batch_request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let registration = build_batch_task_registration(&submission, &plan, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let task_id = registration.task_id.clone();
-        runtime.register_task(registration).await?;
-        let mut registered = runtime.get_task(&task_id).await?.expect("registered task");
+        let (_, mut registered) = register_test_batch(&runtime, &submission).await?;
         registered.runner_status = RuntimeRunnerStatus::Running;
         runtime.upsert_task(&registered).await?;
 
@@ -6126,7 +4520,7 @@ mod tests {
         );
         assert_eq!(
             runtime
-                .get_task(&task_id)
+                .get_task(&registered.task_id)
                 .await?
                 .expect("runtime task")
                 .runner_status,
@@ -6137,18 +4531,9 @@ mod tests {
 
     #[tokio::test]
     async fn startup_rejects_noncanonical_metadata_before_recovery() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "startup-metadata-hard-cut",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("startup-metadata-hard-cut")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = batch_request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let registration = build_batch_task_registration(&submission, &plan, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let task_id = registration.task_id.clone();
-        runtime.register_task(registration).await?;
-        let mut record = runtime.get_task(&task_id).await?.expect("registered task");
+        let (_, mut record) = register_test_batch(&runtime, &submission).await?;
         record.runner_status = RuntimeRunnerStatus::Completed;
         record.metadata["proof_ids"] = serde_json::json!(["removed-legacy-index"]);
         runtime.upsert_task(&record).await?;
@@ -6157,11 +4542,11 @@ mod tests {
         let validation_error = validate_persisted_runtime_task_metadata(&state)
             .await
             .expect_err("startup validation must reject removed metadata fields");
-        assert!(validation_error.to_string().contains(&task_id));
+        assert!(validation_error.to_string().contains(&record.task_id));
         assert!(restore_pending_runtime_state(&state).await.is_err());
         assert_eq!(
             runtime
-                .get_task(&task_id)
+                .get_task(&record.task_id)
                 .await?
                 .expect("runtime task")
                 .runner_status,
@@ -6172,9 +4557,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_recovery_preserves_provider_checkpoint_without_attachment() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "startup-provider-checkpoint",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("startup-provider-checkpoint")?);
         let mut metadata = task_metadata_with_stage(Some("prove"));
         set_test_proposal_runtime(
             &mut metadata,
@@ -6216,18 +4599,9 @@ mod tests {
 
     #[tokio::test]
     async fn startup_recovery_leaves_failed_runtime_task_for_client_retry() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "startup-failed-recovery",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("startup-failed-recovery")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = batch_request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let registration = build_batch_task_registration(&submission, &plan, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let task_id = registration.task_id.clone();
-        runtime.register_task(registration).await?;
-        let mut registered = runtime.get_task(&task_id).await?.expect("registered task");
+        let (_, mut registered) = register_test_batch(&runtime, &submission).await?;
         registered.runner_status = RuntimeRunnerStatus::Failed;
         registered.error = Some("recoverable fixture failure".to_string());
         runtime.upsert_task(&registered).await?;
@@ -6245,7 +4619,7 @@ mod tests {
         );
         assert_eq!(
             runtime
-                .get_task(&task_id)
+                .get_task(&registered.task_id)
                 .await?
                 .expect("runtime task")
                 .runner_status,
@@ -6272,19 +4646,9 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_root_cannot_attach_a_recovered_execution_plan() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "cancelled-root-attach-fence",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("cancelled-root-attach-fence")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = batch_request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let root = runtime
-            .register_task(
-                build_batch_task_registration(&submission, &plan, &fingerprint)
-                    .map_err(|error| anyhow!(error.message))?,
-            )
-            .await?;
+        let (plan, root) = register_test_batch(&runtime, &submission).await?;
         let recorder = Arc::new(RecordingEngine::new());
         let engine: Arc<dyn EngineHandle> = recorder.clone();
         let state = test_state(Arc::clone(&runtime), Arc::clone(&engine));
@@ -6354,19 +4718,9 @@ mod tests {
 
     #[tokio::test]
     async fn completed_root_skips_a_late_execution_attachment() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "completed-root-attach-fence",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("completed-root-attach-fence")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = batch_request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let mut root = runtime
-            .register_task(
-                build_batch_task_registration(&submission, &plan, &fingerprint)
-                    .map_err(|error| anyhow!(error.message))?,
-            )
-            .await?;
+        let (plan, mut root) = register_test_batch(&runtime, &submission).await?;
         root.runner_status = RuntimeRunnerStatus::Completed;
         root.proof_uri = Some("memory://canonical-proof".into());
         runtime.upsert_task(&root).await?;
@@ -6398,19 +4752,9 @@ mod tests {
 
     #[tokio::test]
     async fn draining_runtime_cannot_attach_a_recovered_execution_plan() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "draining-root-attach-fence",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("draining-root-attach-fence")?);
         let submission = canonical_submission(native_local_route(), false);
-        let fingerprint = batch_request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let root = runtime
-            .register_task(
-                build_batch_task_registration(&submission, &plan, &fingerprint)
-                    .map_err(|error| anyhow!(error.message))?,
-            )
-            .await?;
+        let (plan, root) = register_test_batch(&runtime, &submission).await?;
         let recorder = Arc::new(RecordingEngine::new());
         let engine: Arc<dyn EngineHandle> = recorder.clone();
         let state = test_state(Arc::clone(&runtime), Arc::clone(&engine));
@@ -6439,11 +4783,10 @@ mod tests {
         let mut second_submission = first_submission.clone();
         second_submission.public_task_id = "task-public-b".to_string();
 
-        let first_fingerprint = batch_request_fingerprint("test", "raiko2-test", &first_submission)
-            .expect("first fingerprint");
+        let first_fingerprint =
+            request_fingerprint_for_test(&first_submission).expect("first fingerprint");
         let second_fingerprint =
-            batch_request_fingerprint("test", "raiko2-test", &second_submission)
-                .expect("second fingerprint");
+            request_fingerprint_for_test(&second_submission).expect("second fingerprint");
         assert_eq!(first_fingerprint, second_fingerprint);
 
         let first = build_submission_plan(&first_submission, &first_fingerprint)
@@ -6469,295 +4812,41 @@ mod tests {
         let sgx_submission = canonical_submission(sgx_remote_route(), false);
         let sgxgeth_submission = canonical_submission(sgxgeth_remote_route(), false);
 
-        let sgx_fingerprint = batch_request_fingerprint("test", "raiko2-test", &sgx_submission)
-            .expect("sgx fingerprint");
+        let sgx_fingerprint =
+            request_fingerprint_for_test(&sgx_submission).expect("sgx fingerprint");
         let sgxgeth_fingerprint =
-            batch_request_fingerprint("test", "raiko2-test", &sgxgeth_submission)
-                .expect("sgxgeth fingerprint");
+            request_fingerprint_for_test(&sgxgeth_submission).expect("sgxgeth fingerprint");
 
         assert_ne!(sgx_fingerprint, sgxgeth_fingerprint);
     }
 
     #[tokio::test]
-    async fn aggregate_plan_keeps_one_graph_shape_when_a_proposal_is_cached() -> Result<()> {
-        let route = native_local_route();
-        let runtime = RuntimeManager::new(unique_test_runtime_root("mixed-cache-plan"))
-            .expect("runtime manager");
-        let submission = canonical_multi_submission(route);
-        let first_request = ProposalTaskRequest {
-            proposal_id: 7,
-            l2_block_range: Some(L2BlockRange { start: 7, end: 7 }),
-            l1_inclusion_block_number: 11,
-            last_anchor_block_number: 6,
-            checkpoint: None,
-            blob_proof_type: None,
-            prover: None,
-            graffiti: None,
-            prover_config: ProverTaskConfig::default(),
-        };
-        let cached_ref = proposal_task_ref(PipelineKey::ShastaNative, &first_request);
-        let request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
-        let uncached_plan = build_submission_plan(&submission, &request_fingerprint)
-            .expect("uncached submission plan");
-        write_test_proof_artifact(
-            &runtime,
-            &submission.pair.key,
-            &cached_ref,
-            &valid_native_proof(),
-        )
-        .await
-        .expect("write cached proof");
-
-        let plan = build_submission_plan(&submission, &request_fingerprint)
-            .expect("cached submission plan");
-        assert_eq!(execution_plan(&plan), execution_plan(&uncached_plan));
-
-        let recorder = Arc::new(RecordingEngine::new());
-        recorder
-            .attach_execution_plan(
-                raiko2_queue::RootOwner::new("mixed-cache-root", uuid::Uuid::new_v4()),
-                execution_plan(&plan),
-            )
-            .await
-            .expect("attach execution plan");
-
-        let proposals = recorder.proposals.lock().expect("proposal submissions");
-        assert_eq!(proposals.len(), 2);
-        assert_eq!(proposals[0].0.proposal_id, 7);
-        assert_eq!(proposals[1].0.proposal_id, 8);
-        assert!(
-            proposals
-                .iter()
-                .all(|(_, dependencies)| dependencies.is_empty())
-        );
-        drop(proposals);
-
-        let aggregate_inputs = recorder.aggregate_inputs.lock().expect("aggregate inputs");
-        assert_eq!(aggregate_inputs.len(), 2);
-        assert_eq!(
-            aggregate_inputs[0],
-            AggregateProofInput::PendingProofArtifact {
-                artifact: proof_artifact_ref(
-                    &submission.pair.key,
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    &cached_ref
-                ),
-                dependency: Box::new(plan.proposals[0].task_id.clone()),
-            }
-        );
-        assert_eq!(
-            aggregate_inputs[1],
-            AggregateProofInput::PendingProofArtifact {
-                artifact: proof_artifact_ref(
-                    &submission.pair.key,
-                    PipelineKey::ShastaNative,
-                    PipelineKey::ShastaNative.route(),
-                    &plan.proposals[1].task_ref
-                ),
-                dependency: Box::new(plan.proposals[1].task_id.clone()),
-            }
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn aggregate_admission_does_not_depend_on_cached_artifact_lifetime() -> Result<()> {
-        let route = native_local_route();
-        let runtime = RuntimeManager::new(unique_test_runtime_root("cached-admission-race"))?;
-        let submission = canonical_multi_submission(route);
-        let first_request = ProposalTaskRequest {
-            proposal_id: 7,
-            l2_block_range: Some(L2BlockRange { start: 7, end: 7 }),
-            l1_inclusion_block_number: 11,
-            last_anchor_block_number: 6,
-            checkpoint: None,
-            blob_proof_type: None,
-            prover: None,
-            graffiti: None,
-            prover_config: ProverTaskConfig::default(),
-        };
-        let proof_ref = proposal_task_ref(PipelineKey::ShastaNative, &first_request);
-        write_test_proof_artifact(
-            &runtime,
-            &submission.pair.key,
-            &proof_ref,
-            &valid_native_proof(),
-        )
-        .await?;
-        let fingerprint = batch_request_fingerprint_for_test(&submission)?;
-        let plan = build_submission_plan(&submission, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        let cached = runtime
-            .get_proof_artifact(
-                &submission.pair.key,
-                PipelineKey::ShastaNative,
-                PipelineKey::ShastaNative.route(),
-                &proof_ref,
-            )
-            .await?
-            .expect("cached artifact registration");
-        let prepared = runtime.prepare_artifact_retention_batch(&[cached]).await?;
-        assert_eq!(prepared.newly_invalidated_artifacts, 1);
-        for expectation in &prepared.artifact_invalidations {
-            assert!(matches!(
-                runtime
-                    .finalize_proof_artifact_invalidation(expectation)
-                    .await?,
-                raiko2_runtime::ExactDeleteResult::Removed
-            ));
-        }
-        let finalized = runtime
-            .finalize_terminal_task_retention_batch(&[], &prepared.artifact_invalidations, &[])
-            .await?;
-        assert_eq!(finalized.removed_artifacts.len(), 1);
-
-        let registration = build_batch_task_registration(&submission, &plan, &fingerprint)
-            .map_err(|error| anyhow!(error.message))?;
-        runtime.register_task_if_absent(registration).await?;
-        assert!(
-            runtime
-                .get_task(&submission.public_task_id)
-                .await?
-                .is_some()
-        );
-        assert_eq!(execution_plan(&plan).proposals.len(), 2);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn aggregate_recovery_preserves_the_original_execution_graph() -> Result<()> {
         let route = native_local_route();
-        let runtime = Arc::new(
-            RuntimeManager::new(unique_test_runtime_root("aggregate-recovery-artifacts"))
-                .expect("runtime manager"),
-        );
+        let runtime =
+            Arc::new(RuntimeManager::new("aggregate-recovery-artifacts").expect("runtime manager"));
         let submission = canonical_multi_submission(route);
-        let request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
+        let request_fingerprint = request_fingerprint_for_test(&submission)?;
         let plan =
             build_submission_plan(&submission, &request_fingerprint).expect("submission plan");
-        let mut metadata = build_task_metadata(
-            &submission.pair,
-            BuildTaskMetadataParams {
-                network: &submission.pair.network,
-                l1_network: &submission.pair.l1_network,
-                proof_type: submission.route.proof_type(),
-                requested_proof_type: Some(submission.requested_proof_type.as_str()),
-                prover_type: submission.prover_type,
-                execution_mode: submission.execution_mode,
-                aggregate_requested: true,
-            },
-            &plan.proposals,
-            plan.aggregate.as_ref(),
-        );
+        let mut metadata = build_task_metadata(&submission, &plan);
         metadata.runtime.active_stage = Some("aggregate".to_string());
         let mut registration =
             build_batch_task_registration(&submission, &plan, &request_fingerprint)
                 .map_err(|error| anyhow!(error.message))?;
         registration.metadata = serde_json::to_value(&metadata)?;
         let record = runtime.register_task(registration).await?;
-        for proposal in &plan.proposals {
-            write_test_proof_artifact(
-                &runtime,
-                &submission.pair.key,
-                &proposal.task_ref,
-                &valid_native_proof(),
-            )
-            .await?;
-        }
-        let recovery_plan = build_recovery_plan_from_metadata(&record, &metadata)
-            .map_err(|error| anyhow!(error.message))?;
-        assert_eq!(execution_plan(&recovery_plan), execution_plan(&plan));
-
-        let recorder = Arc::new(RecordingEngine::new());
-        let engine: Arc<dyn EngineHandle> = recorder.clone();
-        let state = test_state(Arc::clone(&runtime), Arc::clone(&engine));
-        reenqueue_existing_batch_task(&state, &record, &metadata)
-            .await
-            .expect("aggregate recovery should keep its canonical graph");
-
-        let proposals = recorder.proposals.lock().expect("proposal submissions");
-        assert_eq!(proposals.len(), 2);
-        assert!(
-            proposals
-                .iter()
-                .all(|(_, dependencies)| dependencies.is_empty())
-        );
-        drop(proposals);
-
-        let aggregate_inputs = recorder.aggregate_inputs.lock().expect("aggregate inputs");
-        assert_eq!(aggregate_inputs.len(), 2);
-        assert!(aggregate_inputs.iter().all(|input| {
-            matches!(
-                input,
-                AggregateProofInput::PendingProofArtifact { artifact, .. }
-                    if artifact.proof_ref.starts_with("task_")
-            )
-        }));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn aggregate_recovery_reenqueues_missing_proposal_artifacts() -> Result<()> {
-        let route = native_local_route();
-        let runtime = Arc::new(
-            RuntimeManager::new(unique_test_runtime_root("aggregate-recovery-missing"))
-                .expect("runtime manager"),
-        );
-        let submission = canonical_multi_submission(route);
-        let request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
-        let plan =
-            build_submission_plan(&submission, &request_fingerprint).expect("submission plan");
-        let mut metadata = build_task_metadata(
-            &submission.pair,
-            BuildTaskMetadataParams {
-                network: &submission.pair.network,
-                l1_network: &submission.pair.l1_network,
-                proof_type: submission.route.proof_type(),
-                requested_proof_type: Some(submission.requested_proof_type.as_str()),
-                prover_type: submission.prover_type,
-                execution_mode: submission.execution_mode,
-                aggregate_requested: true,
-            },
-            &plan.proposals,
-            plan.aggregate.as_ref(),
-        );
-        metadata.runtime.active_stage = Some("aggregate".to_string());
-        let mut registration =
-            build_batch_task_registration(&submission, &plan, &request_fingerprint)
+        let recovery_plan =
+            batch_recovery_execution_plan(&record, &TaskMetadata::decode_for_record(&record)?)
                 .map_err(|error| anyhow!(error.message))?;
-        registration.metadata = serde_json::to_value(&metadata)?;
-        let record = runtime.register_task(registration).await?;
-
-        let recorder = Arc::new(RecordingEngine::new());
-        let engine: Arc<dyn EngineHandle> = recorder.clone();
-        let state = test_state(Arc::clone(&runtime), Arc::clone(&engine));
-        reenqueue_existing_batch_task(&state, &record, &metadata)
-            .await
-            .expect("missing proposal artifacts should be re-enqueued");
-
-        let proposals = recorder.proposals.lock().expect("proposal submissions");
-        assert_eq!(proposals.len(), 2);
-        assert!(
-            proposals
-                .iter()
-                .all(|(_, dependencies)| dependencies.is_empty())
-        );
-        let aggregate_inputs = recorder.aggregate_inputs.lock().expect("aggregate inputs");
-        assert_eq!(aggregate_inputs.len(), 2);
-        assert!(
-            aggregate_inputs
-                .iter()
-                .all(|input| matches!(input, AggregateProofInput::PendingProofArtifact { .. }))
-        );
+        assert_eq!(recovery_plan, execution_plan(&plan));
         Ok(())
     }
 
     #[tokio::test]
     async fn corrupt_proof_artifact_does_not_change_plan_and_fails_read() -> Result<()> {
         let route = native_local_route();
-        let runtime = RuntimeManager::new(unique_test_runtime_root("corrupt-cache-plan"))
-            .expect("runtime manager");
+        let runtime = RuntimeManager::new("corrupt-cache-plan").expect("runtime manager");
         let submission = canonical_submission(route, true);
         let request = ProposalTaskRequest {
             proposal_id: 7,
@@ -6771,33 +4860,22 @@ mod tests {
             prover_config: ProverTaskConfig::default(),
         };
         let proof_ref = proposal_task_ref(PipelineKey::ShastaNative, &request);
-        let publication = runtime
-            .publish_proof_artifact_bytes(
-                &submission.pair.key,
-                PipelineKey::ShastaNative,
-                PipelineKey::ShastaNative.route(),
-                &proof_ref,
-                b"{bad-json",
-            )
-            .await
-            .expect("write corrupt artifact");
-        let artifact = publication
-            .try_object()
-            .expect("proof publication should materialize content");
+        let artifact = publish_proof(
+            &runtime,
+            &submission.pair.key,
+            PipelineKey::ShastaNative,
+            PipelineKey::ShastaNative.route(),
+            &proof_ref,
+            b"{bad-json",
+        )
+        .await
+        .expect("publish proof artifact");
         runtime
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: submission.pair.key.clone(),
-                proof_ref,
-                pipeline_key: PipelineKey::ShastaNative,
-                route: "native/local".parse().expect("route"),
-                proof_uri: artifact.proof_uri.clone(),
-                content_hash: artifact.content_hash.clone(),
-                generation: artifact.generation,
-            })
+            .upsert_proof_artifact(artifact)
             .await
             .expect("register corrupt artifact");
 
-        let request_fingerprint = batch_request_fingerprint_for_test(&submission)?;
+        let request_fingerprint = request_fingerprint_for_test(&submission)?;
         let plan = build_submission_plan(&submission, &request_fingerprint)
             .map_err(|error| anyhow!(error.message))?;
         assert_eq!(execution_plan(&plan).proposals.len(), 1);
@@ -6823,195 +4901,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn external_aggregate_inputs_are_persisted_as_artifacts() -> Result<()> {
-        let route = native_local_route();
-        let runtime = RuntimeManager::new(unique_test_runtime_root("external-agg-inputs"))
-            .expect("runtime manager");
-        let proof = valid_native_proof();
-        let pair = resolved_pair();
-        let prepared = prepare_external_aggregate_inputs(
-            "taiko_dev/ethereum",
-            route,
-            "0xfingerprint",
-            std::slice::from_ref(&proof),
-        )
-        .expect("prepare aggregate input artifacts");
-        let inputs = prepared.inputs;
-        let artifacts = prepared.artifacts;
-        let bytes = prepared.bytes;
-        let mut metadata = build_task_metadata(
-            &pair,
-            BuildTaskMetadataParams {
-                network: &pair.network,
-                l1_network: &pair.l1_network,
-                proof_type: route.proof_type(),
-                requested_proof_type: Some("native"),
-                prover_type: None,
-                execution_mode: None,
-                aggregate_requested: true,
-            },
-            &[],
-            None,
-        );
-        metadata.aggregate_input_artifacts = artifacts.clone();
-        assert!(runtime.list_proof_artifacts().await?.is_empty());
-        let owner = match runtime
-            .register_task_if_absent(TaskRegistration {
-                task_id: "external-aggregate-root".into(),
-                pipeline_key: route.pipeline_key(),
-                route: route.route,
-                task_kind: "hoodi_aggregate".into(),
-                network_pair: "taiko_dev/ethereum".into(),
-                artifact_refs: std::iter::once("aggregate-root".into())
-                    .chain(artifacts.iter().map(|artifact| artifact.proof_ref.clone()))
-                    .collect(),
-                metadata: serde_json::to_value(&metadata)?,
-                request_fingerprint: "0xfingerprint".into(),
-            })
-            .await?
-        {
-            TaskRegistrationOutcome::Created(record) => record.incarnation_id,
-            TaskRegistrationOutcome::Existing(_) => anyhow::bail!("unexpected existing task"),
-        };
-        let record = runtime
-            .get_task("external-aggregate-root")
-            .await?
-            .expect("durable aggregate root");
-        runtime
-            .upsert_pending_proof_publication(
-                "taiko_dev/ethereum",
-                route.pipeline_key(),
-                route.route,
-                &artifacts[0].proof_ref,
-                &bytes[0],
-            )
-            .await?;
-        let error = recover_external_aggregate_input_artifacts(&runtime, &record, &metadata)
-            .await
-            .expect_err("raw pending bytes without durable ownership must be rejected");
-        assert!(error.message.contains("no owned pending"));
-        assert!(
-            runtime
-                .remove_pending_proof_publication_if_unowned(
-                    "taiko_dev/ethereum",
-                    route.pipeline_key(),
-                    route.route,
-                    &artifacts[0].proof_ref,
-                )
-                .await?
-        );
-        runtime
-            .checkpoint_pending_proof_publication(
-                "taiko_dev/ethereum",
-                route.pipeline_key(),
-                route.route,
-                &artifacts[0].proof_ref,
-                &[owner],
-                &bytes[0],
-            )
-            .await?;
-        recover_external_aggregate_input_artifacts(&runtime, &record, &metadata)
-            .await
-            .expect("recover aggregate input from raw pending outbox");
-        assert!(
-            runtime
-                .get_pending_proof_publication(
-                    "taiko_dev/ethereum",
-                    route.pipeline_key(),
-                    route.route,
-                    &artifacts[0].proof_ref,
-                )
-                .await?
-                .is_none()
-        );
-        assert_eq!(artifacts.len(), 1);
-        assert_eq!(
-            artifacts[0].proof_ref,
-            aggregate_input_proof_ref("0xfingerprint", 0)
-        );
-        assert_eq!(
-            inputs,
-            aggregate_inputs_from_artifacts(
-                "taiko_dev/ethereum",
-                PipelineKey::ShastaNative,
-                PipelineKey::ShastaNative.route(),
-                &artifacts,
-            )
-        );
-
-        let stored = load_proof_artifact_material(
-            &runtime,
-            "taiko_dev/ethereum",
-            PipelineKey::ShastaNative,
-            PipelineKey::ShastaNative.route(),
-            &artifacts[0].proof_ref,
-            ProofArtifactPayload::AggregateInput,
-        )
-        .await?
-        .expect("stored aggregate input proof");
-        assert_eq!(stored.proof, proof);
-        recover_external_aggregate_input_artifacts(&runtime, &record, &metadata)
-            .await
-            .expect("recover exact active aggregate input registration");
-
-        let active = runtime
-            .get_proof_artifact(
-                "taiko_dev/ethereum",
-                route.pipeline_key(),
-                route.route,
-                &artifacts[0].proof_ref,
-            )
-            .await?
-            .expect("active input registration");
-        runtime
-            .delete_proof_artifact(
-                "taiko_dev/ethereum",
-                route.pipeline_key(),
-                route.route,
-                &artifacts[0].proof_ref,
-                active.generation,
-                &active.content_hash,
-            )
-            .await?;
-        runtime
-            .publish_proof_artifact_bytes(
-                "taiko_dev/ethereum",
-                route.pipeline_key(),
-                route.route,
-                &artifacts[0].proof_ref,
-                b"different-canonical-input",
-            )
-            .await?;
-        let error = recover_external_aggregate_input_artifacts(&runtime, &record, &metadata)
-            .await
-            .expect_err("stale active registration must not adopt replacement bytes");
-        assert!(error.message.contains("descriptor changed"));
-        Ok(())
-    }
-
-    #[test]
-    fn terminal_external_aggregate_duplicates_do_not_republish_inputs() {
-        assert!(existing_external_aggregate_inputs_need_persistence(
-            RuntimeRunnerStatus::Allocated
-        ));
-        assert!(!existing_external_aggregate_inputs_need_persistence(
-            RuntimeRunnerStatus::Running
-        ));
-        assert!(existing_external_aggregate_inputs_need_persistence(
-            RuntimeRunnerStatus::Failed
-        ));
-        assert!(!existing_external_aggregate_inputs_need_persistence(
-            RuntimeRunnerStatus::Completed
-        ));
-        assert!(!existing_external_aggregate_inputs_need_persistence(
-            RuntimeRunnerStatus::Cancelled
-        ));
-    }
-
-    #[tokio::test]
     async fn published_artifact_without_lifecycle_registration_is_not_readable() -> Result<()> {
-        let runtime =
-            RuntimeManager::new(unique_test_runtime_root("artifact-registration-recovery"))?;
+        let runtime = RuntimeManager::new("artifact-registration-recovery")?;
         let proof = valid_native_proof();
         runtime
             .publish_proof_artifact_bytes(
@@ -7050,7 +4941,7 @@ mod tests {
 
     #[tokio::test]
     async fn sp1_network_artifact_without_lifecycle_registration_is_not_readable() -> Result<()> {
-        let runtime = RuntimeManager::new(unique_test_runtime_root("sp1-network-artifact-route"))?;
+        let runtime = RuntimeManager::new("sp1-network-artifact-route")?;
         let route = CanonicalProofRoute::new(
             PipelineRoute::new(crate::config::GuestSystem::Sp1, RunnerKind::Network),
             PipelineKey::ShastaSp1,
@@ -7094,9 +4985,8 @@ mod tests {
         let mut remote = canonical_submission(sgx_remote_route(), false);
         remote.prover_type = Some(ProverType::Network);
 
-        let base = v4::proposal_request_fingerprint_for_test(&local).expect("fingerprint");
-        let after_config_change =
-            v4::proposal_request_fingerprint_for_test(&remote).expect("fingerprint");
+        let base = request_fingerprint_for_test(&local).expect("fingerprint");
+        let after_config_change = request_fingerprint_for_test(&remote).expect("fingerprint");
         assert_ne!(
             base, after_config_change,
             "route/prover_type must isolate work with different execution semantics"
@@ -7106,8 +4996,7 @@ mod tests {
         let mut different_proposal = canonical_submission(native_local_route(), false);
         different_proposal.prover_type = Some(ProverType::Mock);
         different_proposal.proposals[0].proposal_id = 999;
-        let changed =
-            v4::proposal_request_fingerprint_for_test(&different_proposal).expect("fingerprint");
+        let changed = request_fingerprint_for_test(&different_proposal).expect("fingerprint");
         assert_ne!(
             base, changed,
             "client request data must still change the v4 proposal fingerprint"
@@ -7115,8 +5004,7 @@ mod tests {
 
         let mut different_l1 = canonical_submission(native_local_route(), false);
         different_l1.proposals[0].l1_inclusion_block_number = 999;
-        let changed =
-            v4::proposal_request_fingerprint_for_test(&different_l1).expect("fingerprint");
+        let changed = request_fingerprint_for_test(&different_l1).expect("fingerprint");
         assert_ne!(
             base, changed,
             "L1 inclusion block must affect the v4 proposal fingerprint"
@@ -7128,8 +5016,7 @@ mod tests {
             block_hash: alloy_primitives::B256::repeat_byte(0x11),
             state_root: alloy_primitives::B256::repeat_byte(0x22),
         });
-        let changed =
-            v4::proposal_request_fingerprint_for_test(&different_checkpoint).expect("fingerprint");
+        let changed = request_fingerprint_for_test(&different_checkpoint).expect("fingerprint");
         assert_ne!(
             base, changed,
             "checkpoint must affect the v4 proposal fingerprint"
@@ -7138,9 +5025,7 @@ mod tests {
 
     #[tokio::test]
     async fn v4_clear_prover_authorizes_before_parsing_body() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "v4-clear-auth-before-body",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("v4-clear-auth-before-body")?);
         let state = test_state_with_acl(Arc::clone(&runtime), []);
         let request = Request::builder()
             .method("POST")
@@ -7158,9 +5043,7 @@ mod tests {
 
     #[tokio::test]
     async fn v4_submit_is_open_when_submit_acl_feature_is_disabled() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "v4-submit-open-without-submit-acl",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("v4-submit-open-without-submit-acl")?);
         let state = test_state_with_acl(Arc::clone(&runtime), []);
         let request = Request::builder()
             .method("POST")
@@ -7346,7 +5229,7 @@ mod tests {
         assert_eq!(proposals.len(), if aggregate { 2 } else { 1 });
         assert_eq!(metadata.requested_proof_type.as_deref(), Some("risc0"));
         assert_eq!(metadata.aggregate_requested, aggregate);
-        for (offset, (request, _)) in proposals.iter().enumerate() {
+        for (offset, request) in proposals.iter().enumerate() {
             let offset = u64::try_from(offset).expect("small proposal offset");
             assert_eq!(request.proposal_id, 42 + offset);
             assert_eq!(request.l1_inclusion_block_number, 1000 + offset);
@@ -7393,14 +5276,11 @@ mod tests {
                     .proposal_ids,
                 vec![42, 43]
             );
-            for (input, (request, _)) in inputs.iter().zip(proposals.iter()) {
-                let AggregateProofInput::PendingProofArtifact {
+            for (input, request) in inputs.iter().zip(proposals.iter()) {
+                let AggregateProofInput {
                     artifact,
                     dependency,
-                } = input
-                else {
-                    panic!("client supplies proposal metadata, not ready-made proofs");
-                };
+                } = input;
                 assert_eq!(artifact.pipeline_key, PipelineKey::ShastaRisc0);
                 assert_eq!(artifact.route, PipelineKey::ShastaRisc0.route());
                 assert_eq!(
@@ -7421,9 +5301,7 @@ mod tests {
     async fn risc0_client_v4_disabled_rejects_before_admission_and_status_is_backlog_only()
     -> Result<()> {
         assert!(!Config::default().prover.risc0.enabled);
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "client-v4-disabled",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("client-v4-disabled")?);
         let engine = Arc::new(RecordingEngine::new());
         let app = client_v4_app(Arc::clone(&runtime), Arc::clone(&engine), false);
         for (aggregate, checkpoint) in [(false, true), (false, false), (true, true)] {
@@ -7463,9 +5341,7 @@ mod tests {
     #[tokio::test]
     async fn risc0_client_v4_proposal_and_aggregation_poll_to_root_proof() -> Result<()> {
         for (aggregate, checkpoint) in [(false, true), (false, false), (true, true)] {
-            let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-                "client-v4-poll",
-            ))?);
+            let runtime = Arc::new(RuntimeManager::new("client-v4-poll")?);
             let engine = Arc::new(RecordingEngine::new());
             let app = client_v4_app(Arc::clone(&runtime), Arc::clone(&engine), true);
             let payload = risc0_client_v4_payload(aggregate, checkpoint);
@@ -7591,9 +5467,7 @@ mod tests {
 
     #[tokio::test]
     async fn risc0_client_v4_backlog_clear_requires_acl_and_preserves_sp1() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "client-v4-clear",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("client-v4-clear")?);
         let (app, spies) = client_v4_backlog_fixture(Arc::clone(&runtime)).await?;
         let (risc0_engine, risc0_owner) = spies.get(&PipelineKey::ShastaRisc0).expect("RISC0 spy");
         let (sp1_engine, _) = spies.get(&PipelineKey::ShastaSp1).expect("SP1 spy");
@@ -7683,14 +5557,6 @@ mod tests {
         Ok(())
     }
 
-    fn unique_test_runtime_root(prefix: &str) -> std::path::PathBuf {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        std::env::temp_dir().join(format!("raiko2-{prefix}-{unique}"))
-    }
-
     fn proposal_status(status: ProofStatus, proof: Option<&str>) -> ProposalStatus {
         ProposalStatus {
             index: 0,
@@ -7736,8 +5602,7 @@ mod tests {
             Arc::new(config),
             Arc::new(factory),
             Arc::new(
-                RuntimeManager::new(unique_test_runtime_root("resolve-engine-network-runtime"))
-                    .expect("runtime manager"),
+                RuntimeManager::new("resolve-engine-network-runtime").expect("runtime manager"),
             ),
         );
 
@@ -7834,24 +5699,5 @@ mod tests {
         assert!(matches!(root.status, ProofStatus::Completed));
         assert_eq!(root.proof, None);
         assert_eq!(root.current_index, None);
-    }
-
-    #[test]
-    fn canonicalize_proposal_rejects_uint48_overflow() {
-        let err = canonicalize_proposal(&ShastaProposal {
-            proposal_id: SHASTA_PROPOSAL_ID_MAX + 1,
-            checkpoint: None,
-            l1_inclusion_block_number: 1,
-            l2_block_numbers: vec![1],
-            last_anchor_block_number: 0,
-        })
-        .expect_err("proposal id overflow must fail");
-
-        assert_eq!(err.status, StatusCode::BAD_REQUEST);
-        assert!(
-            err.message.contains("uint48"),
-            "unexpected error: {}",
-            err.message
-        );
     }
 }

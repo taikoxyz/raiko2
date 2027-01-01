@@ -1,4 +1,5 @@
 use alloy::eips::BlockNumberOrTag;
+use alloy_json_rpc::RpcRecv;
 use alloy_rpc_types_eth::{Block as AlloyBlock, Header as AlloyHeader};
 use raiko2_primitives::{RaikoError, RaikoResult};
 use reth_ethereum_primitives::Block as RethBlock;
@@ -9,54 +10,27 @@ const BLOCK_BATCH_SIZE: usize = 32;
 
 impl RpcL2Provider {
     pub(super) async fn fetch_blocks(&self, block_numbers: &[u64]) -> RaikoResult<Vec<RethBlock>> {
-        let mut blocks = Vec::with_capacity(block_numbers.len());
-        for chunk in block_numbers.chunks(BLOCK_BATCH_SIZE) {
-            let mut batch = self.client.new_batch();
-            let mut requests = Vec::with_capacity(chunk.len());
-            for &block_number in chunk {
-                requests.push((
-                    block_number,
-                    Box::pin(
-                        batch
-                            .add_call::<_, Option<AlloyBlock>>(
-                                "eth_getBlockByNumber",
-                                &(BlockNumberOrTag::from(block_number), true),
-                            )
-                            .map_err(|_| {
-                                RaikoError::RPC(
-                                    "failed adding eth_getBlockByNumber call to batch".to_owned(),
-                                )
-                            })?,
-                    ),
-                ));
-            }
-
-            batch.send().await.map_err(|e| {
-                RaikoError::RPC(format!(
-                    "error sending eth_getBlockByNumber batch for blocks {chunk:?}: {e}"
-                ))
-            })?;
-
-            for (block_number, request) in requests {
-                let rpc_block = request.await.map_err(|e| {
-                    RaikoError::RPC(format!(
-                        "error collecting eth_getBlockByNumber for block {block_number}: {e}"
-                    ))
-                })?;
-                let rpc_block = rpc_block
-                    .ok_or_else(|| RaikoError::RPC(format!("block {block_number} not found")))?;
-                blocks.push(rpc_block.into());
-            }
-        }
-
-        Ok(blocks)
+        let blocks = self
+            .fetch_by_number::<AlloyBlock>(block_numbers, true, "")
+            .await?;
+        Ok(blocks.into_iter().map(Into::into).collect())
     }
 
     pub(super) async fn fetch_headers(
         &self,
         block_numbers: &[u64],
     ) -> RaikoResult<Vec<AlloyHeader>> {
-        let mut headers = Vec::with_capacity(block_numbers.len());
+        self.fetch_by_number(block_numbers, false, " header").await
+    }
+
+    /// `kind` completes the word "block" in error messages.
+    async fn fetch_by_number<T: RpcRecv>(
+        &self,
+        block_numbers: &[u64],
+        full_transactions: bool,
+        kind: &str,
+    ) -> RaikoResult<Vec<T>> {
+        let mut results = Vec::with_capacity(block_numbers.len());
         for chunk in block_numbers.chunks(BLOCK_BATCH_SIZE) {
             let mut batch = self.client.new_batch();
             let mut requests = Vec::with_capacity(chunk.len());
@@ -65,9 +39,9 @@ impl RpcL2Provider {
                     block_number,
                     Box::pin(
                         batch
-                            .add_call::<_, Option<AlloyHeader>>(
+                            .add_call::<_, Option<T>>(
                                 "eth_getBlockByNumber",
-                                &(BlockNumberOrTag::from(block_number), false),
+                                &(BlockNumberOrTag::from(block_number), full_transactions),
                             )
                             .map_err(|_| {
                                 RaikoError::RPC(
@@ -80,23 +54,22 @@ impl RpcL2Provider {
 
             batch.send().await.map_err(|e| {
                 RaikoError::RPC(format!(
-                    "error sending eth_getBlockByNumber header batch for blocks {chunk:?}: {e}"
+                    "error sending eth_getBlockByNumber{kind} batch for blocks {chunk:?}: {e}"
                 ))
             })?;
 
             for (block_number, request) in requests {
-                let rpc_header = request.await.map_err(|e| {
+                let result = request.await.map_err(|e| {
                     RaikoError::RPC(format!(
-                        "error collecting eth_getBlockByNumber header for block {block_number}: {e}"
+                        "error collecting eth_getBlockByNumber{kind} for block {block_number}: {e}"
                     ))
                 })?;
-                let rpc_header = rpc_header.ok_or_else(|| {
-                    RaikoError::RPC(format!("block header {block_number} not found"))
-                })?;
-                headers.push(rpc_header);
+                results.push(result.ok_or_else(|| {
+                    RaikoError::RPC(format!("block{kind} {block_number} not found"))
+                })?);
             }
         }
 
-        Ok(headers)
+        Ok(results)
     }
 }

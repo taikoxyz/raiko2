@@ -21,11 +21,7 @@ evm2 = { version = "=1.0.0", default-features = false, features = ["bn", "no-tco
 ziskos = { version = "=1.5.0-alpha", features = ["zisk-embedded-tlfs-alloc"] }
 zisk-zkvm-interface = "=1.5.0-alpha"
 
-# Use the same execution types for taiko-client-protocol and the prover.
 [replace]
-"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-chainspec:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "c2c27508a3ca0f124047d5727694d0247ab44bbd" }
-"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-consensus:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "c2c27508a3ca0f124047d5727694d0247ab44bbd" }
-"git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#alethia-reth-primitives:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "c2c27508a3ca0f124047d5727694d0247ab44bbd" }
 # The size-class heap of the SP1 guest, behind the TLSF API that ziskos calls.
 "embedded-alloc:0.6.0" = { path = "../sp1/embedded-alloc" }
 "alloy-primitives:1.6.1" = { path = "../ordered-primitives/alloy" }

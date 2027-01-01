@@ -11,7 +11,6 @@ use raiko2_pipeline::{
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::ops::BitOr;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -113,7 +112,13 @@ pub enum RuntimeStateWriteResult {
     Conflict(Option<RuntimeStateObject>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Persistent objects that one startup cleanup deletes.
+///
+/// The variants are in the order in which configured scopes must run.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum StartupCleanupScope {
     Proof,
     Preflight,
@@ -129,71 +134,13 @@ impl StartupCleanupScope {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StartupCleanupMask(u8);
-
-impl StartupCleanupMask {
-    pub const NONE: Self = Self(0);
-    pub const PROOF: Self = Self(1 << 0);
-    pub const PREFLIGHT: Self = Self(1 << 1);
-    pub const ALL: Self = Self(Self::PROOF.0 | Self::PREFLIGHT.0);
-
-    #[must_use]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    #[must_use]
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    pub fn ordered_scopes(self) -> impl Iterator<Item = StartupCleanupScope> {
-        [
-            (Self::PROOF, StartupCleanupScope::Proof),
-            (Self::PREFLIGHT, StartupCleanupScope::Preflight),
-        ]
-        .into_iter()
-        .filter_map(move |(mask, scope)| self.contains(mask).then_some(scope))
-    }
-}
-
-impl BitOr for StartupCleanupMask {
-    type Output = Self;
-
-    fn bitor(self, rhs: Self) -> Self::Output {
-        Self(self.0 | rhs.0)
-    }
-}
-
-impl From<StartupCleanupScope> for StartupCleanupMask {
-    fn from(scope: StartupCleanupScope) -> Self {
-        match scope {
-            StartupCleanupScope::Proof => Self::PROOF,
-            StartupCleanupScope::Preflight => Self::PREFLIGHT,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StartupCleanupScopeReport {
+pub struct StartupCleanupReport {
     pub scope: StartupCleanupScope,
     pub matched: usize,
     pub removed: usize,
     pub failed: usize,
     pub duration: Duration,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StartupCleanupReport {
-    pub scopes: Vec<StartupCleanupScopeReport>,
-}
-
-impl StartupCleanupReport {
-    #[must_use]
-    pub fn scope(&self, scope: StartupCleanupScope) -> Option<&StartupCleanupScopeReport> {
-        self.scopes.iter().find(|report| report.scope == scope)
-    }
 }
 
 pub trait RuntimeStoreScope: std::fmt::Debug + Send + Sync {
@@ -233,24 +180,10 @@ pub trait RuntimeStateStore: RuntimeStoreScope {
 
     async fn cleanup_before_start(
         &self,
-        scopes: StartupCleanupMask,
+        _scope: StartupCleanupScope,
     ) -> Result<StartupCleanupReport> {
-        if scopes.is_empty() {
-            return Ok(StartupCleanupReport::default());
-        }
         anyhow::bail!(
             "scoped startup cleanup is not supported by {} store",
-            self.backend_name()
-        )
-    }
-
-    /// Removes every persistent object in this store's configured namespace.
-    ///
-    /// Stores that do not implement a complete namespace reset fail closed when
-    /// an operator requests one at startup.
-    async fn reset_namespace(&self) -> Result<usize> {
-        anyhow::bail!(
-            "runtime namespace reset is not supported by {} store",
             self.backend_name()
         )
     }
@@ -271,7 +204,6 @@ pub struct MemoryProofArtifactStore {
 struct MemoryStoreInner {
     next_generation: i64,
     manifests: HashMap<ProofArtifactKey, MemoryManifest>,
-    contents: HashMap<(ProofArtifactKey, String), Vec<u8>>,
     preflights: HashMap<alloy_primitives::B256, MemoryPreflightObject>,
     runtime_state: Option<RuntimeStateObject>,
 }
@@ -280,6 +212,7 @@ struct MemoryStoreInner {
 struct MemoryManifest {
     content_hash: String,
     generation: i64,
+    bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -306,15 +239,6 @@ impl MemoryProofArtifactStore {
         inner.next_generation
     }
 
-    fn validate_canonical_preflight_key(key: &CanonicalPreflightKeyV1) -> Result<()> {
-        anyhow::ensure!(
-            key.schema == CANONICAL_PREFLIGHT_SCHEMA_V2,
-            "unsupported canonical preflight key schema {}",
-            key.schema
-        );
-        Ok(())
-    }
-
     fn content_uri(&self, key: &ProofArtifactKey, hash: &str) -> String {
         format!(
             "memory://{}/{}/proofs/{}/{}/{}/{}/{}.json",
@@ -326,6 +250,15 @@ impl MemoryProofArtifactStore {
             encode_component(&key.proof_ref),
             encode_component(hash),
         )
+    }
+
+    fn object(&self, key: &ProofArtifactKey, manifest: &MemoryManifest) -> ProofArtifactObject {
+        ProofArtifactObject {
+            proof_uri: self.content_uri(key, &manifest.content_hash),
+            content_hash: manifest.content_hash.clone(),
+            generation: Some(manifest.generation),
+            bytes: manifest.bytes.clone(),
+        }
     }
 }
 
@@ -349,7 +282,7 @@ impl CanonicalPreflightStore for MemoryProofArtifactStore {
         &self,
         key: &CanonicalPreflightKeyV1,
     ) -> Result<Option<CanonicalPreflightObject>> {
-        Self::validate_canonical_preflight_key(key)?;
+        validate_canonical_preflight_key(key)?;
         let key_digest = key.digest()?;
         let inner = self
             .inner
@@ -376,7 +309,7 @@ impl CanonicalPreflightStore for MemoryProofArtifactStore {
         key: &CanonicalPreflightKeyV1,
         bytes: &[u8],
     ) -> Result<CanonicalPreflightPutResult> {
-        Self::validate_canonical_preflight_key(key)?;
+        validate_canonical_preflight_key(key)?;
         let key_digest = key.digest()?;
         let hash = content_hash(bytes);
         let mut inner = self
@@ -433,7 +366,7 @@ impl CanonicalPreflightStore for MemoryProofArtifactStore {
         key: &CanonicalPreflightKeyV1,
         descriptor: &CanonicalPreflightDescriptor,
     ) -> Result<CanonicalPreflightDeleteResult> {
-        Self::validate_canonical_preflight_key(key)?;
+        validate_canonical_preflight_key(key)?;
         let key_digest = key.digest()?;
         if descriptor.key_digest != key_digest {
             return Ok(CanonicalPreflightDeleteResult::Stale);
@@ -465,56 +398,24 @@ impl ProofObjectStore for MemoryProofArtifactStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("memory store poisoned"))?;
         let hash = content_hash(bytes);
-        if let Some(existing) = inner.manifests.get(key).cloned() {
+        if let Some(existing) = inner.manifests.get(key) {
+            let object = self.object(key, existing);
             return Ok(if existing.content_hash == hash {
-                inner
-                    .contents
-                    .entry((key.clone(), hash.clone()))
-                    .or_insert_with(|| bytes.to_vec());
-                ProofArtifactPutResult::AlreadyExists(ProofArtifactObject {
-                    proof_uri: self.content_uri(key, &hash),
-                    content_hash: hash,
-                    generation: Some(existing.generation),
-                    bytes: bytes.to_vec(),
-                })
+                ProofArtifactPutResult::AlreadyExists(object)
             } else {
-                let existing_bytes = inner
-                    .contents
-                    .get(&(key.clone(), existing.content_hash.clone()))
-                    .cloned();
-                let descriptor = ProofArtifactDescriptor {
-                    proof_uri: self.content_uri(key, &existing.content_hash),
-                    content_hash: existing.content_hash.clone(),
-                    generation: Some(existing.generation),
-                };
                 ProofArtifactPutResult::Conflict(ProofArtifactConflict {
-                    object: existing_bytes.map(|bytes| ProofArtifactObject {
-                        proof_uri: descriptor.proof_uri.clone(),
-                        content_hash: descriptor.content_hash.clone(),
-                        generation: descriptor.generation,
-                        bytes,
-                    }),
-                    descriptor,
+                    descriptor: object.descriptor(),
+                    object: Some(object),
                 })
             });
         }
-        inner
-            .contents
-            .entry((key.clone(), hash.clone()))
-            .or_insert_with(|| bytes.to_vec());
-        let object = ProofArtifactObject {
-            proof_uri: self.content_uri(key, &hash),
+        let manifest = MemoryManifest {
             content_hash: hash,
-            generation: Some(Self::next_generation(&mut inner)),
+            generation: Self::next_generation(&mut inner),
             bytes: bytes.to_vec(),
         };
-        inner.manifests.insert(
-            key.clone(),
-            MemoryManifest {
-                content_hash: object.content_hash.clone(),
-                generation: object.generation.expect("memory generation"),
-            },
-        );
+        let object = self.object(key, &manifest);
+        inner.manifests.insert(key.clone(), manifest);
         Ok(ProofArtifactPutResult::Created(object))
     }
 
@@ -523,20 +424,10 @@ impl ProofObjectStore for MemoryProofArtifactStore {
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!("memory store poisoned"))?;
-        let Some(manifest) = inner.manifests.get(key) else {
-            return Ok(None);
-        };
-        let bytes = inner
-            .contents
-            .get(&(key.clone(), manifest.content_hash.clone()))
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("proof manifest references missing content"))?;
-        Ok(Some(ProofArtifactObject {
-            proof_uri: self.content_uri(key, &manifest.content_hash),
-            content_hash: manifest.content_hash.clone(),
-            generation: Some(manifest.generation),
-            bytes,
-        }))
+        Ok(inner
+            .manifests
+            .get(key)
+            .map(|manifest| self.object(key, manifest)))
     }
 
     async fn get_descriptor(
@@ -621,57 +512,43 @@ impl RuntimeStateStore for MemoryProofArtifactStore {
 
     async fn cleanup_before_start(
         &self,
-        scopes: StartupCleanupMask,
+        scope: StartupCleanupScope,
     ) -> Result<StartupCleanupReport> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!("memory store poisoned"))?;
-        let mut report = StartupCleanupReport::default();
-        if scopes.contains(StartupCleanupMask::PROOF) {
-            let started_at = std::time::Instant::now();
-            let matched = inner.manifests.len() + usize::from(inner.runtime_state.is_some());
-            inner.runtime_state = None;
-            inner.manifests.clear();
-            report.scopes.push(StartupCleanupScopeReport {
-                scope: StartupCleanupScope::Proof,
-                matched,
-                removed: matched,
-                failed: 0,
-                duration: started_at.elapsed(),
-            });
-        }
-        if scopes.contains(StartupCleanupMask::PREFLIGHT) {
-            let started_at = std::time::Instant::now();
-            let matched = inner.preflights.len();
-            inner.preflights.clear();
-            report.scopes.push(StartupCleanupScopeReport {
-                scope: StartupCleanupScope::Preflight,
-                matched,
-                removed: matched,
-                failed: 0,
-                duration: started_at.elapsed(),
-            });
-        }
-        Ok(report)
-    }
-
-    async fn reset_namespace(&self) -> Result<usize> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| anyhow::anyhow!("memory store poisoned"))?;
-        let cleared = inner.manifests.len()
-            + inner.contents.len()
-            + inner.preflights.len()
-            + usize::from(inner.runtime_state.is_some());
-        let next_generation = inner.next_generation;
-        *inner = MemoryStoreInner {
-            next_generation,
-            ..MemoryStoreInner::default()
+        let started_at = std::time::Instant::now();
+        let matched = match scope {
+            StartupCleanupScope::Proof => {
+                let matched = inner.manifests.len() + usize::from(inner.runtime_state.is_some());
+                inner.runtime_state = None;
+                inner.manifests.clear();
+                matched
+            }
+            StartupCleanupScope::Preflight => {
+                let matched = inner.preflights.len();
+                inner.preflights.clear();
+                matched
+            }
         };
-        Ok(cleared)
+        Ok(StartupCleanupReport {
+            scope,
+            matched,
+            removed: matched,
+            failed: 0,
+            duration: started_at.elapsed(),
+        })
     }
+}
+
+fn validate_canonical_preflight_key(key: &CanonicalPreflightKeyV1) -> Result<()> {
+    anyhow::ensure!(
+        key.schema == CANONICAL_PREFLIGHT_SCHEMA_V2,
+        "unsupported canonical preflight key schema {}",
+        key.schema
+    );
+    Ok(())
 }
 
 pub fn validate_scope_component(name: &str, value: &str) -> Result<()> {
@@ -732,6 +609,18 @@ mod tests {
             route: pipeline_key.route(),
             proof_ref: "proposal-1".to_string(),
         }
+    }
+
+    pub(super) async fn publish(
+        store: &impl ProofObjectStore,
+        key: &ProofArtifactKey,
+        bytes: &[u8],
+    ) -> Result<ProofArtifactObject> {
+        let publication = store.put_if_absent(key, bytes).await?;
+        let object = publication.try_object();
+        Ok(object
+            .expect("proof publication should materialize content")
+            .clone())
     }
 
     fn preflight_key() -> CanonicalPreflightKeyV1 {
@@ -939,20 +828,10 @@ mod tests {
     async fn stale_delete_cannot_remove_new_manifest() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-a".into())?;
         let key = key();
-        let first = store
-            .put_if_absent(&key, b"proof-a")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let first = publish(&store, &key, b"proof-a").await?;
         store.delete_exact(&key, &first.descriptor()).await?;
 
-        let second = store
-            .put_if_absent(&key, b"proof-b")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let second = publish(&store, &key, b"proof-b").await?;
         assert_ne!(first.proof_uri, second.proof_uri);
         assert_eq!(
             store.delete_exact(&key, &first.descriptor()).await?,
@@ -966,12 +845,7 @@ mod tests {
     async fn delete_reports_removed_then_missing() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-delete-result".into())?;
         let key = key();
-        let object = store
-            .put_if_absent(&key, b"proof-a")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let object = publish(&store, &key, b"proof-a").await?;
 
         assert_eq!(
             store.delete_exact(&key, &object.descriptor()).await?,
@@ -988,12 +862,7 @@ mod tests {
     async fn different_content_does_not_replace_active_manifest() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-a".into())?;
         let key = key();
-        let first = store
-            .put_if_absent(&key, b"proof-a")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let first = publish(&store, &key, b"proof-a").await?;
         let conflict = store.put_if_absent(&key, b"proof-b").await?;
         assert!(matches!(conflict, ProofArtifactPutResult::Conflict(_)));
         assert_eq!(store.get(&key).await?, Some(first));
@@ -1004,23 +873,13 @@ mod tests {
     async fn exact_delete_allows_identical_republication() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-a".into())?;
         let key = key();
-        let first = store
-            .put_if_absent(&key, b"deterministic-proof")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let first = publish(&store, &key, b"deterministic-proof").await?;
         assert_eq!(
             store.delete_exact(&key, &first.descriptor()).await?,
             ExactDeleteResult::Removed
         );
 
-        let second = store
-            .put_if_absent(&key, b"deterministic-proof")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
+        let second = publish(&store, &key, b"deterministic-proof").await?;
         assert_ne!(first.generation, second.generation);
         assert_eq!(
             store.delete_exact(&key, &first.descriptor()).await?,
@@ -1031,87 +890,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn identical_put_repairs_missing_manifest_content() -> Result<()> {
-        let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-a".into())?;
-        let key = key();
-        let first = store
-            .put_if_absent(&key, b"proof-a")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
-        store
-            .inner
-            .lock()
-            .map_err(|_| anyhow::anyhow!("memory store poisoned"))?
-            .contents
-            .remove(&(key.clone(), first.content_hash.clone()));
-        assert!(store.get(&key).await.is_err());
-
-        let repaired = store.put_if_absent(&key, b"proof-a").await?;
-        assert!(matches!(repaired, ProofArtifactPutResult::AlreadyExists(_)));
-        assert_eq!(store.get(&key).await?, Some(first));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn different_put_conflicts_when_manifest_content_is_missing() -> Result<()> {
-        let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-a".into())?;
-        let key = key();
-        let first = store
-            .put_if_absent(&key, b"proof-a")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
-        store
-            .inner
-            .lock()
-            .map_err(|_| anyhow::anyhow!("memory store poisoned"))?
-            .contents
-            .remove(&(key.clone(), first.content_hash.clone()));
-
-        let conflict = store.put_if_absent(&key, b"proof-b").await?;
-
-        let ProofArtifactPutResult::Conflict(conflict) = conflict else {
-            anyhow::bail!("different proof did not conflict with dangling manifest");
-        };
-        assert_eq!(conflict.descriptor, first.descriptor());
-        assert_eq!(conflict.object, None);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn descriptor_remains_readable_when_manifest_content_is_missing() -> Result<()> {
-        let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-a".into())?;
-        let key = key();
-        let first = store
-            .put_if_absent(&key, b"proof-a")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
-        store
-            .inner
-            .lock()
-            .map_err(|_| anyhow::anyhow!("memory store poisoned"))?
-            .contents
-            .remove(&(key.clone(), first.content_hash.clone()));
-
-        assert_eq!(store.get_descriptor(&key).await?, Some(first.descriptor()));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn proof_startup_cleanup_preserves_preflight_and_immutable_content() -> Result<()> {
+    async fn proof_startup_cleanup_preserves_preflight() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "cleanup-proof".into())?;
         let proof_key = key();
-        let proof = store
-            .put_if_absent(&proof_key, b"proof")
-            .await?
-            .try_object()
-            .expect("proof publication")
-            .clone();
+        store.put_if_absent(&proof_key, b"proof").await?;
         let preflight_key = preflight_key();
         CanonicalPreflightStore::put_canonical_preflight_if_absent(
             &store,
@@ -1122,20 +904,9 @@ mod tests {
         store.store_runtime_state(b"runtime", None).await?;
 
         let report = store
-            .cleanup_before_start(StartupCleanupMask::PROOF)
+            .cleanup_before_start(StartupCleanupScope::Proof)
             .await?;
-
-        let proof_report = report
-            .scope(StartupCleanupScope::Proof)
-            .expect("proof cleanup report");
-        assert_eq!(
-            (
-                proof_report.matched,
-                proof_report.removed,
-                proof_report.failed
-            ),
-            (2, 2, 0)
-        );
+        assert_eq!((report.matched, report.removed, report.failed), (2, 2, 0));
         assert_eq!(store.load_runtime_state().await?, None);
         assert_eq!(store.get_descriptor(&proof_key).await?, None);
         assert!(
@@ -1143,16 +914,6 @@ mod tests {
                 .await?
                 .is_some()
         );
-        let inner = store
-            .inner
-            .lock()
-            .map_err(|_| anyhow::anyhow!("memory store poisoned"))?;
-        assert!(
-            inner
-                .contents
-                .contains_key(&(proof_key, proof.content_hash))
-        );
-        assert_eq!(inner.preflights.len(), 1);
         Ok(())
     }
 
@@ -1160,12 +921,7 @@ mod tests {
     async fn preflight_startup_cleanup_preserves_runtime_and_proof() -> Result<()> {
         let store = MemoryProofArtifactStore::new("devnet".into(), "cleanup-preflight".into())?;
         let proof_key = key();
-        let proof = store
-            .put_if_absent(&proof_key, b"proof")
-            .await?
-            .try_object()
-            .expect("proof publication")
-            .clone();
+        let proof = publish(&store, &proof_key, b"proof").await?;
         let preflight_key = preflight_key();
         CanonicalPreflightStore::put_canonical_preflight_if_absent(
             &store,
@@ -1176,20 +932,9 @@ mod tests {
         store.store_runtime_state(b"runtime", None).await?;
 
         let report = store
-            .cleanup_before_start(StartupCleanupMask::PREFLIGHT)
+            .cleanup_before_start(StartupCleanupScope::Preflight)
             .await?;
-
-        let preflight_report = report
-            .scope(StartupCleanupScope::Preflight)
-            .expect("preflight cleanup report");
-        assert_eq!(
-            (
-                preflight_report.matched,
-                preflight_report.removed,
-                preflight_report.failed
-            ),
-            (1, 1, 0)
-        );
+        assert_eq!((report.matched, report.removed, report.failed), (1, 1, 0));
         assert!(store.load_runtime_state().await?.is_some());
         assert_eq!(
             store.get_descriptor(&proof_key).await?,
@@ -1200,78 +945,6 @@ mod tests {
                 .await?
                 .is_none()
         );
-        let inner = store
-            .inner
-            .lock()
-            .map_err(|_| anyhow::anyhow!("memory store poisoned"))?;
-        assert!(inner.preflights.is_empty());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn all_startup_cleanup_runs_proof_before_preflight() -> Result<()> {
-        let store = MemoryProofArtifactStore::new("devnet".into(), "cleanup-all".into())?;
-        store.put_if_absent(&key(), b"proof").await?;
-        CanonicalPreflightStore::put_canonical_preflight_if_absent(
-            &store,
-            &preflight_key(),
-            b"preflight",
-        )
-        .await?;
-        store.store_runtime_state(b"runtime", None).await?;
-
-        let report = store.cleanup_before_start(StartupCleanupMask::ALL).await?;
-
-        assert_eq!(
-            report
-                .scopes
-                .iter()
-                .map(|entry| entry.scope)
-                .collect::<Vec<_>>(),
-            vec![StartupCleanupScope::Proof, StartupCleanupScope::Preflight]
-        );
-        assert_eq!(report.scopes[0].matched, 2);
-        assert_eq!(report.scopes[1].matched, 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn namespace_reset_removes_runtime_state_and_artifacts() -> Result<()> {
-        let store = MemoryProofArtifactStore::new("devnet".into(), "raiko2-reset".into())?;
-        let key = key();
-        let _proof = store
-            .put_if_absent(&key, b"proof")
-            .await?
-            .try_object()
-            .expect("proof publication should materialize content")
-            .clone();
-        let RuntimeStateWriteResult::Stored {
-            generation: Some(runtime_generation),
-        } = store.store_runtime_state(b"runtime", None).await?
-        else {
-            anyhow::bail!("runtime state should receive a memory generation");
-        };
-
-        assert_eq!(store.reset_namespace().await?, 3);
-        assert_eq!(store.load_runtime_state().await?, None);
-        assert_eq!(store.get_descriptor(&key).await?, None);
-        assert!(
-            store
-                .inner
-                .lock()
-                .map_err(|_| anyhow::anyhow!("memory store poisoned"))?
-                .contents
-                .is_empty()
-        );
-        let RuntimeStateWriteResult::Stored {
-            generation: Some(next_generation),
-        } = store
-            .store_runtime_state(b"runtime-after-reset", None)
-            .await?
-        else {
-            anyhow::bail!("runtime state should receive a memory generation after reset");
-        };
-        assert!(next_generation > runtime_generation);
         Ok(())
     }
 }

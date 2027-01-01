@@ -97,6 +97,48 @@ Supported pairs are `risc0/local`, `sp1/local`, `sp1/network`, `native/local`,
 The queue is always in-process. Durable task state and remote-provider checkpoints use the
 configured namespaced GCS runtime store.
 
+### Native mTLS for remote SGX
+
+Use a dedicated HTTPS port for each backend and release on a host. An IP endpoint needs
+an exact IP subject alternative name on the server certificate. It can work without DNS or
+SNI routing. For example, replace the following sample addresses with the selected gateway
+and ports. Primary and Canary can select different ports independently.
+
+```toml
+[prover.sgx]
+enabled = true
+base_url = "https://192.0.2.10:29090"
+
+[prover.sgx.tls]
+client_certificate_path = "/run/secrets/remote-sgx/client.crt"
+client_private_key_path = "/run/secrets/remote-sgx/client.key"
+server_ca_certificate_path = "/run/secrets/remote-sgx/server-ca.crt"
+
+[prover.sgxgeth]
+enabled = true
+base_url = "https://192.0.2.10:28090"
+
+[prover.sgxgeth.tls]
+client_certificate_path = "/run/secrets/remote-sgx/client.crt"
+client_private_key_path = "/run/secrets/remote-sgx/client.key"
+server_ca_certificate_path = "/run/secrets/remote-sgx/server-ca.crt"
+```
+
+Use independent client trust domains for different environments. Each lane can use its own
+identity. For the outbound Etna SGX connection, configure `sgx_url` in `[prover.etna]` and
+the same path fields in `[prover.etna.sgx_tls]`. This does not change API access for the lander.
+
+A TLS table requires HTTPS and both identity files. Omit the table entirely for existing
+HTTP services. The optional private server CA bundle replaces system roots for that lane.
+Clients with an identity refuse redirects and always verify server identity.
+
+Readiness and proving share a client constructed at startup for each lane. A failed remote
+health probe can make the whole service unready, including routes using other proof types.
+Monitor server, client and CA expiry at least 30 days in advance. During rotation, overlap
+trust for old and new issuers, update the mounted files, drain and restart the host. Confirm
+`/ready` and real proposal and aggregate proofs on both lanes before retiring old trust.
+A failed mTLS connection never falls back to HTTP.
+
 ## NVIDIA GPU Proving
 
 Local RISC0 and SP1 proving can run on NVIDIA GPUs. GPU support is an opt-in `cuda` Cargo feature
@@ -230,9 +272,8 @@ config; unlike the snippet alone, it also disables `[prover.native]` (enabled by
 other lane the mounted config enables.
 
 Readiness treats any enabled SP1 local runner as using a GPU, even with `prover = "mock"` or
-`mode = "execute"`, because request overrides can switch both to GPU proving. A single-GPU host
-therefore cannot run non-mock `risc0/local` together with `sp1/local`: `/ready` reports both on
-the same GPU. Use `sp1/network`, mock RISC0, or a second GPU.
+`mode = "execute"`. A single-GPU host therefore cannot run non-mock `risc0/local` together with
+`sp1/local`: `/ready` reports both on the same GPU. Use `sp1/network`, mock RISC0, or a second GPU.
 
 - **Runtime store:** production must use `runtime.store.backend = "gcs"`. The memory store is
   process-local, loses every task on restart, and is rejected outside `development`, `local`, and
@@ -288,27 +329,6 @@ Mock RISC0 and network SP1 need no GPU. The `nvidia-smi` result is cached for 5 
 covers wrong device placement and lost GPUs; it does not track GPU utilization, memory, or ECC
 errors, and a hung server is reported only once its request passes `cuda_timeout_secs`. Keep a
 host-level health probe (for example `nvidia-smi` plus `/ready`) as the VM health signal.
-
-## Hosted Aggregate Route
-
-The hosted API accepts external proposal proofs through:
-
-```http
-POST /v3/proof/aggregate
-POST /proof/aggregate
-```
-
-This route expects already-produced proposal proofs and registers an aggregation task directly.
-It does not support `proof_type = "zk_any"`.
-
-Operational notes:
-
-- `proof_type = "sp1"` requires proofs that include the SP1 aggregation metadata expected by the
-  canonical aggregation path. Hosted SP1 batch proposal proving emits Compressed proofs, and the
-  hosted aggregation route emits a Plonk proof.
-- `proof_type = "risc0"` uses the same local RISC0 prover path as proposal proving.
-- The request body is intentionally aligned with old `raiko`'s global body-limit posture; do not
-  widen it ad hoc at the route level.
 
 ## SGX Runtime
 
@@ -383,11 +403,16 @@ or pass that exact directory. The config directory contains public lifecycle met
 RAIKO2_SGX_MODE=tee /opt/raiko2-sgx/bin/entrypoint.sh bootstrap
 ```
 
+Bootstrap creates the instance key once and never replaces an existing `priv.key`. To create a new
+instance, use an empty secrets directory and register the new address.
+
 Check the lifecycle state:
 
 ```bash
 RAIKO2_SGX_MODE=tee /opt/raiko2-sgx/bin/entrypoint.sh check
 ```
+
+The check fails when `priv.key` cannot be read or is not the key that `bootstrap.json` describes.
 
 Run the SGX sign server:
 
@@ -441,7 +466,7 @@ Quickstart:
 
 ```bash
 cp docker/.env.sgx.sample docker/.env.sgx
-$EDITOR docker/.env.sgx
+$EDITOR docker/.env.sgx   # set the enclave signing key and its digest
 docker compose --env-file docker/.env.sgx -f docker/docker-compose.sgx.yml --profile init up raiko2-sgx-init
 docker compose --env-file docker/.env.sgx -f docker/docker-compose.sgx.yml up raiko2-sgx
 ```
@@ -473,7 +498,10 @@ Operator notes:
   claim the Taiko release `mr_signer`; official Taiko-signed provider images are built by the
   protected GitHub Actions release workflow, which fetches the signing key through Workload Identity
   Federation and GCP Secret Manager. Do not commit signing keys.
-- `raiko2-sgx-init` is a one-shot bootstrap job.
+- Set `GRAMINE_ENCLAVE_KEY_SHA256` to the `sha256sum` of that key. The image build rejects any other
+  key.
+- `raiko2-sgx-init` is a one-shot bootstrap job. It fails when the secrets directory already holds a
+  `priv.key`.
 - `raiko2-sgx` is the long-running sign server.
 - The SGX image is signed during `Dockerfile.sgx` build, and tee startup reuses the baked
   manifest/signature artifacts.
@@ -568,6 +596,7 @@ Bootstrap both tee services:
 
 ```bash
 cp docker/.env.sgx.regression.sample docker/.env.sgx.regression
+$EDITOR docker/.env.sgx.regression   # set the enclave signing key and its digest
 docker compose --env-file docker/.env.sgx.regression -f docker/docker-compose.sgx.regression.yml --profile init up raiko2-sgx-init gaiko2-sgxgeth-init
 ```
 
@@ -703,7 +732,7 @@ Recommended sequence:
      --name "tee-attestation-manifest-${TAG}" \
      --dir "${RELEASE_DIR}"
 
-   export TEE_MANIFEST="${RELEASE_DIR}/tee-attestation-manifest-${TAG}/tee-attestation-manifest-${TAG}.json"
+   export TEE_MANIFEST="${RELEASE_DIR}/tee-attestation-manifest-${TAG}.json"
    test -s "${TEE_MANIFEST}"
    ```
 
@@ -927,11 +956,8 @@ The job:
    tokens from this workflow file on `refs/heads/main`, so a fork, branch or PR cannot publish.
    The GCP side lives in `taiko-infra-mono` under `terraform/evmchain/iam` and
    `terraform/evmchain/data`.
-4. Fails closed on the tag check. It asks the registry's v2 API for the manifest and continues
-   only on HTTP 404 (also what Artifact Registry returns before a package's first push). HTTP 200
-   fails the job because the tag exists. Any other result (401/403, 429, 5xx, network errors) is
-   retried up to five times and then fails the job; it never falls through to a push.
-   `release-image` repeats its own check before the build and before `docker push`, and verifies
+4. Stops early if the tag already exists. `release-image` makes the final decision. It fails
+   unless the registry reports the tag as not found, checks again before `docker push`, and verifies
    the pushed tag resolves to the pushed digest.
 5. Publishes and writes the pushed `<repository>@sha256:…` reference, flavor, backend and source
    commit to the job summary. Deploy by that digest, not by the tag.
@@ -1233,43 +1259,18 @@ Guest builds and image releases do not update verifier trust lists automatically
 When a checked-in guest ELF changes, register the new digests explicitly with `xtask`:
 
 ```bash
-# Registration defaults to the chain spec's SHASTA verifier entry, which is wrong on every network
-# that has activated Unzen. Derive the UNZEN verifiers and pass them explicitly. `jq -er` exits
-# non-zero when a network has no UNZEN verifier entry, so that case fails here instead of silently
-# registering against the wrong contract.
-NETWORK=taiko_hoodi        # or taiko_mainnet
 PROFILE=hoodi-shasta       # or mainnet-shasta
-SPEC=config/chain_spec_list_default.json
-
-RISC0_VERIFIER=$(jq -er --arg n "$NETWORK" \
-  '.[] | select(.name == $n) | .verifier_address_forks.UNZEN.RISC0' "$SPEC")
-SP1_VERIFIER=$(jq -er --arg n "$NETWORK" \
-  '.[] | select(.name == $n) | .verifier_address_forks.UNZEN.SP1' "$SPEC")
-echo "RISC0=$RISC0_VERIFIER SP1=$SP1_VERIFIER"   # both must be 0x... before continuing
 
 # Dry run. Previews exactly what the apply below sends.
-cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all \
-  --risc0-verifier "$RISC0_VERIFIER" \
-  --sp1-verifier "$SP1_VERIFIER"
+cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all
 
 # Apply.
-PRIVATE_KEY=0x... cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all \
-  --risc0-verifier "$RISC0_VERIFIER" \
-  --sp1-verifier "$SP1_VERIFIER" \
-  --apply
+PRIVATE_KEY=0x... cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all --apply
 ```
 
-> **Why the overrides are mandatory.** `resolve_profile` obtains both defaults from
-> `load_shasta_verifiers_from_chain_spec`, reading `/verifier_address_forks/SHASTA/<proof_type>`,
-> and `--risc0-verifier` / `--sp1-verifier` are the only things that override it
-> (`xtask/src/register_image.rs:335-347`). Running any `hoodi-shasta` or `mainnet-shasta` command
-> without them registers the guest digests against the Shasta verifier contracts. On `taiko_hoodi`
-> those are different addresses from the live Unzen ones, so the registration silently lands on the
-> obsolete contracts while the active verifiers stay unchanged. `taiko_mainnet` currently carries
-> identical addresses under both forks, so it is unaffected today, but that is incidental — the
-> `SHASTA` path is hardcoded for every profile. Fixing that hardcode is a code change tracked
-> separately.
-
+The profile takes the verifier addresses from the `UNZEN` entry of the Taiko chain spec, or from
+`SHASTA` when the network has no `UNZEN` entry. Use `--risc0-verifier` and `--sp1-verifier` to
+register on other contracts.
 
 Current behavior:
 
@@ -1509,10 +1510,8 @@ Those steps remain part of later operator workflows.
   state or active proof manifests, but preflight caching no longer creates JSON objects. Do not deploy
   shared preflight caching until these rules are correct in the target bucket.
 - Correlate `registered shasta proof task` and `completed shasta proof task` logs by `task_id`.
-  `proof_type` is the resolved proof lane, while `requested_proof_type` on registration preserves
-  the raw request such as `zk_any`. Completion logging is at-least-once because idempotent proof
-  publication may be observed again; deduplicate accounting and SLO inputs by `task_id` plus
-  `content_hash`.
+  Completion logging is at-least-once because idempotent proof publication may be observed again;
+  deduplicate accounting and SLO inputs by `task_id` plus `content_hash`.
 - Before deploying this config schema, remove the former `runtime.reset_namespace_on_start` key
   from every environment and namespace. The service intentionally rejects that removed field.
   Configure the exact one-shot `startup_cleanup` scopes needed for the cutover, start the
@@ -1547,8 +1546,7 @@ Those steps remain part of later operator workflows.
   proposals, and only aggregation depends on the proposal artifact tasks it consumes. Proof
   activation refreshes current owners under the short local lifecycle gate; newly registered distinct
   roots may share the result, but a replacement incarnation for a checkpointed task ID is excluded.
-  Execution owners are resolved from canonical task membership, not the artifact-reference index;
-  external aggregate inputs remain storage consumers without receiving proposal-stage callbacks.
+  Execution owners are resolved from canonical task membership, not the artifact-reference index.
   Cached proposal artifacts are execution short-circuits, not graph-shape inputs, so restart and
   failed-aggregate recovery rebuild the identical proposal and dependency graph.
 - This release requires an atomic configuration cutover. Before starting the new binary, remove
@@ -1584,36 +1582,6 @@ Those steps remain part of later operator workflows.
   remain available until every manifest that references it is gone, then the bucket lifecycle may
   reclaim it. Canonical preflight objects have an independent finite-age lifecycle because expiration
   is handled as a cache miss and rebuild.
-Optional `zk_any` request sampling is configured at the server level:
-
-```toml
-[prover.zk_any.sp1]
-probability = 0.05
-per_day = 8
-
-[prover.zk_any.risc0]
-probability = 0.05
-per_day = 8
-```
-
-When a client submits `proof_type = "zk_any"` to `/v3/proof/batch/shasta`, the server draws once
-at admission time and either routes the request to `sp1` / `risc0` or returns
-`data.status = "zk_any_not_drawn"` without registering a task.
-`zk_any` is only accepted when `aggregate = false`; aggregate requests must specify a concrete
-proof type such as `sp1` or `risc0`.
-
-Operators can adjust the in-memory `zk_any` ballot without restarting the server when an ACL key
-grants `admin.ballot.read` and `admin.ballot.write`:
-
-```bash
-curl -H "x-api-key: $RAIKO2_ACL_API_KEY" http://localhost:8080/admin/ballot
-curl -X POST -H "x-api-key: $RAIKO2_ACL_API_KEY" -H "content-type: application/json" \
-  --data '{"Risc0":[0.1,10],"Sp1":[0.0,0]}' \
-  http://localhost:8080/admin/ballot
-```
-
-Only `Risc0` and `Sp1` are accepted. The second tuple value is the per-day frequency gate; `0`
-disables the gate for that proof type.
 
 ## SP1 Hosted Posture
 
@@ -1625,15 +1593,17 @@ requests independently; if either is unset, it falls back to `sp1.cycle_limit`.
 This is enforced in two places:
 
 - config validation for the server default route
-- request validation for hosted `sp1` batch and aggregate requests
+- request validation for hosted `sp1` proposal and aggregate requests
 
-Hosted `sp1.prover = "network"` verification is enabled per RPC pair, not globally. Set both:
+Hosted `sp1.prover = "network"` verification is enabled per RPC pair. Set both:
 
 - `rpc.pairs[*].sp1_verifier_rpc_url`
 - `rpc.pairs[*].sp1_verifier_address`
 
-to turn on remote verifier-contract checks for that pair. Leave them unset to keep a line closed
-without changing the rest of the endpoint posture.
+to turn on remote verifier-contract checks for that pair. A pair without them uses
+`prover.sp1.remote_verify` when it is set. The first pair serves the proposal requests, so startup
+fails when it has no verifier while SP1 network proving with verification is enabled. Other pairs
+can omit both settings.
 
 `verify = false` is no longer a supported hosted-API posture for production operation.
 
@@ -1659,29 +1629,17 @@ commitment, or a response that omits a requested versioned hash is a determinist
 content-validation failure and fails the task with a `Preflight` error. Upgrade or reconfigure the
 endpoint, then retry any failed task.
 
-`rpc.pairs[*].l2_rpc` should ideally point to a witness-capable endpoint that supports
-`debug_executionWitness` for the best latency envelope.
-
-`rpc.pairs[*].l2_provider` selects the L2 execution-client family. It defaults to `reth`, whose
-`debug_executionWitness` response carries RLP-encoded headers. Use `geth` for geth's native
-`debug_executionWitness` response, where headers are JSON objects.
-
-Use `geth_local_witness` for a regular geth L2 endpoint when `raiko2` should always build witnesses
-locally from RPC state instead of calling `debug_executionWitness`.
-
-For geth witness endpoints, run a version that includes the upstream `debug_executionWitness`
-corruption fix from geth v1.17.2 or newer.
-
 `rpc.pairs[*].l2_witness_rpc` is optional. When set, witness/debug traffic uses that endpoint
-while canonical chain data still comes from `rpc.pairs[*].l2_rpc`.
+while canonical chain data still comes from `rpc.pairs[*].l2_rpc`. For Shasta proposals, the
+endpoint that serves witnesses must be an alethia-reth node with `debug_executionWitnessForTxList`
+and proof history for the proposal blocks. See the
+[tx-list witness runbook](hoodi-txlist-witness-rollout.md). Geth cannot serve this method, so
+startup rejects `l2_provider = "geth"` and `"geth_local_witness"`.
 
-`rpc.pairs[*].sp1_verifier_rpc_url` and `rpc.pairs[*].sp1_verifier_address` are optional pair
-settings for hosted SP1 network verification. They point to the verifier-chain RPC and deployed
+`rpc.pairs[*].sp1_verifier_rpc_url` and `rpc.pairs[*].sp1_verifier_address` are pair settings for
+hosted SP1 network verification. They point to the verifier-chain RPC and deployed
 Succinct verifier contract used after a network proof is fulfilled. This is separate from the Taiko
 Proposal verifier address used for proof registration and chain-spec data carried in proofs.
-
-For supported Taiko chain specs, `raiko2` can fall back to on-the-spot witness construction when
-the endpoint does not expose `debug_executionWitness`, but that path is materially slower.
 
 ## Preflight Concurrency
 
@@ -1691,19 +1649,16 @@ Preflight defaults are aligned with the old raiko hosted deployment shape:
   concurrency.
 - `PREFLIGHT_CHUNK_SIZE=8` splits proposal blocks into moderate batches.
 - `PREFLIGHT_CHUNK_CONCURRENCY=6` limits the number of chunks fetched at the same time.
-- `WITNESS_BATCH_SIZE=2` limits locally assembled geth witnesses inside each chunk.
+- `WITNESS_BATCH_SIZE=2` limits the number of block witnesses in one RPC batch.
 
 `PREFETCH_CHUNK_SIZE` is still accepted as an alias for old-raiko deployment compatibility.
 Increase these values only when the L2 RPC can sustain the additional concurrent state and witness
 traffic.
 
 Preflight retries retryable provider/RPC/IO failures inside the stage with exponential backoff.
-Invalid request/configuration errors and deterministic validation failures fail fast. The queue task
-timeout remains the outer deadline for all preflight attempts.
-
-If the upstream L2 does not expose that method and you need predictable proving latency, place
-[`zeth-rpc-proxy`](../bin/rpc-proxy) in front of it and point `rpc.pairs[*].l2_witness_rpc` at
-the proxy. If `l2_witness_rpc` is unset, the server falls back to `l2_rpc`.
+Invalid request/configuration errors and deterministic validation failures fail fast. This includes
+a proposal event that is missing from the requested L1 inclusion block. An inclusion block that the
+L1 node does not have yet is retried. There is no outer deadline for the attempts.
 
 ## Health and Readiness
 

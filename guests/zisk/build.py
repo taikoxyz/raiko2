@@ -10,6 +10,7 @@ import tempfile
 
 GUEST = Path(__file__).resolve().parent
 ROOT = GUEST.parents[1]
+STATE_PATCH = GUEST.parent / "patches" / "evm2-state.patch"
 PATCHES = GUEST.parent / "sp1" / "patches"
 LINKER = GUEST / "target" / "zisk_linker_script.ld"
 LINKER_SHA256 = "6188b208e460f50443b1419bc9233e532d950d26bb2455feaebf8aa65cb05617"
@@ -25,7 +26,7 @@ def build(stage):
         shutil.copytree(source, dest)
     subprocess.run([
         "git", "apply", f"--directory={stage.relative_to(ROOT)}",
-        PATCHES / "evm2.patch", PATCHES / "alethia-reth-evm.patch",
+        STATE_PATCH, PATCHES / "evm2.patch", PATCHES / "alethia-reth-evm.patch",
     ], cwd=ROOT, check=True)
     shutil.copyfile(GUEST / "patches/deferred.rs", engines["evm2"] / "src/bytecode/deferred.rs")
 

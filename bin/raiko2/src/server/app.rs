@@ -28,17 +28,8 @@ fn http_trace_layer() -> TraceLayer<HttpMakeClassifier, RequestSpan> {
 }
 
 pub fn build_router(state: AppState) -> Router {
-    build_router_with_api_routes(state, routes::api_routes())
-}
-
-#[cfg(all(test, feature = "fixture-server"))]
-pub fn build_router_with_legacy_v3_for_tests(state: AppState) -> Router {
-    build_router_with_api_routes(state, routes::api_routes_with_legacy_v3_for_tests())
-}
-
-fn build_router_with_api_routes(state: AppState, api_routes: Router<AppState>) -> Router {
     Router::new()
-        .merge(api_routes)
+        .merge(routes::api_routes())
         .layer(DefaultBodyLimit::max(API_BODY_LIMIT_BYTES))
         .layer(http_trace_layer())
         .layer(

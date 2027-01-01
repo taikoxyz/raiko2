@@ -1,21 +1,18 @@
 use super::ResolvedNetworkPair;
 use anyhow::{Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 
 /// Optional preflight behavior configured at server startup.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreflightConfig {
     /// Optional network-keyed cross-check RPCs used to verify preflight checkpoints.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub verify_checkpoint_l2_rpcs: BTreeMap<String, String>,
 }
 
 impl PreflightConfig {
-    /// # Errors
-    ///
-    /// Returns an error when the configured verification RPC URL is invalid.
     pub fn validate(&self, resolved_pairs: &[ResolvedNetworkPair]) -> Result<()> {
         let mut pair_count_by_network = HashMap::<&str, usize>::new();
         for pair in resolved_pairs {

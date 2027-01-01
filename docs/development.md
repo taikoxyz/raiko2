@@ -151,40 +151,14 @@ Succinct receipt against the program identity and exact expected journal. Networ
 proving are not alternatives in this stage; a CPU-only build rejects `--mode prove`. RISC0 development
 receipts are rejected even when `RISC0_DEV_MODE` is set.
 
-The default inputs are embedded; optionally select their checked-in copies with
-`--input tests/fixtures/cuda-sdk-smoke/sp1-add.json` or `--input tests/fixtures/cuda-sdk-smoke/risc0-loop.json`.
-This stage accepts only these fixed tiny cases. Use the normal launcher stages for other inputs.
-Add `--json-out <report.json>` for the result and `--output <proof.json>` to retain a generated proof.
+The inputs are embedded, so this stage takes no `--input`. Use the normal launcher stages for other
+inputs. Add `--json-out <report.json>` for the result and `--output <proof.json>` to retain a
+generated proof.
 
 A successful image build checks CUDA compilation, not GPU execution. This manual smoke check must
 finish with successful proof verification and the expected journal before recording a GPU pass.
 Keep that result separate from CPU prechecks and full-proposal regression results. It is not run as
 an automatic GPU test in the default CI suite.
-
-## Generate A Latest Proposal Request
-
-Use the legacy `xtask` helper to discover the latest onchain proposal and emit a
-`/v3/proof/batch/shasta` JSON body. The default server router no longer mounts v3 routes, so prefer
-v4 request construction for active clients.
-
-Print a mainnet request to stdout:
-
-```bash
-cargo run -r -p xtask -- latest-proposal-request --profile taiko-mainnet
-```
-
-Write a Hoodi request to a file with explicit RPC overrides:
-
-```bash
-cargo run -r -p xtask -- latest-proposal-request \
-  --profile taiko-hoodi \
-  --l1-rpc-url https://ethereum-hoodi-rpc.publicnode.com \
-  --l2-rpc-url http://<l2-rpc-host>:8545 \
-  -o target/latest-proposal/hoodi.json
-```
-
-The helper scans recent L1 `Proposed` logs to find the newest proposal, then scans recent L2 block
-headers to recover the contiguous `l2_block_numbers` range for that proposal.
 
 ## Check guest state collections
 
@@ -208,15 +182,18 @@ Run [guest benchmarks](#guest-benchmarking) separately to measure the compiled E
 
 ## Build Guest ELFs
 
-Guest programs live under `guests/` as standalone crates. Use `just` by default:
+Guest programs live under `guests/` as standalone crates. Use `just` by default.
 
-The RISC0 host and guests use registry SDK 3.1.0, with circuits 4.1.0 and guest
-builder `r0.1.97.0`. The SDK bundles its recursion programs; no external
-`RECURSION_SRC_PATH` override is needed. Rebuild both RISC0 guests together when
-upgrading: the proposal's Keccak path also embeds the recursion control root.
-Groth16 encoding uses selector `0xe71e6620`, so verifier registration must match
-the new release before using its proofs. The CUDA image installs the matching
-`risc0-groth16` rzup component 0.2.0 and locks `sppark` 0.1.12 with `blst` 0.3.16.
+The RISC0 host and guests use registry SDK 3.2.0, circuits 4.2.0 and guest
+builder `r0.1.97.0`. The SDK bundles its recursion programs. Rebuild both RISC0
+guests together because the proposal's Keccak path embeds the recursion control
+root. The CUDA image uses `rzup` 0.6.1 to install the `risc0-groth16` component
+0.3.0 and locks `sppark` 0.1.12 with `blst` 0.3.16.
+
+Before enabling RISC0, check that the verifier accepts the
+[3.2.0 Groth16 selector](https://github.com/risc0/risc0-ethereum/releases/tag/v3.2.0)
+`0x2f34b762` and trusts the proposal and aggregation image IDs from the
+rebuilt guests. Regenerate any receipts from earlier versions.
 
 Persisted completed proofs are reusable by request identity, which does not include
 the SDK version or guest image ID. For a service cutover, stop the old process and
@@ -246,16 +223,27 @@ message instead of rebuilding. Use `--force` when you intentionally need a rebui
 just build-guest sp1 --force
 ```
 
-For SP1, the build tool copies the locked evm2 and Alethia EVM sources into
-`guests/.sp1-guest` and applies the [SP1 patches](../guests/sp1/patches) there. The patches
-reuse checked witness padding, defer jump analysis, reduce per-step meter work and read
-the validated block hash window directly. During strict single-block replay, the block cache
-retains storage reads, so the outer cache only stores writes. Direct execution keeps its
-read cache. The host and RISC0 builds use the original crates.
-The build includes the patches in the SP1 fingerprint and rejects a changed engine pin.
-When updating either dependency, review the patches and run
-`cargo test --locked -p xtask-build-guest locked_sp1_guest_resolves_both_engine_overrides`
-before rebuilding. Use the `just` or `xtask` entrypoints above for SP1 guest compilation.
+The [shared evm2 patch](../guests/patches/evm2-state.patch) caches the last
+`SELFBALANCE` result and compares transient storage keys by word. The SP1 builder
+applies it to the locked evm2 source in `guests/.sp1-guest` before applying the
+[SP1 patches](../guests/sp1/patches). Those patches reuse checked witness padding,
+defer jump analysis, reduce per-step meter work and read the validated block hash
+window directly. During strict single-block replay, the block cache retains storage
+reads, so the outer cache only stores writes. Direct execution keeps its read cache.
+
+The RISC0 compatibility test applies only the shared patch in `guests/.risc0-guest`
+and runs the native ordered-state tests against the RISC0 lockfile. The host and the
+RISC0 release build still use the published evm2 crate. Only SP1 includes the patch
+in its artifact fingerprint. Before enabling it for RISC0, compare the RV32 guest
+journals and cycle counts on identical inputs and update the fingerprint inputs.
+
+When updating evm2 or the Alethia EVM, review the patches and run these checks
+before rebuilding with `just` or `xtask`.
+
+```bash
+cargo test --locked -p xtask-build-guest engine::
+scripts/guests/test_evm2_patches.sh
+```
 
 Verify both checked-in guest families without invoking Docker:
 
@@ -390,43 +378,18 @@ If a guest ELF changes and the target environment relies on onchain verifier tru
 register the new digests explicitly:
 
 ```bash
-# Registration defaults to the chain spec's SHASTA verifier entry, which is wrong on every network
-# that has activated Unzen. Derive the UNZEN verifiers and pass them explicitly. `jq -er` exits
-# non-zero when a network has no UNZEN verifier entry, so that case fails here instead of silently
-# registering against the wrong contract.
-NETWORK=taiko_hoodi        # or taiko_mainnet
 PROFILE=hoodi-shasta       # or mainnet-shasta
-SPEC=config/chain_spec_list_default.json
-
-RISC0_VERIFIER=$(jq -er --arg n "$NETWORK" \
-  '.[] | select(.name == $n) | .verifier_address_forks.UNZEN.RISC0' "$SPEC")
-SP1_VERIFIER=$(jq -er --arg n "$NETWORK" \
-  '.[] | select(.name == $n) | .verifier_address_forks.UNZEN.SP1' "$SPEC")
-echo "RISC0=$RISC0_VERIFIER SP1=$SP1_VERIFIER"   # both must be 0x... before continuing
 
 # Dry run. Previews exactly what the apply below sends.
-cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all \
-  --risc0-verifier "$RISC0_VERIFIER" \
-  --sp1-verifier "$SP1_VERIFIER"
+cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all
 
 # Apply.
-PRIVATE_KEY=0x... cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all \
-  --risc0-verifier "$RISC0_VERIFIER" \
-  --sp1-verifier "$SP1_VERIFIER" \
-  --apply
+PRIVATE_KEY=0x... cargo run -r -p xtask -- register-image --profile "$PROFILE" --backend all --apply
 ```
 
-> **Why the overrides are mandatory.** `resolve_profile` obtains both defaults from
-> `load_shasta_verifiers_from_chain_spec`, reading `/verifier_address_forks/SHASTA/<proof_type>`,
-> and `--risc0-verifier` / `--sp1-verifier` are the only things that override it
-> (`xtask/src/register_image.rs:335-347`). Running any `hoodi-shasta` or `mainnet-shasta` command
-> without them registers the guest digests against the Shasta verifier contracts. On `taiko_hoodi`
-> those are different addresses from the live Unzen ones, so the registration silently lands on the
-> obsolete contracts while the active verifiers stay unchanged. `taiko_mainnet` currently carries
-> identical addresses under both forks, so it is unaffected today, but that is incidental — the
-> `SHASTA` path is hardcoded for every profile. Fixing that hardcode is a code change tracked
-> separately.
-
+The profile takes the verifier addresses from the `UNZEN` entry of the Taiko chain spec, or from
+`SHASTA` when the network has no `UNZEN` entry. Use `--risc0-verifier` and `--sp1-verifier` to
+register on other contracts.
 
 This `register-image` flow only covers zk guest digests (`risc0` image IDs and `sp1` verifier
 digests). SGX registration is separate: read `mr_enclave` from the baked
@@ -682,14 +645,6 @@ The adapter expands shared witness references into the request representation. W
 JSON in a request envelope does not perform this conversion. This local preparation command
 requires prepared Cargo dependencies; a prebuilt candidate adapter may be used instead. Gaiko
 owns its replay command and assertions; conversion alone does not submit a remote proof request.
-
-### Archived local replay inputs
-
-Historical inputs remain under `test/guest_inputs/shasta/<network>/` for provenance. Hoodi
-proposals `17460` and `17462` have first-witness timestamps `1776853946` and `1776854714`, before
-Hoodi Unzen activation `1781787600`. Mainnet proposal `7857` starts at `1778151287`, before mainnet
-activation `1786021200`. They are archived pre-Unzen inputs, not positive replay examples for the
-current Unzen-only path. Use the shared post-Unzen case above for positive offline regression.
 
 ## Regression Harness
 

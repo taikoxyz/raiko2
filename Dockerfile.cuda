@@ -6,7 +6,7 @@
 #
 # Version pins (keep in sync with the workspace `sp1-sdk` / `risc0-zkvm` pins):
 # - CUDA 12.8: `sp1-gpu-server` v6.8.1 links libcudart.so.12 and ships sm_80..sm_120 kernels;
-#   RISC0 3.1 kernels are compiled here for CUDA_ARCHS. The host driver must support CUDA 12.8
+#   RISC0 3.2 kernels are compiled here for CUDA_ARCHS. The host driver must support CUDA 12.8
 #   (R570 or newer).
 # - CUDA_ARCHS defaults to 89 (Ada, NVIDIA L4). Space-separate several, e.g. "89 90". Each arch
 #   embeds SASS plus PTX, so newer GPUs can JIT the kernels; the list is recorded as a label.
@@ -66,7 +66,6 @@ COPY bin ./bin
 COPY xtask ./xtask
 COPY config ./config
 COPY config.example.toml ./
-COPY test/guest_inputs ./test/guest_inputs
 COPY tests/fixtures/cuda-sdk-smoke ./tests/fixtures/cuda-sdk-smoke
 
 # The pinned sp1-gpu-server must match the version sp1-cuda checks at runtime.
@@ -98,9 +97,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # RISC0 Groth16 (`snark = true`) on CUDA needs the `risc0-groth16` rzup component at runtime.
 FROM toolchain AS risc0-groth16
 
-# rzup 0.6.0 downloads from artifacts.risczero.net; 0.5.x is hardwired to the retired S3 bucket.
-ARG RZUP_VERSION=0.6.0
-ARG RISC0_GROTH16_VERSION=0.2.0
+# Match the rzup client and component requested by risc0-groth16's CUDA prover.
+ARG RZUP_VERSION=0.6.1
+ARG RISC0_GROTH16_VERSION=0.3.0
 
 ENV RISC0_HOME=/opt/risc0
 
@@ -110,7 +109,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 # Outside the registry cache mount, so the long download does not stall the builder stage.
 RUN /opt/rzup/bin/rzup install risc0-groth16 ${RISC0_GROTH16_VERSION} && \
-    test -d "${RISC0_HOME}/extensions"
+    test -d "${RISC0_HOME}/extensions/v${RISC0_GROTH16_VERSION}-risc0-groth16"
 
 FROM toolchain AS sp1-gpu-server
 

@@ -1,11 +1,16 @@
+import contextlib
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import requests
+
+REGRESSION_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REGRESSION_DIR))
 
 from shasta_regression import load_config, output_paths
 
@@ -19,9 +24,6 @@ class TestConfigAndPaths(unittest.TestCase):
                     {
                         "l1_rpc": "http://l1",
                         "l2_rpc": "http://l2",
-                        "event_address": "0x0000000000000000000000000000000000000001",
-                        "event_abi": "abi.json",
-                        "anchor_abi": "anchor.json",
                     }
                 )
             )
@@ -41,30 +43,6 @@ class TestBinaries(unittest.TestCase):
 
         missing = check_binaries("/nope/preflight", "/nope/guest-launcher")
         self.assertTrue(missing)
-
-
-class TestSelection(unittest.TestCase):
-    def test_range_overrides_count(self):
-        from shasta_regression import select_proposals
-
-        proposals = list(range(1, 11))
-        picked = select_proposals(proposals, range_tuple=(3, 6), count=2)
-        self.assertEqual(picked, [3, 4, 5, 6])
-
-    def test_count_selects_latest(self):
-        from shasta_regression import select_proposals
-
-        proposals = [1, 2, 3, 4, 5]
-        picked = select_proposals(proposals, range_tuple=None, count=2)
-        self.assertEqual(picked, [4, 5])
-
-
-class TestSelectionAll(unittest.TestCase):
-    def test_select_all_proposals_returns_all(self):
-        from shasta_regression import select_all_proposals
-
-        proposals = [3, 4, 7]
-        self.assertEqual(select_all_proposals(proposals), proposals)
 
 
 class TestAggregationGrouping(unittest.TestCase):
@@ -103,18 +81,16 @@ class TestExtradataParsing(unittest.TestCase):
         # 0x + 1 byte config + 6 bytes proposal id (uint48, big-endian)
         extradata = "0x4b000000000005"
         self.assertEqual(extract_proposal_id_from_extradata(extradata), 5)
+        self.assertIsNone(extract_proposal_id_from_extradata("0x"))
 
+    def test_block_without_extradata_is_an_error(self):
+        from shasta_regression import proposal_id_for_block
 
-class TestDiscovery(unittest.TestCase):
-    def test_discover_proposals_from_blocks(self):
-        from shasta_regression import discover_proposals_from_blocks
-
-        blocks = [
-            {"number": 1, "extraData": "0x4b000000000001"},
-            {"number": 2, "extraData": "0x4b000000000001"},
-            {"number": 3, "extraData": "0x4b000000000002"},
-        ]
-        self.assertEqual(discover_proposals_from_blocks(blocks), [1, 2])
+        with (
+            mock.patch("shasta_regression.get_l2_block", return_value={"number": "0x1"}),
+            self.assertRaises(KeyError),
+        ):
+            proposal_id_for_block("http://rpc", 1, timeout=1)
 
 
 class TestProposalSpanDiscovery(unittest.TestCase):
@@ -179,141 +155,6 @@ class TestProposalMetadata(unittest.TestCase):
             )
 
 
-class TestChainSpecLookup(unittest.TestCase):
-    def test_resolve_rpc_from_chain_spec(self):
-        from shasta_regression import resolve_rpc_from_chain_spec
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps(
-                    [
-                        {"name": "l1", "rpc": "http://l1"},
-                        {"name": "l2", "rpc": "http://l2"},
-                    ]
-                )
-            )
-            self.assertEqual(resolve_rpc_from_chain_spec(spec_path, "l2"), "http://l2")
-
-
-class TestChainSpecContracts(unittest.TestCase):
-    def test_resolve_event_address_from_chain_spec(self):
-        from shasta_regression import resolve_event_address_from_chain_spec
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps(
-                    [
-                        {
-                            "name": "taiko_dev",
-                            "l1_contract": {"SHASTA": "0xabc"},
-                        }
-                    ]
-                )
-            )
-            self.assertEqual(
-                resolve_event_address_from_chain_spec(spec_path, "taiko_dev", "SHASTA"),
-                "0xabc",
-            )
-
-    def test_resolve_event_address_uses_single_configured_contract_if_fork_key_is_absent(self):
-        from shasta_regression import resolve_event_address_from_chain_spec
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps(
-                    [
-                        {
-                            "name": "taiko_dev",
-                            "l1_contract": {
-                                "CANCUN": "0xb432bbe475e569b2adef4830ae43d587932f139c"
-                            },
-                        }
-                    ]
-                )
-            )
-            self.assertEqual(
-                resolve_event_address_from_chain_spec(spec_path, "taiko_dev", "SHASTA"),
-                "0xb432bbe475e569b2adef4830ae43d587932f139c",
-            )
-
-
-class TestConfigEventAddress(unittest.TestCase):
-    def test_resolve_event_address_from_config(self):
-        from shasta_regression import resolve_event_address_from_config
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps([
-                    {
-                        "name": "taiko_dev_l1",
-                        "l1_contract": {"SHASTA": "0xabc"},
-                    }
-                ])
-            )
-            config = {
-                "chain_spec_list": str(spec_path),
-                "l1_chain": "taiko_dev_l1",
-                "l1_contract_fork": "SHASTA",
-            }
-            self.assertEqual(resolve_event_address_from_config(config), "0xabc")
-
-
-class TestConfigValidation(unittest.TestCase):
-    def test_resolve_event_address_missing_chain_spec(self):
-        from shasta_regression import resolve_event_address_from_config
-
-        config = {"l1_chain": "taiko_dev_l1"}
-        self.assertIsNone(resolve_event_address_from_config(config))
-
-
-class TestEventAddressFallback(unittest.TestCase):
-    def test_event_address_fallback_to_l2_chain(self):
-        from shasta_regression import resolve_event_address_from_config
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps(
-                    [
-                        {"name": "l1", "l1_contract": {}},
-                        {"name": "l2", "l1_contract": {"SHASTA": "0xdef"}},
-                    ]
-                )
-            )
-            config = {
-                "chain_spec_list": str(spec_path),
-                "l1_chain": "l1",
-                "l2_chain": "l2",
-                "l1_contract_fork": "SHASTA",
-            }
-            self.assertEqual(resolve_event_address_from_config(config), "0xdef")
-
-
-class TestEventAddressOverride(unittest.TestCase):
-    def test_event_address_from_chain_spec_used(self):
-        from shasta_regression import resolve_event_address_from_config
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spec_path = Path(tmp) / "chain_spec.json"
-            spec_path.write_text(
-                json.dumps(
-                    [
-                        {"name": "l2", "l1_contract": {"SHASTA": "0xdef"}},
-                    ]
-                )
-            )
-            config = {
-                "chain_spec_list": str(spec_path),
-                "l2_chain": "l2",
-                "l1_contract_fork": "SHASTA",
-            }
-            self.assertEqual(resolve_event_address_from_config(config), "0xdef")
-
-
 class TestPreflightCommand(unittest.TestCase):
     def test_build_preflight_command(self):
         from shasta_regression import build_preflight_cmd
@@ -327,8 +168,7 @@ class TestPreflightCommand(unittest.TestCase):
             l2_end=110,
             l2_rpc_url="http://l2",
             l1_rpc_url="http://l1",
-            l2_chain_id=123,
-            l1_chain_id=1,
+            chain_args=["--network", "taiko_dev", "--l1-network", "taiko_dev_l1"],
             output_path=Path("/tmp/out.json"),
             proof_type="native",
         )
@@ -336,14 +176,83 @@ class TestPreflightCommand(unittest.TestCase):
         self.assertIn("http://l2", cmd)
         self.assertIn("--l1-rpc-url", cmd)
         self.assertIn("http://l1", cmd)
-        self.assertIn("--l2-chain-id", cmd)
-        self.assertIn("--l1-chain-id", cmd)
+        self.assertEqual(cmd[cmd.index("--network") + 1], "taiko_dev")
+        self.assertEqual(cmd[cmd.index("--l1-network") + 1], "taiko_dev_l1")
         self.assertIn("--proposal-id", cmd)
         self.assertIn("--l1-inclusion-block-number", cmd)
         self.assertIn("99", cmd)
         self.assertIn("--last-anchor-block-number", cmd)
         self.assertIn("88", cmd)
         self.assertNotIn("--debug-witness", cmd)
+
+
+class TestPreflightChains(unittest.TestCase):
+    def chain_args(self, config_path):
+        import shasta_regression
+
+        proposal = {
+            "proposal_id": 7,
+            "l1_inclusion_block_number": 99,
+            "last_anchor_block_number": 88,
+            "l2_start": 100,
+            "l2_end": 110,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            metadata = Path(tmp) / "proposals.json"
+            metadata.write_text(json.dumps([proposal]))
+            argv = ["shasta_regression.py", "--config", str(config_path), "--out-dir", tmp]
+            argv += ["--proposal-metadata", str(metadata)]
+            argv += ["--preflight-bin", str(metadata), "--guest-launcher-bin", str(metadata)]
+            done = subprocess.CompletedProcess([], 0, "", "")
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(shasta_regression, "run_command", return_value=done) as run,
+                contextlib.chdir(REGRESSION_DIR.parents[1]),
+            ):
+                self.assertEqual(shasta_regression.main(), 0)
+            cmd = run.call_args_list[0].args[0]
+            flags = ("--network", "--l2-chain-id", "--l1-network", "--l1-chain-id")
+            return {flag: value for flag, value in zip(cmd, cmd[1:]) if flag in flags}
+
+    def test_checked_in_configs_select_both_chains(self):
+        expected = {
+            "shasta_regression_devnet.json": {
+                "--network": "taiko_dev",
+                "--l1-chain-id": "32382",
+            },
+            "shasta_regression_hoodi.json": {
+                "--network": "taiko_hoodi",
+                "--l1-network": "hoodi",
+            },
+        }
+        for path in sorted((REGRESSION_DIR / "config").glob("*.json")):
+            with self.subTest(config=path.name):
+                self.assertEqual(self.chain_args(path), expected[path.name])
+
+    def test_chain_ids_from_the_config_or_its_specs_replace_names(self):
+        rpcs = {"l1_rpc": "http://l1", "l2_rpc": "http://l2"}
+        specs = [
+            {"name": "l1-mirror", "chain_id": 560048},
+            {"name": "hoodi-mirror", "chain_id": 167013},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            spec_path = Path(tmp) / "specs.json"
+            spec_path.write_text(json.dumps(specs))
+            for chains in (
+                {"l1_chain_id": 560048, "l2_chain_id": 167013},
+                {
+                    "chain_spec_list": str(spec_path),
+                    "l1_chain": "l1-mirror",
+                    "l2_chain": "hoodi-mirror",
+                },
+            ):
+                with self.subTest(chains=chains):
+                    path.write_text(json.dumps(rpcs | chains))
+                    self.assertEqual(
+                        self.chain_args(path),
+                        {"--l2-chain-id": "167013", "--l1-chain-id": "560048"},
+                    )
 
 
 class TestPreflightRpc(unittest.TestCase):
@@ -362,14 +271,11 @@ class TestGuestLauncherCommand(unittest.TestCase):
             guest_bin="/bin/guest-launcher",
             input_path=Path("/tmp/input.json"),
             mode="prove",
-            proof_mode="compressed",
             output_path=Path("/tmp/proof.json"),
             proof_type="sp1",
         )
         self.assertIn("--mode", cmd)
         self.assertIn("prove", cmd)
-        self.assertIn("--proof-mode", cmd)
-        self.assertIn("compressed", cmd)
         self.assertIn("--output", cmd)
         self.assertIn("/tmp/proof.json", cmd)
         self.assertIn("--proof-type", cmd)
@@ -398,12 +304,25 @@ class TestChainSpecCache(unittest.TestCase):
 
 
 class TestRpcCall(unittest.TestCase):
-    def test_rpc_call_handles_request_error(self):
+    def test_persistent_failure_raises_without_the_rpc_url(self):
         from shasta_regression import rpc_call
 
-        with mock.patch("shasta_regression.requests.post") as post:
-            post.side_effect = Exception("boom")
-            self.assertIsNone(rpc_call("http://rpc", "eth_blockNumber", [], 1))
+        empty = mock.Mock(**{"json.return_value": {"result": None}})
+        refused = mock.Mock(**{"json.return_value": {"error": {"message": "limit"}}})
+        offline = requests.ConnectionError("cannot reach http://rpc/key")
+        for reply, reason in [
+            (empty, "empty result"),
+            (refused, "limit"),
+            (offline, "ConnectionError"),
+        ]:
+            with (
+                self.subTest(reason),
+                mock.patch("shasta_regression.time.sleep"),
+                mock.patch("shasta_regression.requests.post", side_effect=[reply] * 3),
+                self.assertRaisesRegex(RuntimeError, reason) as raised,
+            ):
+                rpc_call("http://rpc/key", "eth_blockNumber", [], 1)
+            self.assertNotIn("http://rpc/key", str(raised.exception))
 
 
 class TestCountValidation(unittest.TestCase):
@@ -460,7 +379,7 @@ class TestRangeExpansion(unittest.TestCase):
         def extradata(pid: int) -> str:
             return f"0x4b{pid:012x}"
 
-        block_map = {}
+        block_map = {7: {"number": 7, "extraData": extradata(99)}}
         for num in range(8, 13):
             block_map[num] = {"number": num, "extraData": extradata(100)}
         for num in range(13, 16):
@@ -484,9 +403,9 @@ class TestRangeExpansion(unittest.TestCase):
         self.assertEqual((start_pid, end_pid), (100, 102))
 
 
-class TestCompletedProposalDiscovery(unittest.TestCase):
-    def test_discover_latest_completed_proposals_skips_current(self):
-        from shasta_regression import discover_latest_completed_proposals_from_l2
+class TestCompletedProposalSpanDiscovery(unittest.TestCase):
+    def test_discover_latest_completed_proposal_spans_skips_current(self):
+        from shasta_regression import discover_latest_completed_proposal_spans_from_l2
 
         def extradata(pid: int) -> str:
             return f"0x4b{pid:012x}"
@@ -506,28 +425,9 @@ class TestCompletedProposalDiscovery(unittest.TestCase):
             with mock.patch(
                 "shasta_regression.get_latest_l2_block_number", return_value=9
             ):
-                proposals = discover_latest_completed_proposals_from_l2(
-                    "http://rpc", count=2, timeout=1, max_scan=20
-                )
-        self.assertEqual(proposals, [1, 2])
-
-
-class TestCompletedProposalSpanDiscovery(unittest.TestCase):
-    def test_discover_latest_completed_proposal_spans(self):
-        from shasta_regression import discover_latest_completed_proposal_spans_from_l2
-
-        with mock.patch(
-            "shasta_regression.discover_latest_completed_proposals_from_l2",
-            return_value=[1, 2],
-        ):
-            with mock.patch(
-                "shasta_regression.derive_block_range_for_proposal",
-                side_effect=[(0, 3), (4, 6)],
-            ):
                 spans = discover_latest_completed_proposal_spans_from_l2(
                     "http://rpc", count=2, timeout=1, max_scan=20
                 )
-
         self.assertEqual(
             spans,
             [
@@ -535,6 +435,45 @@ class TestCompletedProposalSpanDiscovery(unittest.TestCase):
                 {"proposal_id": 2, "l2_start": 4, "l2_end": 6, "block_count": 3},
             ],
         )
+
+    def test_one_empty_reply_does_not_move_a_span(self):
+        from shasta_regression import discover_latest_completed_proposal_spans_from_l2
+
+        def discover(empty_call=None):
+            calls = 0
+
+            def post(_url, json, timeout):
+                nonlocal calls
+                calls += 1
+                result = "0x12c"
+                if json["method"] == "eth_getBlockByNumber":
+                    number = int(json["params"][0], 16)
+                    proposal_id = 7 + (number >= 100) + (number >= 240)
+                    result = {
+                        "number": hex(number),
+                        "extraData": f"0x4b{proposal_id:012x}",
+                    }
+                if calls == empty_call:
+                    result = None
+                return mock.Mock(**{"json.return_value": {"result": result}})
+
+            with (
+                mock.patch("shasta_regression.time.sleep"),
+                mock.patch("shasta_regression.requests.post", side_effect=post),
+            ):
+                spans = discover_latest_completed_proposal_spans_from_l2(
+                    "http://rpc", count=1, timeout=1
+                )
+            return spans, calls
+
+        expected = [
+            {"proposal_id": 8, "l2_start": 100, "l2_end": 239, "block_count": 140}
+        ]
+        spans, calls = discover()
+        self.assertEqual(spans, expected)
+        for empty_call in range(1, calls + 1):
+            with self.subTest(empty_call=empty_call):
+                self.assertEqual(discover(empty_call)[0], expected)
 
 
 if __name__ == "__main__":

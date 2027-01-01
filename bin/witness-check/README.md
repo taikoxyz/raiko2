@@ -16,12 +16,9 @@ Run:
 cargo run -p witness-check -- \
   --rpc-url <RPC_URL> \
   --block-number <BLOCK> \
-  --debug-witness-supported <true|false> \
   [--chain-id <CHAIN_ID>]
 ```
 
 ### Notes
 
-- `--debug-witness-supported` must be set to match the RPC's support for
-  `debug_executionWitness`.
 - If `--chain-id` is omitted, the tool calls `eth_chainId`.

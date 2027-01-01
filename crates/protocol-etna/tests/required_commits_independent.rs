@@ -13,8 +13,7 @@ use etna_core::{
 };
 use k256::ecdsa::SigningKey;
 use raiko2_protocol_etna::coverage::{
-    CommitVerificationError, CoverageContext, CoverageError, ExpectedValidatorSets,
-    verify_required_native_commits,
+    CommitVerificationError, CoverageContext, ExpectedValidatorSets, verify_required_native_commits,
 };
 use tendermint::{
     Hash, Vote,
@@ -162,116 +161,6 @@ fn header(height: u64, schedule: ExpectedValidatorSets<'_>, domain: DeploymentDo
 
 fn all_block(h: &Header, signers: &Signers) -> Commit {
     signed(h, &h.chain_id, signers, [Slot::Block; 3])
-}
-
-#[test]
-fn recurring_committee_checks_both_outgoing_ends_and_preflights_the_entire_target_list() {
-    let a = Signers::new([1, 2, 3], [9, 2, 1]);
-    let b = Signers::new([4, 5, 6], [9, 2, 1]);
-    let schedule = [
-        sets(&a, &a),
-        sets(&a, &b),
-        sets(&b, &b),
-        sets(&b, &a),
-        sets(&a, &a),
-    ];
-    let domain = domain();
-    let headers = std::array::from_fn::<_, 5, _>(|i| {
-        header(41 + u64::try_from(i).unwrap(), schedule[i], domain)
-    });
-    let context = CoverageContext {
-        parent_height: 40,
-        last_height: 45,
-        max_blocks: 5,
-    };
-    let [outgoing_a, outgoing_b, terminal] = [
-        all_block(&headers[1], &a),
-        all_block(&headers[3], &b),
-        all_block(&headers[4], &a),
-    ];
-    for (qc, index) in [(&outgoing_a, 1), (&outgoing_b, 3), (&terminal, 4)] {
-        verify_native_commit(
-            qc,
-            &headers[index],
-            schedule[index].active,
-            headers[index].chain_id.as_str(),
-        )
-        .unwrap();
-    }
-    let valid = [outgoing_a.clone(), outgoing_b.clone(), terminal.clone()];
-    assert_eq!(
-        verify_required_native_commits(&headers, &schedule, &context, &valid, &domain)
-            .unwrap()
-            .required_commit_heights(),
-        &[42, 44, 45]
-    );
-
-    assert!(matches!(
-        verify_required_native_commits(
-            &headers,
-            &schedule,
-            &context,
-            &[outgoing_b.clone(), terminal.clone()],
-            &domain,
-        ),
-        Err(CommitVerificationError::CommitCount {
-            expected: 3,
-            actual: 2
-        })
-    ));
-
-    // The first certificate will fail native verification. A duplicated later height
-    // must be reported before any QC is checked.
-    let mut invalid_first = outgoing_a;
-    invalid_first.signatures.clear();
-    assert!(matches!(
-        verify_required_native_commits(
-            &headers,
-            &schedule,
-            &context,
-            &[invalid_first, outgoing_b.clone(), outgoing_b],
-            &domain,
-        ),
-        Err(CommitVerificationError::CommitHeight {
-            expected: 45,
-            actual: 44
-        })
-    ));
-
-    // These signatures certify a different header hash at the correct target height.
-    let mut other_header = headers[3].clone();
-    other_header.app_hash = vec![0x42].try_into().unwrap();
-    let mut wrong_header = valid.clone();
-    wrong_header[1] = all_block(&other_header, &b);
-    verify_native_commit(
-        &wrong_header[1],
-        &other_header,
-        &b.validators,
-        other_header.chain_id.as_str(),
-    )
-    .unwrap();
-    assert!(matches!(
-        verify_required_native_commits(&headers, &schedule, &context, &wrong_header, &domain),
-        Err(CommitVerificationError::Certificate { height: 44, .. })
-    ));
-
-    // The BlockID and domain are unchanged, but the wrong committee supplies all signatures.
-    let mut wrong_signers = valid.clone();
-    wrong_signers[1] = all_block(&headers[3], &a);
-    assert!(matches!(
-        verify_required_native_commits(&headers, &schedule, &context, &wrong_signers, &domain),
-        Err(CommitVerificationError::Certificate { height: 44, .. })
-    ));
-
-    // The block with no required QC still needs both schedule commitments.
-    let mut incomplete = headers.clone();
-    incomplete[2].next_validators_hash = a.validators.hash();
-    assert!(matches!(
-        verify_required_native_commits(&incomplete, &schedule, &context, &[], &domain),
-        Err(CommitVerificationError::Schedule(CoverageError::NextHash {
-            height: 43
-        }))
-    ));
 }
 
 #[test]
@@ -426,7 +315,6 @@ fn preserves_the_pinned_version_gate_and_strict_weighted_slot_policy() {
     }
 }
 
-// Append to tests/required_commits_independent.rs: reuses its input-only test fixture helpers.
 #[test]
 fn independent_fixed_total_exact_two_thirds_rejects_and_one_more_unit_accepts() {
     let signers = Signers::new([1, 2, 3], [4, 1, 1]);

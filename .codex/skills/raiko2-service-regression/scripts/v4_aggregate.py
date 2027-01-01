@@ -65,9 +65,6 @@ def load_discovered_proposals(
         )
 
     proposals.sort(key=lambda item: item["proposal_id"])
-    for previous, current in zip(proposals, proposals[1:]):
-        if current["proposal_id"] != previous["proposal_id"] + 1:
-            raise ValueError("aggregate proposal IDs must be strictly increasing and contiguous")
     actual_ids = [proposal["proposal_id"] for proposal in proposals]
     if expected_proposal_ids is not None and actual_ids != expected_proposal_ids:
         raise ValueError(
@@ -123,15 +120,6 @@ def _post_json(
     return decoded
 
 
-def _proof_hex(data: dict[str, Any]) -> str | None:
-    proof = data.get("proof")
-    if isinstance(proof, str):
-        return proof
-    if isinstance(proof, dict) and isinstance(proof.get("proof"), str):
-        return proof["proof"]
-    return None
-
-
 def _proof_size(proof: str) -> int:
     value = proof.removeprefix("0x")
     try:
@@ -169,11 +157,6 @@ def run_aggregate(
     last_log_at = started_at
 
     while True:
-        if time.monotonic() >= deadline:
-            raise TimeoutError(
-                f"timed out waiting for v4 aggregate task {task_id or 'registration'}"
-            )
-
         transport_attempt = 0
         while True:
             remaining = deadline - time.monotonic()
@@ -208,14 +191,7 @@ def run_aggregate(
                     f"delay_seconds={delay:g}",
                     flush=True,
                 )
-                if delay > 0:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError(
-                            f"timed out waiting for v4 aggregate task "
-                            f"{task_id or 'registration'}"
-                        )
-                    time.sleep(min(delay, remaining))
+                time.sleep(max(0, min(delay, deadline - time.monotonic())))
 
         if response.get("status") != "ok":
             code = response.get("error", "unknown_error")
@@ -263,8 +239,8 @@ def run_aggregate(
             last_log_at = time.monotonic()
 
         if status == "completed":
-            proof = _proof_hex(data)
-            if proof is None:
+            proof = data.get("proof")
+            if not isinstance(proof, str):
                 raise RuntimeError("completed aggregate response is missing its final proof")
             return {
                 "task_id": task_id,

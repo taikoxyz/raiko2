@@ -47,10 +47,8 @@ async fn main() -> Result<()> {
     // Load .env file if present
     dotenvy::dotenv().ok();
 
-    // Parse CLI arguments
     let cli = Cli::parse();
 
-    // Initialize logging
     init_logging(&cli);
 
     info!("Starting Raiko V2 Prover Server");
@@ -61,11 +59,9 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Load configuration
     let config = Config::load(&cli)?;
     log_startup_summary(&config, cli.json_logs);
 
-    // Run the server
     run_server(config, cli.json_logs).await?;
 
     Ok(())

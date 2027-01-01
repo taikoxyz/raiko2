@@ -94,19 +94,19 @@ impl PipelineFactory for StaticPipelineFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::state::{EngineQueueTaskView, EngineStatusView};
-    use raiko2_engine::{EngineExecutionPlan, EngineTaskId, EngineTaskKey};
+    use crate::server::state::{
+        BoxFuture, EngineQueueTaskView, EngineStatusView, idle_engine_methods,
+    };
+    use raiko2_engine::{EngineExecutionPlan, EngineTaskId};
     use raiko2_queue::TaskStoreError;
-    use std::future::Future;
-    use std::pin::Pin;
-
-    type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
     struct MaintenanceStateEngine {
         ready: bool,
     }
 
     impl EngineHandle for MaintenanceStateEngine {
+        idle_engine_methods!(detach_execution);
+
         fn queue_maintenance_ready(&self, _max_age: std::time::Duration) -> bool {
             self.ready
         }
@@ -138,15 +138,6 @@ mod tests {
             _plan: EngineExecutionPlan,
         ) -> BoxFuture<'_, Result<raiko2_queue::AttachOutcome, TaskStoreError>> {
             Box::pin(async { panic!("unexpected execution attachment") })
-        }
-
-        fn detach_execution(
-            &self,
-            _owner: raiko2_queue::RootOwner,
-            mode: raiko2_queue::DetachMode,
-        ) -> BoxFuture<'_, Result<raiko2_queue::DetachOutcome<EngineTaskKey>, TaskStoreError>>
-        {
-            Box::pin(async move { Ok(raiko2_queue::DetachOutcome::not_attached(mode)) })
         }
     }
 

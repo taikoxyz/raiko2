@@ -1,5 +1,7 @@
 # Etna SP1 workload experiment
 
+For offline workload forecasts, [compare threshold alerts and fixed review budgets](pricing/README.md).
+
 For current full-range measurements, [replay a saved request on SP1 and optionally ZisK](shadow/README.md).
 
 See the [witness encoding comparison](transport/README.md) for full-range SP1 costs and Go interoperability after ETN9.

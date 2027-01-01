@@ -6,9 +6,11 @@ Mode A ranges in the Osaka configuration of raiko2 `c4924ea7` with Alethia
 in [context.rs](../../crates/guest-common/src/etna/context.rs). The 100-block example matches the synthetic batch. Use the actual
 range and witness policy when evaluating another campaign.
 
+The calculator behind the bounds is `ordered_bounds.py` at `a08c89e1`. Run its
+command from this directory in a checkout of that revision.
+
 ```sh
 python3 ordered_bounds.py --block-gas 45000000 --blocks 100
-python3 -B -m unittest discover -s tests -p test_ordered_bounds.py
 rustc -Vv
 rustc --edition 2021 -O tree_probe.rs -o /tmp/etna-tree-probe
 /tmp/etna-tree-probe 3000000

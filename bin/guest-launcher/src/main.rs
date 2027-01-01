@@ -19,10 +19,10 @@ use raiko2_protocol_shasta::shasta::ProofCarryData;
 use raiko2_prover::Prover;
 use raiko2_prover::native::NativeProver;
 use raiko2_prover::sp1::{
-    ProverMode as Sp1ProverMode, Sp1Config, Sp1ExecutionMetadata, Sp1FulfillmentStrategy,
-    Sp1NetworkMode, Sp1Prover,
+    ProverMode as Sp1ProverMode, Sp1Config, Sp1CountMetadata, Sp1CycleMetadata,
+    Sp1ExecutionMetadata, Sp1FulfillmentStrategy, Sp1NetworkMode, Sp1Prover,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use sp1_sdk::utils::setup_logger;
 use sp1_sdk::{
     ExecutionReport, SP1ProvingKey, SP1Stdin,
@@ -51,9 +51,6 @@ struct Args {
     /// Execution mode (execute for simulation, prove for proof generation).
     #[arg(long, value_enum, default_value = "execute")]
     mode: Mode,
-    /// Proof mode when generating proofs. Defaults to compressed for proposals and plonk for aggregation.
-    #[arg(long, value_enum)]
-    proof_mode: Option<ProofMode>,
     /// Proof backend to use.
     #[arg(long, value_enum, default_value = "native")]
     proof_type: ProofType,
@@ -76,9 +73,6 @@ struct Args {
     /// Succinct fulfillment strategy for SP1 remote proving.
     #[arg(long, value_enum, default_value = "reserved")]
     sp1_fulfillment_strategy: CliSp1FulfillmentStrategy,
-    /// Skip local simulation before submitting an SP1 network proof.
-    #[arg(long, default_value_t = true)]
-    sp1_skip_simulation: bool,
     /// Cycle limit for SP1 proving.
     #[arg(long, default_value_t = 1_000_000_000_000)]
     sp1_cycle_limit: u64,
@@ -108,19 +102,9 @@ enum Stage {
     Proposal,
     /// Tiny fixed SDK fixture: CPU execute or genuine local CUDA proof and verification.
     SdkSmoke,
-    #[value(name = "opcode-lab")]
     OpcodeLab,
-    #[value(name = "revm-opcode-lab")]
     RevmOpcodeLab,
-    #[value(name = "precompile-lab")]
     PrecompileLab,
-}
-
-#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
-enum ProofMode {
-    Core,
-    Compressed,
-    Plonk,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
@@ -141,12 +125,6 @@ enum CliSp1FulfillmentStrategy {
     Reserved,
     Hosted,
     Auction,
-}
-
-#[derive(Debug, Serialize)]
-struct BenchCycleEntry {
-    label: String,
-    cycles: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -171,7 +149,6 @@ struct BenchReport {
     public_values: String,
     wall_time_ms: u64,
     primary_workload_metric: Option<BenchCountEntry>,
-    workload_metrics: Vec<BenchCountEntry>,
     exit_code: Option<u64>,
     gas: Option<u64>,
     total_instruction_count: Option<u64>,
@@ -183,10 +160,10 @@ struct BenchReport {
     risc0_padded_cycles: Option<u64>,
     risc0_segment_count: Option<u64>,
     risc0_po2_counts: Vec<BenchCountEntry>,
-    cycle_tracker: Vec<BenchCycleEntry>,
-    invocation_tracker: Vec<BenchCountEntry>,
-    opcode_counts: Vec<BenchCountEntry>,
-    syscall_counts: Vec<BenchCountEntry>,
+    cycle_tracker: Vec<Sp1CycleMetadata>,
+    invocation_tracker: Vec<Sp1CountMetadata>,
+    opcode_counts: Vec<Sp1CountMetadata>,
+    syscall_counts: Vec<Sp1CountMetadata>,
     memory_snapshots: Vec<BenchMemoryEntry>,
 }
 
@@ -205,7 +182,6 @@ impl BenchReport {
             public_values: String::new(),
             wall_time_ms: 0,
             primary_workload_metric: None,
-            workload_metrics: Vec::new(),
             exit_code: None,
             gas: None,
             total_instruction_count: None,
@@ -225,20 +201,11 @@ impl BenchReport {
         }
     }
 
-    fn push_workload_metric(&mut self, label: &'static str, count: u64) {
-        self.workload_metrics.push(BenchCountEntry {
+    fn set_primary_workload_metric(&mut self, label: &'static str, count: u64) {
+        self.primary_workload_metric = Some(BenchCountEntry {
             label: label.to_string(),
             count,
         });
-    }
-
-    fn set_primary_workload_metric(&mut self, label: &'static str, count: u64) {
-        let entry = BenchCountEntry {
-            label: label.to_string(),
-            count,
-        };
-        self.primary_workload_metric = Some(entry);
-        self.push_workload_metric(label, count);
     }
 }
 
@@ -247,16 +214,6 @@ impl Mode {
         match self {
             Mode::Execute => "execute",
             Mode::Prove => "prove",
-        }
-    }
-}
-
-impl ProofMode {
-    const fn as_str(self) -> &'static str {
-        match self {
-            ProofMode::Core => "core",
-            ProofMode::Compressed => "compressed",
-            ProofMode::Plonk => "plonk",
         }
     }
 }
@@ -284,16 +241,6 @@ impl Stage {
 }
 
 impl Args {
-    fn effective_proof_mode(&self) -> ProofMode {
-        self.proof_mode.unwrap_or({
-            if self.aggregate.is_empty() {
-                ProofMode::Compressed
-            } else {
-                ProofMode::Plonk
-            }
-        })
-    }
-
     fn sp1_config(&self) -> Result<Sp1Config> {
         let prover = self.sp1_prover.map_or_else(
             || {
@@ -305,33 +252,22 @@ impl Args {
             },
             Into::into,
         );
-        let proof_mode = self.effective_proof_mode();
         let config = Sp1Config {
-            recursion: match proof_mode {
-                ProofMode::Core => raiko2_prover::sp1::RecursionMode::Core,
-                ProofMode::Compressed => raiko2_prover::sp1::RecursionMode::Compressed,
-                ProofMode::Plonk => raiko2_prover::sp1::RecursionMode::Plonk,
+            recursion: if self.aggregate.is_empty() {
+                raiko2_prover::sp1::RecursionMode::Compressed
+            } else {
+                raiko2_prover::sp1::RecursionMode::Plonk
             },
             prover,
             mode: match self.mode {
                 Mode::Execute => raiko2_prover::sp1::ExecutionMode::Execute,
                 Mode::Prove => raiko2_prover::sp1::ExecutionMode::Prove,
             },
-            verify: true,
             network_mode: self.sp1_network_mode.into(),
             fulfillment_strategy: self.sp1_fulfillment_strategy.into(),
-            skip_simulation: self.sp1_skip_simulation,
             cycle_limit: self.sp1_cycle_limit,
-            proposal_cycle_limit: None,
-            aggregation_cycle_limit: None,
             timeout_secs: self.sp1_timeout_secs,
-            network_request_max_attempts: 3,
-            max_price_per_pgu: None,
-            auction_timeout_secs: None,
-            rpc_url: None,
-            remote_verify: None,
-            cuda_device_id: None,
-            cuda_timeout_secs: None,
+            ..Sp1Config::default()
         };
         config
             .validate()
@@ -349,25 +285,6 @@ impl Args {
                 "standard SP1 proposal and aggregation use the production guest pair; set \
                  RAIKO2_GUEST_ELF_DIR to override both artifacts"
             );
-        }
-
-        if self.mode == Mode::Prove {
-            let required = if self.aggregate.is_empty() {
-                ProofMode::Compressed
-            } else {
-                ProofMode::Plonk
-            };
-            if self.effective_proof_mode() != required {
-                bail!(
-                    "standard SP1 {} requires --proof-mode {}",
-                    if self.aggregate.is_empty() {
-                        "proposal"
-                    } else {
-                        "aggregation"
-                    },
-                    required.as_str()
-                );
-            }
         }
 
         Ok(())
@@ -417,49 +334,13 @@ fn current_memory_usage_kb() -> Option<(u64, u64)> {
     Some((rss_kb?, hwm_kb?))
 }
 
-fn record_memory_snapshot(report: &mut BenchReport, label: &'static str) {
+fn record_memory_snapshot(report: &mut BenchReport, label: &str) {
     if let Some((rss_kb, hwm_kb)) = current_memory_usage_kb() {
         report.memory_snapshots.push(BenchMemoryEntry {
             label: label.to_string(),
             rss_kb,
             hwm_kb,
         });
-    }
-}
-
-struct OpcodeLabMemoryLabels {
-    start: &'static str,
-    after_read_input: &'static str,
-    after_stdin_write: &'static str,
-    after_load_elf: &'static str,
-    before_execute_run: &'static str,
-    after_execute_run: &'static str,
-    after_apply_execution_metadata: &'static str,
-}
-
-fn opcode_lab_memory_labels(stage: Stage) -> OpcodeLabMemoryLabels {
-    match stage {
-        Stage::OpcodeLab => OpcodeLabMemoryLabels {
-            start: "opcode-lab:start",
-            after_read_input: "opcode-lab:after_read_input",
-            after_stdin_write: "opcode-lab:after_stdin_write",
-            after_load_elf: "opcode-lab:after_load_elf",
-            before_execute_run: "opcode-lab:before_execute_run",
-            after_execute_run: "opcode-lab:after_execute_run",
-            after_apply_execution_metadata: "opcode-lab:after_apply_execution_metadata",
-        },
-        Stage::RevmOpcodeLab => OpcodeLabMemoryLabels {
-            start: "revm-opcode-lab:start",
-            after_read_input: "revm-opcode-lab:after_read_input",
-            after_stdin_write: "revm-opcode-lab:after_stdin_write",
-            after_load_elf: "revm-opcode-lab:after_load_elf",
-            before_execute_run: "revm-opcode-lab:before_execute_run",
-            after_execute_run: "revm-opcode-lab:after_execute_run",
-            after_apply_execution_metadata: "revm-opcode-lab:after_apply_execution_metadata",
-        },
-        Stage::Proposal | Stage::PrecompileLab | Stage::SdkSmoke => {
-            unreachable!("not an opcode lab stage")
-        }
     }
 }
 
@@ -479,47 +360,10 @@ fn apply_sp1_metadata(report: &mut BenchReport, metadata: &Sp1ExecutionMetadata)
     if let Some(gas) = metadata.gas {
         report.set_primary_workload_metric("prover_gas", gas);
     }
-    report.push_workload_metric(
-        "sp1_total_instruction_count",
-        metadata.total_instruction_count,
-    );
-    report.push_workload_metric("sp1_total_syscall_count", metadata.total_syscall_count);
-    report.push_workload_metric(
-        "sp1_touched_memory_addresses",
-        metadata.touched_memory_addresses,
-    );
-    report.cycle_tracker = metadata
-        .cycle_tracker
-        .iter()
-        .map(|entry| BenchCycleEntry {
-            label: entry.label.clone(),
-            cycles: entry.cycles,
-        })
-        .collect();
-    report.invocation_tracker = metadata
-        .invocation_tracker
-        .iter()
-        .map(|entry| BenchCountEntry {
-            label: entry.label.clone(),
-            count: entry.count,
-        })
-        .collect();
-    report.opcode_counts = metadata
-        .opcode_counts
-        .iter()
-        .map(|entry| BenchCountEntry {
-            label: entry.label.clone(),
-            count: entry.count,
-        })
-        .collect();
-    report.syscall_counts = metadata
-        .syscall_counts
-        .iter()
-        .map(|entry| BenchCountEntry {
-            label: entry.label.clone(),
-            count: entry.count,
-        })
-        .collect();
+    report.cycle_tracker = metadata.cycle_tracker.clone();
+    report.invocation_tracker = metadata.invocation_tracker.clone();
+    report.opcode_counts = metadata.opcode_counts.clone();
+    report.syscall_counts = metadata.syscall_counts.clone();
 }
 
 #[tokio::main]
@@ -539,10 +383,10 @@ async fn main() -> Result<()> {
     args.validate_standard_guest_artifacts()?;
 
     if matches!(args.stage, Stage::OpcodeLab | Stage::RevmOpcodeLab) {
-        return run_opcode_lab(args).await;
+        return run_lab::<OpcodeLabInput>(args).await;
     }
     if args.stage == Stage::PrecompileLab {
-        return run_precompile_lab(args).await;
+        return run_lab::<PrecompileLabInput>(args).await;
     }
     if !args.aggregate.is_empty() {
         return run_aggregation(args).await;
@@ -560,38 +404,25 @@ fn read_input(path: &PathBuf, proof_type: ProofType) -> Result<GuestInput> {
     Ok(input)
 }
 
-fn read_opcode_lab_input(path: &PathBuf) -> Result<OpcodeLabInput> {
+fn read_lab_input<I: DeserializeOwned>(path: &PathBuf, stage: Stage) -> Result<I> {
     let contents = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    serde_json::from_str(&contents).context("parse opcode-lab input JSON")
-}
-
-fn read_precompile_lab_input(path: &PathBuf) -> Result<PrecompileLabInput> {
-    let contents = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    serde_json::from_str(&contents).context("parse precompile-lab input JSON")
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum OpcodeLabInputList {
-    Paths(Vec<PathBuf>),
-    Object { inputs: Vec<PathBuf> },
+    serde_json::from_str(&contents).with_context(|| format!("parse {} input JSON", stage.as_str()))
 }
 
 fn read_opcode_lab_input_list(path: &PathBuf) -> Result<Vec<PathBuf>> {
     let contents = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let list: OpcodeLabInputList =
+    let paths: Vec<PathBuf> =
         serde_json::from_str(&contents).context("parse opcode-lab input list JSON")?;
-    let paths = match list {
-        OpcodeLabInputList::Paths(paths) => paths,
-        OpcodeLabInputList::Object { inputs } => inputs,
-    };
     if paths.is_empty() {
         anyhow::bail!("opcode-lab input list is empty");
     }
     Ok(paths)
 }
 
-async fn run_opcode_lab(args: Args) -> Result<()> {
+async fn run_lab<I>(args: Args) -> Result<()>
+where
+    I: Serialize + DeserializeOwned + Send + 'static,
+{
     if args.proof_type != ProofType::Sp1 {
         anyhow::bail!(
             "{} is supported only for --proof-type sp1",
@@ -608,41 +439,42 @@ async fn run_opcode_lab(args: Args) -> Result<()> {
         );
     }
     if args.input_list.is_some() {
-        return run_opcode_lab_batch(args).await;
+        return run_lab_batch::<I>(args).await;
     }
     let input_path = args.input.clone().context("missing --input")?;
     let elf_path = args
         .elf
         .clone()
         .with_context(|| format!("missing --elf for {}", args.stage.as_str()))?;
-    let proof_mode = args.effective_proof_mode();
     let mut report = BenchReport::new(
         args.stage.as_str(),
         args.mode.as_str(),
-        proof_mode.as_str(),
+        "compressed",
         input_path.display().to_string(),
     );
-    let labels = opcode_lab_memory_labels(args.stage);
-    record_memory_snapshot(&mut report, labels.start);
+    let record_step = |report: &mut BenchReport, step: &str| {
+        record_memory_snapshot(report, &format!("{}:{step}", args.stage.as_str()));
+    };
+    record_step(&mut report, "start");
 
-    let input = read_opcode_lab_input(&input_path)?;
-    record_memory_snapshot(&mut report, labels.after_read_input);
+    let input: I = read_lab_input(&input_path, args.stage)?;
+    record_step(&mut report, "after_read_input");
     let mut stdin = SP1Stdin::new();
     stdin.write(&input);
-    record_memory_snapshot(&mut report, labels.after_stdin_write);
+    record_step(&mut report, "after_stdin_write");
     let elf = fs::read(&elf_path).with_context(|| format!("read {}", elf_path.display()))?;
-    record_memory_snapshot(&mut report, labels.after_load_elf);
+    record_step(&mut report, "after_load_elf");
 
     let sp1_config = args.sp1_config()?;
     let start = Instant::now();
-    record_memory_snapshot(&mut report, labels.before_execute_run);
+    record_step(&mut report, "before_execute_run");
     let (public_values, execution_report) =
         execute_sp1_blocking(sp1_config.prover, elf, stdin).await?;
-    record_memory_snapshot(&mut report, labels.after_execute_run);
+    record_step(&mut report, "after_execute_run");
     report.wall_time_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     report.public_values = public_values.raw();
     apply_execution_metadata(&mut report, &execution_report);
-    record_memory_snapshot(&mut report, labels.after_apply_execution_metadata);
+    record_step(&mut report, "after_apply_execution_metadata");
 
     println!("public_values: {}", report.public_values);
     if !execution_report.cycle_tracker.is_empty() {
@@ -660,7 +492,10 @@ async fn run_opcode_lab(args: Args) -> Result<()> {
     Ok(())
 }
 
-async fn run_opcode_lab_batch(args: Args) -> Result<()> {
+async fn run_lab_batch<I>(args: Args) -> Result<()>
+where
+    I: Serialize + DeserializeOwned + Send + 'static,
+{
     let input_list_path = args.input_list.clone().context("missing --input-list")?;
     let jsonl_out_path = args
         .jsonl_out
@@ -670,130 +505,22 @@ async fn run_opcode_lab_batch(args: Args) -> Result<()> {
         .elf
         .clone()
         .with_context(|| format!("missing --elf for {}", args.stage.as_str()))?;
-    let proof_mode = args.effective_proof_mode();
     let input_paths = read_opcode_lab_input_list(&input_list_path)?;
     let mut inputs = Vec::with_capacity(input_paths.len());
     for input_path in input_paths {
-        let input = read_opcode_lab_input(&input_path)?;
+        let input: I = read_lab_input(&input_path, args.stage)?;
         inputs.push((input_path, input));
     }
     let elf = fs::read(&elf_path).with_context(|| format!("read {}", elf_path.display()))?;
     let sp1_config = args.sp1_config()?;
-    let runs = execute_opcode_lab_batch_blocking(sp1_config.prover, elf, inputs).await?;
+    let runs = execute_lab_batch_blocking(sp1_config.prover, elf, inputs).await?;
 
     let mut output = String::new();
     for run in runs {
         let mut report = BenchReport::new(
             args.stage.as_str(),
             args.mode.as_str(),
-            proof_mode.as_str(),
-            run.input_path.display().to_string(),
-        );
-        report.public_values = run.public_values;
-        report.wall_time_ms = run.wall_time_ms;
-        apply_execution_metadata(&mut report, &run.execution_report);
-        println!(
-            "input: {} public_values: {}",
-            report.input, report.public_values
-        );
-        output.push_str(&serde_json::to_string(&report).context("serialize bench report")?);
-        output.push('\n');
-    }
-
-    fs::write(&jsonl_out_path, output)
-        .with_context(|| format!("write {}", jsonl_out_path.display()))?;
-    Ok(())
-}
-
-async fn run_precompile_lab(args: Args) -> Result<()> {
-    if args.proof_type != ProofType::Sp1 {
-        anyhow::bail!("precompile-lab is supported only for --proof-type sp1");
-    }
-    if args.mode != Mode::Execute {
-        anyhow::bail!("precompile-lab supports only --mode execute");
-    }
-    if !args.aggregate.is_empty() {
-        anyhow::bail!("precompile-lab does not support --aggregate proofs");
-    }
-    if args.input_list.is_some() {
-        return run_precompile_lab_batch(args).await;
-    }
-    let input_path = args.input.clone().context("missing --input")?;
-    let elf_path = args
-        .elf
-        .clone()
-        .context("missing --elf for precompile-lab")?;
-    let proof_mode = args.effective_proof_mode();
-    let mut report = BenchReport::new(
-        args.stage.as_str(),
-        args.mode.as_str(),
-        proof_mode.as_str(),
-        input_path.display().to_string(),
-    );
-    record_memory_snapshot(&mut report, "precompile-lab:start");
-
-    let input = read_precompile_lab_input(&input_path)?;
-    record_memory_snapshot(&mut report, "precompile-lab:after_read_input");
-    let mut stdin = SP1Stdin::new();
-    stdin.write(&input);
-    record_memory_snapshot(&mut report, "precompile-lab:after_stdin_write");
-    let elf = fs::read(&elf_path).with_context(|| format!("read {}", elf_path.display()))?;
-    record_memory_snapshot(&mut report, "precompile-lab:after_load_elf");
-
-    let sp1_config = args.sp1_config()?;
-    let start = Instant::now();
-    record_memory_snapshot(&mut report, "precompile-lab:before_execute_run");
-    let (public_values, execution_report) =
-        execute_sp1_blocking(sp1_config.prover, elf, stdin).await?;
-    record_memory_snapshot(&mut report, "precompile-lab:after_execute_run");
-    report.wall_time_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    report.public_values = public_values.raw();
-    apply_execution_metadata(&mut report, &execution_report);
-    record_memory_snapshot(&mut report, "precompile-lab:after_apply_execution_metadata");
-
-    println!("public_values: {}", report.public_values);
-    if !execution_report.cycle_tracker.is_empty() {
-        println!("cycle_tracker:");
-        for (label, cycles) in &execution_report.cycle_tracker {
-            println!("  {label}: {cycles}");
-        }
-    }
-
-    if let Some(path) = &args.json_out {
-        let contents = serde_json::to_string_pretty(&report).context("serialize bench report")?;
-        fs::write(path, contents).with_context(|| format!("write {}", path.display()))?;
-    }
-
-    Ok(())
-}
-
-async fn run_precompile_lab_batch(args: Args) -> Result<()> {
-    let input_list_path = args.input_list.clone().context("missing --input-list")?;
-    let jsonl_out_path = args
-        .jsonl_out
-        .clone()
-        .context("missing --jsonl-out for precompile-lab batch")?;
-    let elf_path = args
-        .elf
-        .clone()
-        .context("missing --elf for precompile-lab")?;
-    let proof_mode = args.effective_proof_mode();
-    let input_paths = read_opcode_lab_input_list(&input_list_path)?;
-    let mut inputs = Vec::with_capacity(input_paths.len());
-    for input_path in input_paths {
-        let input = read_precompile_lab_input(&input_path)?;
-        inputs.push((input_path, input));
-    }
-    let elf = fs::read(&elf_path).with_context(|| format!("read {}", elf_path.display()))?;
-    let sp1_config = args.sp1_config()?;
-    let runs = execute_precompile_lab_batch_blocking(sp1_config.prover, elf, inputs).await?;
-
-    let mut output = String::new();
-    for run in runs {
-        let mut report = BenchReport::new(
-            args.stage.as_str(),
-            args.mode.as_str(),
-            proof_mode.as_str(),
+            "compressed",
             run.input_path.display().to_string(),
         );
         report.public_values = run.public_values;
@@ -814,11 +541,10 @@ async fn run_precompile_lab_batch(args: Args) -> Result<()> {
 
 async fn run_proposal(args: Args) -> Result<()> {
     let input_path = args.input.clone().context("missing --input")?;
-    let proof_mode = args.effective_proof_mode();
     let mut report = BenchReport::new(
         "proposal",
         args.mode.as_str(),
-        proof_mode.as_str(),
+        "compressed",
         input_path.display().to_string(),
     );
     record_memory_snapshot(&mut report, "proposal:start");
@@ -826,9 +552,9 @@ async fn run_proposal(args: Args) -> Result<()> {
     record_memory_snapshot(&mut report, "proposal:after_read_input");
 
     match args.proof_type {
-        ProofType::Sp1 => run_sp1_proposal(args, input_path, input, report).await,
-        ProofType::Native => run_native_proposal(args, input_path, input, report).await,
-        ProofType::Risc0 => run_risc0_proposal(args, input_path, input, report).await,
+        ProofType::Sp1 => run_sp1_proposal(args, input, report).await,
+        ProofType::Native => run_native_proposal(args, input, report).await,
+        ProofType::Risc0 => run_risc0_proposal(args, input, report).await,
     }
 }
 
@@ -836,19 +562,12 @@ async fn run_aggregation(args: Args) -> Result<()> {
     if args.proof_type != ProofType::Sp1 {
         anyhow::bail!("aggregation is supported only for --proof-type sp1");
     }
-    if args.aggregate.is_empty() {
-        anyhow::bail!("missing --aggregate proofs");
-    }
     let output_path = args
         .output
         .as_ref()
         .context("missing --output for aggregation")?;
     if args.mode == Mode::Execute {
         anyhow::bail!("aggregation requires --mode prove");
-    }
-    let proof_mode = args.effective_proof_mode();
-    if proof_mode != ProofMode::Plonk {
-        anyhow::bail!("aggregation proof output requires --proof-mode plonk");
     }
 
     let sp1_config = args.sp1_config()?;
@@ -869,7 +588,7 @@ async fn run_aggregation(args: Args) -> Result<()> {
     let mut report = BenchReport::new(
         "aggregation",
         args.mode.as_str(),
-        proof_mode.as_str(),
+        "plonk",
         output_path.display().to_string(),
     );
     report.public_values = proof
@@ -926,7 +645,7 @@ async fn execute_sp1_blocking(
     .context("join SP1 blocking execute task")?
 }
 
-struct OpcodeLabExecution {
+struct LabExecution {
     input_path: PathBuf,
     public_values: String,
     wall_time_ms: u64,
@@ -961,9 +680,6 @@ fn apply_risc0_execution_metadata(report: &mut BenchReport, execution: &Risc0Pro
     report.risc0_segment_count = Some(execution.segment_count);
     report.risc0_po2_counts = execution.po2_counts.clone();
     report.set_primary_workload_metric("risc0_padded_cycles", execution.padded_cycles);
-    report.push_workload_metric("risc0_input_bytes", execution.input_bytes);
-    report.push_workload_metric("risc0_user_cycles", execution.user_cycles);
-    report.push_workload_metric("risc0_segment_count", execution.segment_count);
 }
 
 async fn execute_risc0_proposal_blocking(
@@ -1022,35 +738,39 @@ async fn execute_risc0_proposal_blocking(
     .context("join RISC0 blocking execute task")?
 }
 
-async fn execute_opcode_lab_batch_blocking(
+async fn execute_lab_batch_blocking<I>(
     prover_mode: Sp1ProverMode,
     elf: Vec<u8>,
-    inputs: Vec<(PathBuf, OpcodeLabInput)>,
-) -> Result<Vec<OpcodeLabExecution>> {
+    inputs: Vec<(PathBuf, I)>,
+) -> Result<Vec<LabExecution>>
+where
+    I: Serialize + Send + 'static,
+{
     tokio::task::spawn_blocking(move || match prover_mode {
         Sp1ProverMode::Mock => {
             let prover = BlockingProverClient::builder().mock().build();
-            execute_opcode_lab_batch_local(&prover, &elf, inputs)
+            execute_lab_batch_local(&prover, &elf, inputs)
         }
         Sp1ProverMode::Local => {
             let prover = BlockingProverClient::builder().cpu().build();
-            execute_opcode_lab_batch_local(&prover, &elf, inputs)
+            execute_lab_batch_local(&prover, &elf, inputs)
         }
         Sp1ProverMode::Network => {
             anyhow::bail!("sp1.mode=execute does not support sp1.prover=network")
         }
     })
     .await
-    .context("join SP1 blocking opcode-lab batch task")?
+    .context("join SP1 blocking lab batch task")?
 }
 
-fn execute_opcode_lab_batch_local<P>(
+fn execute_lab_batch_local<P, I>(
     prover: &P,
     elf: &[u8],
-    inputs: Vec<(PathBuf, OpcodeLabInput)>,
-) -> Result<Vec<OpcodeLabExecution>>
+    inputs: Vec<(PathBuf, I)>,
+) -> Result<Vec<LabExecution>>
 where
     P: BlockingProver<ProvingKey = SP1ProvingKey>,
+    I: Serialize,
 {
     let mut outputs = Vec::with_capacity(inputs.len());
     for (input_path, input) in inputs {
@@ -1058,7 +778,7 @@ where
         stdin.write(&input);
         let start = Instant::now();
         let (public_values, execution_report) = execute_sp1_local(prover, elf, stdin)?;
-        outputs.push(OpcodeLabExecution {
+        outputs.push(LabExecution {
             input_path,
             public_values: public_values.raw(),
             wall_time_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -1068,64 +788,12 @@ where
     Ok(outputs)
 }
 
-async fn execute_precompile_lab_batch_blocking(
-    prover_mode: Sp1ProverMode,
-    elf: Vec<u8>,
-    inputs: Vec<(PathBuf, PrecompileLabInput)>,
-) -> Result<Vec<OpcodeLabExecution>> {
-    tokio::task::spawn_blocking(move || match prover_mode {
-        Sp1ProverMode::Mock => {
-            let prover = BlockingProverClient::builder().mock().build();
-            execute_precompile_lab_batch_local(&prover, &elf, inputs)
-        }
-        Sp1ProverMode::Local => {
-            let prover = BlockingProverClient::builder().cpu().build();
-            execute_precompile_lab_batch_local(&prover, &elf, inputs)
-        }
-        Sp1ProverMode::Network => {
-            anyhow::bail!("sp1.mode=execute does not support sp1.prover=network")
-        }
-    })
-    .await
-    .context("join SP1 blocking precompile-lab batch task")?
-}
-
-fn execute_precompile_lab_batch_local<P>(
-    prover: &P,
-    elf: &[u8],
-    inputs: Vec<(PathBuf, PrecompileLabInput)>,
-) -> Result<Vec<OpcodeLabExecution>>
-where
-    P: BlockingProver<ProvingKey = SP1ProvingKey>,
-{
-    let mut outputs = Vec::with_capacity(inputs.len());
-    for (input_path, input) in inputs {
-        let mut stdin = SP1Stdin::new();
-        stdin.write(&input);
-        let start = Instant::now();
-        let (public_values, execution_report) = execute_sp1_local(prover, elf, stdin)?;
-        outputs.push(OpcodeLabExecution {
-            input_path,
-            public_values: public_values.raw(),
-            wall_time_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-            execution_report,
-        });
-    }
-    Ok(outputs)
-}
-
-async fn run_sp1_proposal(
-    args: Args,
-    input_path: PathBuf,
-    input: GuestInput,
-    mut report: BenchReport,
-) -> Result<()> {
+async fn run_sp1_proposal(args: Args, input: GuestInput, mut report: BenchReport) -> Result<()> {
     let sp1_config = args.sp1_config()?;
     let backend = load_sp1_shasta_backend()
         .map_err(anyhow::Error::msg)
         .context("load SP1 Shasta guest ELFs")?;
     let prover = Sp1Prover::new(sp1_config);
-    report.input = input_path.display().to_string();
     record_memory_snapshot(&mut report, "proposal:before_sp1_prover");
     let start = Instant::now();
     let proof = prover
@@ -1172,17 +840,9 @@ async fn run_sp1_proposal(
     Ok(())
 }
 
-async fn run_risc0_proposal(
-    args: Args,
-    input_path: PathBuf,
-    input: GuestInput,
-    mut report: BenchReport,
-) -> Result<()> {
+async fn run_risc0_proposal(args: Args, input: GuestInput, mut report: BenchReport) -> Result<()> {
     if args.mode != Mode::Execute {
         anyhow::bail!("guest-launcher RISC0 proposal currently supports only --mode execute");
-    }
-    if !args.aggregate.is_empty() {
-        anyhow::bail!("RISC0 proposal execute does not support --aggregate proofs");
     }
 
     let elf = if let Some(path) = &args.elf {
@@ -1196,7 +856,6 @@ async fn run_risc0_proposal(
             .context("load RISC0 proposal ELF")?
             .to_vec()
     };
-    report.input = input_path.display().to_string();
     record_memory_snapshot(&mut report, "proposal:risc0_after_load_elf");
 
     let execution = execute_risc0_proposal_blocking(input, elf, args.risc0_execution_po2).await?;
@@ -1218,12 +877,7 @@ async fn run_risc0_proposal(
     Ok(())
 }
 
-async fn run_native_proposal(
-    args: Args,
-    input_path: PathBuf,
-    input: GuestInput,
-    mut report: BenchReport,
-) -> Result<()> {
+async fn run_native_proposal(args: Args, input: GuestInput, mut report: BenchReport) -> Result<()> {
     if args.mode == Mode::Execute {
         anyhow::bail!("native backend does not support --mode execute");
     }
@@ -1250,7 +904,6 @@ async fn run_native_proposal(
     }
 
     if let Some(path) = &args.json_out {
-        report.input = input_path.display().to_string();
         report.public_values = proof
             .input
             .map(|h| format!("{h:#x}"))
@@ -1285,14 +938,14 @@ fn write_proof_json(path: &PathBuf, proof: &Proof) -> Result<()> {
 mod tests {
     use super::{
         Args, BenchReport, PrecompileLabInput, ProofType, Risc0ProposalExecution, Stage,
-        apply_risc0_execution_metadata, apply_sp1_metadata, execute_precompile_lab_batch_local,
-        read_input, read_opcode_lab_input_list, risc0_padded_cycles,
+        apply_risc0_execution_metadata, apply_sp1_metadata, execute_lab_batch_local, read_input,
+        read_opcode_lab_input_list, risc0_padded_cycles,
     };
     use alloy_primitives::{Address, B256, hex};
     use clap::Parser as _;
     use raiko2_primitives::{ProofType as RaikoProofType, SupportedChainSpecs};
     use raiko2_primitives_shasta::{GuestInput, build_proof_carry_data_from_witness_spec};
-    use raiko2_prover::sp1::Sp1ExecutionMetadata;
+    use raiko2_prover::sp1::{RecursionMode, Sp1ExecutionMetadata};
     use sp1_sdk::blocking::LightProver;
     use std::fs;
 
@@ -1304,129 +957,44 @@ mod tests {
     const SP1_ECRECOVER_INSTRUCTION_BUDGET: u64 = 40_000;
 
     #[test]
-    fn parses_sdk_smoke_stage() {
-        assert!(
-            Args::try_parse_from([
-                "guest-launcher",
-                "--stage",
-                "sdk-smoke",
-                "--proof-type",
-                "sp1",
-            ])
-            .is_ok()
-        );
-    }
+    fn parses_lab_stages_for_single_and_batch_runs() {
+        for (name, stage) in [
+            ("opcode-lab", Stage::OpcodeLab),
+            ("revm-opcode-lab", Stage::RevmOpcodeLab),
+            ("precompile-lab", Stage::PrecompileLab),
+        ] {
+            let parse = |extra: &[&str]| {
+                let common = [
+                    "guest-launcher",
+                    "--stage",
+                    name,
+                    "--proof-type",
+                    "sp1",
+                    "--mode",
+                    "execute",
+                    "--sp1-prover",
+                    "local",
+                    "--elf",
+                    "lab.elf",
+                ];
+                Args::try_parse_from([&common, extra].concat()).expect("parse args")
+            };
 
-    #[test]
-    fn parses_opcode_lab_stage_with_explicit_elf() {
-        let args = Args::try_parse_from([
-            "guest-launcher",
-            "--stage",
-            "opcode-lab",
-            "--proof-type",
-            "sp1",
-            "--mode",
-            "execute",
-            "--sp1-prover",
-            "local",
-            "--elf",
-            "crates/guests/elf/sp1_opcode_lab.elf",
-            "--input",
-            "/tmp/opcode-lab.json",
-        ])
-        .expect("parse args");
+            let single = parse(&["--input", "input.json"]);
+            assert_eq!(single.stage, stage);
+            assert_eq!(single.elf, Some("lab.elf".into()));
+            assert_eq!(single.input, Some("input.json".into()));
 
-        assert_eq!(args.stage, Stage::OpcodeLab);
-        assert_eq!(
-            args.elf.expect("elf path").display().to_string(),
-            "crates/guests/elf/sp1_opcode_lab.elf"
-        );
-    }
-
-    #[test]
-    fn parses_opcode_lab_batch_input_list() {
-        let args = Args::try_parse_from([
-            "guest-launcher",
-            "--stage",
-            "opcode-lab",
-            "--proof-type",
-            "sp1",
-            "--mode",
-            "execute",
-            "--sp1-prover",
-            "local",
-            "--elf",
-            "crates/guests/elf/sp1_opcode_lab.elf",
-            "--input-list",
-            "/tmp/opcode-lab-inputs.json",
-            "--jsonl-out",
-            "/tmp/opcode-lab-reports.jsonl",
-        ])
-        .expect("parse args");
-
-        assert_eq!(args.stage, Stage::OpcodeLab);
-        assert_eq!(
-            args.input_list.expect("input list").display().to_string(),
-            "/tmp/opcode-lab-inputs.json"
-        );
-        assert_eq!(
-            args.jsonl_out.expect("jsonl out").display().to_string(),
-            "/tmp/opcode-lab-reports.jsonl"
-        );
-    }
-
-    #[test]
-    fn parses_revm_opcode_lab_stage_with_explicit_elf() {
-        let args = Args::try_parse_from([
-            "guest-launcher",
-            "--stage",
-            "revm-opcode-lab",
-            "--proof-type",
-            "sp1",
-            "--mode",
-            "execute",
-            "--sp1-prover",
-            "local",
-            "--elf",
-            "crates/guests/elf/sp1_revm_opcode_lab.elf",
-            "--input",
-            "/tmp/revm-opcode-lab.json",
-        ])
-        .expect("parse args");
-
-        assert_eq!(args.stage, Stage::RevmOpcodeLab);
-        assert_eq!(
-            args.elf.expect("elf path").display().to_string(),
-            "crates/guests/elf/sp1_revm_opcode_lab.elf"
-        );
-    }
-
-    #[test]
-    fn parses_precompile_lab_batch_input_list() {
-        let args = Args::try_parse_from([
-            "guest-launcher",
-            "--stage",
-            "precompile-lab",
-            "--proof-type",
-            "sp1",
-            "--mode",
-            "execute",
-            "--sp1-prover",
-            "local",
-            "--elf",
-            "crates/guests/elf/sp1_precompile_lab.elf",
-            "--input-list",
-            "/tmp/precompile-lab-inputs.json",
-            "--jsonl-out",
-            "/tmp/precompile-lab-reports.jsonl",
-        ])
-        .expect("parse args");
-
-        assert_eq!(args.stage, Stage::PrecompileLab);
-        assert_eq!(
-            args.elf.expect("elf path").display().to_string(),
-            "crates/guests/elf/sp1_precompile_lab.elf"
-        );
+            let batch = parse(&[
+                "--input-list",
+                "inputs.json",
+                "--jsonl-out",
+                "reports.jsonl",
+            ]);
+            assert_eq!(batch.stage, stage);
+            assert_eq!(batch.input_list, Some("inputs.json".into()));
+            assert_eq!(batch.jsonl_out, Some("reports.jsonl".into()));
+        }
     }
 
     #[test]
@@ -1476,51 +1044,24 @@ mod tests {
     }
 
     #[test]
-    fn standard_sp1_proposal_requires_compressed_proof() {
-        let args = Args::try_parse_from([
-            "guest-launcher",
-            "--stage",
-            "proposal",
-            "--proof-type",
-            "sp1",
-            "--mode",
-            "prove",
-            "--proof-mode",
-            "plonk",
-            "--input",
-            "/tmp/guest-input.json",
-        ])
-        .expect("parse args");
+    fn sp1_proposals_use_compressed_and_aggregations_use_plonk_proofs() {
+        let recursion = |extra: &[&str]| {
+            let common = ["guest-launcher", "--proof-type", "sp1", "--mode", "prove"];
+            Args::try_parse_from([&common, extra].concat())
+                .expect("parse args")
+                .sp1_config()
+                .expect("SP1 config")
+                .recursion
+        };
 
-        let error = args
-            .validate_standard_guest_artifacts()
-            .expect_err("proposal proof must be compressed");
-        assert!(error.to_string().contains("--proof-mode compressed"));
-    }
-
-    #[test]
-    fn standard_sp1_aggregation_requires_plonk_proof() {
-        let args = Args::try_parse_from([
-            "guest-launcher",
-            "--stage",
-            "proposal",
-            "--proof-type",
-            "sp1",
-            "--mode",
-            "prove",
-            "--proof-mode",
-            "compressed",
-            "--aggregate",
-            "/tmp/proof.json",
-            "--output",
-            "/tmp/aggregation.json",
-        ])
-        .expect("parse args");
-
-        let error = args
-            .validate_standard_guest_artifacts()
-            .expect_err("aggregation proof must be plonk");
-        assert!(error.to_string().contains("--proof-mode plonk"));
+        assert_eq!(
+            recursion(&["--input", "input.json"]),
+            RecursionMode::Compressed
+        );
+        assert_eq!(
+            recursion(&["--aggregate", "proof.json"]),
+            RecursionMode::Plonk
+        );
     }
 
     #[test]
@@ -1578,12 +1119,9 @@ mod tests {
             (std::path::PathBuf::new(), input)
         };
 
-        let executions = execute_precompile_lab_batch_local(
-            &LightProver::new(),
-            ELF,
-            vec![input(0), input(CALLS)],
-        )
-        .expect("execute precompile lab");
+        let executions =
+            execute_lab_batch_local(&LightProver::new(), ELF, vec![input(0), input(CALLS)])
+                .expect("execute precompile lab");
         let instructions =
             |index: usize| executions[index].execution_report.total_instruction_count();
         let per_call = (instructions(1) - instructions(0)) / CALLS;
@@ -1623,12 +1161,6 @@ mod tests {
 
         assert_eq!(report.risc0_image_id.as_deref(), Some("0xabcd"));
         assert_eq!(report.risc0_input_bytes, Some(123));
-        assert!(
-            report
-                .workload_metrics
-                .iter()
-                .any(|entry| { entry.label == "risc0_input_bytes" && entry.count == 123 })
-        );
     }
 
     #[test]

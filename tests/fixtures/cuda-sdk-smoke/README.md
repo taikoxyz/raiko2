@@ -2,8 +2,7 @@
 
 These fixed programs check local SDK execution and CUDA proof generation plus local verification.
 They do not validate Taiko proposal or aggregation correctness, throughput, memory requirements,
-multi-GPU scheduling, or production readiness. Inputs are embedded in `guest-launcher`; optional
-`--input` files must match the corresponding fixed case.
+multi-GPU scheduling, or production readiness. Inputs are embedded in `guest-launcher`.
 
 From the repository root, run the CPU fixture prechecks:
 
@@ -55,10 +54,10 @@ packaged in `risc0-zkvm` 3.0.5. The assembly preserves its Apache-2.0 copyright 
 
 - `risc0-loop.bin`: 656 bytes; SHA-256 `cc7bdb6579ecf77a6bbaacb886953ac87eb36851609450aec20242395bbe67af`.
 - `risc0-loop.s`: 2236 bytes; SHA-256 `882f89d11cdba9b2add40f445d38d2fb2b0aa4aff564c08ab8a869ca4d2b21a4`.
-- Current SDK: RISC0 3.1.0; program wrapper `risc0-binfmt` 3.0.6 and
-  `risc0-zkos-v1compat` 2.2.3 (`V1COMPAT_ELF`). The raw fixture above is unchanged;
+- RISC0 SDK 3.2.0 uses `risc0-binfmt` 3.0.6 and
+  `risc0-zkos-v1compat` 2.2.3 (`V1COMPAT_ELF`). The raw fixture above is unchanged and
   the launcher constructs its wrapper with the currently pinned SDK packages.
-- Input: `risc0-loop.json`, `{"iterations":0}`; four zero bytes via `write_slice`.
+- Input: a zero loop count, passed as four zero bytes via `write_slice`.
 - Expected exit: `Halted(0)`; expected journal: empty (`0x`).
 
 The launcher wraps the raw ELF with `ProgramBinary::new(..., V1COMPAT_ELF).encode()` and computes

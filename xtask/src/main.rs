@@ -3,8 +3,6 @@ mod bench_guest;
 mod download_guest_elves;
 mod export_unzen_zk_gas_schedule;
 #[cfg(feature = "guest-tools")]
-mod latest_proposal_request;
-#[cfg(feature = "guest-tools")]
 mod register_image;
 mod release_image;
 #[cfg(any(feature = "guest-tools", feature = "tee-provider-release"))]
@@ -40,10 +38,6 @@ enum Cmd {
     /// Run guest benchmarks following the PR #9 workflow.
     #[cfg(feature = "guest-tools")]
     BenchGuest(Box<bench_guest::BenchGuestArgs>),
-
-    /// Build a legacy `/v3/proof/batch/shasta` request for the latest onchain proposal.
-    #[cfg(feature = "guest-tools")]
-    LatestProposalRequest(latest_proposal_request::LatestProposalRequestArgs),
 
     /// Build guest ELFs, build and push the runtime image.
     ReleaseImage(release_image::ReleaseImageArgs),
@@ -85,8 +79,6 @@ async fn main() -> Result<()> {
         Cmd::BuildGuest(args) => xtask_build_guest::run(&root, args),
         #[cfg(feature = "guest-tools")]
         Cmd::BenchGuest(args) => bench_guest::run(&root, *args),
-        #[cfg(feature = "guest-tools")]
-        Cmd::LatestProposalRequest(args) => latest_proposal_request::run(&root, args).await,
         Cmd::ReleaseImage(args) => release_image::run(&root, args),
         Cmd::DownloadGuestElves(args) => download_guest_elves::run(&root, args),
         #[cfg(feature = "guest-tools")]

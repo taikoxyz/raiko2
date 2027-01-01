@@ -50,8 +50,8 @@ python3 build.py
 
 The ZisK toolchain uses Rust 1.99. The locked evm2 and Reth crates declare Rust 1.100.
 `build.py` invokes `cargo +zisk` with `--ignore-rust-version` and enables `drop_guard`
-as the SP1 build does. It applies the SP1 engine patches to temporary copies of
-the locked crates and substitutes the ZisK jump table. The ZisK patch for
+as the SP1 build does. It applies the shared evm2 patch and the SP1 engine patches
+to temporary copies of the locked crates and substitutes the ZisK jump table. The ZisK patch for
 `ruint` 1.19.1 conflicts with evm2's 1.21.1 requirement, so the guest uses
 upstream `ruint`.
 

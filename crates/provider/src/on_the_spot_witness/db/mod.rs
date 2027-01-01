@@ -92,15 +92,6 @@ impl<D> PreflightDb<D> {
     pub const fn contracts(&self) -> &B256HashMap<Bytes> {
         &self.contracts
     }
-
-    /// Returns all accessed accounts together with the storage keys queried for each account.
-    #[must_use]
-    pub fn accessed_storage_keys(&self) -> AddressMap<Vec<B256>> {
-        self.accounts
-            .iter()
-            .map(|(address, keys)| (*address, keys.iter().copied().collect()))
-            .collect()
-    }
 }
 
 impl<N: Network, P: Provider<N>> PreflightDb<ProviderDb<N, P>> {

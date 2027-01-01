@@ -61,15 +61,13 @@ pub(crate) fn build_provider(
     config: &Config,
     pair: &ResolvedNetworkPair,
 ) -> Result<NetworkProvider> {
-    let rpc_config = config.rpc.provider_client_config();
     NetworkProvider::new_pair_with_l2_provider_kind_and_chain_specs_and_config(
         &pair.l1_rpc,
         &pair.l2_rpc,
         pair.l2_provider,
-        Some(pair.l1_spec.clone()),
         Some(pair.l2_spec.clone()),
         Some(&pair.l2_witness_rpc),
-        &rpc_config,
+        &config.rpc.client,
     )
     .map_err(|e| anyhow::anyhow!(e))
 }
@@ -137,10 +135,12 @@ pub(crate) fn sp1_prover_config(config: &Config) -> raiko2_prover::sp1::Sp1Confi
 pub(crate) const fn remote_sgx_prover_config(
     base_url: String,
     timeout_ms: u64,
+    tls: raiko2_prover::gaiko2::Gaiko2TlsConfig,
 ) -> raiko2_prover::gaiko2::Gaiko2Config {
     raiko2_prover::gaiko2::Gaiko2Config {
         base_url,
         timeout_ms,
+        tls,
     }
 }
 
@@ -154,6 +154,21 @@ mod tests {
     use raiko2_provider::L2ProviderKind;
     use raiko2_queue::RetryPolicy;
     use std::time::Duration;
+
+    #[test]
+    fn remote_sgx_config_preserves_tls_paths() {
+        let tls = raiko2_prover::gaiko2::Gaiko2TlsConfig {
+            client_certificate_path: Some("/run/secrets/client.crt".into()),
+            client_private_key_path: Some("/run/secrets/client.key".into()),
+            server_ca_certificate_path: Some("/run/secrets/server-ca.crt".into()),
+        };
+        let config = super::remote_sgx_prover_config(
+            "https://sgx.example.test".to_string(),
+            300_000,
+            tls.clone(),
+        );
+        assert_eq!(config.tls, tls);
+    }
 
     fn resolved_pair(network: &str, l1_network: &str) -> ResolvedNetworkPair {
         let specs = SupportedChainSpecs::default();

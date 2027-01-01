@@ -93,10 +93,6 @@ pub(crate) struct BenchGuestArgs {
     #[arg(long)]
     pub(crate) graffiti: Option<String>,
 
-    /// Validate the guest input after preflight.
-    #[arg(long)]
-    pub(crate) validate: bool,
-
     /// Pretty-print the generated JSON input.
     #[arg(long)]
     pub(crate) pretty: bool,
@@ -115,10 +111,6 @@ pub(crate) struct BenchGuestArgs {
     /// Execution mode.
     #[arg(long, default_value = "execute")]
     pub(crate) mode: String,
-
-    /// Proof mode when generating proofs (only used when `--mode=prove`).
-    #[arg(long, default_value = "plonk")]
-    pub(crate) proof_mode: String,
 
     /// Warmup runs (not included in summary).
     #[arg(long, default_value_t = 0)]
@@ -274,8 +266,6 @@ pub(crate) fn run(root: &Path, args: BenchGuestArgs) -> Result<()> {
 
     let mode = args.mode.trim();
     ensure!(!mode.is_empty(), "--mode must not be empty");
-    let proof_mode = args.proof_mode.trim();
-    ensure!(!proof_mode.is_empty(), "--proof-mode must not be empty");
 
     let mut all_reports = Vec::new();
     let mut case_reports = Vec::with_capacity(cases.len());
@@ -293,7 +283,6 @@ pub(crate) fn run(root: &Path, args: BenchGuestArgs) -> Result<()> {
             case_index,
             case,
             mode,
-            proof_mode,
             args.warmup,
             args.repeat,
         )?;
@@ -316,7 +305,6 @@ pub(crate) fn run(root: &Path, args: BenchGuestArgs) -> Result<()> {
         let report = build_bench_report(
             "sp1".to_string(),
             mode.to_string(),
-            proof_mode.to_string(),
             input_label,
             built_guest,
             built_guest.then(|| sp1_docker_tag.clone()),
@@ -341,7 +329,6 @@ pub(crate) fn run(root: &Path, args: BenchGuestArgs) -> Result<()> {
 fn build_bench_report(
     backend: String,
     mode: String,
-    proof_mode: String,
     input: String,
     built_guest: bool,
     sp1_docker_tag: Option<String>,
@@ -355,7 +342,7 @@ fn build_bench_report(
         backend,
         stage: "proposal".to_string(),
         mode,
-        proof_mode,
+        proof_mode: "compressed".to_string(),
         input,
         built_guest,
         sp1_docker_tag,
@@ -463,7 +450,6 @@ fn run_bench_case(
     case_index: usize,
     case: &PreparedBenchCase,
     mode: &str,
-    proof_mode: &str,
     warmup: usize,
     repeat: usize,
 ) -> Result<Vec<LauncherReport>> {
@@ -479,7 +465,6 @@ fn run_bench_case(
             &case.input_path,
             &case.proof_type,
             mode,
-            proof_mode,
             &result_path,
         )?;
         if i >= warmup {
@@ -622,9 +607,6 @@ fn build_preflight_command(root: &Path, args: &BenchGuestArgs, output: &Path) ->
         .arg("-o")
         .arg(output);
 
-    if args.validate {
-        cmd.arg("--validate");
-    }
     if args.pretty {
         cmd.arg("--pretty");
     }
@@ -665,7 +647,6 @@ fn run_guest_launcher(
     input: &Path,
     proof_type: &str,
     mode: &str,
-    proof_mode: &str,
     json_out: &Path,
 ) -> Result<()> {
     println!("[INFO] Running guest-launcher ({mode})");
@@ -676,8 +657,6 @@ fn run_guest_launcher(
         .arg(proof_type)
         .arg("--mode")
         .arg(mode)
-        .arg("--proof-mode")
-        .arg(proof_mode)
         .arg("--json-out")
         .arg(json_out);
     let status = cmd
@@ -985,12 +964,10 @@ mod tests {
             proof_type: "sp1".to_string(),
             prover: None,
             graffiti: None,
-            validate: false,
             pretty: true,
             skip_build_guest: true,
             sp1_docker_tag: None,
             mode: "execute".to_string(),
-            proof_mode: "plonk".to_string(),
             warmup: 0,
             repeat: 1,
             json_out: None,
@@ -1040,7 +1017,6 @@ mod tests {
         let report = build_bench_report(
             "sp1".to_string(),
             "execute".to_string(),
-            "compressed".to_string(),
             "suite.json".to_string(),
             true,
             None,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::artifact_store::tests::publish;
 use alloy_primitives::B256;
 use raiko2_pipeline::PipelineKey;
 use raiko2_pipeline::forks::shasta::preflight_cache::{
@@ -31,10 +32,7 @@ struct FakeGcsTransport {
     objects: Mutex<BTreeMap<String, GcsObject>>,
     next_generation: Mutex<i64>,
     delete_failure: AtomicU8,
-    deleted_names: Mutex<Vec<String>>,
-    remove_first_listed_object: AtomicBool,
     list_page_size: AtomicUsize,
-    list_failure: AtomicBool,
     active_deletes: AtomicUsize,
     max_active_deletes: AtomicUsize,
     block_next_delete: AtomicBool,
@@ -49,10 +47,7 @@ impl Default for FakeGcsTransport {
             objects: Mutex::new(BTreeMap::new()),
             next_generation: Mutex::new(0),
             delete_failure: AtomicU8::new(0),
-            deleted_names: Mutex::new(Vec::new()),
-            remove_first_listed_object: AtomicBool::new(false),
             list_page_size: AtomicUsize::new(usize::MAX),
-            list_failure: AtomicBool::new(false),
             active_deletes: AtomicUsize::new(0),
             max_active_deletes: AtomicUsize::new(0),
             block_next_delete: AtomicBool::new(false),
@@ -112,26 +107,9 @@ impl FakeGcsTransport {
         Ok(())
     }
 
-    fn deleted_names(&self) -> Result<Vec<String>> {
-        Ok(self
-            .deleted_names
-            .lock()
-            .map_err(|_| anyhow::anyhow!("fake deleted-name lock poisoned"))?
-            .clone())
-    }
-
-    fn remove_first_listed_object_on_next_list(&self) {
-        self.remove_first_listed_object
-            .store(true, Ordering::SeqCst);
-    }
-
     fn set_list_page_size(&self, page_size: usize) {
         self.list_page_size
             .store(page_size.max(1), Ordering::SeqCst);
-    }
-
-    fn fail_next_list(&self) {
-        self.list_failure.store(true, Ordering::SeqCst);
     }
 
     fn max_active_deletes(&self) -> usize {
@@ -176,10 +154,7 @@ impl GcsTransport for FakeGcsTransport {
         prefix: &str,
         page_token: Option<&str>,
     ) -> Result<GcsObjectPage> {
-        if self.list_failure.swap(false, Ordering::SeqCst) {
-            anyhow::bail!("injected GCS list failure");
-        }
-        let mut objects = self
+        let objects = self
             .objects
             .lock()
             .map_err(|_| anyhow::anyhow!("fake object lock poisoned"))?;
@@ -197,13 +172,6 @@ impl GcsTransport for FakeGcsTransport {
             .get(page_size)
             .map(|_| listed[page_size - 1].name.clone());
         let listed = listed.into_iter().take(page_size).collect::<Vec<_>>();
-        if self
-            .remove_first_listed_object
-            .swap(false, Ordering::SeqCst)
-            && let Some(object) = listed.first()
-        {
-            objects.remove(&object.name);
-        }
         Ok(GcsObjectPage {
             objects: listed,
             next_page_token,
@@ -286,11 +254,6 @@ impl GcsTransport for FakeGcsTransport {
             "fake GCS generation precondition failed"
         );
         objects.remove(name);
-        drop(objects);
-        self.deleted_names
-            .lock()
-            .map_err(|_| anyhow::anyhow!("fake deleted-name lock poisoned"))?
-            .push(name.to_string());
         if failure == 2 {
             anyhow::bail!("injected GCS delete failure after commit");
         }
@@ -702,12 +665,7 @@ async fn same_hash_publication_repairs_missing_content_through_gcs_seam() -> Res
     let store = store(Arc::clone(&transport))?;
     let key = key();
     let proof = br#"{"proof":"0x01"}"#;
-    let first = store
-        .put_if_absent(&key, proof)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let first = publish(&store, &key, proof).await?;
 
     transport.remove(&store.content_name(&key, &first.content_hash))?;
     let repaired = store.put_if_absent(&key, proof).await?;
@@ -720,8 +678,7 @@ async fn same_hash_publication_repairs_missing_content_through_gcs_seam() -> Res
 #[tokio::test]
 async fn etna_review_exact_repost_repairs_content_behind_current_manifest() -> Result<()> {
     use crate::{RuntimeManager, TaskRegistration};
-    use alloy_primitives::{B256, Bytes};
-    use raiko2_pipeline::forks::etna::{ETNA_INPUT_REF_PREFIX, EtnaHostRequest};
+    use raiko2_pipeline::forks::etna::ETNA_INPUT_REF_PREFIX;
     use serde_json::json;
 
     let transport = Arc::new(FakeGcsTransport::default());
@@ -735,34 +692,7 @@ async fn etna_review_exact_repost_repairs_content_behind_current_manifest() -> R
         route: pipeline_key.route(),
         proof_ref: format!("{ETNA_INPUT_REF_PREFIX}{}", "11".repeat(32)),
     };
-    let hash = B256::repeat_byte(0x22);
-    let mut job: EtnaHostRequest = serde_json::from_value(json!({
-        "schema": "raiko2-etna-host-request-v1",
-        "statement": {
-            "l1_chain_id": "0x7e7e",
-            "l2_chain_id": "0x28c59",
-            "inbox": "0x3333333333333333333333333333333333333333",
-            "generation": "0x0",
-            "parent_hash": hash,
-            "parent_comet_hash": hash,
-            "config_hash": hash,
-            "input": {
-                "parent_height": "0x1",
-                "last_height": "0x2",
-                "last_block_hash": hash,
-                "last_comet_hash": hash,
-                "last_state_root": hash,
-                "l1_reference_block_number": "0x3",
-            },
-            "l1_reference_block_hash": hash,
-            "blob_hashes": [hash],
-            "cut_leaves": [],
-        },
-        "original_blobs": [Bytes::from(vec![0; 131_072])],
-        "expected_statement_hash": hash,
-    }))?;
-    job.expected_statement_hash = job.statement.as_statement().try_digest()?;
-    let bytes = serde_json::to_vec(&job)?;
+    let bytes = crate::tests::etna_input_bytes(0x22)?;
     let root = runtime
         .register_task(TaskRegistration {
             task_id: "etna-review-root".to_owned(),
@@ -858,12 +788,7 @@ async fn different_hash_conflicts_with_dangling_manifest_through_gcs_seam() -> R
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let first = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let first = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.remove(&store.content_name(&key, &first.content_hash))?;
 
     let conflict = store.put_if_absent(&key, br#"{"proof":"0x02"}"#).await?;
@@ -886,12 +811,7 @@ async fn descriptor_survives_missing_content_through_gcs_seam() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let first = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let first = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.remove(&store.content_name(&key, &first.content_hash))?;
 
     assert_eq!(store.get_descriptor(&key).await?, Some(first.descriptor()));
@@ -903,12 +823,7 @@ async fn proof_read_rejects_manifest_with_missing_content() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let object = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let object = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.remove(&store.content_name(&key, &object.content_hash))?;
 
     let error = store
@@ -928,12 +843,7 @@ async fn proof_read_rejects_corrupted_content() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let object = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let object = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.replace_bytes(
         &store.content_name(&key, &object.content_hash),
         br#"{"proof":"corrupt"}"#,
@@ -957,23 +867,13 @@ async fn exact_delete_allows_identical_republication() -> Result<()> {
     let store = store(transport)?;
     let key = key();
     let proof = br#"{"proof":"0x01"}"#;
-    let first = store
-        .put_if_absent(&key, proof)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let first = publish(&store, &key, proof).await?;
 
     assert_eq!(
         store.delete_exact(&key, &first.descriptor()).await?,
         ExactDeleteResult::Removed
     );
-    let second = store
-        .put_if_absent(&key, proof)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let second = publish(&store, &key, proof).await?;
 
     assert_ne!(first.generation, second.generation);
     assert_eq!(
@@ -997,12 +897,7 @@ async fn delete_reports_removed_then_missing_through_gcs_seam() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let object = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let object = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
 
     assert_eq!(
         store.delete_exact(&key, &object.descriptor()).await?,
@@ -1020,12 +915,7 @@ async fn exact_delete_recovers_commit_then_error_by_readback() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let object = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let object = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.delete_failure.store(2, Ordering::SeqCst);
 
     assert_eq!(
@@ -1041,12 +931,7 @@ async fn exact_delete_retries_failure_before_commit() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let key = key();
-    let object = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
+    let object = publish(&store, &key, br#"{"proof":"0x01"}"#).await?;
     transport.delete_failure.store(1, Ordering::SeqCst);
 
     let error = store
@@ -1094,33 +979,23 @@ async fn proof_startup_cleanup_keeps_preflight_and_immutable_content() -> Result
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let proof_key = key();
-    let proof = store
-        .put_if_absent(&proof_key, b"proof")
-        .await?
-        .try_object()
-        .expect("proof publication")
-        .clone();
+    let proof = publish(&store, &proof_key, b"proof").await?;
     let preflight_key = canonical_preflight_key();
     store
         .put_canonical_preflight_if_absent(&preflight_key, b"preflight")
         .await?;
     store.store_runtime_state(b"runtime", None).await?;
+    let sibling_manifest = format!(
+        "{}-other/proofs/proof/manifest.manifest.json",
+        store.scope_prefix()
+    );
+    transport.create(&sibling_manifest, b"sibling").await?;
 
     let report = store
-        .cleanup_before_start(StartupCleanupMask::PROOF)
+        .cleanup_before_start(StartupCleanupScope::Proof)
         .await?;
-
-    let proof_report = report
-        .scope(StartupCleanupScope::Proof)
-        .expect("proof cleanup report");
-    assert_eq!(
-        (
-            proof_report.matched,
-            proof_report.removed,
-            proof_report.failed
-        ),
-        (2, 2, 0)
-    );
+    assert_eq!((report.matched, report.removed, report.failed), (2, 2, 0));
+    assert!(transport.contains(&sibling_manifest)?);
     assert!(store.load_runtime_state().await?.is_none());
     assert!(store.get_descriptor(&proof_key).await?.is_none());
     assert!(
@@ -1139,12 +1014,7 @@ async fn preflight_startup_cleanup_keeps_runtime_and_proof() -> Result<()> {
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let proof_key = key();
-    let proof = store
-        .put_if_absent(&proof_key, b"proof")
-        .await?
-        .try_object()
-        .expect("proof publication")
-        .clone();
+    let proof = publish(&store, &proof_key, b"proof").await?;
     let preflight_key = canonical_preflight_key();
     store
         .put_canonical_preflight_if_absent(&preflight_key, b"preflight")
@@ -1165,20 +1035,9 @@ async fn preflight_startup_cleanup_keeps_runtime_and_proof() -> Result<()> {
     store.store_runtime_state(b"runtime", None).await?;
 
     let report = store
-        .cleanup_before_start(StartupCleanupMask::PREFLIGHT)
+        .cleanup_before_start(StartupCleanupScope::Preflight)
         .await?;
-
-    let preflight_report = report
-        .scope(StartupCleanupScope::Preflight)
-        .expect("preflight cleanup report");
-    assert_eq!(
-        (
-            preflight_report.matched,
-            preflight_report.removed,
-            preflight_report.failed
-        ),
-        (3, 3, 0)
-    );
+    assert_eq!((report.matched, report.removed, report.failed), (3, 3, 0));
     assert!(store.load_runtime_state().await?.is_some());
     assert_eq!(
         store.get_descriptor(&proof_key).await?,
@@ -1216,13 +1075,9 @@ async fn startup_cleanup_paginates_and_bounds_manifest_deletes() -> Result<()> {
     ));
 
     let report = store
-        .cleanup_before_start(StartupCleanupMask::PROOF)
+        .cleanup_before_start(StartupCleanupScope::Proof)
         .await?;
-
-    let proof_report = report
-        .scope(StartupCleanupScope::Proof)
-        .expect("proof cleanup report");
-    assert_eq!((proof_report.matched, proof_report.removed), (130, 130));
+    assert_eq!((report.matched, report.removed), (130, 130));
     assert!(transport.max_active_deletes() > 1);
     assert!(
         transport.max_active_deletes() <= STARTUP_CLEANUP_DELETE_CONCURRENCY,
@@ -1242,7 +1097,7 @@ async fn proof_startup_cleanup_stops_before_manifests_when_runtime_delete_fails(
     transport.delete_failure.store(1, Ordering::SeqCst);
 
     let error = store
-        .cleanup_before_start(StartupCleanupMask::PROOF)
+        .cleanup_before_start(StartupCleanupScope::Proof)
         .await
         .expect_err("runtime-state deletion failure must abort cleanup");
 
@@ -1251,15 +1106,9 @@ async fn proof_startup_cleanup_stops_before_manifests_when_runtime_delete_fails(
     assert!(transport.contains(&store.manifest_name(&proof_key))?);
 
     let report = store
-        .cleanup_before_start(StartupCleanupMask::PROOF)
+        .cleanup_before_start(StartupCleanupScope::Proof)
         .await?;
-    assert_eq!(
-        report
-            .scope(StartupCleanupScope::Proof)
-            .expect("proof report")
-            .removed,
-        2
-    );
+    assert_eq!(report.removed, 2);
     Ok(())
 }
 
@@ -1268,187 +1117,19 @@ async fn startup_cleanup_retry_is_idempotent_after_unknown_delete_outcome() -> R
     let transport = Arc::new(FakeGcsTransport::default());
     let store = store(Arc::clone(&transport))?;
     let proof_key = key();
-    let proof = store
-        .put_if_absent(&proof_key, b"proof")
-        .await?
-        .try_object()
-        .expect("proof publication")
-        .clone();
+    let proof = publish(&store, &proof_key, b"proof").await?;
     transport.delete_failure.store(2, Ordering::SeqCst);
 
     store
-        .cleanup_before_start(StartupCleanupMask::PROOF)
+        .cleanup_before_start(StartupCleanupScope::Proof)
         .await
         .expect_err("unknown manifest delete outcome must abort cleanup");
     assert!(!transport.contains(&store.manifest_name(&proof_key))?);
     assert!(transport.contains(&store.content_name(&proof_key, &proof.content_hash))?);
 
     let report = store
-        .cleanup_before_start(StartupCleanupMask::PROOF)
+        .cleanup_before_start(StartupCleanupScope::Proof)
         .await?;
-    let proof_report = report
-        .scope(StartupCleanupScope::Proof)
-        .expect("proof cleanup report");
-    assert_eq!((proof_report.matched, proof_report.removed), (0, 0));
-    Ok(())
-}
-
-#[tokio::test]
-async fn all_startup_cleanup_removes_proof_and_preflight_scopes_in_order() -> Result<()> {
-    let transport = Arc::new(FakeGcsTransport::default());
-    let store = store(Arc::clone(&transport))?;
-    let proof_key = key();
-    store.put_if_absent(&proof_key, b"proof").await?;
-    let preflight_key = canonical_preflight_key();
-    store
-        .put_canonical_preflight_if_absent(&preflight_key, b"preflight")
-        .await?;
-    store.store_runtime_state(b"runtime", None).await?;
-
-    let report = store.cleanup_before_start(StartupCleanupMask::ALL).await?;
-
-    assert_eq!(
-        report
-            .scopes
-            .iter()
-            .map(|entry| entry.scope)
-            .collect::<Vec<_>>(),
-        vec![StartupCleanupScope::Proof, StartupCleanupScope::Preflight]
-    );
-    assert!(!transport.contains(&store.runtime_state_name())?);
-    assert!(!transport.contains(&store.manifest_name(&proof_key))?);
-    assert!(!transport.contains(&store.canonical_preflight_object_name(&preflight_key)?)?);
-    Ok(())
-}
-
-#[tokio::test]
-async fn namespace_reset_removes_only_the_configured_scope() -> Result<()> {
-    let transport = Arc::new(FakeGcsTransport::default());
-    let store = store(Arc::clone(&transport))?;
-    let key = key();
-    let proof = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
-    assert!(matches!(
-        store.store_runtime_state(b"runtime", None).await?,
-        RuntimeStateWriteResult::Stored { .. }
-    ));
-    let live_key = ProofArtifactKey {
-        proof_ref: "proposal-live".to_string(),
-        ..key.clone()
-    };
-    let live_proof = store
-        .put_if_absent(&live_key, br#"{"proof":"0x02"}"#)
-        .await?
-        .try_object()
-        .expect("live proof publication should materialize content")
-        .clone();
-    let sibling = format!("{}-other/sentinel", store.scope_prefix());
-    assert!(matches!(
-        transport.create(&sibling, b"sibling").await?,
-        GcsCreateResult::Created(_)
-    ));
-
-    assert_eq!(store.reset_namespace().await?, 5);
-    assert!(!transport.contains(&store.content_name(&key, &proof.content_hash))?);
-    assert!(!transport.contains(&store.runtime_state_name())?);
-    assert!(!transport.contains(&store.content_name(&live_key, &live_proof.content_hash))?);
-    assert!(!transport.contains(&store.manifest_name(&live_key))?);
-    assert!(transport.contains(&sibling)?);
-
-    let deleted = transport.deleted_names()?;
-    let runtime_state_index = deleted
-        .iter()
-        .position(|name| name == &store.runtime_state_name())
-        .expect("runtime state must be deleted");
-    let manifest_index = deleted
-        .iter()
-        .position(|name| name == &store.manifest_name(&live_key))
-        .expect("live manifest must be deleted");
-    let content_index = deleted
-        .iter()
-        .position(|name| name == &store.content_name(&live_key, &live_proof.content_hash))
-        .expect("live content must be deleted");
-    assert!(runtime_state_index < manifest_index);
-    assert!(manifest_index < content_index);
-    Ok(())
-}
-
-#[tokio::test]
-async fn namespace_reset_accepts_objects_removed_after_listing() -> Result<()> {
-    let transport = Arc::new(FakeGcsTransport::default());
-    let store = store(Arc::clone(&transport))?;
-    assert!(matches!(
-        store.store_runtime_state(b"runtime", None).await?,
-        RuntimeStateWriteResult::Stored { .. }
-    ));
-    transport.remove_first_listed_object_on_next_list();
-
-    assert_eq!(store.reset_namespace().await?, 1);
-    assert!(!transport.contains(&store.runtime_state_name())?);
-    Ok(())
-}
-
-#[tokio::test]
-async fn namespace_reset_paginates_current_objects() -> Result<()> {
-    let transport = Arc::new(FakeGcsTransport::default());
-    transport.set_list_page_size(1);
-    let store = store(Arc::clone(&transport))?;
-    let key = key();
-    let proof = store
-        .put_if_absent(&key, br#"{"proof":"0x01"}"#)
-        .await?
-        .try_object()
-        .expect("proof publication should materialize content")
-        .clone();
-    assert!(matches!(
-        store.store_runtime_state(b"runtime", None).await?,
-        RuntimeStateWriteResult::Stored { .. }
-    ));
-
-    assert_eq!(store.reset_namespace().await?, 3);
-    assert!(!transport.contains(&store.runtime_state_name())?);
-    assert!(!transport.contains(&store.manifest_name(&key))?);
-    assert!(!transport.contains(&store.content_name(&key, &proof.content_hash))?);
-    Ok(())
-}
-
-#[tokio::test]
-async fn namespace_reset_reports_list_failures() -> Result<()> {
-    let transport = Arc::new(FakeGcsTransport::default());
-    let store = store(Arc::clone(&transport))?;
-    transport.fail_next_list();
-
-    let error = store
-        .reset_namespace()
-        .await
-        .expect_err("namespace reset must stop on a list failure");
-    assert!(error.to_string().contains("injected GCS list failure"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn namespace_reset_reports_delete_failures() -> Result<()> {
-    let transport = Arc::new(FakeGcsTransport::default());
-    let store = store(Arc::clone(&transport))?;
-    assert!(matches!(
-        store.store_runtime_state(b"runtime", None).await?,
-        RuntimeStateWriteResult::Stored { .. }
-    ));
-    transport.delete_failure.store(1, Ordering::SeqCst);
-
-    let error = store
-        .reset_namespace()
-        .await
-        .expect_err("namespace reset must stop on a delete failure");
-    assert!(
-        error
-            .to_string()
-            .contains("failed to delete GCS runtime namespace object")
-    );
-    assert!(transport.contains(&store.runtime_state_name())?);
+    assert_eq!((report.matched, report.removed), (0, 0));
     Ok(())
 }

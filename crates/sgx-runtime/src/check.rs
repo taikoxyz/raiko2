@@ -1,9 +1,9 @@
 //! Validation helpers for SGX lifecycle state.
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 
 use crate::{
-    bootstrap::load_bootstrap_data,
+    bootstrap::{BootstrapData, load_bootstrap_data, public_key, public_key_to_address},
     config::{GlobalOpts, RuntimeMode},
     tee::{GramineProvider, TeeProvider},
 };
@@ -13,27 +13,31 @@ use crate::{
 /// # Errors
 ///
 /// Returns an error for an alternate Tee secrets path or when `tee` mode bootstrap metadata
-/// or the SGX private key cannot be loaded.
+/// or the SGX private key cannot be loaded or do not belong together.
 /// `native` mode succeeds without SGX lifecycle files.
 pub fn check(opts: &GlobalOpts) -> Result<()> {
     opts.validate()?;
     match opts.mode {
         RuntimeMode::Tee => {
-            let provider = GramineProvider::new();
-            let _ = load_bootstrap_data(&opts.config_dir)?;
-            check_with_provider(&provider)
+            let metadata = load_bootstrap_data(&opts.config_dir)?;
+            check_with_provider(&GramineProvider::new(), &metadata)
         }
         RuntimeMode::Native => Ok(()),
     }
 }
 
-/// Validate that the SGX private key has been bootstrapped and can be read.
+/// Validate that the SGX private key can be read and is the one that the metadata describes.
 ///
 /// # Errors
 ///
-/// Returns an error when the private key has not been bootstrapped or cannot be decoded.
-pub fn check_with_provider<P: TeeProvider>(provider: &P) -> Result<()> {
-    let _ = provider.load_private_key()?;
+/// Returns an error when the private key cannot be loaded or has another instance address.
+pub fn check_with_provider<P: TeeProvider>(provider: &P, metadata: &BootstrapData) -> Result<()> {
+    let address = public_key_to_address(&public_key(&provider.load_private_key()?));
+    ensure!(
+        address == metadata.new_instance,
+        "the private key belongs to instance {address}, but bootstrap.json describes {}",
+        metadata.new_instance
+    );
     Ok(())
 }
 
@@ -46,6 +50,7 @@ mod tests {
 
     use super::{check, check_with_provider};
     use crate::{
+        bootstrap::{BootstrapData, public_key, public_key_to_address},
         config::{GlobalOpts, RuntimeMode},
         tee::TeeProvider,
     };
@@ -84,13 +89,22 @@ mod tests {
 
     #[test]
     fn check_fails_when_private_key_is_missing() {
-        let err = check_with_provider(&FailingProvider).expect_err("missing bootstrap");
+        let err = check_with_provider(&FailingProvider, &BootstrapData::default())
+            .expect_err("missing bootstrap");
         assert!(err.to_string().contains("missing bootstrap key"));
     }
 
     #[test]
-    fn check_passes_when_private_key_is_readable() {
-        check_with_provider(&OkProvider).expect("check ok");
+    fn check_requires_the_key_that_the_metadata_describes() {
+        let key = OkProvider.load_private_key().expect("test key");
+        let mut metadata = BootstrapData {
+            new_instance: public_key_to_address(&public_key(&key)),
+            ..BootstrapData::default()
+        };
+        check_with_provider(&OkProvider, &metadata).expect("matching key");
+
+        metadata.new_instance = Address::repeat_byte(1);
+        check_with_provider(&OkProvider, &metadata).expect_err("key of another instance");
     }
 
     fn temp_dir(name: &str) -> PathBuf {

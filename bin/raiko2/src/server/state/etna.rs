@@ -1,12 +1,12 @@
 use super::{PairPipelineRegistration, RuntimeObserver, setup};
 use crate::config::{EtnaProverConfig, ResolvedNetworkPair, RpcConfig};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use raiko2_engine::Engine;
 use raiko2_pipeline::PipelineKey;
 use raiko2_primitives::ProofType;
 use raiko2_prover::{
     etna::{EtnaProver, EtnaSpec},
-    gaiko2::{Gaiko2Config, Gaiko2Prover},
+    gaiko2::Gaiko2Prover,
 };
 use raiko2_provider::{
     NetworkProvider,
@@ -19,8 +19,9 @@ fn build_spec(
     rpc: &RpcConfig,
     pair: &ResolvedNetworkPair,
     config: &EtnaProverConfig,
+    client: Gaiko2Prover,
 ) -> Result<EtnaSpec> {
-    let rpc = rpc.provider_client_config();
+    let rpc = &rpc.client;
     let timeout = Duration::from_millis(rpc.timeout_ms);
     let response_bytes = config.max_rpc_response_bytes;
     Ok(EtnaSpec {
@@ -28,7 +29,7 @@ fn build_spec(
             &pair.l1_rpc,
             &pair.l2_rpc,
             &pair.l2_witness_rpc,
-            &rpc,
+            rpc,
             response_bytes,
         )?,
         comet: Box::new(EtnaCometProvider::new(
@@ -47,13 +48,7 @@ fn build_spec(
         l1_genesis_hash: config.l1_genesis_hash(),
         prepare_timeout: Duration::from_millis(config.prepare_timeout_ms),
         prover: EtnaProver {
-            client: Gaiko2Prover::new_for_proof_type(
-                &Gaiko2Config {
-                    base_url: config.sgx_url.to_string(),
-                    timeout_ms: config.sgx_timeout_ms,
-                },
-                ProofType::Sgx,
-            )?,
+            client,
             max_blocks: config.max_blocks,
         },
     })
@@ -64,7 +59,12 @@ pub(super) fn build_engine(
     config: &EtnaProverConfig,
 ) -> Result<Engine<EtnaSpec>> {
     let pair = registration.pair;
-    let spec = build_spec(&registration.config.rpc, pair, config)?;
+    let client = registration
+        .remote_clients
+        .get(&PipelineKey::EtnaSgx)
+        .context("missing Etna SGX client")?
+        .clone();
+    let spec = build_spec(&registration.config.rpc, pair, config, client)?;
     let context = setup::build_context(registration.config, pair, ProofType::Sgx)?;
     let scheduler = registration.scheduler_config.clone();
     Ok(Engine::with_store_scheduler_config_and_observer(
@@ -108,7 +108,15 @@ mod tests {
             "comet_rpc": "http://127.0.0.1:12348"
         }))?;
 
-        let spec = build_spec(&rpc, &pair, &config)?;
+        let client = Gaiko2Prover::new_for_proof_type(
+            &setup::remote_sgx_prover_config(
+                config.sgx_url.to_string(),
+                config.sgx_timeout_ms,
+                config.sgx_tls.clone(),
+            ),
+            ProofType::Sgx,
+        )?;
+        let spec = build_spec(&rpc, &pair, &config, client)?;
         assert_eq!(spec.l1_genesis_hash, genesis);
         assert_eq!(
             spec.etna_policy_hash(),

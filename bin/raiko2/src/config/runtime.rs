@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use raiko2_runtime::{StartupCleanupMask, validate_scope_component};
+use raiko2_runtime::{StartupCleanupScope, validate_scope_component};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::collections::HashSet;
 
@@ -9,13 +9,6 @@ pub enum RuntimeStoreBackend {
     #[default]
     Memory,
     Gcs,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum StartupCleanupScope {
-    Proof,
-    Preflight,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -94,7 +87,6 @@ impl RuntimeConfig {
         if self.cleanup_batch_size == 0 || self.cleanup_batch_size > 1024 {
             bail!("runtime.cleanup_batch_size must be between 1 and 1024");
         }
-        self.startup_cleanup_mask()?;
         match self.store.backend {
             RuntimeStoreBackend::Memory => {
                 if self.store.bucket.is_some() {
@@ -128,22 +120,6 @@ impl RuntimeConfig {
             }
         }
         Ok(())
-    }
-
-    pub fn startup_cleanup_mask(&self) -> Result<StartupCleanupMask> {
-        let mut seen = HashSet::new();
-        let mut mask = StartupCleanupMask::NONE;
-        for scope in &self.startup_cleanup {
-            if !seen.insert(*scope) {
-                bail!("runtime.startup_cleanup contains duplicate scope {scope:?}");
-            }
-            mask = mask
-                | match scope {
-                    StartupCleanupScope::Proof => StartupCleanupMask::PROOF,
-                    StartupCleanupScope::Preflight => StartupCleanupMask::PREFLIGHT,
-                };
-        }
-        Ok(mask)
     }
 }
 
@@ -295,10 +271,6 @@ mod tests {
         .expect("runtime config without startup cleanup parses");
 
         assert!(config.startup_cleanup.is_empty());
-        assert_eq!(
-            config.startup_cleanup_mask().expect("cleanup mask"),
-            StartupCleanupMask::NONE
-        );
     }
 
     #[test]
@@ -427,8 +399,8 @@ mod tests {
         .expect("startup cleanup scopes parse");
 
         assert_eq!(
-            config.startup_cleanup_mask().expect("cleanup mask"),
-            StartupCleanupMask::ALL
+            config.startup_cleanup,
+            [StartupCleanupScope::Proof, StartupCleanupScope::Preflight]
         );
         let encoded = toml::to_string(&config).expect("serialize runtime config");
         assert!(encoded.contains("startup_cleanup = [\"proof\", \"preflight\"]"));

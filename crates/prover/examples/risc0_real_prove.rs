@@ -14,7 +14,6 @@ use raiko2_prover::{
 use risc0_zkvm::{ExecutorEnv, local_executor};
 
 const MILLION_CYCLES: u64 = 1_000_000;
-const QUOTED_MCYCLES_LIMIT: u32 = 6_000;
 
 fn evaluated_mcycles(
     input: &GuestInput,
@@ -79,15 +78,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|err| format!("write proof json to {output_path}: {err}"))?;
 
     println!("evaluated_mcycles={evaluated_mcycles}");
-    println!("quoted_mcycles_limit={QUOTED_MCYCLES_LIMIT}");
-    println!(
-        "within_6000m_limit={}",
-        if evaluated_mcycles <= QUOTED_MCYCLES_LIMIT {
-            "true"
-        } else {
-            "false"
-        }
-    );
     println!("dry_run_elapsed_ms={}", evaluated_elapsed.as_millis());
     println!("prove_elapsed_ms={}", prove_elapsed.as_millis());
     println!(

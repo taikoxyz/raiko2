@@ -102,7 +102,6 @@ async fn main() -> Result<()> {
     let provider = NetworkProvider::new_pair_with_chain_specs_and_config(
         &args.rpc_url,
         &args.rpc_url,
-        None,
         Some(chain_spec.clone()),
         None,
         &raiko2_provider::RpcClientConfig::default(),

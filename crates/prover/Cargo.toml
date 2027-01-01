@@ -14,8 +14,6 @@ raiko2-guest-common = { workspace = true, features = ["etna-wire"] }
 raiko2-primitives = { workspace = true, default-features = false, features = ["kzg-host"] }
 raiko2-primitives-shasta.workspace = true
 raiko2-protocol-shasta.workspace = true
-raiko2-protocol.workspace = true
-raiko2-protocol-etna.workspace = true
 raiko2-pipeline = { path = "../pipeline", default-features = false }
 raiko2-remote-protocol = { path = "../remote-protocol" }
 raiko2-remote-poller.workspace = true
@@ -25,7 +23,8 @@ serde_json.workspace = true
 tracing.workspace = true
 bincode.workspace = true
 async-trait.workspace = true
-reqwest.workspace = true
+# Enable the reqwest Rustls provider fallback for hosts that never initialize GCS.
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
 tokio.workspace = true
 hex.workspace = true
 url.workspace = true
@@ -76,6 +75,8 @@ alloy-signer = "=2.9.1"
 alloy-sol-types.workspace = true
 alloy-consensus.workspace = true
 reth-ethereum-primitives.workspace = true
-risc0-binfmt.workspace = true
-risc0-zkos-v1compat.workspace = true
 raiko2-guests.workspace = true
+rcgen = "0.13"
+rustls.workspace = true
+tempfile = "3"
+tokio-rustls = "0.26"

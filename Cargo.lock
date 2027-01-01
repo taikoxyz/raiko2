@@ -251,11 +251,11 @@ dependencies = [
 [[package]]
 name = "alethia-reth-block"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
 dependencies = [
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-chainspec",
  "alethia-reth-evm",
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-primitives",
  "alloy-consensus 2.9.1",
  "alloy-eips 2.9.1",
  "alloy-hardforks",
@@ -280,9 +280,9 @@ dependencies = [
 [[package]]
 name = "alethia-reth-chainspec"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
 dependencies = [
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-primitives",
  "alloy-chains",
  "alloy-consensus 2.9.1",
  "alloy-eips 2.9.1",
@@ -299,18 +299,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "alethia-reth-chainspec"
-version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#f022efafb2517716c692f7c052f17d7e30f7d215"
-replace = "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)"
-
-[[package]]
 name = "alethia-reth-consensus"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
 dependencies = [
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-chainspec",
+ "alethia-reth-primitives",
  "alloy-consensus 2.9.1",
  "alloy-eips 2.9.1",
  "alloy-hardforks",
@@ -324,17 +318,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "alethia-reth-consensus"
-version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#f022efafb2517716c692f7c052f17d7e30f7d215"
-replace = "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)"
-
-[[package]]
 name = "alethia-reth-evm"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
 dependencies = [
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-primitives",
  "alloy-consensus 2.9.1",
  "alloy-eips 2.9.1",
  "alloy-primitives",
@@ -348,7 +336,7 @@ dependencies = [
 [[package]]
 name = "alethia-reth-primitives"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd#c2c27508a3ca0f124047d5727694d0247ab44bbd"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
 dependencies = [
  "alloy-consensus 2.9.1",
  "alloy-primitives",
@@ -364,12 +352,6 @@ dependencies = [
  "thiserror 2.0.24",
  "tracing",
 ]
-
-[[package]]
-name = "alethia-reth-primitives"
-version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215#f022efafb2517716c692f7c052f17d7e30f7d215"
-replace = "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)"
 
 [[package]]
 name = "alloc-no-stdlib"
@@ -421,10 +403,8 @@ dependencies = [
  "alloy-eips 2.9.1",
  "alloy-ens",
  "alloy-genesis",
- "alloy-json-rpc 2.9.1",
  "alloy-network 2.9.1",
  "alloy-provider 2.9.1",
- "alloy-pubsub",
  "alloy-rpc-client 2.9.1",
  "alloy-rpc-types",
  "alloy-serde 2.9.1",
@@ -566,7 +546,6 @@ dependencies = [
  "alloy-network-primitives 2.9.1",
  "alloy-primitives",
  "alloy-provider 2.9.1",
- "alloy-pubsub",
  "alloy-rpc-types-eth 2.9.1",
  "alloy-sol-types",
  "alloy-transport 2.9.1",
@@ -976,14 +955,12 @@ dependencies = [
  "alloy-network 2.9.1",
  "alloy-network-primitives 2.9.1",
  "alloy-primitives",
- "alloy-pubsub",
  "alloy-rpc-client 2.9.1",
  "alloy-rpc-types-eth 2.9.1",
  "alloy-signer 2.9.1",
  "alloy-sol-types",
  "alloy-transport 2.9.1",
  "alloy-transport-http 2.9.1",
- "alloy-transport-ws",
  "async-stream",
  "async-trait",
  "auto_impl",
@@ -1002,27 +979,6 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
-]
-
-[[package]]
-name = "alloy-pubsub"
-version = "2.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87645474d936d4730959ae73cb421e1de121c69e2ea88f4c405438abbbc5cb80"
-dependencies = [
- "alloy-json-rpc 2.9.1",
- "alloy-primitives",
- "alloy-transport 2.9.1",
- "auto_impl",
- "bimap",
- "futures",
- "parking_lot",
- "serde",
- "serde_json",
- "tokio",
- "tokio-stream",
- "tower 0.5.3",
- "tracing",
 ]
 
 [[package]]
@@ -1075,10 +1031,8 @@ checksum = "864477b9333131bb19b455822fa1ecee6653718ba0adee3f6c2517b7d8a0387a"
 dependencies = [
  "alloy-json-rpc 2.9.1",
  "alloy-primitives",
- "alloy-pubsub",
  "alloy-transport 2.9.1",
  "alloy-transport-http 2.9.1",
- "alloy-transport-ws",
  "futures",
  "pin-project",
  "reqwest 0.13.2",
@@ -1451,25 +1405,6 @@ dependencies = [
  "tower 0.5.3",
  "tracing",
  "url",
-]
-
-[[package]]
-name = "alloy-transport-ws"
-version = "2.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f99ddc86c3e3e034c93405a6a35a5e83abebac3995658c71f4ba19a5b153fdd"
-dependencies = [
- "alloy-pubsub",
- "alloy-transport 2.9.1",
- "futures",
- "http 1.4.0",
- "rustls",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "url",
- "ws_stream_wasm",
 ]
 
 [[package]]
@@ -2371,17 +2306,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async_io_stream"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6d7b9decdf35d8908a7e3ef02f64c5e9b1695e230154c0e8de3969142d9b94c"
-dependencies = [
- "futures",
- "pharos",
- "rustc_version 0.4.1",
-]
-
-[[package]]
 name = "atomic"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2961,17 +2885,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "backon"
-version = "1.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cffb0e931875b666fc4fcb20fee52e9bbd1ef836fd9e9e04ec21555f9f85f7ef"
-dependencies = [
- "fastrand",
- "gloo-timers",
- "tokio",
-]
-
-[[package]]
 name = "backtrace"
 version = "0.3.76"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3039,12 +2952,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bimap"
-version = "0.6.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "230c5f1ca6a325a32553f8640d31ac9b49f2411e901e427570154868b46da4f7"
-
-[[package]]
 name = "bincode"
 version = "1.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3076,7 +2983,7 @@ dependencies = [
 [[package]]
 name = "bindings"
 version = "2.4.0"
-source = "git+https://github.com/taikoxyz/taiko-mono?rev=a84e2144841007449285aba62d929a52b5788c2c#a84e2144841007449285aba62d929a52b5788c2c"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=af50798bf4661840697f19ea0acd9d71c33a6197#af50798bf4661840697f19ea0acd9d71c33a6197"
 dependencies = [
  "alloy 2.7.0",
  "serde",
@@ -4232,12 +4139,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "data-encoding"
-version = "2.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7a1e2f27636f116493b8b860f5546edb47c8d8f8ea73e1d2a20be88e28d1fea"
-
-[[package]]
 name = "deepsize2"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4786,7 +4687,7 @@ dependencies = [
 [[package]]
 name = "etna-core"
 version = "2.4.0"
-source = "git+https://github.com/taikoxyz/taiko-mono?rev=a84e2144841007449285aba62d929a52b5788c2c#a84e2144841007449285aba62d929a52b5788c2c"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=af50798bf4661840697f19ea0acd9d71c33a6197#af50798bf4661840697f19ea0acd9d71c33a6197"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -4826,26 +4727,6 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener 5.4.1",
  "pin-project-lite",
-]
-
-[[package]]
-name = "event-scanner"
-version = "1.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bb5af0a9a373eab3dbd26e447d43fdef58c23161a77423d49eb810e4e6688fd"
-replace = "event-scanner 1.1.2 (git+https://github.com/taikoxyz/Event-Scanner?rev=e288a2b83324c87672dffaa9c405c201239e8ab2)"
-
-[[package]]
-name = "event-scanner"
-version = "1.1.2"
-source = "git+https://github.com/taikoxyz/Event-Scanner?rev=e288a2b83324c87672dffaa9c405c201239e8ab2#e288a2b83324c87672dffaa9c405c201239e8ab2"
-dependencies = [
- "alloy 2.7.0",
- "futures",
- "robust-provider 1.0.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "thiserror 2.0.24",
- "tokio",
- "tokio-stream",
 ]
 
 [[package]]
@@ -7941,6 +7822,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a28d003a040eac4d70a6c40185593e79451f27a6e870dcdfb90b53fa7b2083b"
 
 [[package]]
+name = "pem"
+version = "3.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d30c53c26bc5b31a98cd02d20f25a7c8567146caf63ed593a9d87b2775291be"
+dependencies = [
+ "base64 0.22.1",
+ "serde_core",
+]
+
+[[package]]
 name = "pem-rfc7468"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7973,16 +7864,6 @@ checksum = "b4c5cc86750666a3ed20bdaf5ca2a0344f9c67674cae0515bec2da16fbaa47db"
 dependencies = [
  "fixedbitset",
  "indexmap 2.14.0",
-]
-
-[[package]]
-name = "pharos"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9567389417feee6ce15dd6527a8a1ecac205ef62c2932bcf3d9f6fc5b78b414"
-dependencies = [
- "futures",
- "rustc_version 0.4.1",
 ]
 
 [[package]]
@@ -8542,11 +8423,11 @@ checksum = "106dd99e98437432fed6519dedecfade6a06a73bb7b2a1e019fdd2bee5778d94"
 [[package]]
 name = "protocol"
 version = "2.4.0"
-source = "git+https://github.com/taikoxyz/taiko-mono?rev=a84e2144841007449285aba62d929a52b5788c2c#a84e2144841007449285aba62d929a52b5788c2c"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=af50798bf4661840697f19ea0acd9d71c33a6197#af50798bf4661840697f19ea0acd9d71c33a6197"
 dependencies = [
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215)",
- "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215)",
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=f022efafb2517716c692f7c052f17d7e30f7d215)",
+ "alethia-reth-chainspec",
+ "alethia-reth-consensus",
+ "alethia-reth-primitives",
  "alloy 2.7.0",
  "alloy-consensus 2.9.1",
  "alloy-contract 2.9.1",
@@ -8560,15 +8441,11 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bindings",
- "event-scanner 1.1.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "flate2",
  "k256 0.13.4",
  "prometheus",
- "robust-provider 1.0.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "serde",
  "thiserror 2.0.24",
- "tokio",
- "tokio-stream",
  "tracing",
 ]
 
@@ -8709,10 +8586,13 @@ dependencies = [
  "raiko2-provider",
  "raiko2-queue",
  "raiko2-runtime",
+ "rcgen",
  "reth-ethereum-primitives",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tokio-rustls",
  "toml 0.8.23",
  "tower 0.5.3",
  "tower-http",
@@ -8749,9 +8629,9 @@ name = "raiko2-guest-common"
 version = "0.1.0"
 dependencies = [
  "alethia-reth-block",
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
- "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-chainspec",
+ "alethia-reth-consensus",
+ "alethia-reth-primitives",
  "alloy-consensus 2.9.1",
  "alloy-eips 2.9.1",
  "alloy-hardforks",
@@ -8795,10 +8675,9 @@ version = "0.1.0"
 name = "raiko2-pipeline"
 version = "0.1.0"
 dependencies = [
- "alethia-reth-block",
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
- "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-chainspec",
+ "alethia-reth-consensus",
+ "alethia-reth-primitives",
  "alloy-consensus 2.9.1",
  "alloy-eips 2.9.1",
  "alloy-hardforks",
@@ -8838,7 +8717,7 @@ dependencies = [
 name = "raiko2-primitives"
 version = "0.1.0"
 dependencies = [
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-chainspec",
  "alloy-consensus 2.9.1",
  "alloy-eips 2.9.1",
  "alloy-hardforks",
@@ -8917,7 +8796,7 @@ dependencies = [
 name = "raiko2-protocol-shasta"
 version = "0.1.0"
 dependencies = [
- "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-consensus",
  "alloy-eips 2.9.1",
  "alloy-primitives",
  "alloy-rlp",
@@ -8952,26 +8831,26 @@ dependencies = [
  "raiko2-pipeline",
  "raiko2-primitives",
  "raiko2-primitives-shasta",
- "raiko2-protocol",
- "raiko2-protocol-etna",
  "raiko2-protocol-shasta",
  "raiko2-provider",
  "raiko2-remote-poller",
  "raiko2-remote-protocol",
+ "rcgen",
  "reqwest 0.12.28",
  "reth-ethereum-primitives",
- "risc0-binfmt",
  "risc0-ethereum-contracts",
- "risc0-zkos-v1compat",
  "risc0-zkvm",
  "rustix 1.1.4",
+ "rustls",
  "serde",
  "serde_json",
  "sp1-cuda",
  "sp1-primitives",
  "sp1-sdk",
+ "tempfile",
  "thiserror 2.0.24",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
 ]
@@ -8981,8 +8860,8 @@ name = "raiko2-provider"
 version = "0.1.0"
 dependencies = [
  "alethia-reth-block",
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-chainspec",
+ "alethia-reth-primitives",
  "alloy 2.7.0",
  "alloy-chains",
  "alloy-json-rpc 2.9.1",
@@ -8994,7 +8873,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
- "clap",
  "etna-core",
  "evm2",
  "futures",
@@ -9002,7 +8880,6 @@ dependencies = [
  "itertools 0.14.0",
  "prost 0.13.5",
  "raiko2-primitives",
- "raiko2-primitives-shasta",
  "raiko2-protocol",
  "raiko2-protocol-etna",
  "raiko2-protocol-shasta",
@@ -9029,8 +8906,6 @@ dependencies = [
 name = "raiko2-queue"
 version = "0.1.0"
 dependencies = [
- "async-trait",
- "base64 0.22.1",
  "bincode",
  "serde",
  "tokio",
@@ -9158,9 +9033,9 @@ name = "raiko2-stateless"
 version = "0.1.0"
 dependencies = [
  "alethia-reth-block",
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
- "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
- "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-chainspec",
+ "alethia-reth-consensus",
+ "alethia-reth-primitives",
  "alloy-consensus 2.9.1",
  "alloy-eips 2.9.1",
  "alloy-primitives",
@@ -9339,6 +9214,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rcgen"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75e669e5202259b5314d1ea5397316ad400819437857b90861765f24c4cf80a2"
+dependencies = [
+ "pem",
+ "ring",
+ "rustls-pki-types",
+ "time",
+ "yasna",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9452,6 +9340,7 @@ dependencies = [
  "pin-project-lite",
  "quinn",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -9995,9 +9884,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-build"
-version = "3.0.7"
+version = "3.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d273f3c964b1f350b880ec22bf279a1a48e8d40aa8135c3ad15db714bc0ea84"
+checksum = "b784da63f264258c697bbeb46119a5a9f4910e60bd63f6ecc37d5a0fc6a313b1"
 dependencies = [
  "anyhow",
  "cargo_metadata 0.19.2",
@@ -10033,9 +9922,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-keccak"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b7eacd7699646e47b0f4563304feb13ac5e4ea7ba9e48cf5f950328ded10035"
+checksum = "a440e2f46c4aaa8cc88257854548e575651a698aa0a6483d608973478ab90d3e"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -10055,9 +9944,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-keccak-sys"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32f0b69c8a3a54643e848da1e9838056531ee6b3b2db006e37b909964bc78ca3"
+checksum = "d9f6621d6259b36e68ea0118e03b64774e05ae1a592f3296c5ab7ad13f717d1d"
 dependencies = [
  "cc",
  "cust",
@@ -10071,9 +9960,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-recursion"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7669f85fd71e871d4de56bdd5964e951132b4e0be39846982fd8517ee66678a9"
+checksum = "251c24206d03ed241cf81c07e270801af13b36451342fbd8d18bd33ca3481f15"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -10098,9 +9987,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-recursion-control-zkrs"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc7f8b264ea4dea2909c2dea39fd1952b835d4688a45ac7b0eed07c642df1667"
+checksum = "87c9d69a85915acc468be35fcc7230228f225f1e233e81588524194091b157bf"
 dependencies = [
  "liblzma",
  "phf 0.13.1",
@@ -10109,9 +9998,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-recursion-sys"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77af839ca6a70e21558e13c4944570b9752bd788fccd09618683fc231f449d80"
+checksum = "18e645329e7ebe97214b64201de06142edefaa3219e175aefa57d149a5c7d025"
 dependencies = [
  "glob",
  "risc0-build-kernel",
@@ -10122,9 +10011,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-recursion-zkrs"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "667665b4fafafeb5b589aaf2cc825ec688bdb2b6cddad5ce9d28001d5366fb5d"
+checksum = "25e6efbd89d0238b792fe129f003a3b0ba4e9853579fc6ea5c8161b50868795a"
 dependencies = [
  "liblzma",
  "phf 0.13.1",
@@ -10133,9 +10022,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-rv32im"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22ba1052a54888200a31d104e1c560ef6d95965ab8eb801cfa3a3e534b90dca7"
+checksum = "d0050eb6efd3ddb4ddbfbc115e791d9aa22490a4182198a269992e80a651ecd4"
 dependencies = [
  "anyhow",
  "bit-vec 0.8.0",
@@ -10167,9 +10056,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-rv32im-sys"
-version = "4.1.0"
+version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd5f63778e20992647b631ee33839c0f6ece244d6480df45c6eb1f20e85017fc"
+checksum = "27dfc34b92ac1f128184e948c9dde9a7eba2faa59fcc6d34d1555914632b4361"
 dependencies = [
  "cc",
  "cust",
@@ -10195,9 +10084,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-ethereum-contracts"
-version = "3.0.1"
+version = "3.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a604f09f459f456fd9ef4919c6efcaa6a787a6f9ffcd76cfc81eae1860584a1"
+checksum = "06717e2003931ca02be80a171533ea5d5953a721a5037d955319850d5714500d"
 dependencies = [
  "alloy 1.8.3",
  "alloy-sol-types",
@@ -10223,9 +10112,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-groth16"
-version = "3.0.6"
+version = "3.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "386b24397b788d034a4c77d8be2f53eb897e663848437ed13e23c43b8a3c8370"
+checksum = "b1086fd13cb9721108f2063f07d8e05dc1db5be927acf7958edf4f117d4f8e34"
 dependencies = [
  "anyhow",
  "ark-bn254 0.5.0",
@@ -10321,9 +10210,9 @@ dependencies = [
 
 [[package]]
 name = "risc0-zkvm"
-version = "3.1.0"
+version = "3.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e204f853cb4e40174b1c1fb697cbc79fbd443595311e2d68c33a6a7be7ba6351"
+checksum = "4be6cce26f6f4b2513dcfb3a682a56d2104fc184e161ba56680dce11476facb9"
 dependencies = [
  "addr2line 0.24.2",
  "anyhow",
@@ -10393,27 +10282,6 @@ checksum = "bb919243f34364b6bd2fc10ef797edbfa75f33c252e7998527479c6d6b47e1ec"
 dependencies = [
  "bytes",
  "rustc-hex",
-]
-
-[[package]]
-name = "robust-provider"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2537c0c6f84b1f2f9f3fb51cf88b79edebe2673c2795859e1d53030240339f1"
-replace = "robust-provider 1.0.2 (git+https://github.com/taikoxyz/Robust-Provider?rev=c77f864efed7953d0760ad819e2939dd61e62ebf)"
-
-[[package]]
-name = "robust-provider"
-version = "1.0.2"
-source = "git+https://github.com/taikoxyz/Robust-Provider?rev=c77f864efed7953d0760ad819e2939dd61e62ebf#c77f864efed7953d0760ad819e2939dd61e62ebf"
-dependencies = [
- "alloy 2.7.0",
- "backon",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
- "tokio-stream",
- "tokio-util",
 ]
 
 [[package]]
@@ -10674,9 +10542,9 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "rzup"
-version = "0.5.2"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96909a7ea8fdf7e18da727d7facbc43eea8a4f77635e7ec75a69794dede16fb6"
+checksum = "01f82c8e0b93a6f1fc3be9b5668bbd8a39d73435514ee1fffbe2ae1332cd1e5e"
 dependencies = [
  "hex",
  "rsa",
@@ -10928,12 +10796,6 @@ checksum = "9900206b54a3527fdc7b8a938bffd94a568bac4f4aa8113b209df75a09c0dec2"
 dependencies = [
  "pest",
 ]
-
-[[package]]
-name = "send_wrapper"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "serde"
@@ -12862,22 +12724,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tokio-tungstenite"
-version = "0.29.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
-dependencies = [
- "futures-util",
- "log",
- "rustls",
- "rustls-pki-types",
- "tokio",
- "tokio-rustls",
- "tungstenite",
- "webpki-roots 0.26.11",
-]
-
-[[package]]
 name = "tokio-util"
 version = "0.7.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13306,24 +13152,6 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
-
-[[package]]
-name = "tungstenite"
-version = "0.29.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c01152af293afb9c7c2a57e4b559c5620b421f6d133261c60dd2d0cdb38e6b8"
-dependencies = [
- "bytes",
- "data-encoding",
- "http 1.4.0",
- "httparse",
- "log",
- "rand 0.9.4",
- "rustls",
- "rustls-pki-types",
- "sha1 0.10.6",
- "thiserror 2.0.24",
-]
 
 [[package]]
 name = "twirp-rs"
@@ -14392,7 +14220,7 @@ name = "witness-check"
 version = "0.1.0"
 dependencies = [
  "alethia-reth-block",
- "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=c2c27508a3ca0f124047d5727694d0247ab44bbd)",
+ "alethia-reth-chainspec",
  "alloy 2.7.0",
  "alloy-primitives",
  "anyhow",
@@ -14423,25 +14251,6 @@ name = "writeable"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ffae5123b2d3fc086436f8834ae3ab053a283cfac8fe0a0b8eaae044768a4c4"
-
-[[package]]
-name = "ws_stream_wasm"
-version = "0.7.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c173014acad22e83f16403ee360115b38846fe754e735c5d9d3803fe70c6abc"
-dependencies = [
- "async_io_stream",
- "futures",
- "js-sys",
- "log",
- "pharos",
- "rustc_version 0.4.1",
- "send_wrapper",
- "thiserror 2.0.24",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
 
 [[package]]
 name = "wtns-file"
@@ -14483,18 +14292,13 @@ version = "0.1.0"
 dependencies = [
  "alethia-reth-evm",
  "alloy 2.7.0",
- "alloy-rpc-types-eth 2.9.1",
- "alloy-sol-types",
  "anyhow",
- "bincode",
  "clap",
  "raiko2-guests",
  "raiko2-pipeline",
  "raiko2-primitives",
  "raiko2-primitives-shasta",
  "raiko2-protocol-shasta",
- "raiko2-provider",
- "reth-ethereum-primitives",
  "risc0-zkvm",
  "serde",
  "serde_json",
@@ -14536,6 +14340,15 @@ dependencies = [
  "arraydeque",
  "encoding_rs",
  "hashlink",
+]
+
+[[package]]
+name = "yasna"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17bb3549cc1321ae1296b9cdc2698e2b6cb1992adfa19a8c72e5b7a738f44cd"
+dependencies = [
+ "time",
 ]
 
 [[package]]
@@ -14664,26 +14477,15 @@ dependencies = [
  "actix-web",
  "alloy 2.7.0",
  "alloy-chains",
- "alloy-primitives",
- "alloy-trie 0.9.9",
  "anyhow",
- "async-trait",
  "blst",
  "clap",
  "evm2",
- "itertools 0.14.0",
- "raiko2-primitives",
  "raiko2-provider",
  "reqwest 0.12.28",
  "reth-chainspec",
- "reth-evm",
  "reth-evm-ethereum",
- "reth-primitives-traits",
- "risc0-ethereum-trie",
- "serde",
  "serde_json",
- "thiserror 2.0.24",
- "tokio",
  "tracing",
  "tracing-actix-web",
  "tracing-subscriber 0.3.23",

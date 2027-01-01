@@ -485,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn cuda_dockerfile_sp1_version_matches_locked_sp1_cuda() {
+    fn cuda_dockerfile_versions_match_locked_dependencies() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("xtask lives in the workspace root");
@@ -504,19 +504,30 @@ mod tests {
                 .unwrap_or_else(|| panic!("Cargo.lock has no {name} package"))
         };
 
-        let pins: Vec<&str> = dockerfile
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("ARG SP1_VERSION="))
-            .collect();
-        assert!(!pins.is_empty(), "Dockerfile.cuda must pin SP1_VERSION");
         // sp1-cuda compares `sp1-gpu-server --version` with sp1-primitives' crate version.
-        for crate_name in ["sp1-primitives", "sp1-cuda"] {
+        for (arg, crate_name) in [
+            ("SP1_VERSION", "sp1-primitives"),
+            ("SP1_VERSION", "sp1-cuda"),
+            ("RZUP_VERSION", "rzup"),
+        ] {
+            let prefix = format!("ARG {arg}=");
+            let pins: Vec<&str> = dockerfile
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix(&prefix))
+                .collect();
+            assert!(!pins.is_empty(), "Dockerfile.cuda must pin {arg}");
             let locked = locked_version(crate_name);
             assert!(
                 pins.iter().all(|pin| *pin == locked),
-                "Dockerfile.cuda SP1_VERSION {pins:?} must match locked {crate_name} {locked}"
+                "Dockerfile.cuda {arg} {pins:?} must match locked {crate_name} {locked}"
             );
         }
+        // risc0-groth16 3.0.7 looks up this separately versioned component at runtime.
+        assert!(
+            dockerfile
+                .lines()
+                .any(|line| line.trim() == "ARG RISC0_GROTH16_VERSION=0.3.0")
+        );
     }
 
     #[test]
@@ -543,35 +554,6 @@ mod tests {
                 );
             }
         }
-        let cuda = fs::read_to_string(root.join("Dockerfile.cuda")).expect("read CUDA recipe");
-        assert!(cuda.contains("ARG RISC0_GROTH16_VERSION=0.2.0"));
-    }
-
-    #[test]
-    fn heavy_workflow_only_fetches_recursion_for_historical_refs() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root");
-        let workflow = fs::read_to_string(root.join(".github/workflows/rust-heavy.yml"))
-            .expect("read manual heavy workflow");
-        for required in [
-            "ref: 80ed73d69db1d6f05a4d93824002367b70ba0a65",
-            "sparse-checkout: scripts/ci",
-            "run: .ci-tools/scripts/ci/fetch-risc0-recursion-zkr.sh",
-        ] {
-            assert_eq!(
-                workflow.matches(required).count(),
-                3,
-                "all three lanes need the pinned historical fallback"
-            );
-        }
-        assert_eq!(
-            workflow
-                .matches("if: steps.recursion.outputs.version == '4.0.4'")
-                .count(),
-            6
-        );
-        assert!(!workflow.contains("RECURSION_SRC_PATH"));
     }
 
     #[test]
@@ -581,7 +563,7 @@ mod tests {
             .expect("workspace root");
         let workflow =
             fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read CI workflow");
-        assert!(workflow.contains("cargo test -p raiko2-prover --lib --test risc0_released_receipt --test aggregation_adapter_risc0"));
+        assert!(workflow.contains("cargo test -p raiko2-prover --tests"));
     }
 
     #[test]

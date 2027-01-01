@@ -1,12 +1,7 @@
-#[path = "proof_types/v3.rs"]
-pub(crate) mod v3;
 #[path = "proof_types/v4.rs"]
 pub(crate) mod v4;
 
-pub(crate) use v3::{AggregateProofRequest, BatchShastaRequest};
-pub(super) use v3::{BatchProofType, PublicProverArgs, ShastaProposal};
-
-use raiko2_primitives::{Proof, ShastaCheckpoint};
+use raiko2_primitives::ShastaCheckpoint;
 use raiko2_runtime::RunnerStatus as RuntimeRunnerStatus;
 use serde::Serialize;
 use serde_json::Value;
@@ -27,46 +22,11 @@ pub(crate) struct ApiData<T> {
 }
 
 #[derive(Serialize)]
-pub(crate) struct LegacyProofEnvelope {
-    pub(crate) status: &'static str,
-    pub(crate) proof_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) batch_id: Option<u64>,
-    pub(crate) data: LegacyProofData,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-pub(crate) enum LegacyProofData {
-    Status { status: LegacyTaskStatus },
-    Proof { proof: Proof },
-}
-
-#[derive(Serialize)]
-pub(crate) struct LegacyProofError {
-    pub(crate) status: &'static str,
-    pub(crate) error: &'static str,
-    pub(crate) message: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum LegacyTaskStatus {
-    Registered,
-    WorkInProgress,
-    Cancelled,
-    AnyhowError(String),
-    ZkAnyNotDrawn,
-}
-
-#[derive(Serialize)]
 pub(crate) struct TaskData {
     pub(crate) task_id: String,
     pub(crate) route: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) prover_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) execution_mode: Option<String>,
     pub(crate) status: ProofStatus,
     pub(crate) network: String,
     pub(crate) l1_network: String,
@@ -177,19 +137,6 @@ pub(crate) struct TaskRuntime {
 }
 
 #[derive(Serialize)]
-pub(crate) struct PruneStatus {
-    pub(crate) status: &'static str,
-}
-
-#[derive(Serialize)]
-pub(crate) struct ClearProverStatus {
-    pub(crate) status: &'static str,
-    pub(crate) cancelled: usize,
-    pub(crate) skipped: ProverSkippedStatusCounts,
-    pub(crate) failed: usize,
-}
-
-#[derive(Serialize)]
 pub(crate) struct ProverStatus {
     pub(crate) clean: bool,
     pub(crate) tasks: ProverTaskStatusCounts,
@@ -266,29 +213,9 @@ pub(super) struct RootTaskState {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApiData, BatchProofType, BatchShastaRequest, ClearProverStatus, ProverNetworkBackendStatus,
-        ProverNetworkStatus, ProverSkippedStatusCounts, ProverStatus, ProverTaskStatusCounts,
-        PruneStatus, v4,
+        ApiData, ProverNetworkBackendStatus, ProverNetworkStatus, ProverSkippedStatusCounts,
+        ProverStatus, ProverTaskStatusCounts, v4,
     };
-
-    #[test]
-    fn shasta_batch_request_accepts_sgxgeth_json_variant() {
-        let req: BatchShastaRequest = serde_json::from_value(serde_json::json!({
-            "proposals": [{
-                "proposal_id": 1,
-                "l1_inclusion_block_number": 2,
-                "l2_block_numbers": [3],
-                "last_anchor_block_number": 1
-            }],
-            "aggregate": false,
-            "proof_type": "sgxgeth",
-            "network": "taiko_mainnet",
-            "l1_network": "ethereum"
-        }))
-        .expect("deserialize request");
-
-        assert!(matches!(req.proof_type, BatchProofType::SgxGeth));
-    }
 
     #[test]
     fn prover_api_shapes_match_issue_93() {
@@ -316,8 +243,7 @@ mod tests {
         assert_eq!(status["data"]["network"]["sp1"]["inflight_orders"], 3);
         assert!(status["data"]["network"].get("risc0").is_none());
 
-        let clear = serde_json::to_value(ClearProverStatus {
-            status: "ok",
+        let clear = serde_json::to_value(v4::ClearProverData {
             cancelled: 2,
             skipped: ProverSkippedStatusCounts {
                 invalid_metadata: 1,
@@ -330,7 +256,6 @@ mod tests {
         assert_eq!(
             clear,
             serde_json::json!({
-                "status": "ok",
                 "cancelled": 2,
                 "skipped": {
                     "invalid_metadata": 1,
@@ -340,9 +265,6 @@ mod tests {
                 "failed": 4
             })
         );
-
-        let prune = serde_json::to_value(PruneStatus { status: "ok" }).expect("serialize prune");
-        assert_eq!(prune, serde_json::json!({ "status": "ok" }));
     }
 
     #[test]

@@ -36,7 +36,7 @@ pub struct Sp1CountMetadata {
     pub count: u64,
 }
 
-/// Serializable SP1 execute metadata exposed by async `v3` tasks.
+/// SP1 execute metadata stored in the `sp1` namespace of a proof's extra data.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Sp1ExecutionMetadata {
     pub zkvm: String,

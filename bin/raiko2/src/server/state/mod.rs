@@ -8,6 +8,8 @@ mod runtime_observer;
 mod setup;
 mod types;
 
+#[cfg(test)]
+pub(crate) use engine::{BoxFuture, idle_engine_methods};
 pub(crate) use engine::{EngineHandle, EngineQueueTaskState, EngineQueueTaskView};
 pub use factory::{PipelineFactory, StaticPipelineFactory};
 pub(crate) use runtime_observer::RuntimeObserver;
@@ -26,7 +28,7 @@ use raiko2_primitives::ProofType;
 use raiko2_prover::{gaiko2::Gaiko2Prover, native::NativeProver};
 use raiko2_provider::NetworkProvider;
 use raiko2_queue::{MemoryStore, SchedulerConfig};
-use raiko2_runtime::{RuntimeManager, StartupCleanupMask};
+use raiko2_runtime::RuntimeManager;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -55,7 +57,6 @@ type NativeSpec = ShastaSpec<NativeProver, NativeBackend, NetworkProvider>;
 type Gaiko2Spec = ShastaSpec<Gaiko2Prover, NativeBackend, NetworkProvider>;
 
 use super::lifecycle::ProofLifecycle;
-use super::sampling::ZkAnySampler;
 use super::task_cleanup::spawn_runtime_cleanup_loop;
 use super::telemetry::{
     PreflightCacheMetricsObserver, record_startup_cleanup_failure, record_startup_cleanup_report,
@@ -93,15 +94,15 @@ impl AclRateLimiter {
 pub struct AppState {
     pub config: Arc<Config>,
     pub pipelines: Arc<dyn PipelineFactory>,
+    pub(super) remote_clients: Arc<RemoteClients>,
     pub runtime: Arc<RuntimeManager>,
     pub(crate) lifecycle: ProofLifecycle,
-    pub zk_any_sampler: Arc<Mutex<ZkAnySampler>>,
     pub(crate) acl_rate_limiter: Arc<AclRateLimiter>,
     background_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PipelineRegistration {
+pub(super) struct PipelineRegistration {
     pipeline_key: PipelineKey,
     proof_type: ProofType,
     runner: RunnerKind,
@@ -121,7 +122,7 @@ impl PipelineRegistration {
     }
 }
 
-fn enabled_pipeline_registrations(config: &Config) -> Result<Vec<PipelineRegistration>> {
+pub(super) fn enabled_pipeline_registrations(config: &Config) -> Result<Vec<PipelineRegistration>> {
     #[cfg(not(feature = "local-provers"))]
     if config.prover.runner(ProofType::Risc0) == Some(RunnerKind::Local) {
         anyhow::bail!("prover route risc0/local requires building raiko2 with `local-provers`");
@@ -185,9 +186,9 @@ async fn build_runtime(config: &Config) -> Result<RuntimeManager> {
 }
 
 async fn initialize_runtime(config: &Config, runtime: &RuntimeManager) -> Result<()> {
-    let cleanup = config.runtime.startup_cleanup_mask()?;
-    for scope in cleanup.ordered_scopes() {
-        let scope_mask = StartupCleanupMask::from(scope);
+    let mut scopes = config.runtime.startup_cleanup.clone();
+    scopes.sort_unstable();
+    for scope in scopes {
         warn!(
             backend = runtime.backend_name(),
             environment = runtime.environment(),
@@ -196,7 +197,7 @@ async fn initialize_runtime(config: &Config, runtime: &RuntimeManager) -> Result
             scope = scope.as_str(),
             "about to run scoped startup cleanup"
         );
-        let report = match runtime.cleanup_before_start(scope_mask).await {
+        let report = match runtime.cleanup_before_start(scope).await {
             Ok(report) => report,
             Err(error) => {
                 record_startup_cleanup_failure(scope);
@@ -206,20 +207,18 @@ async fn initialize_runtime(config: &Config, runtime: &RuntimeManager) -> Result
             }
         };
         record_startup_cleanup_report(&report);
-        for entry in &report.scopes {
-            tracing::info!(
-                backend = runtime.backend_name(),
-                environment = runtime.environment(),
-                namespace = runtime.namespace(),
-                store_prefix = %config.runtime.store.prefix,
-                scope = entry.scope.as_str(),
-                matched = entry.matched,
-                removed = entry.removed,
-                failed = entry.failed,
-                elapsed_ms = entry.duration.as_millis(),
-                "completed scoped startup cleanup"
-            );
-        }
+        tracing::info!(
+            backend = runtime.backend_name(),
+            environment = runtime.environment(),
+            namespace = runtime.namespace(),
+            store_prefix = %config.runtime.store.prefix,
+            scope = report.scope.as_str(),
+            matched = report.matched,
+            removed = report.removed,
+            failed = report.failed,
+            elapsed_ms = report.duration.as_millis(),
+            "completed scoped startup cleanup"
+        );
     }
     runtime.initialize().await?;
     let reconciliation_started = Instant::now();
@@ -247,7 +246,46 @@ async fn initialize_runtime(config: &Config, runtime: &RuntimeManager) -> Result
     Ok(())
 }
 
+/// Proving and readiness must use the same startup identity, even after a Secret rotation.
+pub(super) type RemoteClients = HashMap<PipelineKey, Gaiko2Prover>;
+
+pub(super) fn build_remote_clients(
+    config: &Config,
+    lanes: &[PipelineRegistration],
+) -> Result<RemoteClients> {
+    let mut clients = RemoteClients::new();
+    for lane in lanes {
+        let Some(url) = &lane.remote_url else {
+            continue;
+        };
+        let remote = match lane.proof_type {
+            ProofType::Sgx => &config.prover.sgx,
+            ProofType::SgxGeth => &config.prover.sgxgeth,
+            _ => anyhow::bail!("unexpected remote prover {}", lane.proof_type),
+        };
+        let settings =
+            setup::remote_sgx_prover_config(url.clone(), remote.timeout_ms, remote.tls.clone());
+        clients.insert(
+            lane.pipeline_key,
+            Gaiko2Prover::new_for_proof_type(&settings, lane.proof_type)?,
+        );
+    }
+    if let Some(etna) = config.prover.enabled_etna() {
+        let settings = setup::remote_sgx_prover_config(
+            etna.sgx_url.to_string(),
+            etna.sgx_timeout_ms,
+            etna.sgx_tls.clone(),
+        );
+        clients.insert(
+            PipelineKey::EtnaSgx,
+            Gaiko2Prover::new_for_proof_type(&settings, ProofType::Sgx)?,
+        );
+    }
+    Ok(clients)
+}
+
 struct PipelineResources {
+    remote_clients: RemoteClients,
     #[cfg(feature = "local-provers")]
     shasta_backends: Option<ShastaBackends>,
     #[cfg(all(feature = "host", not(feature = "local-provers")))]
@@ -256,11 +294,9 @@ struct PipelineResources {
     sp1_prover: Option<Sp1Prover>,
 }
 
-#[cfg(any(feature = "host", feature = "local-provers"))]
 impl PipelineResources {
     fn prepare(config: &Config, pipelines: &[PipelineRegistration]) -> Result<Self> {
-        #[cfg(not(feature = "host"))]
-        let _ = config;
+        let remote_clients = build_remote_clients(config, pipelines)?;
 
         #[cfg(feature = "local-provers")]
         let shasta_backends = if pipelines.iter().any(|registration| {
@@ -318,6 +354,7 @@ impl PipelineResources {
         };
 
         Ok(Self {
+            remote_clients,
             #[cfg(feature = "local-provers")]
             shasta_backends,
             #[cfg(all(feature = "host", not(feature = "local-provers")))]
@@ -362,13 +399,13 @@ fn build_pipeline_factory(
     pipelines: &[PipelineRegistration],
     runtime: &Arc<RuntimeManager>,
     scheduler_config: &SchedulerConfig,
-    #[cfg(any(feature = "host", feature = "local-provers"))] resources: &PipelineResources,
-    #[cfg(not(any(feature = "host", feature = "local-provers")))] _resources: &PipelineResources,
+    resources: &PipelineResources,
 ) -> Result<StaticPipelineFactory> {
     let mut factory = StaticPipelineFactory::default();
     for pair in pairs {
         let preflight_coordinator = preflight_coordinator(config, runtime, pair);
         let registration = PairPipelineRegistration {
+            remote_clients: &resources.remote_clients,
             config,
             pair,
             pipelines,
@@ -419,14 +456,12 @@ impl AppState {
         config.validate()?;
         let pipeline_registrations = enabled_pipeline_registrations(&config)?;
         let resolved_pairs = config.rpc.resolved_pairs()?;
+        // Load provider identities before startup cleanup can discard persisted work.
+        let resources = PipelineResources::prepare(&config, &pipeline_registrations)?;
         let runtime = Arc::new(build_runtime(&config).await?);
         runtime.set_lifecycle_observer(runtime_lifecycle_observer());
         initialize_runtime(&config, &runtime).await?;
         let scheduler_config = setup::scheduler_config(&config);
-        #[cfg(any(feature = "host", feature = "local-provers"))]
-        let resources = PipelineResources::prepare(&config, &pipeline_registrations)?;
-        #[cfg(not(any(feature = "host", feature = "local-provers")))]
-        let resources = PipelineResources {};
 
         let factory = build_pipeline_factory(
             &config,
@@ -438,7 +473,7 @@ impl AppState {
         )?;
         let config = Arc::new(config);
         let pipelines: Arc<dyn PipelineFactory> = Arc::new(factory);
-        let state = Self::from_parts(config, pipelines, Arc::clone(&runtime));
+        let state = Self::with_clients(config, pipelines, runtime, resources.remote_clients);
         state.finish_initialization().await
     }
 
@@ -471,20 +506,29 @@ impl AppState {
         Ok(self)
     }
 
+    #[cfg(any(test, feature = "fixture-server"))]
     pub(crate) fn from_parts(
         config: Arc<Config>,
         pipelines: Arc<dyn PipelineFactory>,
         runtime: Arc<RuntimeManager>,
     ) -> Self {
+        Self::with_clients(config, pipelines, runtime, RemoteClients::new())
+    }
+
+    pub(super) fn with_clients(
+        config: Arc<Config>,
+        pipelines: Arc<dyn PipelineFactory>,
+        runtime: Arc<RuntimeManager>,
+        remote_clients: RemoteClients,
+    ) -> Self {
         runtime.set_lifecycle_observer(runtime_lifecycle_observer());
-        let zk_any_sampler = Arc::new(Mutex::new(ZkAnySampler::from_config(&config.prover.zk_any)));
         let lifecycle = ProofLifecycle::new(Arc::clone(&runtime), Arc::clone(&pipelines));
         Self {
             config,
             pipelines,
+            remote_clients: Arc::new(remote_clients),
             runtime,
             lifecycle,
-            zk_any_sampler,
             acl_rate_limiter: Arc::new(AclRateLimiter::default()),
             background_tasks: Arc::new(Mutex::new(Vec::new())),
         }
@@ -527,6 +571,7 @@ impl AppState {
 }
 
 struct PairPipelineRegistration<'a> {
+    remote_clients: &'a RemoteClients,
     config: &'a Config,
     pair: &'a ResolvedNetworkPair,
     pipelines: &'a [PipelineRegistration],
@@ -635,10 +680,11 @@ fn register_pair_pipelines(
                     RemoteSgxLane {
                         pipeline_key: pipeline.pipeline_key,
                         proof_type: pipeline.proof_type,
-                        base_url: pipeline
-                            .remote_url
-                            .clone()
-                            .expect("remote SGX route requires a selected URL"),
+                        prover: registration
+                            .remote_clients
+                            .get(&pipeline.pipeline_key)
+                            .context("missing remote SGX client")?
+                            .clone(),
                     },
                     registration.preflight_coordinator.clone(),
                 )?;
@@ -740,7 +786,7 @@ fn build_native_engine(
 struct RemoteSgxLane {
     pipeline_key: PipelineKey,
     proof_type: ProofType,
-    base_url: String,
+    prover: Gaiko2Prover,
 }
 
 fn build_remote_sgx_engine(
@@ -751,19 +797,9 @@ fn build_remote_sgx_engine(
     lane: RemoteSgxLane,
     preflight_coordinator: Option<Arc<PreflightCoordinator>>,
 ) -> Result<Engine<Gaiko2Spec>> {
-    let timeout_ms = match lane.proof_type {
-        ProofType::Sgx => config.prover.sgx.timeout_ms,
-        ProofType::SgxGeth => config.prover.sgxgeth.timeout_ms,
-        ProofType::Risc0 | ProofType::Sp1 | ProofType::Native => {
-            unreachable!("remote SGX engine requires an SGX proof type")
-        }
-    };
-    let gaiko2_config = setup::remote_sgx_prover_config(lane.base_url, timeout_ms);
-    let gaiko2_prover = Gaiko2Prover::new_for_proof_type(&gaiko2_config, lane.proof_type)?;
-
     let provider = setup::build_provider(config, pair)?;
     let context = setup::build_context(config, pair, lane.proof_type)?;
-    let spec = ShastaSpec::new(lane.pipeline_key, gaiko2_prover, NativeBackend, provider)
+    let spec = ShastaSpec::new(lane.pipeline_key, lane.prover, NativeBackend, provider)
         .with_optional_preflight_coordinator(preflight_coordinator);
     let engine = Engine::with_store_scheduler_config_and_observer(
         spec,
@@ -782,8 +818,8 @@ mod tests {
     use raiko2_primitives::ChainSpec;
     use raiko2_provider::L2ProviderKind;
     use raiko2_runtime::{
-        ExactDeleteResult, ProofArtifactKey, ProofArtifactRegistration, TaskRegistration,
-        test_support::{MemoryProofArtifactStore, ProofObjectStore, RuntimeStore},
+        ExactDeleteResult, ProofArtifactKey, StartupCleanupScope, TaskRegistration,
+        test_support::{MemoryProofArtifactStore, ProofObjectStore, RuntimeStore, publish_proof},
     };
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -809,9 +845,7 @@ mod tests {
 
     #[test]
     fn preflight_cache_mode_controls_coordinator_wiring() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "preflight-cache-mode",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("preflight-cache-mode")?);
         let pair = preflight_cache_test_pair();
         let mut config = Config::default();
 
@@ -835,9 +869,7 @@ mod tests {
 
     #[tokio::test]
     async fn multiple_engine_observers_share_runtime_checkpoint_drain() -> Result<()> {
-        let runtime = Arc::new(RuntimeManager::new(unique_test_runtime_root(
-            "shutdown-checkpoint-order",
-        ))?);
+        let runtime = Arc::new(RuntimeManager::new("shutdown-checkpoint-order")?);
         let first_observer = RuntimeObserver::new(
             Arc::clone(&runtime),
             "taiko_dev/ethereum".to_string(),
@@ -902,7 +934,7 @@ mod tests {
         let mut config = Config::default();
         config.runtime.environment = "test".into();
         config.runtime.namespace = "startup-proof-cleanup".into();
-        config.runtime.startup_cleanup = vec![crate::config::StartupCleanupScope::Proof];
+        config.runtime.startup_cleanup = vec![StartupCleanupScope::Proof];
         let store: Arc<dyn RuntimeStore> = Arc::new(MemoryProofArtifactStore::new(
             config.runtime.environment.clone(),
             config.runtime.namespace.clone(),
@@ -927,6 +959,23 @@ mod tests {
         initialize_runtime(&config, &runtime).await?;
 
         assert!(runtime.list_tasks().await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_cleanup_runs_proof_before_preflight_in_any_config_order() -> Result<()> {
+        let mut config = Config::default();
+        config.runtime.startup_cleanup =
+            vec![StartupCleanupScope::Preflight, StartupCleanupScope::Proof];
+        let runtime = RuntimeManager::new("startup-cleanup-order")?;
+        // Cleanup refuses an initialized runtime, so the error names the scope that ran first.
+        runtime.initialize().await?;
+
+        let error = initialize_runtime(&config, &runtime)
+            .await
+            .expect_err("cleanup must refuse an initialized runtime");
+
+        assert!(error.to_string().contains("failed Proof startup cleanup"));
         Ok(())
     }
 
@@ -976,29 +1025,16 @@ mod tests {
         let pipeline_key = PipelineKey::ShastaNative;
         let route = pipeline_key.route();
         let proof_ref = "startup-invalidated-proof";
-        let object = previous
-            .publish_proof_artifact_bytes(
-                "l1-l2",
-                pipeline_key,
-                route,
-                proof_ref,
-                br#"{"proof":"0x01"}"#,
-            )
-            .await?
-            .try_object()
-            .context("published proof")?
-            .clone();
-        previous
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "l1-l2".into(),
-                proof_ref: proof_ref.into(),
-                pipeline_key,
-                route,
-                proof_uri: object.proof_uri,
-                content_hash: object.content_hash,
-                generation: object.generation,
-            })
-            .await?;
+        let artifact = publish_proof(
+            &previous,
+            "l1-l2",
+            pipeline_key,
+            route,
+            proof_ref,
+            br#"{"proof":"0x01"}"#,
+        )
+        .await?;
+        previous.upsert_proof_artifact(artifact).await?;
         let record = previous
             .get_proof_artifact("l1-l2", pipeline_key, route, proof_ref)
             .await?
@@ -1036,29 +1072,16 @@ mod tests {
         let pipeline_key = PipelineKey::ShastaNative;
         let route = pipeline_key.route();
         let proof_ref = "stale-proof";
-        let first = previous
-            .publish_proof_artifact_bytes(
-                "l1-l2",
-                pipeline_key,
-                route,
-                proof_ref,
-                b"identical-proof-bytes",
-            )
-            .await?
-            .try_object()
-            .context("first canonical proof")?
-            .clone();
-        previous
-            .upsert_proof_artifact(ProofArtifactRegistration {
-                network_pair: "l1-l2".into(),
-                proof_ref: proof_ref.into(),
-                pipeline_key,
-                route,
-                proof_uri: first.proof_uri.clone(),
-                content_hash: first.content_hash.clone(),
-                generation: first.generation,
-            })
-            .await?;
+        let first = publish_proof(
+            &previous,
+            "l1-l2",
+            pipeline_key,
+            route,
+            proof_ref,
+            b"identical-proof-bytes",
+        )
+        .await?;
+        previous.upsert_proof_artifact(first.clone()).await?;
         let record = previous
             .get_proof_artifact_including_invalidated("l1-l2", pipeline_key, route, proof_ref)
             .await?
@@ -1090,9 +1113,10 @@ mod tests {
 
         let restarted_store: Arc<dyn RuntimeStore> = store;
         let restarted = Arc::new(RuntimeManager::with_store(restarted_store));
-        restarted.initialize().await?;
+        let config = Arc::new(Config::default());
+        initialize_runtime(&config, &restarted).await?;
         let state = AppState::from_parts(
-            Arc::new(Config::default()),
+            config,
             Arc::new(StaticPipelineFactory::default()),
             Arc::clone(&restarted),
         )
@@ -1263,13 +1287,5 @@ mod tests {
             RunnerKind::Local
         );
         Ok(())
-    }
-
-    fn unique_test_runtime_root(prefix: &str) -> std::path::PathBuf {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        std::env::temp_dir().join(format!("raiko2-state-{prefix}-{unique}"))
     }
 }

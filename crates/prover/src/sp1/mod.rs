@@ -1139,6 +1139,9 @@ struct LocalSp1Target {
     /// Per-request deadline for GPU setup/proofs; only read in `cuda` builds.
     #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
     cuda_timeout_secs: Option<u64>,
+    /// Proves an input again that timed out on the GPU; only read in `cuda` builds.
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+    retry_cuda_timeouts: bool,
 }
 
 impl LocalSp1Target {
@@ -1147,6 +1150,7 @@ impl LocalSp1Target {
             prover_mode: config.prover,
             cuda_device_id: config.cuda_device_id,
             cuda_timeout_secs: config.cuda_timeout_secs,
+            retry_cuda_timeouts: false,
         }
     }
 }
@@ -1181,6 +1185,7 @@ impl LocalSp1Client {
                         .cuda_timeout_secs
                         .unwrap_or(crate::sp1_config::DEFAULT_CUDA_TIMEOUT_SECS),
                 ),
+                target.retry_cuda_timeouts,
             ))),
             prover_mode => Ok(Self::new(prover_mode)),
         }

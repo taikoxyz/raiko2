@@ -90,6 +90,8 @@ pub fn validate_cuda_server_binary() -> Result<(), String> {
 pub(super) struct CudaTarget {
     device_id: u32,
     timeout: Duration,
+    /// Uses the GPU again for an input that timed out before.
+    retry_timeouts: bool,
 }
 
 /// One CUDA device: the `sp1-gpu-server` client plus the proving keys already set up on it.
@@ -189,8 +191,12 @@ pub fn shutdown_cuda_devices() {
 }
 
 impl CudaTarget {
-    pub(super) const fn new(device_id: u32, timeout: Duration) -> Self {
-        Self { device_id, timeout }
+    pub(super) const fn new(device_id: u32, timeout: Duration, retry_timeouts: bool) -> Self {
+        Self {
+            device_id,
+            timeout,
+            retry_timeouts,
+        }
     }
 
     /// Proves `stdin` on the GPU after a cycle-bounded CPU execution of the same input.
@@ -207,7 +213,7 @@ impl CudaTarget {
     ) -> Result<SP1ProofWithPublicValues, LocalProveError> {
         let vk = sp1_vk_digest(pk.verifying_key());
         let input = input_key(&vk, &stdin);
-        if lock(&TIMED_OUT_INPUTS).contains(input) {
+        if !self.retry_timeouts && lock(&TIMED_OUT_INPUTS).contains(input) {
             return Err(LocalProveError::TooLarge(format!(
                 "SP1 CUDA proof of this input already exceeded sp1.cuda_timeout_secs ({:?}) on \
                  device {}; not retrying it on the GPU",

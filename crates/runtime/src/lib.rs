@@ -2278,10 +2278,11 @@ impl RuntimeManager {
         .await
     }
 
-    /// Drops the registration of an active artifact whose object is gone.
+    /// Drops the registration of a pending or active artifact whose object is gone.
     ///
     /// A new object never matches the old registration, which therefore blocks every later
-    /// publication under the same reference.
+    /// publication under the same reference. A publisher holds the lifecycle guard until its
+    /// object and its pending registration both exist, so this never removes work in progress.
     ///
     /// # Errors
     ///
@@ -2293,8 +2294,9 @@ impl RuntimeManager {
             .artifact_lifecycle_guard(network_pair, pipeline, route, proof_ref)
             .await;
         let Some(artifact) = self
-            .get_proof_artifact(network_pair, pipeline, route, proof_ref)
+            .get_proof_artifact_including_invalidated(network_pair, pipeline, route, proof_ref)
             .await?
+            .filter(|artifact| artifact.lifecycle != ProofArtifactLifecycle::Invalidated)
         else {
             return Ok(false);
         };

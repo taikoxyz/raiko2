@@ -259,7 +259,12 @@ impl Sp1EtnaProver {
         let name = stage_name(stage);
         let proof_mode = config.recursion.into();
         if config.prover != ProverMode::Network {
-            let target = LocalSp1Target::from_config(config);
+            let target = LocalSp1Target {
+                // The wrapper input has a fixed size, so a timeout means that the GPU hung. A
+                // repost has the same input and would fail until the process restarts.
+                retry_cuda_timeouts: stage == ProofStage::Aggregation,
+                ..LocalSp1Target::from_config(config)
+            };
             let (cycle_limit, verify) = (config.cycle_limit, config.verify);
             let proof = tokio::task::spawn_blocking(move || {
                 let client = LocalSp1Client::for_proving(target)?;

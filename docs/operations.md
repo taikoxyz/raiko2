@@ -175,7 +175,8 @@ CPU-only and unchanged.
 
   The protocol has no progress signal, so a proof that is merely slow looks like a hung server.
   Its input is remembered, and retries of that input fail without using the GPU instead of
-  taking the device down again. Size `cuda_timeout_secs` well above the GPU time of a proof at
+  taking the device down again. The wrapper of an SP1 Etna range is the exception, because its
+  input has a fixed size. Size `cuda_timeout_secs` well above the GPU time of a proof at
   the stage cycle limits (`proposal_cycle_limit`, `aggregation_cycle_limit`).
 
   Each client records the `sp1-gpu-server` process it started. Before a restart the previous

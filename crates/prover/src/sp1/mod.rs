@@ -75,6 +75,8 @@ const SP1_NETWORK_REQUEST_RETRY_DELAY: Duration = Duration::from_secs(15);
 const SP1_STATUS_POLL_CONCURRENCY: usize = 4;
 /// The SDK sets no time limit on the download of a finished proof.
 const SP1_PROOF_STATUS_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a request survives its deadline while every lookup of it fails.
+const SP1_LOST_REQUEST_GRACE_SECS: u64 = 3_600;
 const SP1_UNEXECUTABLE: &str = "SP1 network request is unexecutable";
 const SP1_MAINNET_RPC_URL: &str = "https://rpc.mainnet.succinct.xyz";
 const SP1_RESERVED_RPC_URL: &str = "https://rpc.production.succinct.xyz";
@@ -1861,29 +1863,31 @@ async fn request_network_proof(
             sp1_now_secs(),
             timeout,
         );
+        let mut outcome = None;
         if check_before_wait {
-            let proof =
-                check_expired_sp1_request(client, request_id, stage, &request_id_string).await?;
-            if let Some(proof) = proof {
-                return Ok(NetworkProofRequestResult {
-                    request_id: request_id_string,
-                    proof,
-                    config: sent,
-                });
-            }
+            let lookup =
+                check_expired_sp1_request(client, request_id, stage, &request_id_string).await;
+            let deadline_secs = resumed_deadline_secs.unwrap_or(u64::MAX);
+            outcome =
+                settle_expired_sp1_request(lookup, sp1_now_secs().saturating_sub(deadline_secs))?;
         }
-        match wait_sp1_network_proof(
-            client,
-            status_tracker,
-            status_registry,
-            request_id,
-            wait_timeout,
-            auction_timeout,
-            stage,
-            &request_id_string,
-        )
-        .await?
-        {
+        let outcome = match outcome {
+            Some(outcome) => outcome,
+            None => {
+                wait_sp1_network_proof(
+                    client,
+                    status_tracker,
+                    status_registry,
+                    request_id,
+                    wait_timeout,
+                    auction_timeout,
+                    stage,
+                    &request_id_string,
+                )
+                .await?
+            }
+        };
+        match outcome {
             Sp1NetworkWaitOutcome::Fulfilled(proof) => {
                 return Ok(NetworkProofRequestResult {
                     request_id: request_id_string,
@@ -1944,56 +1948,46 @@ type Sp1ProofStatus = (
     Option<SP1ProofWithPublicValues>,
 );
 
-/// Asks the network for a request and, if it is finished, its proof. The answer is `None` if the
-/// network no longer has the request or the proof.
+/// Asks the network for the status of a request and, if it is finished, its proof.
 async fn sp1_proof_status(
     client: &NetworkProver,
     request_id: B256,
-) -> anyhow::Result<Option<Sp1ProofStatus>> {
-    bounded_sp1_answer(client.get_proof_status(request_id)).await
+) -> anyhow::Result<Sp1ProofStatus> {
+    timeout(
+        SP1_PROOF_STATUS_TIMEOUT,
+        client.get_proof_status(request_id),
+    )
+    .await?
 }
 
-async fn bounded_sp1_answer<T>(
-    answer: impl Future<Output = anyhow::Result<T>>,
-) -> anyhow::Result<Option<T>> {
-    match timeout(SP1_PROOF_STATUS_TIMEOUT, answer).await? {
-        Err(error) if is_gone_from_sp1_network(&error) => {
-            tracing::warn!(%error, "The SP1 network no longer has a request or its proof");
-            Ok(None)
-        }
-        answer => answer.map(Some),
-    }
-}
-
-fn is_gone_from_sp1_network(error: &anyhow::Error) -> bool {
-    // The SDK reports a failed download only as text. Object stores answer 403 for a deleted
-    // object when the caller may not list the bucket.
-    const GONE_DOWNLOADS: [&str; 3] = ["HTTP 403", "HTTP 404", "HTTP 410"];
-    error
-        .downcast_ref::<tonic::Status>()
-        .is_some_and(|status| status.code() == tonic::Code::NotFound)
-        || error
-            .to_string()
-            .strip_prefix("Failed to download artifact: ")
-            .is_some_and(|status| GONE_DOWNLOADS.iter().any(|gone| status.starts_with(gone)))
-}
-
-/// Asks the network once for the proof of a request whose time is up. Without a proof the request
-/// can be replaced. An error keeps it, because the network can still have the proof.
+/// Asks the network once for the proof of a request whose time is up.
 async fn check_expired_sp1_request(
     client: &NetworkProver,
     request_id: B256,
     stage: &str,
     request_id_string: &str,
 ) -> Result<Option<SP1ProofWithPublicValues>, Sp1ProofError> {
-    let answer = sp1_proof_status(client, request_id).await.map_err(|err| {
+    let (status, proof) = sp1_proof_status(client, request_id).await.map_err(|err| {
         RaikoError::Guest(format!(
             "Failed to check expired SP1 {stage} request {request_id_string}: {err}"
         ))
     })?;
-    answer.map_or(Ok(None), |(status, proof)| {
-        finished_sp1_proof(&status, proof, stage)
-    })
+    finished_sp1_proof(&status, proof, stage)
+}
+
+/// What the last lookup of a resumed request decides, `overdue_secs` after its deadline.
+fn settle_expired_sp1_request(
+    lookup: Result<Option<SP1ProofWithPublicValues>, Sp1ProofError>,
+    overdue_secs: u64,
+) -> Result<Option<Sp1NetworkWaitOutcome>, Sp1ProofError> {
+    match lookup {
+        // The network can still have the proof, so a failed lookup keeps the request at first. A
+        // lookup that fails for good, such as one of a deleted proof, must not trap the job.
+        Err(Sp1ProofError::Other(error)) if overdue_secs > SP1_LOST_REQUEST_GRACE_SECS => {
+            Ok(Some(Sp1NetworkWaitOutcome::RetryRequest(error.to_string())))
+        }
+        lookup => Ok(lookup?.map(|proof| Sp1NetworkWaitOutcome::Fulfilled(Box::new(proof)))),
+    }
 }
 
 /// The proof of a request that the network already finished. An unexecutable request never has one.
@@ -2179,12 +2173,12 @@ async fn fetch_sp1_network_proof(
     stage: &str,
     request_id_string: &str,
 ) -> RaikoResult<SP1ProofWithPublicValues> {
-    let answer = sp1_proof_status(client, request_id).await.map_err(|err| {
+    let (_status, maybe_proof) = sp1_proof_status(client, request_id).await.map_err(|err| {
         RaikoError::Guest(format!(
             "Failed to fetch fulfilled SP1 {stage} proof {request_id_string}: {err}"
         ))
     })?;
-    answer.and_then(|(_, proof)| proof).ok_or_else(|| {
+    maybe_proof.ok_or_else(|| {
         RaikoError::Guest(format!(
             "SP1 {stage} proof {request_id_string} is fulfilled but proof payload is missing"
         ))
@@ -2309,31 +2303,6 @@ mod tests {
         assert_eq!(status.submission_id, submission_id);
         assert_eq!(status.status, RemoteStatus::Pending);
         assert!(status.reason.is_none());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn network_answer_is_bounded_and_says_when_a_request_is_gone() {
-        let answer = |error: anyhow::Error| super::bounded_sp1_answer::<()>(async { Err(error) });
-        let download = |code| anyhow::anyhow!("Failed to download artifact: HTTP {code}");
-        for gone in [
-            tonic::Status::not_found("request").into(),
-            download("403 Forbidden"),
-            download("404 Not Found"),
-            download("410 Gone"),
-        ] {
-            assert!(answer(gone).await.expect("a definitive answer").is_none());
-        }
-        for unsure in [
-            tonic::Status::unavailable("HTTP 404").into(),
-            download("503 Service Unavailable"),
-            anyhow::anyhow!("Failed to read response body"),
-        ] {
-            assert!(answer(unsure).await.is_err());
-        }
-        let stalled = super::bounded_sp1_answer::<()>(std::future::pending());
-        assert!(stalled.await.is_err());
-        let found = super::bounded_sp1_answer(async { Ok(7) });
-        assert_eq!(found.await.expect("an answer"), Some(7));
     }
 
     #[test]
@@ -2467,6 +2436,32 @@ mod tests {
             sp1_resume_wait_plan(true, None, 100, configured),
             (configured, false)
         );
+    }
+
+    #[test]
+    fn failed_lookup_keeps_an_expired_request_until_its_grace_is_over() {
+        use super::{
+            SP1_LOST_REQUEST_GRACE_SECS as GRACE, Sp1NetworkWaitOutcome, Sp1ProofError,
+            settle_expired_sp1_request,
+        };
+        let failed = || Err(raiko2_primitives::RaikoError::Guest("HTTP 403".to_owned()).into());
+
+        let error = settle_expired_sp1_request(failed(), GRACE).err();
+        assert!(matches!(error, Some(Sp1ProofError::Other(_))), "{error:?}");
+        assert!(matches!(
+            settle_expired_sp1_request(failed(), GRACE + 1),
+            Ok(Some(Sp1NetworkWaitOutcome::RetryRequest(reason))) if reason.contains("HTTP 403")
+        ));
+        // A definitive answer does not depend on the time.
+        for overdue_secs in [0, GRACE + 1] {
+            assert!(matches!(
+                settle_expired_sp1_request(Ok(None), overdue_secs),
+                Ok(None)
+            ));
+            let unexecutable = Err(Sp1ProofError::Unexecutable("cycles".to_owned()));
+            let error = settle_expired_sp1_request(unexecutable, overdue_secs).err();
+            assert!(matches!(error, Some(Sp1ProofError::Unexecutable(_))));
+        }
     }
 
     #[tokio::test]

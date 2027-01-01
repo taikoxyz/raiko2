@@ -136,8 +136,8 @@ the cause.
 An exact repost of a failed task continues every SP1 network request that can
 still return a proof, so the host does not pay for it again. The same holds for
 a completed task whose stored proof was lost. The host replaces only a request
-that can no longer succeed, such as one that the network no longer has after its
-deadline. Both cases reuse a finished range proof.
+that can no longer succeed, or whose proof it still cannot fetch an hour after
+the request's deadline. Both cases reuse a finished range proof.
 If the network already finished the range, the host collects that proof before
 preflight, so the original witnesses may be gone by then. A request keeps the
 `prover.sp1` limits that it was sent with. It does not survive a change of the

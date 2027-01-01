@@ -139,12 +139,9 @@ impl Sp1EtnaProver {
             .parse()
             .map_err(|error| guest_error(format!("invalid request id: {error}")))?;
         let client = build_network_prover(&config).await?;
-        let Some((status, proof)) = sp1_proof_status(&client, id)
+        let (status, proof) = sp1_proof_status(&client, id)
             .await
-            .map_err(|error| guest_error(error.to_string()))?
-        else {
-            return Ok(None);
-        };
+            .map_err(|error| guest_error(error.to_string()))?;
         let finished = finished_sp1_proof(&status, proof, stage_name(stage))
             .map_err(|error| etna_proof_error(stage, error))?;
         let Some(proof) = finished else {

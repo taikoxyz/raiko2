@@ -1375,32 +1375,6 @@ impl RuntimeManager {
         Ok(publication)
     }
 
-    /// Reports whether a worker can read exactly these Etna input bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the store is unavailable or holds damaged content.
-    pub async fn has_etna_input_bytes(&self, key: &ProofArtifactKey, bytes: &[u8]) -> Result<bool> {
-        let (network_pair, input_ref) = (&key.network_pair, &key.proof_ref);
-        let (pipeline, route) = (key.pipeline_key, key.route);
-        let Some(artifact) = self
-            .get_proof_artifact(network_pair, pipeline, route, input_ref)
-            .await?
-        else {
-            return Ok(false);
-        };
-        match self
-            .read_proof_artifact_bytes(network_pair, pipeline, route, input_ref)
-            .await
-        {
-            Ok(object) => Ok(object.is_some_and(|object| {
-                object.descriptor() == artifact.descriptor() && object.bytes == bytes
-            })),
-            Err(error) if error.is::<artifact_store::ProofArtifactContentMissing>() => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
     /// Ensures an exact Etna input is present before attaching its worker.
     pub async fn ensure_active_etna_input_bytes(
         &self,
@@ -1408,10 +1382,28 @@ impl RuntimeManager {
         owner_incarnation: uuid::Uuid,
         bytes: &[u8],
     ) -> Result<()> {
-        if !self.has_etna_input_bytes(key, bytes).await? {
-            self.publish_active_etna_input_bytes(key, owner_incarnation, bytes)
-                .await?;
+        let (network_pair, input_ref) = (&key.network_pair, &key.proof_ref);
+        let (pipeline, route) = (key.pipeline_key, key.route);
+        if let Some(artifact) = self
+            .get_proof_artifact(network_pair, pipeline, route, input_ref)
+            .await?
+        {
+            match self
+                .read_proof_artifact_bytes(network_pair, pipeline, route, input_ref)
+                .await
+            {
+                Ok(Some(object))
+                    if object.descriptor() == artifact.descriptor() && object.bytes == bytes =>
+                {
+                    return Ok(());
+                }
+                Ok(_) => {}
+                Err(error) if error.is::<artifact_store::ProofArtifactContentMissing>() => {}
+                Err(error) => return Err(error),
+            }
         }
+        self.publish_active_etna_input_bytes(key, owner_incarnation, bytes)
+            .await?;
         Ok(())
     }
 
@@ -2293,10 +2285,13 @@ impl RuntimeManager {
     ///
     /// # Errors
     ///
-    /// Returns an error if the store or the runtime state is unavailable.
+    /// Returns an error if the store is unavailable or holds damaged content.
     pub async fn forget_lost_proof_artifact(&self, key: &ProofArtifactKey) -> Result<bool> {
         let (network_pair, proof_ref) = (&key.network_pair, &key.proof_ref);
         let (pipeline, route) = (key.pipeline_key, key.route);
+        let _artifact_lifecycle = self
+            .artifact_lifecycle_guard(network_pair, pipeline, route, proof_ref)
+            .await;
         let Some(artifact) = self
             .get_proof_artifact(network_pair, pipeline, route, proof_ref)
             .await?
@@ -2304,17 +2299,14 @@ impl RuntimeManager {
             return Ok(false);
         };
         let descriptor = artifact.descriptor();
-        if self
-            .proof_artifact_descriptor_is_current(
-                network_pair,
-                pipeline,
-                route,
-                proof_ref,
-                &descriptor,
-            )
-            .await?
-        {
-            return Ok(false);
+        match self.store.get(key).await {
+            Ok(Some(object)) if object.descriptor() == descriptor => return Ok(false),
+            Ok(_) => {}
+            Err(error) if error.is::<artifact_store::ProofArtifactContentMissing>() => {
+                let _commit = self.begin_object_commit()?;
+                self.store.delete_exact(key, &descriptor).await?;
+            }
+            Err(error) => return Err(error),
         }
         self.remove_proof_artifact_if_descriptor(
             network_pair,
@@ -8164,7 +8156,7 @@ mod tests {
         runtime
             .publish_active_etna_input_bytes(&key, owner, first)
             .await?;
-        assert!(runtime.has_etna_input_bytes(&key, first).await?);
+        assert!(!runtime.forget_lost_proof_artifact(&key).await?);
         Ok(())
     }
 

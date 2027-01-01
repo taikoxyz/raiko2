@@ -135,7 +135,8 @@ the cause.
 An exact repost of a failed task continues an SP1 network request that can
 still return a proof, so the host does not pay for it again. It replaces a
 request that can no longer succeed. Both cases reuse a finished range proof.
-If the stored job of an unfinished range is gone, the repost starts a new request.
+The request stays valid after a change of `prover.sp1` limits, but not of the SP1
+network mode or the prover route.
 
 Task identity includes the SP1 verifier and both program IDs, so a guest
 upgrade creates new tasks. Stored SP1 tasks use the pipeline key `etna-sp1-local`.

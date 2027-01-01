@@ -15,7 +15,7 @@ use raiko2_prover::{
     Sp1NetworkSubmissionProgress, SubmissionCheckpointPermit, sp1_config::ProverMode,
 };
 use raiko2_runtime::{
-    ProofArtifactDeleteResult, ProofArtifactObject, RunnerStatus, RuntimeManager,
+    ProofArtifactDeleteResult, ProofArtifactKey, ProofArtifactObject, RunnerStatus, RuntimeManager,
     RuntimeTaskRecord, test_support::MemoryProofArtifactStore,
 };
 use serde_json::{Value, json};
@@ -531,10 +531,10 @@ async fn both_lanes_serve_one_pair_and_keep_their_tasks_apart() {
 }
 
 #[tokio::test]
-async fn repost_resumes_a_paid_request_and_replaces_everything_else() {
+async fn repost_keeps_a_paid_request_unless_it_is_abandoned() {
     let paid = "0xpaid";
     let other = || TaskFailure::Other("rpc down".to_owned());
-    for (name, network_request, failure, resumed) in [
+    for (name, network_request, failure, kept) in [
         ("range progress", Some(false), other(), true),
         ("wrapper progress", Some(true), other(), true),
         (
@@ -564,26 +564,21 @@ async fn repost_resumes_a_paid_request_and_replaces_everything_else() {
         assert_eq!(retried["task_id"], job.task_id, "{name}");
         assert_ne!(retried["status"], "failed", "{name}: {retried}");
         let current = job.record().await;
-        assert_eq!(
-            current.incarnation_id == original.incarnation_id,
-            resumed,
-            "{name}"
-        );
+        assert_ne!(current.incarnation_id, original.incarnation_id, "{name}");
         let plans = job.service.sp1.plans();
         assert_eq!(plans.len(), 2, "{name}");
         assert_eq!(format!("{:?}", plans[0]), format!("{:?}", plans[1]));
         let stored = job.checkpoint(stage).await;
-        assert_eq!(stored.as_deref(), resumed.then_some(paid), "{name}");
+        assert_eq!(stored.as_deref(), kept.then_some(paid), "{name}");
     }
 }
 
-/// A failed root cannot store its input again, and only the range stage reads it.
 #[tokio::test]
-async fn repost_makes_progress_when_a_paid_root_lost_its_input() {
-    for (name, wrapping, lost, resumed) in [
-        ("range", false, vec!["input"], false),
-        ("wrapper", true, vec!["input"], true),
-        ("wrapper and range", true, vec!["input", "range"], false),
+async fn repost_keeps_a_paid_request_when_stored_objects_are_gone() {
+    for (name, wrapping, lost) in [
+        ("range", false, vec!["input"]),
+        ("wrapper", true, vec!["input"]),
+        ("wrapper and range", true, vec!["input", "range"]),
     ] {
         let job = Job::admit(memory_runtime(), ProverMode::Network).await;
         let original = job.record().await;
@@ -607,24 +602,54 @@ async fn repost_makes_progress_when_a_paid_root_lost_its_input() {
 
         let retried = submit_ok(&job.service.app, "sp1").await;
         assert_ne!(retried["status"], "failed", "{name}: {retried}");
-        let current = job.record().await;
-        assert_eq!(
-            current.incarnation_id == original.incarnation_id,
-            resumed,
-            "{name}"
-        );
         assert_eq!(job.service.sp1.plans().len(), 2, "{name}");
         assert_eq!(
             job.checkpoint(stage).await.as_deref(),
-            resumed.then_some("0xpaid"),
+            Some("0xpaid"),
             "{name}"
         );
-        assert_eq!(job.read(&input_ref).await.is_some(), !resumed, "{name}");
-        if !resumed {
-            job.succeed(&job.range, range_proof()).await;
-            assert!(job.read(&original.artifact_refs[1]).await.is_some());
-        }
+        assert!(job.read(&input_ref).await.is_some(), "{name}");
+        job.succeed(&job.range, range_proof()).await;
+        assert!(job.read(&original.artifact_refs[1]).await.is_some());
     }
+}
+
+#[tokio::test]
+async fn repost_proves_again_when_the_bucket_lost_proof_contents() {
+    let store = Arc::new(
+        MemoryProofArtifactStore::new("etna".into(), uuid::Uuid::new_v4().to_string()).unwrap(),
+    );
+    let runtime = Arc::new(RuntimeManager::with_store(store.clone()));
+    let job = Job::admit(runtime, ProverMode::Network).await;
+    job.succeed(&job.range, range_proof()).await;
+    job.succeed(&job.wrapper, wrapper_proof()).await;
+    let completed = job.record().await;
+    assert_eq!(completed.runner_status, RunnerStatus::Completed);
+    for proof_ref in &completed.artifact_refs {
+        store.lose_content(&ProofArtifactKey {
+            network_pair: PAIR.to_owned(),
+            pipeline_key: completed.pipeline_key,
+            route: completed.route,
+            proof_ref: proof_ref.clone(),
+        });
+    }
+
+    let retried = submit_ok(&job.service.app, "sp1").await;
+    assert_ne!(retried["status"], "completed", "{retried}");
+    assert_eq!(job.service.sp1.plans().len(), 2);
+    let range = Proof {
+        quote: Some(r#"{"Compressed":{"other":1}}"#.to_owned()),
+        ..range_proof()
+    };
+    let wrapper = Proof {
+        proof: Some("0x5151".to_owned()),
+        ..wrapper_proof()
+    };
+    job.succeed(&job.range, range).await;
+    job.succeed(&job.wrapper, wrapper).await;
+    let done = submit_ok(&job.service.app, "sp1").await;
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["proof"], "0x5151");
 }
 
 #[tokio::test]
@@ -896,8 +921,51 @@ async fn replaced_root_reuses_the_published_range() {
             error.contains("Etna range proof belongs to another SP1 program"),
             "the stored range must reach the wrapper: {error}"
         );
+
+        if prover == ProverMode::Network {
+            lost_range_runs_again_before_its_paid_wrapper(&state, &app, replaced).await;
+        }
         state.shutdown().await;
     }
+}
+
+#[cfg(feature = "host")]
+async fn lost_range_runs_again_before_its_paid_wrapper(
+    state: &AppState,
+    app: &Router,
+    mut failed: RuntimeTaskRecord,
+) {
+    let mut metadata = TaskMetadata::decode_for_record(&failed).unwrap();
+    metadata
+        .upsert_aggregate_sp1_network_runtime(&progress("0xwrapper"), failed.updated_at)
+        .unwrap();
+    failed.metadata = serde_json::to_value(&metadata).unwrap();
+    state.runtime.upsert_task(&failed).await.unwrap();
+    let range_ref = &failed.artifact_refs[1];
+    let range = state
+        .runtime
+        .read_proof_artifact_bytes(PAIR, failed.pipeline_key, failed.route, range_ref)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .runtime
+        .delete_proof_artifact(
+            PAIR,
+            failed.pipeline_key,
+            failed.route,
+            range_ref,
+            range.generation,
+            &range.content_hash,
+        )
+        .await
+        .unwrap();
+
+    submit_ok(app, "sp1").await;
+    let (retried, error) = wait_for_failure(state, &failed.task_id).await;
+    let runtime = &retried.metadata["runtime"];
+    assert_eq!(runtime["active_stage"], "preflight", "{error}");
+    assert_eq!(runtime["aggregate"]["provider_request_id"], "0xwrapper");
 }
 
 #[cfg(feature = "host")]

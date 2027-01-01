@@ -6,7 +6,6 @@ use super::{
     ensure_engine_available, load_task_data, wire,
 };
 use crate::config::{EtnaProverConfig, RunnerKind};
-use crate::server::proof_artifact::{ProofArtifactPayload, load_proof_artifact_material};
 use crate::server::task_metadata::{
     EtnaTaskMetadata, ProverType, RuntimeMetadata, TaskMetadata, aggregate_task_ref,
     etna_fingerprint, etna_proof_ref, etna_wrapper_request, publication_proof_artifact_refs,
@@ -184,36 +183,36 @@ async fn admit(
     {
         return Ok(task_id);
     }
+    // The proof that completes the root is the first reference.
+    let (proof, intermediates) = registration.artifact_refs.split_at(1);
+    forget_lost_artifacts(runtime, &registration, proof).await?;
     if root.runner_status == RunnerStatus::Completed
         && !super::super::completed_root_artifact_missing(runtime, &root, &persisted).await?
     {
         return Ok(task_id);
     }
-    let artifact = |proof_ref| ProofArtifactKey {
-        network_pair: registration.network_pair.clone(),
-        pipeline_key: registration.pipeline_key,
-        route: registration.route,
-        proof_ref,
-    };
-    let input = artifact(job.request.input_ref());
-    // A lost object blocks its next write in every lane. SGX keeps its old behavior here.
-    if registration.pipeline_key == PipelineKey::EtnaSp1 {
-        for proof_ref in registration.artifact_refs.iter().cloned() {
-            runtime
-                .forget_lost_proof_artifact(&artifact(proof_ref))
-                .await
-                .map_err(|error| {
-                    ApiError::internal(format!("failed to check Etna artifacts: {error}"))
-                })?;
+    forget_lost_artifacts(runtime, &registration, intermediates).await?;
+    let input = artifact_key(&registration, job.request.input_ref());
+    let same_route = root.route == registration.route;
+    if !same_route
+        || matches!(
+            root.runner_status,
+            RunnerStatus::Failed | RunnerStatus::Completed
+        )
+    {
+        let mut registration = registration;
+        // The provider can still deliver a paid request, so the next run must wait for it.
+        if same_route
+            && root.runner_status == RunnerStatus::Failed
+            && !persisted.runtime.etna_submission_abandoned()
+        {
+            let metadata = TaskMetadata {
+                runtime: persisted.runtime.clone().provider_requests(),
+                ..persisted.clone()
+            };
+            registration.metadata = serde_json::to_value(metadata)
+                .map_err(|error| ApiError::internal(error.to_string()))?;
         }
-    }
-    let replace = root.route != registration.route
-        || match root.runner_status {
-            RunnerStatus::Completed => true,
-            RunnerStatus::Failed => !can_resume(runtime, &persisted, &input, &job).await?,
-            _ => false,
-        };
-    if replace {
         let Some(replacement) = state
             .lifecycle
             .replace_detached(&root, registration)
@@ -230,14 +229,12 @@ async fn admit(
 
     // Exact-byte publication is idempotent and fenced by the runtime's root incarnation.
     // A failed input publish leaves an unattached root available for exact duplicate repair.
-    if root.runner_status != RunnerStatus::Failed {
-        runtime
-            .ensure_active_etna_input_bytes(&input, root.incarnation_id, &job.bytes)
-            .await
-            .map_err(|error| {
-                ApiError::internal(format!("failed to publish Etna task input: {error}"))
-            })?;
-    }
+    runtime
+        .ensure_active_etna_input_bytes(&input, root.incarnation_id, &job.bytes)
+        .await
+        .map_err(|error| {
+            ApiError::internal(format!("failed to publish Etna task input: {error}"))
+        })?;
 
     let plan = execution_plan(&root, persisted);
     if attach {
@@ -252,35 +249,33 @@ async fn admit(
     Ok(task_id)
 }
 
-/// Whether a failed root can go on with a network request that may still return a proof.
-///
-/// The runtime accepts an input only from an active root, so a failed one cannot store it again.
-/// A stored range proof makes the input unnecessary.
-async fn can_resume(
+fn artifact_key(registration: &TaskRegistration, proof_ref: String) -> ProofArtifactKey {
+    ProofArtifactKey {
+        network_pair: registration.network_pair.clone(),
+        pipeline_key: registration.pipeline_key,
+        route: registration.route,
+        proof_ref,
+    }
+}
+
+/// A lost object blocks its next write in every lane. SGX keeps its old behavior here.
+async fn forget_lost_artifacts(
     runtime: &raiko2_runtime::RuntimeManager,
-    metadata: &TaskMetadata,
-    input: &ProofArtifactKey,
-    job: &CheckedJob,
-) -> Result<bool, ApiError> {
-    if !metadata.has_remote_submission_progress() || metadata.runtime.etna_submission_abandoned() {
-        return Ok(false);
+    registration: &TaskRegistration,
+    proof_refs: &[String],
+) -> Result<(), ApiError> {
+    if registration.pipeline_key != PipelineKey::EtnaSp1 {
+        return Ok(());
     }
-    let range = load_proof_artifact_material(
-        runtime,
-        &input.network_pair,
-        input.pipeline_key,
-        input.route,
-        &etna_proof_ref(&job.request),
-        ProofArtifactPayload::Proposal,
-    )
-    .await;
-    if matches!(range, Ok(Some(_))) {
-        return Ok(true);
+    for proof_ref in proof_refs {
+        runtime
+            .forget_lost_proof_artifact(&artifact_key(registration, proof_ref.clone()))
+            .await
+            .map_err(|error| {
+                ApiError::internal(format!("failed to check Etna artifacts: {error}"))
+            })?;
     }
-    runtime
-        .has_etna_input_bytes(input, &job.bytes)
-        .await
-        .map_err(|error| ApiError::internal(format!("failed to read Etna task input: {error}")))
+    Ok(())
 }
 
 fn execution_plan(root: &RuntimeTaskRecord, metadata: TaskMetadata) -> EngineExecutionPlan {

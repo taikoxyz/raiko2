@@ -121,6 +121,16 @@ impl RuntimeMetadata {
         self.last_event.as_deref() == Some(Self::ETNA_SUBMISSION_ABANDONED_EVENT)
     }
 
+    /// Only the provider requests, for another run of the same job on the same route.
+    #[cfg(feature = "etna-host")]
+    pub(crate) fn provider_requests(self) -> Self {
+        Self {
+            proposals: self.proposals,
+            aggregate: self.aggregate,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn current() -> Self {
         Self::default()
     }

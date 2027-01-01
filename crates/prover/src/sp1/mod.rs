@@ -1855,12 +1855,9 @@ async fn request_network_proof(
             timeout,
         );
         if check_before_wait {
-            let (status, proof) = client.get_proof_status(request_id).await.map_err(|err| {
-                RaikoError::Guest(format!(
-                    "Failed to check expired SP1 {stage} request {request_id_string}: {err}"
-                ))
-            })?;
-            if let Some(proof) = finished_sp1_proof(&status, proof, stage)? {
+            let proof =
+                check_expired_sp1_request(client, request_id, stage, &request_id_string).await?;
+            if let Some(proof) = proof {
                 return Ok(NetworkProofRequestResult {
                     request_id: request_id_string,
                     proof,
@@ -1933,6 +1930,21 @@ fn sent_sp1_config(config: &Sp1Config, stored: Option<&Sp1NetworkSubmissionProgr
         sent.auction_timeout_secs = stored.auction_timeout_secs;
     }
     sent
+}
+
+/// Asks the network once for the proof of a request whose time is up.
+async fn check_expired_sp1_request(
+    client: &NetworkProver,
+    request_id: B256,
+    stage: &str,
+    request_id_string: &str,
+) -> Result<Option<SP1ProofWithPublicValues>, Sp1ProofError> {
+    let (status, proof) = client.get_proof_status(request_id).await.map_err(|err| {
+        RaikoError::Guest(format!(
+            "Failed to check expired SP1 {stage} request {request_id_string}: {err}"
+        ))
+    })?;
+    finished_sp1_proof(&status, proof, stage)
 }
 
 /// The proof of a request that the network already finished. An unexecutable request never has one.
@@ -2051,8 +2063,17 @@ async fn wait_sp1_network_proof(
                 outcome => Err(sp1_network_failure(outcome, stage, &reason.message)),
             }
         }
-        RemoteTerminalResult::TimedOut { reason, .. }
-        | RemoteTerminalResult::Expired { reason, .. } => {
+        RemoteTerminalResult::TimedOut { reason, .. } => {
+            // The tracker drops an expired request before it polls, so the proof can have arrived
+            // since the last poll. Another request would pay for it twice.
+            let proof =
+                check_expired_sp1_request(client, request_id, stage, request_id_string).await?;
+            Ok(proof.map_or_else(
+                || Sp1NetworkWaitOutcome::RetryRequest(reason.message),
+                |proof| Sp1NetworkWaitOutcome::Fulfilled(Box::new(proof)),
+            ))
+        }
+        RemoteTerminalResult::Expired { reason, .. } => {
             Ok(Sp1NetworkWaitOutcome::RetryRequest(reason.message))
         }
         RemoteTerminalResult::Unrecoverable { reason, .. } => Err(sp1_network_failure(

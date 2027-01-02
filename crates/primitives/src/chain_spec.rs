@@ -1,13 +1,18 @@
 use crate::proof_type::ProofType;
 pub use alethia_reth_chainspec::TAIKO_DEVNET_CHAIN_ID;
-use alethia_reth_chainspec::hardfork::TaikoHardfork as AlethiaTaikoHardfork;
+use alethia_reth_chainspec::hardfork::{
+    TAIKO_DEVNET_HARDFORKS, TAIKO_HOODI_HARDFORKS, TAIKO_MAINNET_HARDFORKS,
+    TaikoHardfork as AlethiaTaikoHardfork,
+};
 pub use alethia_reth_chainspec::spec::TaikoChainSpec;
 use alethia_reth_chainspec::{TAIKO_DEVNET, TAIKO_HOODI, TAIKO_MAINNET};
 use alloy_hardforks::{EthereumHardfork, ForkCondition as AlethiaForkCondition};
 use alloy_primitives::{Address, BlockNumber, ChainId, U256, map::HashMap, uint};
 use anyhow::{Result, anyhow, bail, ensure};
 use evm2::SpecId;
-use reth_chainspec::{ChainSpec as RethChainSpec, HOODI as RETH_HOODI, MAINNET as RETH_MAINNET};
+use reth_chainspec::{
+    ChainHardforks, ChainSpec as RethChainSpec, HOODI as RETH_HOODI, MAINNET as RETH_MAINNET,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::{
@@ -53,6 +58,48 @@ pub fn builtin_taiko_chain_spec(chain_id: ChainId) -> Result<Arc<TaikoChainSpec>
             "unsupported Taiko chain_id={other}; no built-in genesis is available for conversion"
         ),
     }
+}
+
+/// Returns the rules of a built-in Taiko chain for a verifier that only executes blocks.
+///
+/// The genesis block is empty. Building the real one parses the genesis JSON and hashes all its
+/// accounts, and block execution never reads it.
+///
+/// # Errors
+///
+/// Returns an error when the chain ID is not one of the built-in Taiko networks.
+pub fn builtin_taiko_rules(chain_id: ChainId) -> Result<Arc<TaikoChainSpec>> {
+    match chain_id {
+        167_000 => Ok(taiko_rules(chain_id, TAIKO_MAINNET_HARDFORKS.clone())),
+        TAIKO_DEVNET_CHAIN_ID => Ok(taiko_rules(chain_id, TAIKO_DEVNET_HARDFORKS.clone())),
+        TAIKO_HOODI_DEVNET_CHAIN_ID => Ok(devnet_etna_rules(chain_id, 0)),
+        167_013 => Ok(taiko_rules(chain_id, TAIKO_HOODI_HARDFORKS.clone())),
+        other => bail!("unsupported Taiko chain_id={other}; no built-in rules are available"),
+    }
+}
+
+/// Returns the devnet rules under `chain_id` with Etna active from `timestamp`.
+///
+/// The genesis block is empty, as in [`builtin_taiko_rules`].
+#[must_use]
+pub fn devnet_etna_rules(chain_id: ChainId, timestamp: u64) -> Arc<TaikoChainSpec> {
+    let mut hardforks = TAIKO_DEVNET_HARDFORKS.clone();
+    let activation = AlethiaForkCondition::Timestamp(timestamp);
+    hardforks.insert(AlethiaTaikoHardfork::Etna, activation);
+    hardforks.insert(EthereumHardfork::Amsterdam, activation);
+    taiko_rules(chain_id, hardforks)
+}
+
+// The genesis type belongs to a crate that this one does not depend on.
+#[allow(clippy::default_trait_access)]
+fn taiko_rules(chain_id: ChainId, hardforks: ChainHardforks) -> Arc<TaikoChainSpec> {
+    let mut inner = RethChainSpec::builder()
+        .chain(chain_id.into())
+        .genesis(Default::default())
+        .with_forks(hardforks)
+        .build();
+    inner.genesis.config.chain_id = chain_id;
+    Arc::new(TaikoChainSpec { inner })
 }
 
 /// Derives the Shasta `TaikoL2` predeploy address from a Taiko chain ID.
@@ -1929,6 +1976,31 @@ mod etna_schedule_tests {
         .unwrap();
         assert!(!old.is_etna_active(100));
         assert!(!old.is_amsterdam_active_at_timestamp(100));
+    }
+
+    #[test]
+    fn rules_equal_the_built_in_spec_without_its_genesis() {
+        fn without_genesis(spec: &TaikoChainSpec) -> TaikoChainSpec {
+            let mut spec = spec.clone();
+            spec.inner.genesis = Default::default();
+            spec.inner.genesis.config.chain_id = spec.inner.chain.id();
+            spec.inner.genesis_header = Default::default();
+            spec
+        }
+        for chain_id in [167_000, 167_001, 167_013, 167_100] {
+            let rules = builtin_taiko_rules(chain_id).unwrap();
+            let full = builtin_taiko_chain_spec(chain_id).unwrap();
+            assert_eq!(without_genesis(&rules), without_genesis(&full));
+        }
+        assert!(builtin_taiko_rules(1).is_err());
+
+        for timestamp in [0, 100, u64::MAX] {
+            let full = TAIKO_DEVNET
+                .clone_with_devnet_etna_timestamp(timestamp)
+                .unwrap();
+            let rules = devnet_etna_rules(TAIKO_DEVNET_CHAIN_ID, timestamp);
+            assert_eq!(without_genesis(&rules), without_genesis(&full));
+        }
     }
 
     #[test]

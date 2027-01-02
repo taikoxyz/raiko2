@@ -682,7 +682,7 @@ mod tests {
         });
         let mut request = request();
         // Each 255 in a JSON array occupies four bytes including its separator.
-        request.payload.data_source.tx_data_from_blob = vec![vec![255; 16 * 1024 * 1024]];
+        request.payload.data_source.tx_data_from_blob = vec![vec![255; 16 * 1024 * 1024].into()];
         let error = prover.prove_etna_request(&request, 2).await.unwrap_err();
         assert!(matches!(error, RaikoError::EtnaResourceLimit(_)), "{error}");
         assert!(error.to_string().contains("64 MiB"), "{error}");

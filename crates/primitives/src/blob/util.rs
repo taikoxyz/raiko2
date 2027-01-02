@@ -1,8 +1,8 @@
+use super::polynomial;
 use crate::{RaikoError, RaikoResult};
-use alloy_primitives::B256;
+use alloy_primitives::{B256, U256};
 use kzg_rs::kzg_proof::{
-    evaluate_polynomial_in_evaluation_form, safe_g1_affine_from_bytes, scalar_from_bytes_unchecked,
-    verify_kzg_proof_impl,
+    safe_g1_affine_from_bytes, scalar_from_bytes_unchecked, verify_kzg_proof_impl,
 };
 use kzg_rs::{Blob as KzgBlob, Bytes48, KzgProof, KzgSettings};
 use sha2::{Digest, Sha256};
@@ -51,6 +51,7 @@ fn kzg_bytes48(bytes: &KzgCommitmentBytes, label: &str) -> RaikoResult<Bytes48> 
     Bytes48::from_slice(bytes).map_err(|err| invalid_blob_option(&format!("Invalid {label}"), err))
 }
 
+#[cfg(not(all(target_os = "zkvm", target_arch = "riscv64")))]
 fn proof_of_equivalence_kzg_settings() -> KzgSettings {
     KzgSettings {
         roots_of_unity: kzg_rs::get_roots_of_unity(),
@@ -201,6 +202,43 @@ pub fn verify_blob_kzg_proof(
     Ok(())
 }
 
+/// Verifies that the committed polynomial has the value `y` at `z`.
+///
+/// The guest installs a provider that uses the SP1 precompiles.
+#[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]
+fn verify_opening(
+    z: &KzgField,
+    y: &KzgField,
+    commitment: &KzgCommitmentBytes,
+    proof: &KzgCommitmentBytes,
+) -> RaikoResult<bool> {
+    Ok(evm2::crypto()
+        .verify_kzg_proof(z, y, commitment, proof)
+        .is_ok())
+}
+
+/// Verifies that the committed polynomial has the value `y` at `z`.
+#[cfg(not(all(target_os = "zkvm", target_arch = "riscv64")))]
+fn verify_opening(
+    z: &KzgField,
+    y: &KzgField,
+    commitment: &KzgCommitmentBytes,
+    proof: &KzgCommitmentBytes,
+) -> RaikoResult<bool> {
+    let commitment = safe_g1_affine_from_bytes(&kzg_bytes48(commitment, "commitment")?)
+        .map_err(|err| invalid_blob_option("Invalid commitment", err))?;
+    let proof = safe_g1_affine_from_bytes(&kzg_bytes48(proof, "proof")?)
+        .map_err(|err| invalid_blob_option("Invalid proof", err))?;
+    verify_kzg_proof_impl(
+        commitment,
+        scalar_from_bytes_unchecked(*z),
+        scalar_from_bytes_unchecked(*y),
+        proof,
+        &proof_of_equivalence_kzg_settings(),
+    )
+    .map_err(|err| invalid_blob_option("Proof of equivalence verification error", err))
+}
+
 /// Verify the point-evaluation proof used by Raiko's proof-of-equivalence strategy.
 ///
 /// # Errors
@@ -212,33 +250,18 @@ pub fn verify_blob_proof_of_equivalence(
     commitment: &KzgCommitmentBytes,
     proof: &KzgCommitmentBytes,
 ) -> RaikoResult<()> {
-    let commitment_array = *commitment;
-    let kzg_blob = kzg_blob(blob)?;
-    let commitment_bytes = kzg_bytes48(&commitment_array, "commitment")?;
-    let proof_bytes = kzg_bytes48(proof, "proof")?;
-    let commitment = safe_g1_affine_from_bytes(&commitment_bytes)
-        .map_err(|err| invalid_blob_option("Invalid commitment", err))?;
-    let proof = safe_g1_affine_from_bytes(&proof_bytes)
-        .map_err(|err| invalid_blob_option("Invalid proof", err))?;
-
-    let settings = proof_of_equivalence_kzg_settings();
-    let evaluation_point =
-        scalar_from_bytes_unchecked(proof_of_equivalence_point_bytes(blob, &commitment_array));
-    let polynomial = kzg_blob
-        .as_polynomial()
-        .map_err(|err| invalid_blob_option("Failed to build polynomial", err))?;
-    let evaluation_value =
-        evaluate_polynomial_in_evaluation_form(polynomial, evaluation_point, &settings)
-            .map_err(|err| invalid_blob_option("Failed to evaluate polynomial", err))?;
-
-    let is_valid = verify_kzg_proof_impl(
+    let point = polynomial::reduce(U256::from_be_bytes(proof_of_equivalence_point_bytes(
+        blob, commitment,
+    )));
+    let value = polynomial::evaluate(blob, point).ok_or_else(|| {
+        RaikoError::InvalidBlobOption("The blob is not 4096 canonical field elements".to_string())
+    })?;
+    let is_valid = verify_opening(
+        &point.to_be_bytes(),
+        &value.to_be_bytes(),
         commitment,
-        evaluation_point,
-        evaluation_value,
         proof,
-        &settings,
-    )
-    .map_err(|err| invalid_blob_option("Proof of equivalence verification error", err))?;
+    )?;
     if !is_valid {
         return Err(RaikoError::InvalidBlobOption(
             "Proof of equivalence verification failed".to_string(),

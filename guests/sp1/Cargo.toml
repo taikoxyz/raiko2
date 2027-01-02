@@ -33,6 +33,10 @@ path = "src/precompile_lab.rs"
 name = "sp1-revm-opcode-lab"
 path = "src/revm_opcode_lab.rs"
 
+[[bin]]
+name = "sp1-memory-lab"
+path = "src/memory_lab.rs"
+
 [[test]]
 name = "ordered_state"
 path = "../ordered-primitives/guest_tests.rs"
@@ -71,6 +75,10 @@ bench = ["raiko2-guest-common/bench"]
 [workspace]
 
 [replace]
+# taiko-client-rs still pins an older alethia-reth. Remove these when it moves to the workspace revision.
+"git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2#alethia-reth-chainspec:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "aa78c015d0936cca2a806a303f5399cdba596ec4" }
+"git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2#alethia-reth-consensus:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "aa78c015d0936cca2a806a303f5399cdba596ec4" }
+"git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2#alethia-reth-primitives:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "aa78c015d0936cca2a806a303f5399cdba596ec4" }
 "embedded-alloc:0.6.0" = { path = "embedded-alloc" }
 "alloy-primitives:1.6.1" = { path = "../ordered-primitives/alloy" }
 "sha2:0.10.9" = { git = "https://github.com/sp1-patches/RustCrypto-hashes", tag = "patch-sha2-0.10.9-sp1-6.0.0" }

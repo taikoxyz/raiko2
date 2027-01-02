@@ -5,6 +5,10 @@ pub mod keccak;
 mod l1;
 pub mod mem;
 
+// `etna::tests` includes a source file that names this crate.
+#[cfg(test)]
+extern crate self as raiko2_guest_common;
+
 use alethia_reth_block::config::{TaikoEvmConfig, TaikoNextBlockEnvAttributes};
 use alethia_reth_chainspec::{
     hardfork::{TaikoHardfork, TaikoHardforks},
@@ -19,7 +23,7 @@ use alloy_eips::eip2718::Decodable2718;
 use alloy_primitives::{Address, B256, U256};
 use anyhow::{ensure, Context, Result};
 use raiko2_primitives::{
-    builtin_taiko_chain_spec, shasta_taiko_l2_address, StatelessInput, WitnessHeader,
+    builtin_taiko_rules, shasta_taiko_l2_address, StatelessInput, WitnessHeader,
 };
 use raiko2_primitives_shasta::{
     inherited_anchor_count,
@@ -70,7 +74,7 @@ fn bench_report_end(_label: &str) {}
 
 impl TaikoRuntime {
     fn from_chain_id(chain_id: u64) -> Result<Self> {
-        let chain_spec = builtin_taiko_chain_spec(chain_id)?;
+        let chain_spec = builtin_taiko_rules(chain_id)?;
         let evm_config = TaikoEvmConfig::new(chain_spec.clone());
         Ok(Self {
             chain_spec,
@@ -80,7 +84,7 @@ impl TaikoRuntime {
 }
 
 fn validate_supported_chain_id(chain_id: u64) -> Result<()> {
-    builtin_taiko_chain_spec(chain_id)?;
+    builtin_taiko_rules(chain_id)?;
     Ok(())
 }
 

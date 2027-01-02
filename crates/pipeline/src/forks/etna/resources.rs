@@ -209,7 +209,7 @@ pub async fn collect_etna_host_resources(
                 original_blocks: consensus
                     .blocks
                     .into_iter()
-                    .map(|block| block.original)
+                    .map(|block| block.original.into())
                     .collect(),
                 required_commits: consensus.commits,
                 origin_fallback_keys: reference.origin_keys,

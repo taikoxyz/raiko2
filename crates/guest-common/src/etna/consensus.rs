@@ -1,10 +1,10 @@
 //! State-authenticated native committee, range-QC and LastCommit miss-bitmap composition.
 
-use super::{verify_blob_range_statement_execution, EtnaExecutionWitnesses, L1AnchorProof};
+use super::{execution::verify_execution, EtnaExecutionWitnesses, L1AnchorProof};
 use alethia_reth_block::config::TaikoEvmConfig;
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B256, U256};
-use anyhow::{ensure, Context, Result};
+use alloy_primitives::{bytes::Bytes, Address, B256, U256};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use etna_core::{
     comet::{
         codec::decode_canonical_commit,
@@ -17,12 +17,13 @@ use etna_core::{
     l1_header::L1HeaderView,
     miss,
     params::config_hash,
-    staking::{key_to_seat_slot, snapshot_slots, StakingWords, SNAPSHOT_SLOT_COUNT},
+    staking::{key_to_seat_slot, snapshot_slots, StakingWords},
 };
 use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::{
     anchor::{COMMITTEE_INBOX_SLOTS, REFERENCE_INBOX_SLOTS},
+    body::{BodyChecker, CheckedBody},
     consensus::{authenticate_origin, origin_slots, SignerCache},
     coverage::{verify_required_native_commits, CoverageContext, ExpectedValidatorSets},
     input::ConsensusBlockInput,
@@ -30,7 +31,7 @@ use raiko2_protocol_etna::{
     range::{ExecutionTransactions, RangeBlock, RangeProjectionContext},
     statement::LandStatement,
 };
-use raiko2_stateless::{read_storage_batch_with_witness_resources, StorageReadPlan};
+use raiko2_stateless::{read_storage_batch_with_witness_resources, RangeState, StorageReadPlan};
 use std::{collections::BTreeMap, rc::Rc};
 use tendermint::block::Header as CometHeader;
 
@@ -76,7 +77,7 @@ pub struct ParentConsensusWitness<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct ConsensusWitness<'a> {
     /// Exact canonical raw blocks for every covered height, including their LastCommit bodies.
-    pub original_blocks: &'a [Vec<u8>],
+    pub original_blocks: &'a [Bytes],
     /// Exactly the required canonical standalone commits, in ascending height order.
     pub required_commits: &'a [Vec<u8>],
     /// Preimage of the generation origin's fixed fallback hash.
@@ -100,8 +101,8 @@ struct Governance<'a> {
 /// Strictly replays the DA-bound range and then authenticates its committee/QC/miss relation.
 ///
 /// All 128 snapshot records and full-width height/power words come from existing execution
-/// witnesses: block H+1's witness proves H's post-state. Each L2 root is hydrated once for its
-/// snapshot plus all missing-validator seat reads. Inbox roots come only from the verified L1
+/// witnesses: block H+1's witness proves H's post-state. Each L2 root authenticates its snapshot
+/// and all missing-validator seat reads. Inbox roots come only from the verified L1
 /// history (or p's specifically limited authenticated-header alternative), never witness metadata.
 ///
 /// The caller still authenticates the deployment/reference/checkpoint context,
@@ -127,6 +128,7 @@ pub fn verify_blob_range_statement_consensus(
     consensus: ConsensusWitness<'_>,
 ) -> Result<B256> {
     verify_consensus::<_, false>(
+        &mut execution_witnesses.range_state(parent_execution_header)?,
         source,
         ConsensusBlocks::Supplied(blocks),
         context,
@@ -149,6 +151,7 @@ pub(super) enum ConsensusBlocks<'a, T> {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn verify_consensus<T: TransactionInput, const VERIFY_EMBEDDED_COMMITS: bool>(
+    state: &mut RangeState,
     source: &InputDataSource,
     input: ConsensusBlocks<'_, T>,
     context: &RangeProjectionContext,
@@ -203,7 +206,11 @@ pub(super) fn verify_consensus<T: TransactionInput, const VERIFY_EMBEDDED_COMMIT
         .iter()
         .map(|raw| decode_canonical_commit(raw))
         .collect::<Result<Vec<_>, _>>()?;
-    let bodies = authenticate_bodies(&input, context.origin_height, consensus.original_blocks)?;
+    let bodies = authenticate_bodies::<_, VERIFY_EMBEDDED_COMMITS>(
+        &input,
+        context.origin_height,
+        consensus.original_blocks,
+    )?;
     let derived;
     let blocks = match input {
         ConsensusBlocks::Supplied(blocks) => blocks,
@@ -214,14 +221,15 @@ pub(super) fn verify_consensus<T: TransactionInput, const VERIFY_EMBEDDED_COMMIT
                 .map(|(header, body)| RangeBlock {
                     comet_header: &header.comet_header,
                     execution_header: &header.execution_header,
-                    comet_transactions: &body.transactions,
-                    execution_transactions: ExecutionTransactions::FromEnvelope,
+                    comet_transactions: &[],
+                    execution_transactions: ExecutionTransactions::FromBody(&body.checked),
                 })
                 .collect::<Vec<_>>();
             &derived
         }
     };
-    let digest = verify_blob_range_statement_execution(
+    let digest = verify_execution(
+        state,
         source,
         blocks,
         context,
@@ -314,9 +322,11 @@ pub(super) fn verify_consensus<T: TransactionInput, const VERIFY_EMBEDDED_COMMIT
         } else {
             Some((blocks[index - 1].comet_header, schedule[index - 1].as_ref()))
         };
-        let last = body.last_commit.as_ref();
         if let (Some(chain_id), Some((header, active))) = (&embedded_chain_id, predecessor) {
-            let commit = last.context("missing Etna embedded QC")?;
+            let commit = body
+                .last_commit
+                .as_ref()
+                .context("missing Etna embedded QC")?;
             verify_native_commit(commit, header, active, chain_id).with_context(|| {
                 format!(
                     "Etna embedded QC at predecessor height {}",
@@ -324,27 +334,20 @@ pub(super) fn verify_consensus<T: TransactionInput, const VERIFY_EMBEDDED_COMMIT
                 )
             })?;
         }
-        let missing = missing_validators(last, predecessor.map(|(_, active)| active))?;
+        let missing = missing_validators(
+            body.checked.committed.as_deref(),
+            predecessor.map(|(_, active)| active),
+        )?;
         // Read the snapshot even for an unusable header: all 128 records are authenticated.
         let read_snapshot = state_height > context.origin_height;
         let reads = if read_snapshot {
             snapshot_reads
                 .get_or_insert_with(|| StorageReadPlan::new(parameters.staking, snapshot_slots()))
         } else {
-            // The origin still requires a valid witness, even with no snapshot slots.
-            &StorageReadPlan::new(parameters.staking, [])
+            &mut StorageReadPlan::new(parameters.staking, [])
         };
-        let values = reads.read(
-            state_header.state_root,
-            missing.iter().copied().map(key_to_seat_slot),
-            &execution_witnesses.blocks[index].witness,
-            shared_state_nodes,
-        )?;
-        let seats = &values[if read_snapshot {
-            SNAPSHOT_SLOT_COUNT
-        } else {
-            0
-        }..];
+        let missing_slots: Vec<_> = missing.iter().copied().map(key_to_seat_slot).collect();
+        let (values, seats) = reads.read(state, state_header.state_root, &missing_slots)?;
         let mut seat_index = 0;
         let bitmap = miss::miss_bitmap(&missing, |_| {
             let value = seats[seat_index];
@@ -357,8 +360,10 @@ pub(super) fn verify_consensus<T: TransactionInput, const VERIFY_EMBEDDED_COMMIT
             block.execution_header.number
         );
         let next = if read_snapshot {
-            let snapshot = StakingWords::from_snapshot_values(&values[..SNAPSHOT_SLOT_COUNT])
-                .context("Etna incomplete staking snapshot")?;
+            // `context` would copy the 8 KiB of words once more.
+            let Some(snapshot) = StakingWords::from_snapshot_values(values) else {
+                bail!("Etna incomplete staking snapshot");
+            };
             let anchor = ExtraData::decode(state_header.extra_data.as_ref())?.anchor;
             let proven = governance
                 .get(&anchor)
@@ -432,19 +437,21 @@ fn authenticate_parent<'a>(
 }
 
 /// Both paths use the header-bound LastCommit for miss flags. SGX also verifies its signatures.
-struct CheckedBody {
-    transactions: Vec<Vec<u8>>,
+struct Body<'a> {
+    checked: CheckedBody<'a>,
+    /// Only the complete check decodes it.
     last_commit: Option<Commit>,
 }
 
 /// Bind every supplied body to its header. The supplied bytes are the canonical encoding, which
 /// can differ from the bytes the validators certified: stock `CometBFT` ignores protobuf fields it
 /// does not know. So a certificate's part-set header is never compared with them.
-fn authenticate_bodies(
-    input: &ConsensusBlocks<'_, impl TransactionInput>,
+fn authenticate_bodies<'a, T: TransactionInput, const VERIFY_EMBEDDED_COMMITS: bool>(
+    input: &ConsensusBlocks<'_, T>,
     origin_height: u64,
-    originals: &[Vec<u8>],
-) -> Result<Vec<CheckedBody>> {
+    originals: &'a [Bytes],
+) -> Result<Vec<Body<'a>>> {
+    let mut checker = BodyChecker::default();
     let mut bodies = Vec::with_capacity(originals.len());
     for (index, raw) in originals.iter().enumerate() {
         let (header, height, supplied) = match input {
@@ -461,6 +468,18 @@ fn authenticate_bodies(
                 (&block.comet_header, block.execution_header.number, None)
             }
         };
+        let checked = if supplied.is_none() && !VERIFY_EMBEDDED_COMMITS {
+            checker.check(raw, header, height, origin_height)
+        } else {
+            None
+        };
+        if let Some(checked) = checked {
+            bodies.push(Body {
+                checked,
+                last_commit: None,
+            });
+            continue;
+        }
         let (raw_block, decoded) = decode_and_verify_body_at_start(raw, height, origin_height)
             .context("Etna original body mismatch")?;
         ensure!(
@@ -475,11 +494,21 @@ fn authenticate_bodies(
                 .is_none_or(|list| list.evidence.is_empty()),
             "Etna block contains forbidden evidence"
         );
-        bodies.push(CheckedBody {
-            transactions: if supplied.is_some() {
-                Vec::new()
-            } else {
-                decoded.data
+        let committed = decoded.last_commit.as_ref().map(|commit| {
+            commit
+                .signatures
+                .iter()
+                .map(|slot| matches!(slot, CommitSig::BlockIdFlagCommit { .. }))
+                .collect()
+        });
+        let [envelope] = <[Vec<u8>; 1]>::try_from(decoded.data)
+            .map_err(|_| anyhow!("Etna block must hold exactly one envelope"))?;
+        bodies.push(Body {
+            checked: CheckedBody {
+                comet_hash: B256::from_slice(header_hash(header).as_bytes()),
+                data_hash: decoded.header.data_hash.context("missing Etna data hash")?,
+                transaction: envelope.into(),
+                committed,
             },
             last_commit: decoded.last_commit,
         });
@@ -487,24 +516,22 @@ fn authenticate_bodies(
     Ok(bodies)
 }
 
-fn missing_validators(last: Option<&Commit>, signers: Option<&Validators>) -> Result<Vec<Address>> {
+fn missing_validators(last: Option<&[bool]>, signers: Option<&Validators>) -> Result<Vec<Address>> {
     // Only the first block of a generation has neither a parent set nor a LastCommit.
     if last.is_none() && signers.is_none() {
         return Ok(vec![]);
     }
     let signers = signers.context("missing Etna parent signer set")?;
-    let last = last.context("missing Etna LastCommit")?;
-    let committed: Vec<_> = last
-        .signatures
-        .iter()
-        .map(|signature| matches!(signature, CommitSig::BlockIdFlagCommit { .. }))
-        .collect();
+    let committed = last.context("missing Etna LastCommit")?;
+    if committed.len() == signers.validators().len() && committed.iter().all(|&signed| signed) {
+        return Ok(vec![]);
+    }
     let addresses: Vec<_> = signers
         .validators()
         .iter()
         .map(|validator| Address::from_slice(validator.address.as_bytes()))
         .collect();
-    miss::missing_addresses(&addresses, &committed)
+    miss::missing_addresses(&addresses, committed)
         .context("Etna LastCommit signer-slot count mismatch")
 }
 

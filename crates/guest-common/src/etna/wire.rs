@@ -1,4 +1,4 @@
-//! External ETN9 witness transport and private EP10 input for SP1.
+//! External ETN9 witness transport and private EP12 input for SP1.
 
 pub use super::Raiko2EtnaExecutionWitness;
 use super::{
@@ -6,8 +6,9 @@ use super::{
     BYTES_PER_BLOB, SP1_ETNA_MAX_BLOCKS,
 };
 use alloy_consensus::Header;
-use alloy_primitives::{Address, Bytes, B256};
+use alloy_primitives::{bytes, Address, Bytes, B256};
 use anyhow::{ensure, Context, Result};
+use bincode::Options;
 use raiko2_primitives::{ExecutionWitness, WitnessStateNode};
 use raiko2_protocol::InputDataSource;
 use raiko2_protocol_etna::input::ConsensusRangeInput;
@@ -44,6 +45,7 @@ pub struct Raiko2EtnaPayload {
     /// Existing execution resources in exact covered-height order.
     pub executions: Vec<Raiko2EtnaExecutionWitness>,
     /// Contiguous headers immediately before `input.range.parent_execution_header`, oldest first.
+    #[serde(with = "raiko2_protocol_etna::compact::headers")]
     pub ancestor_headers: Vec<Header>,
     /// Only the packet codec carries these nodes, in hash order.
     #[serde(skip)]
@@ -61,7 +63,8 @@ pub struct Raiko2EtnaPayload {
 }
 
 const MAGIC: &[u8; 4] = b"ETN9";
-const SP1_MAGIC: &[u8; 4] = b"EP10";
+/// Host and guest ship together, so the private layout changes with its magic.
+const SP1_MAGIC: &[u8; 4] = b"EP12";
 const HEADER_LEN: usize = MAGIC.len() + 4;
 
 fn read_frame<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
@@ -75,33 +78,43 @@ fn read_frame<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     Ok(frame)
 }
 
-// Align the whole frame, including its u32 length, so the code and node tail stays aligned.
-fn frame_padding(len: usize) -> usize {
-    (4 + len).next_multiple_of(8) - (4 + len)
+fn metadata_padding(len: usize) -> usize {
+    (HEADER_LEN + len).next_multiple_of(8) - (HEADER_LEN + len)
 }
 
-fn read_sp1_frame<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
-    let frame = read_frame(input)?;
+fn skip_padding(input: &mut &[u8], len: usize) -> Result<()> {
     let (padding, rest) = input
-        .split_at_checked(frame_padding(frame.len()))
+        .split_at_checked(len)
         .context("missing SP1 frame padding")?;
     ensure!(padding.iter().all(|&b| b == 0), "invalid SP1 frame padding");
     *input = rest;
-    Ok(frame)
+    Ok(())
 }
 
-/// Read a node after its little-endian u64 length, skipping the padding to 8 bytes.
-fn read_node<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
+/// Fixed-width integers, no trailing bytes.
+fn sp1_metadata() -> impl bincode::Options {
+    bincode::DefaultOptions::new().with_fixint_encoding()
+}
+
+/// Read a frame after its little-endian u64 length, skipping the padding to 8 bytes.
+fn read_aligned_frame<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     let (len, body) = input
         .split_first_chunk::<8>()
-        .context("missing Etna node length")?;
+        .context("missing Etna frame length")?;
     let len = usize::try_from(u64::from_le_bytes(*len))?;
     let (frame, rest) = len
         .checked_next_multiple_of(8)
         .and_then(|padded| body.split_at_checked(padded))
-        .context("truncated Etna node")?;
+        .context("truncated Etna frame")?;
     *input = rest;
     Ok(&frame[..len])
+}
+
+fn write_aligned_frame(out: &mut PacketWriter, frame: &[u8]) -> Result<()> {
+    out.write_all(&(frame.len() as u64).to_le_bytes())?;
+    out.write_all(frame)?;
+    out.write_all(&[0; 7][..frame.len().next_multiple_of(8) - frame.len()])?;
+    Ok(())
 }
 
 /// Count preflight bytes or collect the packet, enforcing the same cap while writing.
@@ -186,17 +199,19 @@ impl Raiko2EtnaRequest {
 
     fn decode_packet(bytes: &[u8], aligned: bool, retain: impl Fn(&[u8]) -> Bytes) -> Result<Self> {
         let metadata = Self::metadata_for(bytes, if aligned { SP1_MAGIC } else { MAGIC })?;
-        ensure!(
-            !aligned || metadata.len().is_multiple_of(8),
-            "unaligned SP1 metadata"
-        );
-        let mut request: Self =
-            serde_json::from_slice(metadata).context("invalid Etna metadata")?;
+        let mut request: Self = if aligned {
+            sp1_metadata()
+                .deserialize(metadata)
+                .context("invalid SP1 metadata")?
+        } else {
+            serde_json::from_slice(metadata).context("invalid Etna metadata")?
+        };
         let codes = request.code_count()?;
         let nodes = request.node_count()?;
         let mut frames = &bytes[HEADER_LEN + metadata.len()..];
         if aligned {
-            request.restore_sp1_frames(&mut frames)?;
+            skip_padding(&mut frames, metadata_padding(metadata.len()))?;
+            request.restore_sp1_frames(&mut frames, &retain)?;
         }
         ensure!(codes <= frames.len() / 4, "missing Etna code frames");
         for _ in 0..codes {
@@ -205,11 +220,20 @@ impl Raiko2EtnaRequest {
                 .shared_codes
                 .push(retain(read_frame(&mut frames)?));
         }
+        let pool = &mut request.payload.shared_state_nodes;
+        if aligned {
+            // One index over the pool serves the whole range, so blocks do not list their nodes.
+            ensure!(nodes == 0, "indexed SP1 state");
+            while !frames.is_empty() {
+                let node = retain(read_aligned_frame(&mut frames)?);
+                pool.push(WitnessStateNode::from_bytes(node));
+            }
+            return Ok(request);
+        }
         ensure!(nodes <= frames.len() / 8, "missing Etna node frames");
         for _ in 0..nodes {
-            let node = retain(read_node(&mut frames)?);
-            let node = WitnessStateNode::from_bytes(node);
-            request.payload.shared_state_nodes.push(node);
+            let node = retain(read_aligned_frame(&mut frames)?);
+            pool.push(WitnessStateNode::from_bytes(node));
         }
         ensure!(frames.is_empty(), "trailing Etna packet bytes");
         Ok(request)
@@ -226,7 +250,11 @@ impl Raiko2EtnaRequest {
         Ok((blocks, blobs))
     }
 
-    fn restore_sp1_frames(&mut self, frames: &mut &[u8]) -> Result<()> {
+    fn restore_sp1_frames(
+        &mut self,
+        frames: &mut &[u8],
+        retain: impl Fn(&[u8]) -> Bytes,
+    ) -> Result<()> {
         let (blocks, blobs) = self.sp1_counts()?;
         let originals = &mut self.payload.input.consensus.original_blocks;
         let data = &mut self.payload.data_source.tx_data_from_blob;
@@ -235,17 +263,17 @@ impl Raiko2EtnaRequest {
             "inline SP1 blocks or blobs"
         );
         for _ in 0..blocks {
-            let frame = read_sp1_frame(frames)?;
+            let frame = read_aligned_frame(frames)?;
             ensure!(
                 (1..=DEVNET_MAX_BLOCK_BYTES).contains(&frame.len()),
                 "invalid SP1 block length"
             );
-            originals.push(frame.to_vec());
+            originals.push(retain(frame).0);
         }
         for _ in 0..blobs {
-            let frame = read_sp1_frame(frames)?;
+            let frame = read_aligned_frame(frames)?;
             ensure!(frame.len() == BYTES_PER_BLOB, "invalid SP1 blob length");
-            data.push(frame.to_vec());
+            data.push(retain(frame).0);
         }
         Ok(())
     }
@@ -287,22 +315,34 @@ impl Raiko2EtnaRequest {
         Ok(count)
     }
 
-    fn write_metadata(&self, out: &mut PacketWriter) -> Result<()> {
+    fn write_metadata(&self, out: &mut PacketWriter, aligned: bool) -> Result<()> {
         ensure!(
             self.code_count()? == self.payload.shared_codes.len(),
             "Etna code pool length mismatch"
         );
         ensure!(
-            self.node_count()? == self.payload.shared_state_nodes.len(),
+            aligned || self.node_count()? == self.payload.shared_state_nodes.len(),
             "Etna node pool length mismatch"
         );
-        out.write_all(MAGIC)?;
+        out.write_all(if aligned { SP1_MAGIC } else { MAGIC })?;
         out.write_all(&[0; 4])?;
-        serde_json::to_writer(&mut *out, self)?;
+        if aligned {
+            sp1_metadata().serialize_into(&mut *out, self)?;
+        } else {
+            serde_json::to_writer(&mut *out, self)?;
+        }
+        let metadata = out.written - HEADER_LEN;
+        if let Some(bytes) = &mut out.bytes {
+            let len = u32::try_from(metadata)?;
+            bytes[MAGIC.len()..HEADER_LEN].copy_from_slice(&len.to_le_bytes());
+        }
+        if aligned {
+            out.write_all(&[0; 7][..metadata_padding(metadata)])?;
+        }
         Ok(())
     }
 
-    fn raw_frames(&self) -> impl Iterator<Item = &Vec<u8>> {
+    fn raw_frames(&self) -> impl Iterator<Item = &bytes::Bytes> {
         self.payload
             .input
             .consensus
@@ -311,17 +351,13 @@ impl Raiko2EtnaRequest {
             .chain(&self.payload.data_source.tx_data_from_blob)
     }
 
-    fn finish_packet(&self, out: &mut PacketWriter, aligned: bool, limit: usize) -> Result<()> {
-        if aligned {
-            out.write_all(&[b' '; 7][..out.written.next_multiple_of(8) - out.written])?;
-        }
-        if let Some(bytes) = &mut out.bytes {
-            if aligned {
-                bytes[..MAGIC.len()].copy_from_slice(SP1_MAGIC);
-            }
-            let len = u32::try_from(out.written - HEADER_LEN)?;
-            bytes[MAGIC.len()..HEADER_LEN].copy_from_slice(&len.to_le_bytes());
-        }
+    fn finish_packet(
+        &self,
+        out: &mut PacketWriter,
+        aligned: bool,
+        nodes: &[WitnessStateNode],
+        limit: usize,
+    ) -> Result<()> {
         out.limit = limit;
         ensure!(
             out.written <= out.limit,
@@ -329,9 +365,7 @@ impl Raiko2EtnaRequest {
         );
         if aligned {
             for frame in self.raw_frames() {
-                out.write_all(&u32::try_from(frame.len())?.to_le_bytes())?;
-                out.write_all(frame)?;
-                out.write_all(&[0; 7][..frame_padding(frame.len())])?;
+                write_aligned_frame(out, frame)?;
             }
         }
         for code in &self.payload.shared_codes {
@@ -351,31 +385,32 @@ impl Raiko2EtnaRequest {
                 out.write_all(&[0; 40][..padding])?;
             }
         }
-        for node in &self.payload.shared_state_nodes {
-            let node = node.bytes();
-            out.write_all(&(node.len() as u64).to_le_bytes())?;
-            out.write_all(node)?;
-            out.write_all(&[0; 7][..node.len().next_multiple_of(8) - node.len()])?;
+        for node in nodes {
+            write_aligned_frame(out, node.bytes())?;
         }
         Ok(())
     }
 
-    fn aligned_packet_fits(&self, metadata: usize, limit: usize) -> bool {
-        let mut size = metadata.next_multiple_of(8);
-        if size > RAIKO2_ETNA_MAX_METADATA_BYTES || size > limit {
+    #[cfg(not(target_os = "zkvm"))]
+    fn aligned_packet_fits(
+        &self,
+        metadata: usize,
+        nodes: &[WitnessStateNode],
+        limit: usize,
+    ) -> bool {
+        let mut size = metadata;
+        if size > limit {
             return false;
         }
-        for frame in self.raw_frames() {
-            size += (4 + frame.len()).next_multiple_of(8);
-            if size > limit {
-                return false;
-            }
-        }
         let codes = self.payload.shared_codes.iter();
-        let nodes = self.payload.shared_state_nodes.iter();
+        let frames = self.raw_frames().map(|frame| frame.len());
         for body in codes
             .map(|code| WitnessCodePool::sp1_body_len(code.len()))
-            .chain(nodes.map(|node| node.bytes().len().next_multiple_of(8)))
+            .chain(
+                frames
+                    .chain(nodes.iter().map(|node| node.bytes().len()))
+                    .map(|len| len.next_multiple_of(8)),
+            )
         {
             size += 8 + body;
             if size > limit {
@@ -385,15 +420,17 @@ impl Raiko2EtnaRequest {
         true
     }
 
-    /// Encode private SP1 stdin, falling back to unmodified v9 if padding would
-    /// exceed the packet budget. External packets always use [Self::encode].
-    pub fn encode_sp1(self) -> Result<Vec<u8>> {
-        self.encode_sp1_with_limit(RAIKO2_ETNA_MAX_REQUEST_BYTES)
-    }
-
-    pub(super) fn encode_sp1_with_limit(mut self, limit: usize) -> Result<Vec<u8>> {
+    /// Encode private SP1 stdin, or the unmodified v9 packet if only that one fits in `limit`.
+    ///
+    /// `required` are the nodes that the guest cannot compute, or `None` for the whole pool.
+    #[cfg(not(target_os = "zkvm"))]
+    pub(super) fn encode_sp1(
+        mut self,
+        required: Option<Vec<WitnessStateNode>>,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
         let (blocks, blobs) = self.sp1_counts()?;
-        // Move only the two byte arrays out while serializing the unchanged v9 schema.
+        // These two byte arrays travel as frames after the metadata.
         let originals = std::mem::take(&mut self.payload.input.consensus.original_blocks);
         let data = std::mem::take(&mut self.payload.data_source.tx_data_from_blob);
         ensure!(
@@ -412,22 +449,49 @@ impl Raiko2EtnaRequest {
         );
         let mut bytes = Vec::new();
         let mut out = PacketWriter::new(Some(&mut bytes));
-        self.write_metadata(&mut out)?;
+        ensure!(
+            self.node_count()? == self.payload.shared_state_nodes.len(),
+            "Etna node pool length mismatch"
+        );
+        // Replay derives account and slot keys from EVM accesses and finds nodes by their hashes.
+        let executions = self.payload.executions.iter_mut();
+        let unused: Vec<_> = executions
+            .map(|execution| {
+                let witness = &mut execution.witness;
+                (
+                    std::mem::take(&mut witness.keys),
+                    std::mem::take(&mut witness.state_indices),
+                )
+            })
+            .collect();
+        self.write_metadata(&mut out, true)?;
         self.payload.input.consensus.original_blocks = originals;
         self.payload.data_source.tx_data_from_blob = data;
-        let aligned = self.aligned_packet_fits(out.written, limit);
+        let pool = &self.payload.shared_state_nodes;
+        let mut nodes = required.as_ref().unwrap_or(pool);
+        let aligned = self.aligned_packet_fits(out.written, nodes, limit);
         if !aligned {
+            for (execution, unused) in self.payload.executions.iter_mut().zip(unused) {
+                (execution.witness.keys, execution.witness.state_indices) = unused;
+            }
             bytes.clear();
             out = PacketWriter::new(Some(&mut bytes));
-            self.write_metadata(&mut out)?;
+            self.write_metadata(&mut out, false)?;
+            // The indices refer to the whole pool.
+            nodes = &self.payload.shared_state_nodes;
         }
-        self.finish_packet(&mut out, aligned, limit)?;
+        self.finish_packet(&mut out, aligned, nodes, limit)?;
         Ok(bytes)
     }
 
     fn write_packet(&self, out: &mut PacketWriter) -> Result<()> {
-        self.write_metadata(out)?;
-        self.finish_packet(out, false, RAIKO2_ETNA_MAX_REQUEST_BYTES)
+        self.write_metadata(out, false)?;
+        self.finish_packet(
+            out,
+            false,
+            &self.payload.shared_state_nodes,
+            RAIKO2_ETNA_MAX_REQUEST_BYTES,
+        )
     }
 
     /// Measure the bounded backend packet without duplicating it in memory.
@@ -467,8 +531,7 @@ impl Raiko2EtnaPayload {
         Ok(())
     }
 
-    /// Pool every range, including a single block with no duplicate nodes. Hash order lets
-    /// the guest build each block's node map from sorted input.
+    /// Pool every range, including a single block with no duplicate nodes, in hash order.
     pub fn compact_execution_state(&mut self) -> Result<()> {
         ensure!(
             self.shared_state_nodes.is_empty()

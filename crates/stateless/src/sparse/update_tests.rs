@@ -1,4 +1,4 @@
-use super::{TriePaths, TrieUpdate, update::Write};
+use super::{TriePaths, TrieUpdate, shared_storage_tests::index, update::Write};
 use alloy_primitives::{B256, Bytes, keccak256, map::B256Map};
 use alloy_rlp::Encodable;
 use alloy_trie::{EMPTY_ROOT_HASH, HashBuilder, Nibbles};
@@ -90,8 +90,8 @@ fn apply(
     let mut created = Vec::new();
     let root = TrieUpdate {
         paths: &mut paths,
-        source,
-        created: &mut created,
+        source: &index(source),
+        created: Some(&mut created),
     }
     .apply(root, &writes)?;
     Ok((root, paths, created))

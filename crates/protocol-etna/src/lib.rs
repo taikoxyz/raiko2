@@ -19,6 +19,8 @@
 extern crate alloc;
 
 pub mod anchor;
+pub mod body;
+pub mod compact;
 pub mod consensus;
 pub mod coverage;
 pub mod input;

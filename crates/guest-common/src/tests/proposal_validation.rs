@@ -225,7 +225,7 @@ fn top_level_proposal_proof_rejects_invalid_blob_usage_before_execution() {
         .data_sources
         .last_mut()
         .expect("data source should exist");
-    data_source.tx_data_from_blob.push(vec![0u8; 32]);
+    data_source.tx_data_from_blob.push(vec![0u8; 32].into());
 
     let err = prove_shasta_proposal(&guest_input)
         .expect_err("blob usage mismatch should fail before execution");

@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 alloy = { workspace = true }
-alethia-reth-evm = { git = "https://github.com/taikoxyz/alethia-reth", rev = "f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b", default-features = false }
+alethia-reth-evm = { git = "https://github.com/taikoxyz/alethia-reth", rev = "aa78c015d0936cca2a806a303f5399cdba596ec4", default-features = false }
 anyhow = { workspace = true }
 clap = { workspace = true }
 raiko2-guests = { workspace = true, optional = true }

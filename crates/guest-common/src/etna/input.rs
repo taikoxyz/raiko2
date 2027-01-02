@@ -17,6 +17,7 @@ use raiko2_protocol_etna::{
     projection::EncodedTransaction,
     range::{ExecutionTransactions, RangeBlock, RangeProjectionContext},
 };
+use raiko2_stateless::RangeState;
 
 /// Borrows an owned request into the existing DA, L1 ancestry, range and strict EVM component.
 ///
@@ -87,6 +88,7 @@ pub fn verify_range_input_consensus(
     parameters: &ConsensusParameters,
 ) -> Result<B256> {
     verify_owned_consensus::<false>(
+        &mut execution_witnesses.range_state(&input.range.parent_execution_header)?,
         input,
         source,
         context,
@@ -97,7 +99,9 @@ pub fn verify_range_input_consensus(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn verify_owned_consensus<const VERIFY_EMBEDDED_COMMITS: bool>(
+    state: &mut RangeState,
     input: &ConsensusRangeInput<ExecutionWitness>,
     source: &InputDataSource,
     context: &RangeProjectionContext,
@@ -194,6 +198,7 @@ pub(super) fn verify_owned_consensus<const VERIFY_EMBEDDED_COMMITS: bool>(
     };
     input.range.l1_history.with_proof(limits, |proof| {
         verify_consensus::<_, VERIFY_EMBEDDED_COMMITS>(
+            state,
             source,
             ConsensusBlocks::<EncodedTransaction<'_>>::Headers(&input.range.blocks),
             context,

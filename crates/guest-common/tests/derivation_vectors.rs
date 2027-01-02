@@ -266,7 +266,7 @@ impl Case {
                         .push(commitment_to_version_hash(&commitment));
                     host.blob_commitments.push(commitment.to_vec());
                     host.blob_proofs.push(proof.to_vec());
-                    host.tx_data_from_blob.push(blob);
+                    host.tx_data_from_blob.push(blob.into());
                 }
             }
             proposal.push(source);
@@ -331,7 +331,7 @@ fn extract(source: &DerivationSource, host: &InputDataSource) -> Result<Derivati
     let blobs = host
         .tx_data_from_blob
         .iter()
-        .map(|raw| Blob::try_from(raw.as_slice()))
+        .map(|raw| Blob::try_from(raw.as_ref()))
         .collect::<Result<Vec<_>, _>>()?;
     let Some(decoded) = BlobCoder::decode_blobs(&blobs) else {
         return Ok(DerivationSourceManifest::default());

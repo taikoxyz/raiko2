@@ -228,8 +228,22 @@ The [shared evm2 patch](../guests/patches/evm2-state.patch) caches the last
 applies it to the locked evm2 source in `guests/.sp1-guest` before applying the
 [SP1 patches](../guests/sp1/patches). Those patches reuse checked witness padding,
 defer jump analysis, reduce per-step meter work and read the validated block hash
-window directly. During strict single-block replay, the block cache retains storage
+window directly. `u256.rs` runs MUL, DIV, SDIV, MOD, SMOD, ADDMOD and MULMOD on SP1's
+256-bit precompile. During strict single-block replay, the block cache retains storage
 reads, so the outer cache only stores writes. Direct execution keeps its read cache.
+
+The builder also stages the locked `sp1-zkvm` and replaces its `memcpy` and `memset`
+with `mem.s`. The `sp1_memory_lab` guest compares both functions with byte loops
+at every alignment. The guest launcher tests run it.
+
+`mem.s` loads whole words, so a load can hold bytes next to the source. SP1 reads the
+same 8-byte word for a single byte, so that is safe while the word holds a source
+byte. The `sp1_memory_loads` test checks every load of `memcpy` and `memcmp` in the
+committed SP1 programs. Review that rule when you upgrade SP1.
+
+```bash
+cargo test --locked -p xtask-build-guest --test sp1_memory_loads
+```
 
 The RISC0 compatibility test applies only the shared patch in `guests/.risc0-guest`
 and runs the native ordered-state tests against the RISC0 lockfile. The host and the

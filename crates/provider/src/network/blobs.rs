@@ -243,7 +243,7 @@ impl NetworkProvider {
                         "failed to resolve blob proof for source {source_idx}, blob {blob_idx}: {err}"
                     ))
                 })?;
-                tx_data_from_blob.push(resolved.blob.clone());
+                tx_data_from_blob.push(resolved.blob.clone().into());
                 blob_commitments.push(resolved.commitment.to_vec());
                 blob_proofs.push(proof);
             }

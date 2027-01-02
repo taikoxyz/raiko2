@@ -132,10 +132,11 @@ def derive_workspace(workspace):
     )
     (experiment / "Cargo.toml").write_text(derived)
     shutil.copyfile(production / "Cargo.lock", experiment / "Cargo.lock")
-    guest = experiment / "guest.rs"
-    source = Path(__file__).with_name("guest.rs")
-    if guest.resolve() != source.resolve():
-        shutil.copyfile(source, guest)
+    for name in ("guest.rs", "modes.rs"):
+        guest = experiment / name
+        source = Path(__file__).with_name(name)
+        if guest.resolve() != source.resolve():
+            shutil.copyfile(source, guest)
 
 
 def check_lock(workspace):

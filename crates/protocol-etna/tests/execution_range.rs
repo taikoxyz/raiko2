@@ -11,6 +11,7 @@ use etna_core::{
     domain::{DeploymentDomain, chain_id},
     params::UINT48_MAX,
 };
+use raiko2_protocol_etna::body::CheckedBody;
 use raiko2_protocol_etna::projection::{ExecutionProjection, ProjectionError};
 use raiko2_protocol_etna::range::{
     ExecutionTransactions, RangeBlock, RangeProjectionContext, RangeProjectionError,
@@ -305,7 +306,7 @@ impl RangeFixture {
 }
 
 #[test]
-fn only_an_explicit_envelope_source_can_omit_a_nonempty_list() {
+fn only_a_checked_body_can_replace_the_transaction_lists() {
     let fixture = RangeFixture::new(17, 17, 3);
     let expected = fixture.verify().unwrap();
     let mut blocks = fixture.inputs();
@@ -318,19 +319,60 @@ fn only_an_explicit_envelope_source_can_omit_a_nonempty_list() {
             ..
         })
     ));
-    for block in &mut blocks {
-        block.execution_transactions = ExecutionTransactions::FromEnvelope;
+
+    let mut bodies = blocks
+        .iter()
+        .map(|block| CheckedBody {
+            comet_hash: comet_hash(block.comet_header),
+            data_hash: block.comet_header.data_hash.unwrap(),
+            transaction: block.comet_transactions[0].as_slice().into(),
+            committed: None,
+        })
+        .collect::<Vec<_>>();
+    let verify = |bodies: &[CheckedBody<'_>]| {
+        let blocks = blocks
+            .iter()
+            .zip(bodies)
+            .map(|(block, body)| RangeBlock::<TxEnvelope> {
+                comet_header: block.comet_header,
+                execution_header: block.execution_header,
+                comet_transactions: &[],
+                execution_transactions: ExecutionTransactions::FromBody(body),
+            })
+            .collect::<Vec<_>>();
+        verify_range_projection(&blocks, &fixture.context, &fixture.parent_execution_header).map(
+            |projections| {
+                projections
+                    .iter()
+                    .map(|projection| {
+                        (
+                            projection.execution_hash(),
+                            projection.execution_item_bytes().to_vec(),
+                            projection.transaction_bytes().concat(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+    };
+    let actual = verify(&bodies).unwrap();
+    assert_eq!(actual.len(), expected.len());
+    for ((hash, item, transactions), supplied) in actual.into_iter().zip(expected) {
+        assert_eq!(hash, supplied.execution_hash());
+        assert_eq!(item, supplied.execution_item_bytes());
+        assert_eq!(transactions, supplied.transaction_bytes().concat());
     }
-    let actual =
-        verify_range_projection(&blocks, &fixture.context, &fixture.parent_execution_header)
-            .unwrap();
-    for (projected, supplied) in actual.iter().zip(expected) {
-        assert_eq!(projected.transaction_bytes(), supplied.transaction_bytes());
-        assert_eq!(
-            projected.execution_item_bytes(),
-            supplied.execution_item_bytes()
-        );
-    }
+
+    bodies[1].data_hash = Hash::Sha256([1; 32]);
+    assert!(matches!(
+        verify(&bodies),
+        Err(RangeProjectionError::Projection {
+            source: ProjectionError::DataHash,
+            ..
+        })
+    ));
+    bodies.swap(1, 2);
+    assert!(verify(&bodies).is_err());
 }
 
 // Encode the three ABI words independently of statement::cut_leaf.

@@ -1821,8 +1821,6 @@ where
         permit: &Arc<TaskExecutionPermit>,
         blocking: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<EngineOutput, TaskExecutionError> {
-        use raiko2_prover::remote_prover::ETNA_NATIVE_STACK_BYTES;
-
         let stage = |stage| EngineTask::Etna {
             request: request.clone(),
             stage: Some(stage),
@@ -1850,24 +1848,9 @@ where
 
         let validation = stage(ProposalStage::Validation);
         let inner = Arc::clone(&self.inner);
-        let execution_permit = Arc::clone(permit);
-        let verify = async {
-            let blocking = Arc::clone(blocking).lock_owned().await;
-            let result = tokio::task::spawn_blocking(move || {
-                let _blocking = blocking;
-                let _permit = execution_permit;
-                std::thread::Builder::new()
-                    .name("etna-native-acceptance".to_string())
-                    .stack_size(ETNA_NATIVE_STACK_BYTES)
-                    .spawn(move || Pipeline::new(&inner.spec).validate_etna(preflight.output))?
-                    .join()
-                    .map_err(|_| std::io::Error::other("native Etna validator panicked"))
-            })
-            .await
-            .map_err(|error| TaskExecutionError::stage(error.to_string(), validation.clone()))?
-            .map_err(|error| TaskExecutionError::stage(error.to_string(), validation.clone()))?;
-            result.map_err(|error| TaskExecutionError::etna(error, &validation))
-        };
+        let verify = run_native_etna(&validation, permit, blocking, move || {
+            Pipeline::new(&inner.spec).validate_etna(preflight.output)
+        });
         let validated = self
             .execute_input_stage(
                 task_id,
@@ -1881,6 +1864,11 @@ where
 
         let encode = stage(ProposalStage::Encode);
         let inner = Arc::clone(&self.inner);
+        // The SP1 encoder replays the range again.
+        let encoding = run_native_etna(&encode, permit, blocking, move || {
+            let output = inner.spec.prover().encode_etna(validated.output)?;
+            Ok(PipelineStageResult::new(PipelineStage::Encode, output))
+        });
         let encoded = self
             .execute_input_stage(
                 task_id,
@@ -1888,20 +1876,7 @@ where
                 worker,
                 PipelineStage::Encode,
                 permit,
-                async {
-                    let blocking = Arc::clone(blocking).lock_owned().await;
-                    let result = tokio::task::spawn_blocking(move || {
-                        let _blocking = blocking;
-                        inner.spec.prover().encode_etna(validated.output)
-                    })
-                    .await
-                    .map_err(|error| {
-                        TaskExecutionError::stage(error.to_string(), encode.clone())
-                    })?;
-                    result
-                        .map(|output| PipelineStageResult::new(PipelineStage::Encode, output))
-                        .map_err(|error| TaskExecutionError::etna(error, &encode))
-                },
+                encoding,
             )
             .await?;
 
@@ -1977,6 +1952,32 @@ where
             }
         }
     }
+}
+
+/// Runs native work that replays an Etna range. A runtime thread has too small a stack for it.
+#[cfg(feature = "etna-host")]
+async fn run_native_etna<T: Send + 'static>(
+    task: &EngineTask,
+    permit: &Arc<TaskExecutionPermit>,
+    blocking: &Arc<tokio::sync::Mutex<()>>,
+    work: impl FnOnce() -> raiko2_primitives::RaikoResult<T> + Send + 'static,
+) -> Result<T, TaskExecutionError> {
+    let permit = Arc::clone(permit);
+    let blocking = Arc::clone(blocking).lock_owned().await;
+    tokio::task::spawn_blocking(move || {
+        let _blocking = blocking;
+        let _permit = permit;
+        std::thread::Builder::new()
+            .name("etna-native-replay".to_string())
+            .stack_size(raiko2_prover::remote_prover::ETNA_NATIVE_STACK_BYTES)
+            .spawn(work)?
+            .join()
+            .map_err(|_| std::io::Error::other("native Etna replay panicked"))
+    })
+    .await
+    .map_err(|error| TaskExecutionError::stage(error.to_string(), task.clone()))?
+    .map_err(|error| TaskExecutionError::stage(error.to_string(), task.clone()))?
+    .map_err(|error| TaskExecutionError::etna(error, task))
 }
 
 fn task_cancelled_error() -> String {
@@ -3035,6 +3036,8 @@ mod tests {
             &self,
             _input: Self::GuestInput,
         ) -> RaikoResult<raiko2_prover::etna::EncodedEtnaRange> {
+            // The SP1 encoder replays the range. This array overflows the stack of a runtime thread.
+            std::hint::black_box([1u8; 8 * 1024 * 1024]);
             Ok(raiko2_prover::etna::EncodedEtnaRange::empty())
         }
 

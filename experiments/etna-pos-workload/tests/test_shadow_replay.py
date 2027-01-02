@@ -44,11 +44,11 @@ out = Path(arg('--output'))
 assert not out.exists()
 assert not (out.parent.stat().st_mode & 0o077)
 if '--zisk-input' in sys.argv:
-    Path(arg('--zisk-input')).write_bytes((4).to_bytes(8, 'little') + b'EP10' + bytes(4))
+    Path(arg('--zisk-input')).write_bytes((4).to_bytes(8, 'little') + b'EP12' + bytes(4))
 out.write_text(os.environ['REPORT'])
 """)
         self.tool("ziskemu", """
-assert Path(arg('-i')).read_bytes()[8:12] == b'EP10'
+assert Path(arg('-i')).read_bytes()[8:12] == b'EP12'
 Path(arg('-o')).write_bytes(b'\x56' * 32 + bytes(224))
 """)
         self.tool("zisk-estimate", """

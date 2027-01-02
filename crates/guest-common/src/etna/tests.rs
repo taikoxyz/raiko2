@@ -7,7 +7,7 @@ use super::{
 };
 use alloy_consensus::{proofs::calculate_transaction_root, Header};
 use alloy_eips::eip4844::{builder::SidecarBuilder, BYTES_PER_BLOB};
-use alloy_primitives::{hex, Address, B256, U256};
+use alloy_primitives::{bytes, hex, Address, B256, U256};
 use etna_core::{
     comet::{
         codec::decode_canonical_block,
@@ -43,6 +43,14 @@ use taiko_client_protocol::shasta::BlobCoder;
 thread_local! {
     /// L2 chain of the fixtures that the running test builds.
     static L2_CHAIN_ID: Cell<u64> = const { Cell::new(167_001) };
+    /// Unsettled block limit of those fixtures.
+    static UNSETTLED_LIMIT: Cell<u64> = const { Cell::new(128) };
+}
+
+fn edit(bytes: &mut bytes::Bytes, change: impl FnOnce(&mut Vec<u8>)) {
+    let mut raw = bytes.to_vec();
+    change(&mut raw);
+    *bytes = raw.into();
 }
 
 fn pack(payload: &[u8]) -> Vec<Vec<u8>> {
@@ -69,7 +77,7 @@ fn decodes_single_blob_and_ordered_chunks() {
 
 #[test]
 fn rejects_empty_and_seven_blob_collections() {
-    assert!(decode_blob_payload(&[]).is_err());
+    assert!(decode_blob_payload(&Vec::<Vec<u8>>::new()).is_err());
     let full = pack(&vec![0xa7; 130_044]).pop().unwrap();
     let mut blobs = vec![full; 6];
     blobs.extend(pack(b"last chunk"));
@@ -669,7 +677,7 @@ fn propagates_inner_blob_and_compression_failures() {
 
 fn prove_blobs(blobs: Vec<Vec<u8>>) -> (InputDataSource, Vec<B256>) {
     let mut source = InputDataSource {
-        tx_data_from_blob: blobs,
+        tx_data_from_blob: blobs.into_iter().map(Into::into).collect(),
         ..InputDataSource::default()
     };
     let mut hashes = Vec::new();
@@ -801,7 +809,7 @@ fn rejects_malformed_and_transplanted_proofs() {
 fn checks_the_actual_blob_and_commitment_relation() {
     let (source, hashes) = authenticated_blob_fixture();
     let mut modified = source.clone();
-    modified.tx_data_from_blob[0][31] ^= 1;
+    edit(&mut modified.tx_data_from_blob[0], |blob| blob[31] ^= 1);
     assert!(verify_blob_authentication(&modified, hashes).is_err());
 
     let mut wrong_commitment = source.clone();
@@ -813,11 +821,13 @@ fn checks_the_actual_blob_and_commitment_relation() {
 fn rejects_invalid_raw_kzg_width_and_scalar_encoding() {
     let (source, hashes) = authenticated_blob_fixture();
     let mut short = source.clone();
-    short.tx_data_from_blob[0].pop();
+    short.tx_data_from_blob[0].truncate(BYTES_PER_BLOB - 1);
     assert!(verify_blob_authentication(&short, hashes).is_err());
 
     let mut bad_scalar = source.clone();
-    bad_scalar.tx_data_from_blob[0][..32].fill(0xff);
+    edit(&mut bad_scalar.tx_data_from_blob[0], |blob| {
+        blob[..32].fill(0xff)
+    });
     assert!(verify_blob_authentication(&bad_scalar, hashes).is_err());
 }
 
@@ -886,7 +896,7 @@ fn rejects_tampered_blob_bytes_before_derivation() {
     let fixture = authenticated_range_fixture();
     let projected = fixture.range.project();
     let mut source = fixture.source.clone();
-    source.tx_data_from_blob[0][6] ^= 1;
+    edit(&mut source.tx_data_from_blob[0], |blob| blob[6] ^= 1);
 
     let error = verify_authenticated_blob_execution_payload(&source, &fixture.hashes, &projected)
         .unwrap_err();

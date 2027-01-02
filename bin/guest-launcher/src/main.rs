@@ -937,9 +937,9 @@ fn write_proof_json(path: &PathBuf, proof: &Proof) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Args, BenchReport, PrecompileLabInput, ProofType, Risc0ProposalExecution, Stage,
-        apply_risc0_execution_metadata, apply_sp1_metadata, execute_lab_batch_local, read_input,
-        read_opcode_lab_input_list, risc0_padded_cycles,
+        Args, BenchReport, PrecompileLabInput, ProofType, Risc0ProposalExecution, SP1Stdin, Stage,
+        apply_risc0_execution_metadata, apply_sp1_metadata, execute_lab_batch_local,
+        execute_sp1_local, read_input, read_opcode_lab_input_list, risc0_padded_cycles,
     };
     use alloy_primitives::{Address, B256, hex};
     use clap::Parser as _;
@@ -1131,6 +1131,14 @@ mod tests {
             "one ecrecover call took {per_call} instructions, over the budget of \
              {SP1_ECRECOVER_INSTRUCTION_BUDGET}"
         );
+    }
+
+    #[test]
+    fn sp1_guest_memory_functions_match_byte_loops() {
+        const ELF: &[u8] = include_bytes!("../../../crates/guests/elf/sp1_memory_lab.elf");
+        let (calls, _) = execute_sp1_local(&LightProver::new(), ELF, SP1Stdin::new())
+            .expect("execute memory lab");
+        assert_eq!(calls.as_slice(), 10_008u32.to_le_bytes());
     }
 
     #[test]

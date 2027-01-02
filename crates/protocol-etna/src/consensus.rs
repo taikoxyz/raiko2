@@ -4,14 +4,15 @@
 //! them with the existing sparse-state reader under its verified L1/L2 headers, then uses these
 //! pure helpers. A signer source label never contributes to the validator commitment.
 
-use alloc::rc::Rc;
+use alloc::{boxed::Box, rc::Rc, vec::Vec};
 use alloy_primitives::{B256, U256, keccak256};
 use etna_core::{
     comet::validators::Validators,
-    committee::{SignerSet, decide},
+    committee::{decide, needs_records},
     fallback::FallbackKeys,
+    key::ConsensusKey,
     params::{MIN_MAX_ANCHOR_AGE, UINT48_MAX},
-    staking::StakingWords,
+    staking::{RECORD_COUNT, StakingWords},
     types::GenerationRecord,
 };
 
@@ -142,12 +143,24 @@ pub fn derive_signers(
 /// One range's last successful committee decision and its validated Comet representation.
 #[derive(Default)]
 pub struct SignerCache {
-    previous: Option<(SignerSet, Rc<Validators>)>,
+    previous: Option<Decided>,
+}
+
+struct Decided {
+    /// The seat records, if the snapshot header let them decide.
+    records: Option<Box<[[U256; 2]; RECORD_COUNT]>>,
+    fallback: FallbackKeys,
+    fallback_hash: B256,
+    members: Vec<(ConsensusKey, u64)>,
+    validators: Rc<Validators>,
 }
 
 impl SignerCache {
-    /// Check the fallback commitment and decide the signing set afresh at every height.
-    /// Only the ordered keys and powers determine the native validators, regardless of source.
+    /// Check the fallback commitment and decide the signing set.
+    ///
+    /// The snapshot header, the records it admits and the fallback keys fix the decision, so
+    /// unchanged ones keep the last set. Only the ordered keys and powers determine the native
+    /// validators, regardless of source.
     ///
     /// # Errors
     /// Returns the same fallback and native validator errors as [`derive_signers`].
@@ -159,19 +172,39 @@ impl SignerCache {
         fallback_hash: B256,
         fallback: &FallbackKeys,
     ) -> Result<Rc<Validators>, ConsensusError> {
-        if fallback.hash() != fallback_hash {
+        let records = needs_records(
+            deciding_height,
+            snapshot.snapshot_height,
+            snapshot.total_stake,
+            min_total_stake,
+        )
+        .then_some(&snapshot.records);
+        let previous = self.previous.as_ref();
+        let known = previous
+            .is_some_and(|last| last.fallback_hash == fallback_hash && last.fallback == *fallback);
+        if let Some(previous) = previous
+            && known
+            && previous.records.as_deref() == records
+        {
+            return Ok(Rc::clone(&previous.validators));
+        }
+        if !known && fallback.hash() != fallback_hash {
             return Err(ConsensusError::FallbackHash);
         }
-        let decision = decide(deciding_height, snapshot, min_total_stake, fallback);
-        if let Some((previous, validators)) = &self.previous
-            && previous.members == decision.members
-        {
-            return Ok(Rc::clone(validators));
-        }
-        let validators = Rc::new(
-            Validators::from_members(&decision.members).map_err(|_| ConsensusError::Validators)?,
-        );
-        self.previous = Some((decision, Rc::clone(&validators)));
+        let members = decide(deciding_height, snapshot, min_total_stake, fallback).members;
+        let validators = match previous {
+            Some(previous) if previous.members == members => Rc::clone(&previous.validators),
+            _ => {
+                Rc::new(Validators::from_members(&members).map_err(|_| ConsensusError::Validators)?)
+            }
+        };
+        self.previous = Some(Decided {
+            records: records.map(|records| Box::new(*records)),
+            fallback: fallback.clone(),
+            fallback_hash,
+            members,
+            validators: Rc::clone(&validators),
+        });
         Ok(validators)
     }
 }

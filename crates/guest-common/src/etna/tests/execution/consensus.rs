@@ -60,7 +60,7 @@ fn keys() -> FallbackKeys {
 fn parameters() -> ConsensusParameters {
     ConsensusParameters {
         staking: staking(),
-        max_uncheckpointed: 128,
+        max_uncheckpointed: UNSETTLED_LIMIT.get(),
         max_block_bytes: 2_097_152,
         max_commit_bytes: 524_288,
     }
@@ -131,6 +131,10 @@ enum Candidate {
     Invalid,
     SameAsFallback,
     FullWidthHeight,
+    /// The system call at each block start reads the hash of the third block before it.
+    ReadsBlockhash,
+    /// The system call halts unless the hash 257 blocks back is zero and the one 256 back is not.
+    BlockhashWindow,
 }
 
 struct FixtureContext {
@@ -143,7 +147,7 @@ struct Fixture {
     execution: ExecutingRange,
     fallback: FallbackKeys,
     l1: ExecutionWitness,
-    originals: Vec<Vec<u8>>,
+    originals: Vec<bytes::Bytes>,
     commits: Vec<Vec<u8>>,
     all_commits: Vec<Commit>,
     sets: Vec<Validators>,
@@ -336,6 +340,13 @@ impl Fixture {
                 code.push(0x17); // OR preserves the real low height but adds an invalid high bit.
                 code
             }
+            Candidate::ReadsBlockhash => vec![0x60, 3, 0x43, 0x03, 0x40, 0x50, 0x43],
+            Candidate::BlockhashWindow => vec![
+                0x61, 1, 1, 0x43, 0x03, 0x40, 0x15, 0x60, 11, 0x57, 0xfe,
+                0x5b, // BLOCKHASH(N-257)
+                0x61, 1, 0, 0x43, 0x03, 0x40, 0x60, 22, 0x57, 0xfe, 0x5b, // BLOCKHASH(N-256)
+                0x43,
+            ],
             _ => vec![0x43], // NUMBER is stored by actual block-start EVM execution.
         };
         code.push(0x7f);
@@ -413,7 +424,7 @@ impl Fixture {
             let commit = signed_commit(&block.comet.header, id, &self.sets[index]);
             previous = Some(commit.clone());
             self.all_commits.push(commit);
-            self.originals.push(raw);
+            self.originals.push(raw.into());
         }
         range.context.last_comet_hash =
             B256::from_slice(header_hash(&range.blocks.last().unwrap().comet.header).as_bytes());
@@ -598,9 +609,9 @@ fn native_consensus_binds_missing_flags_and_authenticates_inherited_anchors() {
     fixture.verify().unwrap();
     fixture.verify_from(1).unwrap();
     let mut corrupted = Fixture::new(3, Candidate::Valid, U256::from(1), true);
-    let mut raw = RawBlock::decode(corrupted.originals[1].as_slice()).unwrap();
+    let mut raw = RawBlock::decode(corrupted.originals[1].as_ref()).unwrap();
     raw.last_commit.as_mut().unwrap().signatures[0].block_id_flag = 2;
-    corrupted.originals[1] = raw.encode_to_vec();
+    corrupted.originals[1] = raw.encode_to_vec().into();
     assert!(
         corrupted.verify().is_err(),
         "LastCommit flag mutation must be committed by header"
@@ -614,10 +625,16 @@ fn native_consensus_binds_missing_flags_and_authenticates_inherited_anchors() {
 }
 
 #[test]
-fn native_consensus_rejects_missing_interior_l2_state() {
-    let mut fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
-    fixture.execution.witnesses[1].witness.state.clear();
-    assert!(fixture.verify().is_err());
+fn native_consensus_needs_the_l2_state_before_the_range_but_computes_the_interior_state() {
+    for (block, needed) in [(0, true), (1, false), (2, false)] {
+        let mut fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
+        let expected = fixture.verify().unwrap();
+        fixture.execution.witnesses[block].witness.state.clear();
+        match fixture.verify() {
+            Ok(digest) => assert!(!needed && digest == expected),
+            Err(error) => assert!(needed, "{error:#}"),
+        }
+    }
 }
 
 // Rebuild only the terminal Comet body/header/QC after modifying its embedded LastCommit.
@@ -659,7 +676,7 @@ fn independent_reseal_suffix(fixture: &mut Fixture, start: usize) {
             part_set_header: part_set(&raw),
         };
         fixture.all_commits[index] = signed_commit(&block.comet.header, id, &fixture.sets[index]);
-        fixture.originals[index] = raw;
+        fixture.originals[index] = raw.into();
     }
     range.context.last_comet_hash =
         B256::from_slice(header_hash(&range.blocks.last().unwrap().comet.header).as_bytes());
@@ -751,7 +768,7 @@ fn a_certified_block_verifies_when_its_proposer_sent_an_unknown_field() {
         (3, 2, 1),
     ] {
         let mut fixture = Fixture::new(count, Candidate::Valid, U256::from(1), false);
-        let mut sent = fixture.originals[index].clone();
+        let mut sent = fixture.originals[index].to_vec();
         sent.extend_from_slice(&[0xf8, 0x07, 1]);
         certify_sent_bytes(&mut fixture, index, &sent);
         fixture
@@ -766,7 +783,7 @@ fn a_certified_block_verifies_when_its_proposer_sent_an_unknown_field() {
 fn a_certified_first_block_verifies_whatever_its_unsigned_last_commit_names() {
     for count in [1, 3] {
         let mut fixture = Fixture::new(count, Candidate::Valid, U256::from(1), false);
-        let mut raw = RawBlock::decode(fixture.originals[0].as_slice()).unwrap();
+        let mut raw = RawBlock::decode(fixture.originals[0].as_ref()).unwrap();
         raw.last_commit = Some(RawCommit {
             height: 0,
             round: 7,
@@ -774,7 +791,7 @@ fn a_certified_first_block_verifies_whatever_its_unsigned_last_commit_names() {
             signatures: vec![],
         });
         let sent = raw.encode_to_vec();
-        fixture.originals[0].clone_from(&sent);
+        fixture.originals[0] = sent.clone().into();
         certify_sent_bytes(&mut fixture, 0, &sent);
         fixture
             .verify()

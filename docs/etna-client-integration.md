@@ -369,8 +369,9 @@ The JSON metadata contains the following fields.
 - `payload.ancestor_headers` contains the `min(parent_height, 255)` full L2 headers
   immediately before `payload.input.range.parent_execution_header`, oldest first.
   At genesis the list is empty. Replay checks the numbers and hash links through
-  the authenticated parent and appends each verified block. The EVM receives the
-  latest 256 headers, or all available headers since genesis.
+  the authenticated parent and appends each verified block. A shorter list that ends
+  at the same header is valid only if no block reads the hash of an older block, so
+  clients send the complete list. Replay fails instead of returning a wrong hash.
 - `payload.staking`, `payload.unsettled_limit`: configuration preimage, checked
   against the statement and proven Inbox state rather than trusted as settings.
 - `payload.verifier_address`: concrete SGX subverifier, not the compose/router

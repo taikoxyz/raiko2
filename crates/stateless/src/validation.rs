@@ -1,7 +1,9 @@
 #[cfg(feature = "mpt-metrics")]
 use crate::MptWorkloadMetrics;
 use crate::{
-    sparse::{SparseState, WitnessCodePool},
+    history::BlockHistory,
+    sparse::{SparseState, WitnessCodePool, decode_codes},
+    storage::RangeState,
     trie::StatelessTrie,
     witness_db::{AncestorHashes, WitnessDatabase},
 };
@@ -16,7 +18,8 @@ use alethia_reth_consensus::validation::{
 use alethia_reth_primitives::transaction::is_allowed_tx_type;
 use alloy_consensus::{BlockHeader, Header, TxReceipt, proofs, transaction::Recovered};
 use alloy_eips::eip7928::bal::Bal;
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, Bytes, U256};
+use evm2::bytecode::Bytecode;
 use raiko2_primitives::{
     ExecutionWitness, StatelessValidationError, WitnessHeader, WitnessStateNode,
 };
@@ -26,9 +29,11 @@ use reth_ethereum_consensus::validate_block_post_execution;
 use reth_ethereum_primitives::{Block, BlockBody, Receipt, TransactionSigned};
 use reth_evm::{BlockExecutionError, ConfigureEvm, Database, Executor};
 use reth_execution_types::BlockExecutionResult;
-use reth_primitives_traits::{Block as _, RecoveredBlock, SealedHeader, SignerRecoverable};
+use reth_primitives_traits::{
+    Block as _, BlockBody as _, RecoveredBlock, SealedBlock, SealedHeader, SignerRecoverable,
+};
 use reth_trie_common::{HashedPostState, KeccakKeyHasher};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Injection point for derived-block execution during stateless reconstruction.
 ///
@@ -117,17 +122,32 @@ pub fn validate_block_with_witness_resources(
     chain_spec: &Arc<TaikoChainSpec>,
     config: &TaikoEvmConfig,
 ) -> Result<B256, StatelessValidationError> {
-    validate_block_with_pooled_witness(
-        block,
-        BlockWitness {
-            witness,
-            shared_state_nodes,
-            code_pool: &WitnessCodePool::default(),
-            code_indices: &[],
-        },
-        ancestor_headers,
+    ensure_unzen_active(chain_spec, block.header.timestamp)?;
+    let current_block = decode_recovered_block(block)?;
+
+    // Validate block against pre-execution consensus rules
+    validate_block_consensus(chain_spec, &current_block, ancestor_headers)?;
+
+    // Check that the ancestor headers form a contiguous chain and are not just random headers.
+    let ancestor_hashes = compute_ancestor_hashes(&current_block, ancestor_headers)?;
+
+    // Get the last ancestor header and retrieve its state root.
+    //
+    // There should be at least one ancestor header, this is because we need the parent header to
+    // retrieve the previous state root.
+    // The edge case here would be the genesis block, but we do not create proofs for the genesis
+    // block.
+    let pre_state_root = determine_pre_state_root(ancestor_headers)?;
+
+    let (mut trie, bytecode) =
+        SparseState::new_with_state_pool(witness, shared_state_nodes, pre_state_root)?;
+    execute_block(
+        &current_block,
+        &mut trie,
+        bytecode,
         chain_spec,
         config,
+        ancestor_hashes,
     )
 }
 
@@ -566,28 +586,17 @@ where
 
 fn execute_block<T>(
     current_block: &RecoveredBlock<Block>,
-    resources: BlockWitness<'_>,
+    trie: &mut T,
+    bytecode: BTreeMap<B256, Bytecode>,
     chain_spec: &TaikoChainSpec,
     evm_config: &TaikoEvmConfig,
-    ancestor_hashes: AncestorHashes,
-    pre_state_root: B256,
+    ancestor_hashes: AncestorHashes<'_>,
 ) -> Result<B256, StatelessValidationError>
 where
     T: StatelessTrie,
 {
-    // First verify that the pre-state reads are correct
-    let (mut trie, mut bytecode) = T::new_with_state_pool(
-        resources.witness,
-        resources.shared_state_nodes,
-        pre_state_root,
-    )?;
-    // Restrict lookup to this block, even when adjacent blocks use the same code pool.
-    resources
-        .code_pool
-        .add_to_block(resources.code_indices, &mut bytecode)?;
-
     // Create an in-memory database that will use the reads to validate the block
-    let db = WitnessDatabase::new(&trie, bytecode, ancestor_hashes);
+    let db = WitnessDatabase::new(&*trie, bytecode, ancestor_hashes);
     #[cfg(all(target_os = "zkvm", target_arch = "riscv64"))]
     let db = db.with_block_cache();
 
@@ -632,51 +641,64 @@ where
     Ok(current_block.hash())
 }
 
-/// The witness and the range resources available to one block.
-#[derive(Clone, Copy)]
-pub struct BlockWitness<'a> {
-    pub witness: &'a ExecutionWitness,
-    pub shared_state_nodes: &'a [WitnessStateNode],
-    pub code_pool: &'a WitnessCodePool,
-    pub code_indices: &'a [u32],
-}
-
-/// Validate a supplied block with its own view of the shared state and bytecode.
+/// Validate the next supplied block of a range, and advance `state` and `history` to it.
+///
+/// The block can use the inline `codes` and the pool entries that its indices select. A hash that
+/// the block already carries must come from hashing this same header.
 ///
 /// # Errors
-/// Rejects invalid witness references, consensus violations and execution mismatches.
-pub fn validate_block_with_pooled_witness(
-    current_block: Block,
-    resources: BlockWitness<'_>,
-    ancestor_headers: &[WitnessHeader],
+/// Rejects a block that does not follow `history` and `state`, invalid code references, consensus
+/// violations and execution mismatches. `state` cannot be used after an error.
+pub fn validate_range_block(
+    current_block: SealedBlock<Block>,
+    state: &mut RangeState,
+    history: &mut BlockHistory,
+    codes: &[Bytes],
+    (code_pool, code_indices): (&WitnessCodePool, &[u32]),
     chain_spec: &Arc<TaikoChainSpec>,
     evm_config: &TaikoEvmConfig,
-) -> Result<B256, StatelessValidationError> {
-    ensure_unzen_active(chain_spec, current_block.header.timestamp)?;
-    let current_block = decode_recovered_block(current_block)?;
+) -> Result<(), StatelessValidationError> {
+    ensure_unzen_active(chain_spec, current_block.header().timestamp)?;
+    let senders = current_block
+        .body()
+        .recover_signers()
+        .map_err(|_| StatelessValidationError::SignerRecovery)?;
+    let (current_block, hash) = current_block.split();
+    let current_block = RecoveredBlock::new(current_block, senders, hash);
 
-    // Validate block against pre-execution consensus rules
-    validate_block_consensus(chain_spec, &current_block, ancestor_headers)?;
-
-    // Check that the ancestor headers form a contiguous chain and are not just random headers.
-    let ancestor_hashes = compute_ancestor_hashes(&current_block, ancestor_headers)?;
-
-    // Get the last ancestor header and retrieve its state root.
-    //
-    // There should be at least one ancestor header, this is because we need the parent header to
-    // retrieve the previous state root.
-    // The edge case here would be the genesis block, but we do not create proofs for the genesis
-    // block.
-    let pre_state_root = determine_pre_state_root(ancestor_headers)?;
-
-    execute_block::<SparseState>(
+    let parent = history.parent();
+    if current_block.parent_hash != parent.hash()
+        || parent.number.checked_add(1) != Some(current_block.number)
+        || parent.state_root != state.trie.state_root()
+    {
+        return Err(StatelessValidationError::InvalidAncestorChain);
+    }
+    ensure_fork_beacon_block_root(chain_spec, current_block.header())?;
+    let grandparent = history
+        .grandparent_timestamp()
+        .map(|timestamp| (parent.parent_hash, timestamp));
+    validate_against_parent(
+        chain_spec,
         &current_block,
-        resources,
-        chain_spec.as_ref(),
+        parent,
+        WitnessTaikoBlockReader {
+            timestamps_by_hash: grandparent.into_iter().collect(),
+        },
+    )?;
+
+    let mut bytecode = decode_codes(codes)?;
+    code_pool.add_to_block(code_indices, &mut bytecode)?;
+    execute_block(
+        &current_block,
+        &mut state.trie,
+        bytecode,
+        chain_spec,
         evm_config,
-        ancestor_hashes,
-        pre_state_root,
-    )
+        history.hashes(&state.oldest_block_hash),
+    )?;
+    let (header, _) = current_block.into_sealed_block().split_sealed_header_body();
+    history.push(header);
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -709,43 +731,56 @@ pub(crate) fn validate_block_consensus(
     block: &RecoveredBlock<Block>,
     ancestor_headers: &[WitnessHeader],
 ) -> Result<(), StatelessValidationError> {
-    if chain_spec.is_etna_active(block.header().timestamp()) {
-        if block
-            .header()
-            .parent_beacon_block_root
-            .is_none_or(|root| root.is_zero())
-        {
-            return Err(StatelessValidationError::Custom(
-                "Etna requires a non-zero parent_beacon_block_root",
-            ));
-        }
-    } else {
-        ensure_canonical_parent_beacon_block_root(block.header().parent_beacon_block_root)?;
-    }
+    ensure_fork_beacon_block_root(chain_spec, block.header())?;
     ensure_full_ancestor_headers(ancestor_headers)?;
+    validate_against_parent(
+        chain_spec,
+        block,
+        &sealed_parent_header(ancestor_headers)?,
+        WitnessTaikoBlockReader::from_headers(ancestor_headers),
+    )
+}
 
-    let parent_header = ancestor_headers
-        .last()
-        .and_then(|header| {
-            header
-                .full_header()
-                .cloned()
-                .map(|full| SealedHeader::new(full, header.hash))
-        })
-        .ok_or(StatelessValidationError::MissingAncestorHeader)?;
+/// Etna commits an L1 beacon root in each block. The earlier forks accept only zero.
+fn ensure_fork_beacon_block_root(
+    chain_spec: &TaikoChainSpec,
+    header: &Header,
+) -> Result<(), StatelessValidationError> {
+    let root = header.parent_beacon_block_root;
+    if !chain_spec.is_etna_active(header.timestamp) {
+        return ensure_canonical_parent_beacon_block_root(root);
+    }
+    if root.is_none_or(|root| root.is_zero()) {
+        return Err(StatelessValidationError::Custom(
+            "Etna requires a non-zero parent_beacon_block_root",
+        ));
+    }
+    Ok(())
+}
+
+/// `ancestors` must know the timestamp of the block before `parent_header`, unless `parent_header`
+/// is the genesis block.
+fn validate_against_parent(
+    chain_spec: &Arc<TaikoChainSpec>,
+    block: &RecoveredBlock<Block>,
+    parent_header: &SealedHeader,
+    ancestors: WitnessTaikoBlockReader,
+) -> Result<(), StatelessValidationError> {
+    // The base fee check passes if the reader does not know the hash.
     if chain_spec.is_shasta_active(block.header().timestamp())
         && parent_header.number() != 0
-        && ancestor_headers.len() < 2
+        && ancestors
+            .block_timestamp_by_hash(parent_header.parent_hash())
+            .is_none()
     {
         return Err(StatelessValidationError::MissingAncestorHeader);
     }
 
-    let block_reader = Arc::new(WitnessTaikoBlockReader::from_headers(ancestor_headers));
-    let consensus = TaikoBeaconConsensus::new(chain_spec.clone(), block_reader);
+    let consensus = TaikoBeaconConsensus::new(chain_spec.clone(), Arc::new(ancestors));
 
     consensus.validate_header(block.sealed_header())?;
 
-    consensus.validate_header_against_parent(block.sealed_header(), &parent_header)?;
+    consensus.validate_header_against_parent(block.sealed_header(), parent_header)?;
 
     // Preserve body/header presence parity even before Shanghai, when the fork checks
     // reject body withdrawals but do not check for a stray header root.
@@ -764,7 +799,7 @@ pub(crate) fn validate_block_consensus(
 pub(crate) fn compute_ancestor_hashes(
     current_block: &RecoveredBlock<Block>,
     ancestor_headers: &[WitnessHeader],
-) -> Result<AncestorHashes, StatelessValidationError> {
+) -> Result<AncestorHashes<'static>, StatelessValidationError> {
     compute_ancestor_hashes_for_child(
         current_block.number(),
         current_block.parent_hash(),
@@ -774,7 +809,7 @@ pub(crate) fn compute_ancestor_hashes(
 
 fn compute_next_block_ancestor_hashes(
     ancestor_headers: &[WitnessHeader],
-) -> Result<AncestorHashes, StatelessValidationError> {
+) -> Result<AncestorHashes<'static>, StatelessValidationError> {
     let parent_header = ancestor_headers
         .last()
         .ok_or(StatelessValidationError::MissingAncestorHeader)?;
@@ -790,7 +825,7 @@ fn compute_ancestor_hashes_for_child(
     mut child_number: u64,
     mut child_parent_hash: B256,
     ancestor_headers: &[WitnessHeader],
-) -> Result<AncestorHashes, StatelessValidationError> {
+) -> Result<AncestorHashes<'static>, StatelessValidationError> {
     ensure_full_ancestor_headers(ancestor_headers)?;
 
     for parent_header in ancestor_headers.iter().rev() {
@@ -808,7 +843,10 @@ fn compute_ancestor_hashes_for_child(
 
     Ok(AncestorHashes::new(
         start_block_number,
-        ancestor_headers.iter().map(|header| header.hash).collect(),
+        ancestor_headers
+            .iter()
+            .map(|header| header.hash)
+            .collect::<Vec<_>>(),
     ))
 }
 

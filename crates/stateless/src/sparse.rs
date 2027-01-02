@@ -1,5 +1,7 @@
 use alloy_consensus::TrieAccount;
-use alloy_primitives::{Address, B256, Bytes, KECCAK256_EMPTY, U256, keccak256, map::B256Map};
+#[cfg(feature = "mpt-metrics")]
+use alloy_primitives::map::B256Map;
+use alloy_primitives::{Address, B256, Bytes, KECCAK256_EMPTY, U256, keccak256};
 use alloy_trie::EMPTY_ROOT_HASH;
 use evm2::bytecode::Bytecode;
 use raiko2_primitives::{ExecutionWitness, StatelessValidationError, WitnessStateNode};
@@ -26,7 +28,8 @@ mod storage_paths;
 mod update;
 #[cfg(test)]
 mod update_tests;
-use storage_paths::TriePaths;
+pub(crate) use storage_paths::RepeatedReads;
+use storage_paths::{NodeIndex, TriePaths};
 use update::{TrieUpdate, Write, leaf_item};
 
 /// Reference trie for tests and workload metrics.
@@ -185,12 +188,14 @@ pub(super) struct SparseState {
 /// root after a transition, so its nodes enter the index when another operation needs them.
 #[derive(Debug, Clone)]
 struct TrieNodes {
-    by_digest: B256Map<Bytes>,
+    by_digest: NodeIndex,
     pending: Vec<(B256, Bytes)>,
+    /// No caller opens the root of the next transition, so its nodes are not kept.
+    is_last: bool,
 }
 
 impl TrieNodes {
-    fn index(&mut self) -> &B256Map<Bytes> {
+    fn index(&mut self) -> &NodeIndex {
         self.by_digest.extend(self.pending.drain(..));
         &self.by_digest
     }
@@ -199,10 +204,14 @@ impl TrieNodes {
 #[cfg(feature = "mpt-metrics")]
 type RlpByDigestResult = (B256Map<Bytes>, MptHydrationMetrics);
 #[cfg(not(feature = "mpt-metrics"))]
-type RlpByDigestResult = B256Map<Bytes>;
+type RlpByDigestResult = NodeIndex;
 
 fn storage_error(error: impl std::fmt::Display) -> StatelessValidationError {
     StatelessValidationError::StatelessExecutionFailed(error.to_string())
+}
+
+fn slot_error((slot, err): (B256, alloy_rlp::Error)) -> StatelessValidationError {
+    storage_error(format!("storage trie error for hashed slot {slot}: {err}"))
 }
 
 impl SparseState {
@@ -214,25 +223,73 @@ impl SparseState {
     ) -> Result<Self, StatelessValidationError> {
         #[cfg(feature = "mpt-metrics")]
         let (rlp_by_digest, witness_hydration) = Self::rlp_by_digest(witness, shared_state_nodes)?;
+        #[cfg(feature = "mpt-metrics")]
+        let rlp_by_digest = rlp_by_digest.into_iter().collect();
         #[cfg(not(feature = "mpt-metrics"))]
         let rlp_by_digest = Self::rlp_by_digest(witness, shared_state_nodes)?;
 
-        Ok(Self {
-            state_root: pre_state_root,
+        #[cfg_attr(not(feature = "mpt-metrics"), expect(unused_mut))]
+        let mut state = Self::from_nodes(rlp_by_digest, pre_state_root);
+        #[cfg(feature = "mpt-metrics")]
+        {
+            state.metrics.get_mut().witness_hydration = witness_hydration;
+        }
+        Ok(state)
+    }
+
+    /// The state at `state_root`, with all nodes of `shared_state_nodes` and `witnesses`. The nodes
+    /// can also belong to other roots.
+    pub(super) fn from_pool<'a>(
+        state_root: B256,
+        witnesses: impl IntoIterator<Item = &'a ExecutionWitness>,
+        shared_state_nodes: &[WitnessStateNode],
+    ) -> Result<Self, StatelessValidationError> {
+        let mut nodes = NodeIndex::with_capacity(shared_state_nodes.len());
+        let mut add = |list: &[WitnessStateNode]| {
+            nodes.extend(list.iter().map(|node| (node.hash(), node.bytes().clone())));
+        };
+        add(shared_state_nodes);
+        for witness in witnesses {
+            add(&witness.state);
+            if let Some(&index) = witness.state_indices.iter().max()
+                && index as usize >= shared_state_nodes.len()
+            {
+                return Err(
+                    StatelessValidationError::SharedWitnessStateIndexOutOfBounds {
+                        index,
+                        len: shared_state_nodes.len(),
+                    },
+                );
+            }
+        }
+        Ok(Self::from_nodes(nodes, state_root))
+    }
+
+    fn from_nodes(mut nodes: NodeIndex, state_root: B256) -> Self {
+        nodes.end_witness();
+        Self {
+            state_root,
             account_paths: RefCell::default(),
             storage_roots: RefCell::default(),
             last_storage_root: RefCell::default(),
             storage_paths: RefCell::default(),
             nodes: RefCell::new(TrieNodes {
-                by_digest: rlp_by_digest,
+                by_digest: nodes,
                 pending: Vec::new(),
+                is_last: false,
             }),
             #[cfg(feature = "mpt-metrics")]
-            metrics: RefCell::new(MptWorkloadMetrics {
-                witness_hydration,
-                ..Default::default()
-            }),
-        })
+            metrics: RefCell::default(),
+        }
+    }
+
+    /// Declares that nothing reads the state after the next transition. A read that does so fails.
+    pub(super) fn expect_last_transition(&mut self) {
+        self.nodes.get_mut().is_last = true;
+    }
+
+    pub(super) const fn state_root(&self) -> B256 {
+        self.state_root
     }
 
     #[cfg(not(feature = "mpt-metrics"))]
@@ -248,19 +305,17 @@ impl SparseState {
                 .collect());
         }
 
-        witness
-            .state_indices
-            .iter()
-            .map(|index| {
-                let node = shared_state_nodes.get(*index as usize).ok_or(
-                    StatelessValidationError::SharedWitnessStateIndexOutOfBounds {
-                        index: *index,
-                        len: shared_state_nodes.len(),
-                    },
-                )?;
-                Ok((node.hash(), node.bytes().clone()))
-            })
-            .collect()
+        let mut nodes = NodeIndex::with_capacity(witness.state_indices.len());
+        for &index in &witness.state_indices {
+            let node = shared_state_nodes.get(index as usize).ok_or(
+                StatelessValidationError::SharedWitnessStateIndexOutOfBounds {
+                    index,
+                    len: shared_state_nodes.len(),
+                },
+            )?;
+            nodes.insert(node.hash(), node.bytes().clone());
+        }
+        Ok(nodes)
     }
 
     #[cfg(feature = "mpt-metrics")]
@@ -333,7 +388,7 @@ impl SparseState {
         &mut self,
         root: B256,
         slots: &[(B256, U256)],
-        created: &mut Vec<(B256, Bytes)>,
+        created: Option<&mut Vec<(B256, Bytes)>>,
     ) -> Result<B256, StatelessValidationError> {
         let writes = slots
             .iter()
@@ -386,7 +441,8 @@ impl SparseState {
             .nodes
             .iter()
             .chain(&storage.nodes)
-            .map(|hash| WitnessStateNode::from_bytes(source.by_digest[hash].clone()))
+            .filter_map(|hash| source.by_digest.get(hash))
+            .map(|node| WitnessStateNode::from_bytes(node.clone()))
             .collect();
         ExecutionWitness::canonicalize_state_nodes(nodes)
     }
@@ -405,26 +461,47 @@ impl SparseState {
         metrics
     }
 
-    /// Resolve the authenticated storage root once for all keys of this account.
-    pub(super) fn storage_batch_from_witness(
+    /// The storage root of an account below any `state_root` that the nodes can prove.
+    pub(super) fn storage_root_at(
         &mut self,
+        state_root: B256,
         hashed_address: B256,
-        hashed_slots: impl Iterator<Item = B256>,
-    ) -> Result<Vec<U256>, StatelessValidationError> {
-        let mut slots = hashed_slots.peekable();
-        if slots.peek().is_none() {
-            return Ok(Vec::new());
-        }
-        let root = self.storage_root(hashed_address).map_err(storage_error)?;
+    ) -> Result<B256, StatelessValidationError> {
+        let source = self.nodes.get_mut().index();
+        self.account_paths
+            .get_mut()
+            .read::<TrieAccount>(state_root, hashed_address, source)
+            .map(|account| account.map_or(EMPTY_ROOT_HASH, |account| account.storage_root))
+            .map_err(|err| {
+                storage_error(format!(
+                    "state trie unresolved while loading account {hashed_address}: {err}"
+                ))
+            })
+    }
+
+    pub(super) fn storage_at(
+        &mut self,
+        storage_root: B256,
+        hashed_slot: B256,
+    ) -> Result<U256, StatelessValidationError> {
         let source = self.nodes.get_mut().index();
         self.storage_paths
             .get_mut()
-            .read_batch(root, slots, source)
-            .map_err(|(slot, err)| {
-                storage_error(format!(
-                    "storage trie error for hashed address {hashed_address} slot {slot}: {err}"
-                ))
-            })
+            .read(storage_root, hashed_slot, source)
+            .map(Option::unwrap_or_default)
+            .map_err(|err| slot_error((hashed_slot, err)))
+    }
+
+    pub(super) fn storage_again<'a>(
+        &mut self,
+        storage_root: B256,
+        reads: &'a mut RepeatedReads,
+    ) -> Result<&'a [U256], StatelessValidationError> {
+        let source = self.nodes.get_mut().index();
+        self.storage_paths
+            .get_mut()
+            .read_again(storage_root, reads, source)
+            .map_err(slot_error)
     }
 
     pub(super) fn storage_from_witness(
@@ -498,6 +575,12 @@ fn hash_code(code: &Bytes) -> Result<(B256, Bytecode), StatelessValidationError>
     Ok((bytecode.hash_slow(), bytecode))
 }
 
+pub(crate) fn decode_codes(
+    codes: &[Bytes],
+) -> Result<BTreeMap<B256, Bytecode>, StatelessValidationError> {
+    codes.iter().map(hash_code).collect()
+}
+
 /// Bytecode hashes and decoded programs computed locally once for a range.
 /// The wire carries only the raw bytes. Never accept a caller-provided hash.
 #[derive(Default)]
@@ -564,13 +647,7 @@ impl StatelessTrie for SparseState {
         pre_state_root: B256,
     ) -> Result<(Self, BTreeMap<B256, Bytecode>), StatelessValidationError> {
         let trie = Self::hydrate(witness, shared_state_nodes, pre_state_root)?;
-        let bytecode = witness
-            .codes
-            .iter()
-            .map(hash_code)
-            .collect::<Result<_, _>>()?;
-
-        Ok((trie, bytecode))
+        Ok((trie, decode_codes(&witness.codes)?))
     }
 
     /// Returns the `TrieAccount` that corresponds to the `Address`.
@@ -611,7 +688,7 @@ impl StatelessTrie for SparseState {
         // their hashing work deterministic on both sides.
         let state = state.into_sorted();
         let mut accounts = Vec::with_capacity(state.accounts.len());
-        let mut created = Vec::new();
+        let mut created = (!self.nodes.get_mut().is_last).then(Vec::new);
         for (hashed_address, account) in state.accounts {
             // nonexisting accounts must be removed from the state
             let Some(account) = account else {
@@ -623,7 +700,7 @@ impl StatelessTrie for SparseState {
             let storage_root = if let Some(changes) = state.storages.get(&hashed_address)
                 && !changes.storage_slots.is_empty()
             {
-                self.apply_storage(parent_root, &changes.storage_slots, &mut created)?
+                self.apply_storage(parent_root, &changes.storage_slots, created.as_mut())?
             } else {
                 // A balance or nonce update needs no storage nodes.
                 parent_root
@@ -651,7 +728,7 @@ impl StatelessTrie for SparseState {
         let updated = TrieUpdate {
             paths,
             source: self.nodes.get_mut().index(),
-            created: &mut created,
+            created: created.as_mut(),
         }
         .apply(self.state_root, &writes)
         .map_err(storage_error)?;
@@ -674,7 +751,10 @@ impl StatelessTrie for SparseState {
         }
 
         self.state_root = updated;
-        self.nodes.get_mut().pending.extend(created);
+        self.nodes
+            .get_mut()
+            .pending
+            .extend(created.into_iter().flatten());
         Ok(updated)
     }
 }
@@ -1038,8 +1118,8 @@ mod mpt_metrics_tests {
             let nodes = state.nodes.get_mut().index().clone();
             let witness = ExecutionWitness {
                 state: nodes
-                    .into_values()
-                    .map(WitnessStateNode::from_bytes)
+                    .iter()
+                    .map(|(_, node)| WitnessStateNode::from_bytes(node.clone()))
                     .collect(),
                 ..Default::default()
             };

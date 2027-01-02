@@ -1,46 +1,31 @@
 //! Keccak-256 sponge for zkVM guests that supply the permutation themselves.
 
 const RATE: usize = 136;
-
-/// One rate-sized block at word alignment, so that reading a lane is a single aligned load.
-#[repr(C, align(8))]
-struct Block([u8; RATE]);
+const LANES: usize = RATE / 8;
 
 /// Keccak-256 of `input`, with `permute` applying Keccak-f[1600] to the state.
 ///
-/// Read aligned full blocks directly. Unaligned input still uses an aligned
-/// scratch block so the guest never performs an unaligned word load.
+/// The sponge reads the input in aligned 64-bit words, wherever it starts, and pads inside the
+/// state. It copies no block.
 #[must_use]
-pub fn keccak256_with(input: &[u8], mut permute: impl FnMut(&mut [u64; 25])) -> [u8; 32] {
-    let mut state = [0u64; 25];
-    let mut block = Block([0; RATE]);
-
-    let (full_blocks, rest) = input.as_chunks::<RATE>();
-    if input.as_ptr().cast::<Block>().is_aligned() {
-        // SAFETY: each Block covers exactly 136 initialized bytes, and we verified
-        // the alignment. All bit patterns are valid and the borrow stays read-only.
+pub fn keccak256_with(input: &[u8], permute: impl FnMut(&mut [u64; 25])) -> [u8; 32] {
+    // Bytes before the first aligned word.
+    let head = (input.as_ptr() as usize).wrapping_neg() % 8;
+    let state = if let Some((head, rest)) = input.split_at_checked(head) {
+        let (words, tail) = rest.as_chunks::<8>();
+        // SAFETY: Eight bytes have the size of a word, `rest` starts at an aligned one, and every
+        // bit pattern is a valid word.
         #[allow(unsafe_code)]
-        let aligned = unsafe {
-            core::slice::from_raw_parts(input.as_ptr().cast::<Block>(), full_blocks.len())
-        };
-        for full in aligned {
-            absorb(&mut state, full);
-            permute(&mut state);
+        let words =
+            unsafe { core::slice::from_raw_parts(words.as_ptr().cast::<u64>(), words.len()) };
+        if head.is_empty() {
+            sponge::<true>(head, words, tail, permute)
+        } else {
+            sponge::<false>(head, words, tail, permute)
         }
     } else {
-        for full in full_blocks {
-            block.0 = *full;
-            absorb(&mut state, &block);
-            permute(&mut state);
-        }
-    }
-    block.0[..rest.len()].copy_from_slice(rest);
-    block.0[rest.len()..].fill(0);
-    block.0[rest.len()] ^= 0x01;
-    block.0[RATE - 1] ^= 0x80;
-    absorb(&mut state, &block);
-    permute(&mut state);
-
+        sponge::<true>(&[], &[], input, permute)
+    };
     let mut hash = [0u8; 32];
     for (bytes, lane) in hash.as_chunks_mut::<8>().0.iter_mut().zip(state) {
         *bytes = lane.to_le_bytes();
@@ -48,10 +33,98 @@ pub fn keccak256_with(input: &[u8], mut permute: impl FnMut(&mut [u64; 25])) -> 
     hash
 }
 
-fn absorb(state: &mut [u64; 25], block: &Block) {
-    for (lane, bytes) in state.iter_mut().zip(block.0.as_chunks::<8>().0) {
-        *lane ^= u64::from_le_bytes(*bytes);
+/// The final state for `head`, `words` and `tail` in this order. `head` and `tail` have fewer than 8
+/// bytes. `ALIGNED` states that `head` is empty.
+#[inline(always)]
+fn sponge<const ALIGNED: bool>(
+    head: &[u8],
+    words: &[u64],
+    tail: &[u8],
+    mut permute: impl FnMut(&mut [u64; 25]),
+) -> [u64; 25] {
+    // The input bytes that no lane holds yet, at most 7 of them.
+    let mut carry = little_endian(head);
+    let shift = 8 * head.len() as u32;
+    let mut lane = |word: u64| {
+        let word = u64::from_le(word);
+        if ALIGNED {
+            return word;
+        }
+        let lane = carry | word << shift;
+        carry = word >> (64 - shift);
+        lane
+    };
+
+    let (blocks, words) = words.as_chunks::<LANES>();
+    let mut blocks = blocks.iter();
+    let mut state = if let Some(block) = blocks.next() {
+        let mut state = new_state(|at| block.get(at).map_or(0, |&word| lane(word)));
+        permute(&mut state);
+        state
+    } else {
+        new_state(|_| 0)
+    };
+    for block in blocks {
+        for (state, &word) in state.iter_mut().zip(block) {
+            *state ^= lane(word);
+        }
+        permute(&mut state);
     }
+    for (state, &word) in state.iter_mut().zip(words) {
+        *state ^= lane(word);
+    }
+
+    let mut at = words.len();
+    let mut last = little_endian(tail);
+    let mut len = tail.len();
+    if !ALIGNED {
+        let bytes = last;
+        last = carry | bytes << shift;
+        len += head.len();
+        if len >= 8 {
+            state[at] ^= last;
+            at += 1;
+            if at == LANES {
+                permute(&mut state);
+                at = 0;
+            }
+            last = bytes >> (64 - shift);
+            len -= 8;
+        }
+    }
+    state[at] ^= last | 1 << (8 * len);
+    state[LANES - 1] ^= 1 << 63;
+    permute(&mut state);
+    state
+}
+
+/// Volatile stores keep the compiler from calling `memcpy` or `memset` here. In a zkVM those calls
+/// cost more than the stores.
+#[inline(always)]
+fn new_state(mut lane: impl FnMut(usize) -> u64) -> [u64; 25] {
+    let mut state = core::mem::MaybeUninit::<[u64; 25]>::uninit();
+    let lanes = state.as_mut_ptr().cast::<u64>();
+    for at in 0..25 {
+        // SAFETY: `at` is a lane of the state, and the loop writes all of them.
+        #[allow(unsafe_code)]
+        unsafe {
+            lanes.add(at).write_volatile(lane(at));
+        }
+    }
+    // SAFETY: Every lane was written.
+    #[allow(unsafe_code)]
+    unsafe {
+        state.assume_init()
+    }
+}
+
+/// Up to seven bytes as the low bytes of a word.
+#[inline(always)]
+fn little_endian(bytes: &[u8]) -> u64 {
+    debug_assert!(bytes.len() < 8);
+    bytes
+        .iter()
+        .rfold(0, |word, &byte| word << 8 | u64::from(byte))
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 //! Shared Shasta derivation helpers aligned with taiko-mono-rs.
 
 use super::{
-    BlobCoder, DerivationSource,
+    DerivationSource,
+    blob_coder::decode_blob,
     constants::{
         BLOCK_GAS_LIMIT_MAX_CHANGE, GAS_LIMIT_DENOMINATOR, MAX_BLOCK_GAS_LIMIT,
         MIN_BLOCK_GAS_LIMIT, UNZEN_DERIVATION_SOURCE_MAX_BLOCKS, max_anchor_offset_for_chain,
@@ -10,7 +11,7 @@ use super::{
     manifest::DerivationSourceManifest,
 };
 use alethia_reth_consensus::validation::ANCHOR_V3_V4_GAS_LIMIT;
-use alloy_eips::eip4844::{BYTES_PER_BLOB, Blob};
+use alloy_eips::eip4844::BYTES_PER_BLOB;
 use alloy_primitives::Address;
 use raiko2_protocol::InputDataSource;
 use thiserror::Error;
@@ -347,23 +348,24 @@ fn decode_blob_backed_manifest(
         .iter()
         .enumerate()
         .map(|(index, raw)| {
-            Blob::try_from(raw.as_slice()).map_err(|_| SourceDerivationError::InvalidBlobLength {
-                index,
-                actual: raw.len(),
-                expected: BYTES_PER_BLOB,
-            })
+            raw.as_ref()
+                .try_into()
+                .map_err(|_| SourceDerivationError::InvalidBlobLength {
+                    index,
+                    actual: raw.len(),
+                    expected: BYTES_PER_BLOB,
+                })
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<&[u8; BYTES_PER_BLOB]>, _>>()?;
 
     // Undecodable blob content is a property of the proposal itself (the bytes are bound to the
     // on-chain blob hashes), so it degrades to the default payload exactly like the driver's
     // `resolve_source_manifest` (taiko-client-rs #21854) instead of failing the derivation.
-    let Some(decoded) = BlobCoder::decode_blobs(&blobs) else {
-        return Ok(DerivationSourceManifest::default());
-    };
     let mut concatenated = Vec::new();
-    for chunk in decoded {
-        concatenated.extend(chunk);
+    for blob in blobs {
+        if decode_blob(blob, &mut concatenated).is_none() {
+            return Ok(DerivationSourceManifest::default());
+        }
     }
 
     Ok(
@@ -505,6 +507,7 @@ const fn effective_parent_gas_limit(parent_block_number: u64, parent_gas_limit: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shasta::BlobCoder;
     use crate::shasta::manifest::BlockManifest;
     use alloy_eips::eip4844::builder::SidecarBuilder;
 
@@ -551,7 +554,7 @@ mod tests {
 
     fn blob_data_source(payload: &[u8]) -> InputDataSource {
         InputDataSource {
-            tx_data_from_blob: vec![encode_kona_blob(payload)],
+            tx_data_from_blob: vec![encode_kona_blob(payload).into()],
             ..Default::default()
         }
     }
@@ -643,7 +646,7 @@ mod tests {
         // Loose blob bytes without on-chain blob hashes are equally unbound; rejection is
         // shape-based and must not depend on the bytes decoding.
         let loose_blob_source = InputDataSource {
-            tx_data_from_blob: vec![vec![0xAB; 4]],
+            tx_data_from_blob: vec![vec![0xAB; 4].into()],
             ..Default::default()
         };
         let err = prepare_source_manifest(
@@ -819,7 +822,7 @@ mod tests {
         let mut source = DerivationSource::default();
         source.blobSlice.blobHashes = vec![alloy_primitives::B256::repeat_byte(0xAA)];
         let data_source = InputDataSource {
-            tx_data_from_blob: vec![vec![0xAB; BYTES_PER_BLOB]],
+            tx_data_from_blob: vec![vec![0xAB; BYTES_PER_BLOB].into()],
             ..Default::default()
         };
 
@@ -857,7 +860,7 @@ mod tests {
             ..Default::default()
         };
         let data_source = InputDataSource {
-            tx_data_from_blob: vec![raw],
+            tx_data_from_blob: vec![raw.into()],
             ..Default::default()
         };
 
@@ -904,7 +907,7 @@ mod tests {
         let mut source = DerivationSource::default();
         source.blobSlice.blobHashes = vec![alloy_primitives::B256::repeat_byte(0xAA)];
         let data_source = InputDataSource {
-            tx_data_from_blob: vec![vec![0u8; 10]],
+            tx_data_from_blob: vec![vec![0u8; 10].into()],
             ..Default::default()
         };
 
@@ -1067,7 +1070,7 @@ mod tests {
         // offset = MAX_MANIFEST_OFFSET + 1, which exceeds the valid range
         source.blobSlice.offset = alloy_primitives::Uint::from((MAX_MANIFEST_OFFSET as u64) + 1);
         let data_source = InputDataSource {
-            tx_data_from_blob: vec![vec![0u8; BYTES_PER_BLOB]],
+            tx_data_from_blob: vec![vec![0u8; BYTES_PER_BLOB].into()],
             ..Default::default()
         };
         let prepared = prepare_source_manifest(

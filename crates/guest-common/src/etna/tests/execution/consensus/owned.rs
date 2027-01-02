@@ -190,9 +190,9 @@ fn owned_consensus_rejects_missing_extra_or_noncanonical_native_inputs() {
                 0,
                 RawCommit::from(fixture.all_commits[0].clone()).encode_to_vec(),
             ),
-            "noncanonical_original" => {
-                input.consensus.original_blocks[0].extend_from_slice(&[0xf8, 0x07, 1])
-            }
+            "noncanonical_original" => edit(&mut input.consensus.original_blocks[0], |raw| {
+                raw.extend_from_slice(&[0xf8, 0x07, 1])
+            }),
             "noncanonical_qc" => {
                 input.consensus.required_commits[0].extend_from_slice(&[0xf8, 0x07, 1])
             }
@@ -302,9 +302,9 @@ fn independent_owned_canonical_inputs_cannot_be_reordered_or_substituted() {
             }
             "transaction_projection" => {
                 let raw = &mut input.consensus.original_blocks[1];
-                let mut block = RawBlock::decode(raw.as_slice()).unwrap();
+                let mut block = RawBlock::decode(raw.as_ref()).unwrap();
                 block.data.as_mut().unwrap().txs[0].push(0);
-                *raw = block.encode_to_vec();
+                *raw = block.encode_to_vec().into();
             }
             _ => unreachable!(),
         }
@@ -342,7 +342,7 @@ fn independent_owned_bootstrap_presence_depends_on_authenticated_origin() {
 }
 
 #[test]
-fn independent_owned_external_execution_resources_are_complete_and_positional() {
+fn independent_owned_external_execution_resources_are_complete() {
     let fixture = Fixture::new(3, Candidate::Valid, U256::from(1), false);
     let (input, source, context) = owned(&fixture, 0);
     let resources = fixture.execution.resources(0);
@@ -350,12 +350,8 @@ fn independent_owned_external_execution_resources_are_complete_and_positional() 
         max_headers: 131_072,
         max_proof_nodes: 128,
     };
-    let mut extra = resources.blocks.to_vec();
-    extra.push(extra[2].clone());
-    let mut reordered = resources.blocks.to_vec();
-    reordered.swap(0, 1);
-    for blocks in [&resources.blocks[..2], &extra, &reordered] {
-        assert!(verify_range_input_consensus(
+    let verify = |blocks| {
+        verify_range_input_consensus(
             &input,
             &source,
             &context,
@@ -365,10 +361,21 @@ fn independent_owned_external_execution_resources_are_complete_and_positional() 
             },
             limits,
             &config(),
-            &parameters()
+            &parameters(),
         )
-        .is_err());
+    };
+    let mut extra = resources.blocks.to_vec();
+    extra.push(extra[2].clone());
+    for blocks in [&resources.blocks[..2], &extra] {
+        assert!(verify(blocks).is_err());
     }
+    // Every node is found by its hash, so its position in the range has no meaning.
+    let mut reordered = resources.blocks.to_vec();
+    reordered.swap(0, 1);
+    assert_eq!(
+        verify(&reordered).unwrap(),
+        verify(resources.blocks).unwrap()
+    );
 }
 
 #[test]

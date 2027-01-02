@@ -19,7 +19,7 @@ their manifests only at the recorded revisions. A current run needs a fresh
 packet, digest and experimental ELF.
 
 The same experimental ELF receives the same frozen Etna packet in four fresh
-SP1 VMs. Mode E decodes the original Comet blocks to obtain the transaction
+SP1 VMs. Mode E checks the original Comet blocks to obtain the transaction
 envelopes and runs execution with its blob, history and anchor checks. Mode C
 adds the existing off-EVM Comet consensus verification. Mode A runs the complete
 acceptance relation, including Q-state and final contextual checks. Mode 3
@@ -170,8 +170,8 @@ control runs those same steps with the same packet, and its instruction count
 is subtracted from E/C/A for the verification cost estimate. Branch dispatch
 and framing leave a small residual in that estimate. The gas comparison uses
 the normalized SDK gas metric from each entire run. Instruction ratios are
-separate from gas ratios and from tracked phase cycles. C–E includes
-Comet parsing and state authentication as well as votes. A–C includes the
+separate from gas ratios and from tracked phase cycles. Modes E and C both
+check the original Comet bodies, so C–E is state authentication and votes. A–C includes the
 extra acceptance predicates. Current stable committee samples exercise one
 terminal required QC, while their carried LastCommits also supply hashed
 data and miss bitmaps. Use the actual manifest signature counts with each

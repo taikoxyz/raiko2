@@ -7,16 +7,17 @@
 //! subtree keeps such a key, and its parent picks the start of the range when it encodes the
 //! node. A split or a merge of paths therefore only changes the depth at which it is encoded.
 
-use alloy_primitives::{B256, Bytes, keccak256, map::B256Map};
+use alloy_primitives::{B256, Bytes, keccak256};
 use alloy_rlp::{EMPTY_STRING_CODE, Encodable, Error, Header};
 use alloy_trie::{
     EMPTY_ROOT_HASH,
     nodes::{ExtensionNode, LeafNode},
 };
 
-use super::storage_paths::{HASH_CODE, TriePaths, child_hash, split_item};
+use super::storage_paths::{
+    HASH_CODE, KEY_NIBBLES, NodeIndex, TriePaths, child_hash, list_payload, nibble, split_item,
+};
 
-const KEY_NIBBLES: usize = 64;
 const EMPTY_CHILD: &[u8] = &[EMPTY_STRING_CODE];
 
 /// A key and the item for its leaf, or `None` to delete the key.
@@ -45,6 +46,13 @@ enum Short<'a> {
         end: usize,
         child: &'a [u8],
     },
+}
+
+/// A child of a branch before and after the writes that reach it.
+struct Change<'a> {
+    digit: u8,
+    old: &'a [u8],
+    new: Subtree<'a>,
 }
 
 /// The result of writing below some depth. The nibbles of `key` above that depth lead to it.
@@ -93,9 +101,10 @@ impl<'a> From<Short<'a>> for Subtree<'a> {
 
 pub(super) struct TrieUpdate<'a, 'p> {
     pub(super) paths: &'p mut TriePaths,
-    pub(super) source: &'a B256Map<Bytes>,
-    /// Receives each new node that is referenced by its hash, with that hash.
-    pub(super) created: &'p mut Vec<(B256, Bytes)>,
+    pub(super) source: &'a NodeIndex,
+    /// Receives each new node that is referenced by its hash, with that hash. `None` if only the
+    /// new root matters.
+    pub(super) created: Option<&'p mut Vec<(B256, Bytes)>>,
 }
 
 impl<'a> TrieUpdate<'a, '_> {
@@ -131,7 +140,7 @@ impl<'a> TrieUpdate<'a, '_> {
         writes: &'a [Write],
     ) -> alloy_rlp::Result<Subtree<'a>> {
         match decode_node(node, depth, &writes[0].0)? {
-            Node::Branch(children) => self.write_branch(children, depth, writes),
+            Node::Branch(children) => self.write_branch(node, children, depth, writes),
             Node::Short(node) => self.graft(node, depth, writes),
         }
     }
@@ -150,6 +159,7 @@ impl<'a> TrieUpdate<'a, '_> {
 
     fn write_branch(
         &mut self,
+        node: &'a [u8],
         mut children: [&'a [u8]; 16],
         depth: usize,
         writes: &'a [Write],
@@ -157,10 +167,11 @@ impl<'a> TrieUpdate<'a, '_> {
         let mut changed = Vec::new();
         for group in by_nibble(writes, depth) {
             let digit = nibble(&group[0].0, depth);
-            let child = std::mem::replace(&mut children[usize::from(digit)], EMPTY_CHILD);
-            changed.push((digit, self.write_child(child, depth + 1, group)?));
+            let old = std::mem::replace(&mut children[usize::from(digit)], EMPTY_CHILD);
+            let new = self.write_child(old, depth + 1, group)?;
+            changed.push(Change { digit, old, new });
         }
-        self.join(&writes[0].0, depth, children, changed)
+        self.join(&writes[0].0, depth, Some(node), children, changed)
     }
 
     /// Applies `writes` to a node that has no branch at `depth`. A new branch appears where the
@@ -218,12 +229,21 @@ impl<'a> TrieUpdate<'a, '_> {
                 }
                 _ => Short::Empty,
             };
-            changed.push((digit, self.graft(old, fork + 1, group)?));
+            let new = self.graft(old, fork + 1, group)?;
+            changed.push(Change {
+                digit,
+                old: EMPTY_CHILD,
+                new,
+            });
         }
         if let Short::Leaf { key, .. } | Short::Extension { key, .. } = &node {
-            changed.push((nibble(key, fork), node.into()));
+            changed.push(Change {
+                digit: nibble(key, fork),
+                old: EMPTY_CHILD,
+                new: node.into(),
+            });
         }
-        self.join(first, fork, [EMPTY_CHILD; 16], changed)
+        self.join(first, fork, None, [EMPTY_CHILD; 16], changed)
     }
 
     /// Applies the writes that stay on the path of an extension. The others delete absent keys.
@@ -242,22 +262,30 @@ impl<'a> TrieUpdate<'a, '_> {
     }
 
     /// Builds the branch at `depth` from its `children` and the `changed` ones, which are empty in
-    /// `children`. Fewer than two children leave no branch.
+    /// `children`. Fewer than two children leave no branch. `node` encodes the branch with the old
+    /// children, if it existed.
     fn join(
         &mut self,
         key: &B256,
         depth: usize,
+        mut node: Option<&'a [u8]>,
         children: [&'a [u8]; 16],
-        mut changed: Vec<(u8, Subtree<'a>)>,
+        mut changed: Vec<Change<'a>>,
     ) -> alloy_rlp::Result<Subtree<'a>> {
-        changed.retain(|(_, subtree)| !matches!(subtree, Subtree::Empty));
+        changed.retain(|change| {
+            let is_empty = matches!(change.new, Subtree::Empty);
+            if is_empty && change.old != EMPTY_CHILD {
+                node = None;
+            }
+            !is_empty
+        });
         let mut kept = (0_u8..)
             .zip(&children)
             .filter(|(_, child)| child.first() != Some(&EMPTY_STRING_CODE));
         let (first, second) = (kept.next(), kept.next());
         match (first, changed.len()) {
             (None, 0) => return Ok(Subtree::Empty),
-            (None, 1) => return Ok(changed.remove(0).1),
+            (None, 1) => return Ok(changed.remove(0).new),
             (Some((digit, child)), 0) if second.is_none() => {
                 let mut key = *key;
                 set_nibble(&mut key, depth, digit);
@@ -268,17 +296,31 @@ impl<'a> TrieUpdate<'a, '_> {
 
         let new = changed
             .iter()
-            .map(|(digit, subtree)| (*digit, self.encode(subtree, depth + 1)))
+            .map(|change| (change, self.encode(&change.new, depth + 1)))
             .collect::<Vec<_>>();
-        let mut items: [&[u8]; 16] = children;
-        for (digit, reference) in &new {
-            items[usize::from(*digit)] = reference.as_slice();
-        }
-        let mut node = list(items.iter().map(|item| item.len()).sum::<usize>() + 1);
-        for item in items {
-            node.extend_from_slice(item);
-        }
-        node.push(EMPTY_STRING_CODE);
+        let keeps_layout = new
+            .iter()
+            .all(|(change, item)| item.as_slice().len() == change.old.len());
+        let node = if let Some(node) = node.filter(|_| keeps_layout) {
+            let mut node_after = node.to_vec();
+            for (change, item) in &new {
+                // The old child is a part of the old node.
+                let at = change.old.as_ptr() as usize - node.as_ptr() as usize;
+                node_after[at..at + change.old.len()].copy_from_slice(item.as_slice());
+            }
+            node_after
+        } else {
+            let mut items: [&[u8]; 16] = children;
+            for (change, item) in &new {
+                items[usize::from(change.digit)] = item.as_slice();
+            }
+            let mut node = list(items.iter().map(|item| item.len()).sum::<usize>() + 1);
+            for item in items {
+                node.extend_from_slice(item);
+            }
+            node.push(EMPTY_STRING_CODE);
+            node
+        };
         Ok(Subtree::Branch {
             key: *key,
             end: depth,
@@ -332,14 +374,16 @@ impl<'a> TrieUpdate<'a, '_> {
         }
         let hash = keccak256(&node);
         item[1..].copy_from_slice(hash.as_slice());
-        self.created.push((hash, node.into()));
+        if let Some(created) = &mut self.created {
+            created.push((hash, node.into()));
+        }
         Reference::New(item, 33)
     }
 }
 
 /// Decodes the node at `depth` on the path of `prefix`.
 fn decode_node<'a>(node: &'a [u8], depth: usize, prefix: &B256) -> alloy_rlp::Result<Node<'a>> {
-    let mut items = Header::decode_bytes(&mut &*node, true)?;
+    let mut items = list_payload(node)?;
     let first = split_item(&mut items)?;
     let second = split_item(&mut items)?;
     if !items.is_empty() {
@@ -424,14 +468,6 @@ fn list(payload_length: usize) -> Vec<u8> {
     let mut node = Vec::with_capacity(header.length() + payload_length);
     header.encode(&mut node);
     node
-}
-
-fn nibble(key: &B256, at: usize) -> u8 {
-    if at.is_multiple_of(2) {
-        key[at / 2] >> 4
-    } else {
-        key[at / 2] & 0x0f
-    }
 }
 
 fn set_nibble(key: &mut B256, at: usize, value: u8) {

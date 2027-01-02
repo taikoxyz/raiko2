@@ -13,6 +13,7 @@ use crate::{
     remote_prover::{Raiko2EtnaRequest, etna_encoding_error},
 };
 use alloy_primitives::{Address, B256};
+use raiko2_guest_common::etna::sp1_range_input;
 use raiko2_pipeline::{ProofStage, forks::etna::Sp1EtnaBackend};
 use raiko2_primitives::{AggregationGuestInput, Proof, ProverConfig, RaikoError, RaikoResult};
 use raiko2_primitives_shasta::instance::sp1_contract_block_program_id;
@@ -47,8 +48,7 @@ impl EncodedSp1Range {
             chain_id,
             payload.verifier_address,
         );
-        let stdin = request
-            .encode_sp1()
+        let stdin = sp1_range_input(request)
             .map_err(|error| etna_encoding_error(&error, RaikoError::InvalidRequestConfig))?;
         Ok(Self { stdin, range_pi })
     }

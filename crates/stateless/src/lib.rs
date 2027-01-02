@@ -9,11 +9,13 @@
 //! using state proofs and witness data.
 
 mod analysis;
+mod history;
+pub use history::BlockHistory;
 #[cfg(feature = "mpt-metrics")]
 mod mpt_metrics;
 mod sparse;
 mod storage;
-pub use storage::{StorageReadPlan, read_storage_batch_with_witness_resources};
+pub use storage::{RangeState, StorageReadPlan, read_storage_batch_with_witness_resources};
 mod trie;
 mod validation;
 mod witness_db;
@@ -28,12 +30,12 @@ pub use crate::sparse::WitnessCodePool;
 pub use crate::trie::StatelessTrie;
 pub use raiko2_primitives::{ExecutionWitness, StatelessValidationError};
 pub use validation::{
-    BlockWitness, DerivedBlockExecutor, FilteredBlockExecutionOutcome,
+    DerivedBlockExecutor, FilteredBlockExecutionOutcome,
     read_parent_storage_with_witness_resources,
     reconstruct_block_from_transactions_with_executor_and_witness_resources,
     reconstruct_block_from_transactions_with_witness_resources, validate_block,
-    validate_block_with_ancestor_headers, validate_block_with_pooled_witness,
-    validate_block_with_witness_resources,
+    validate_block_with_ancestor_headers, validate_block_with_witness_resources,
+    validate_range_block,
 };
 #[cfg(feature = "mpt-metrics")]
 pub use validation::{

@@ -21,6 +21,9 @@ sha2 = { workspace = true }
 sp1-sdk = { workspace = true }
 toml = "0.9.8"
 
+[dev-dependencies]
+object = { version = "0.37", default-features = false, features = ["read_core", "elf"] }
+
 [features]
 digests = ["dep:alloy-primitives", "dep:raiko2-guests", "dep:risc0-zkvm"]
 

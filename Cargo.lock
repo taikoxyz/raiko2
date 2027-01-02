@@ -14339,6 +14339,7 @@ dependencies = [
  "bincode",
  "cargo_metadata 0.19.2",
  "clap",
+ "object 0.37.3",
  "raiko2-guests",
  "risc0-binfmt",
  "risc0-zkos-v1compat",

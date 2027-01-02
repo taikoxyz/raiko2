@@ -76,19 +76,30 @@ If the aligned packet exceeds the packet limit, the CLI falls back to the
 ordinary v9 encoding under its original limits. Metadata over its own limit is
 an error.
 
-Bit 31 of the inner length word requests early initialization of evm2's legacy
-jump table. The other 31 bits give the original code length. Without the hint,
-evm2 initializes the table on demand. The hint never supplies jump destinations.
-Both paths derive them from the authenticated code. Neither the hint nor the
-padding contributes to the code hash.
+Bit 31 of the inner length word asks evm2 to index instruction boundaries in
+32-byte regions of legacy code up front. The other 31 bits give the original
+code length. Without the hint, evm2 builds the index on demand. The hint and
+padding are excluded from the code hash.
+
+The SP1 patch caches a destination only after checking that the byte is a
+`JUMPDEST` at an instruction boundary in the authenticated code. This excludes
+bytes inside PUSH data. Each immutable code object stores the first bitmap
+word inline and allocates the remaining words on the first valid jump beyond
+that word. The hint cannot set any destination bits. An explicit request for
+the full jump table still uses evm2's ordinary analysis.
 
 The SP1 workspace also patches embedded-alloc 0.6.0, the heap that `sp1-zkvm`
 links. The replacement in `guests/sp1/embedded-alloc` keeps one free list for
 each block size and never splits or merges a block. When updating `sp1-zkvm`,
 check that it still depends on this version, or Cargo ignores the patch.
 
+Run the guest wrapper tests and the tests of the patched evm2 implementation
+separately. The second command stages the shared patch, then adds the SP1
+patch and runs the cache tests.
+
 ```bash
 cargo test --locked --manifest-path guests/sp1/Cargo.toml --lib jump_tests
+bash scripts/guests/test_evm2_patches.sh
 ```
 
 For a larger offline input, run the [preparation CLI](etna-client-handoff.md#diagnostic-cli)

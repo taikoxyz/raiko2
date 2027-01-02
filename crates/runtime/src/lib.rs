@@ -1378,13 +1378,12 @@ impl RuntimeManager {
     /// Ensures an exact Etna input is present before attaching its worker.
     pub async fn ensure_active_etna_input_bytes(
         &self,
-        network_pair: &str,
-        input_ref: &str,
+        key: &ProofArtifactKey,
         owner_incarnation: uuid::Uuid,
         bytes: &[u8],
     ) -> Result<()> {
-        let pipeline = PipelineKey::EtnaSgx;
-        let route = pipeline.route();
+        let (network_pair, input_ref) = (&key.network_pair, &key.proof_ref);
+        let (pipeline, route) = (key.pipeline_key, key.route);
         if let Some(artifact) = self
             .get_proof_artifact(network_pair, pipeline, route, input_ref)
             .await?
@@ -1403,7 +1402,7 @@ impl RuntimeManager {
                 Err(error) => return Err(error),
             }
         }
-        self.publish_active_etna_input_bytes(network_pair, input_ref, owner_incarnation, bytes)
+        self.publish_active_etna_input_bytes(key, owner_incarnation, bytes)
             .await?;
         Ok(())
     }
@@ -1416,12 +1415,13 @@ impl RuntimeManager {
     /// unavailable object store.
     pub async fn publish_active_etna_input_bytes(
         &self,
-        network_pair: &str,
-        input_ref: &str,
+        key: &ProofArtifactKey,
         owner_incarnation: uuid::Uuid,
         bytes: &[u8],
     ) -> Result<ProofArtifactPutResult> {
         use raiko2_pipeline::forks::etna::ETNA_INPUT_REF_PREFIX;
+        let (network_pair, input_ref) = (&key.network_pair, &key.proof_ref);
+        let (pipeline, route) = (key.pipeline_key, key.route);
         anyhow::ensure!(
             input_ref
                 .strip_prefix(ETNA_INPUT_REF_PREFIX)
@@ -1432,8 +1432,6 @@ impl RuntimeManager {
         );
         let payload = publication::CanonicalArtifactPayload::EtnaInput;
         payload.validate(bytes)?;
-        let pipeline = PipelineKey::EtnaSgx;
-        let route = pipeline.route();
         let owners = [owner_incarnation];
         anyhow::ensure!(
             self.has_active_artifact_owner(
@@ -1458,8 +1456,7 @@ impl RuntimeManager {
             .await?,
             "active proof artifact owner changed before checkpoint"
         );
-        let key = Self::artifact_key(network_pair, pipeline, route, input_ref);
-        let publication = self.commit_canonical_artifact(&key, bytes, payload).await?;
+        let publication = self.commit_canonical_artifact(key, bytes, payload).await?;
         if matches!(publication, ProofArtifactPutResult::Conflict(_)) {
             self.release_pending_proof_publication_owner(
                 network_pair,
@@ -1490,8 +1487,8 @@ impl RuntimeManager {
             return Ok(publication);
         }
         let registration = ProofArtifactRegistration {
-            network_pair: network_pair.into(),
-            proof_ref: input_ref.into(),
+            network_pair: network_pair.clone(),
+            proof_ref: input_ref.clone(),
             pipeline_key: pipeline,
             route,
             proof_uri: artifact.proof_uri.clone(),
@@ -2278,6 +2275,48 @@ impl RuntimeManager {
                 Ok(false)
             }
         })
+        .await
+    }
+
+    /// Drops the registration of a pending or active artifact whose object is gone.
+    ///
+    /// A new object never matches the old registration, which therefore blocks every later
+    /// publication under the same reference. A publisher holds the lifecycle guard until its
+    /// object and its pending registration both exist, so this never removes work in progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store is unavailable or holds damaged content.
+    pub async fn forget_lost_proof_artifact(&self, key: &ProofArtifactKey) -> Result<bool> {
+        let (network_pair, proof_ref) = (&key.network_pair, &key.proof_ref);
+        let (pipeline, route) = (key.pipeline_key, key.route);
+        let _artifact_lifecycle = self
+            .artifact_lifecycle_guard(network_pair, pipeline, route, proof_ref)
+            .await;
+        let Some(artifact) = self
+            .get_proof_artifact_including_invalidated(network_pair, pipeline, route, proof_ref)
+            .await?
+            .filter(|artifact| artifact.lifecycle != ProofArtifactLifecycle::Invalidated)
+        else {
+            return Ok(false);
+        };
+        let descriptor = artifact.descriptor();
+        match self.store.get(key).await {
+            Ok(Some(object)) if object.descriptor() == descriptor => return Ok(false),
+            Ok(_) => {}
+            Err(error) if error.is::<artifact_store::ProofArtifactContentMissing>() => {
+                let _commit = self.begin_object_commit()?;
+                self.store.delete_exact(key, &descriptor).await?;
+            }
+            Err(error) => return Err(error),
+        }
+        self.remove_proof_artifact_if_descriptor(
+            network_pair,
+            pipeline,
+            route,
+            proof_ref,
+            &descriptor,
+        )
         .await
     }
 
@@ -7630,8 +7669,7 @@ mod tests {
 
         let error = runtime
             .publish_active_etna_input_bytes(
-                "l1-l2",
-                proof_ref,
+                &RuntimeManager::artifact_key("l1-l2", pipeline, route, proof_ref),
                 uuid::Uuid::new_v4(),
                 &etna_input_bytes(1)?,
             )
@@ -7692,8 +7730,9 @@ mod tests {
             (etna_input_ref(1), failed.incarnation_id),
             (etna_input_ref(2), completed.incarnation_id),
         ] {
+            let key = RuntimeManager::artifact_key("l1-l2", pipeline, route, &proof_ref);
             let error = runtime
-                .publish_active_etna_input_bytes("l1-l2", &proof_ref, owner, &etna_input_bytes(1)?)
+                .publish_active_etna_input_bytes(&key, owner, &etna_input_bytes(1)?)
                 .await
                 .expect_err("terminal task must not publish an active input artifact");
             assert!(error.to_string().contains("durable task owner"));
@@ -7838,11 +7877,11 @@ mod tests {
         store.block_next_artifact_put.store(true, Ordering::SeqCst);
         let publication = tokio::spawn({
             let runtime = Arc::clone(&runtime);
-            let proof_ref = proof_ref.clone();
+            let key = RuntimeManager::artifact_key("l1-l2", pipeline, route, &proof_ref);
             let input = etna_input_bytes(1)?;
             async move {
                 runtime
-                    .publish_active_etna_input_bytes("l1-l2", &proof_ref, owner, &input)
+                    .publish_active_etna_input_bytes(&key, owner, &input)
                     .await
             }
         });
@@ -8065,12 +8104,13 @@ mod tests {
             TaskRegistrationOutcome::Existing(_) => anyhow::bail!("unexpected existing task"),
         };
 
+        let key = RuntimeManager::artifact_key("l1-l2", pipeline, route, proof_ref);
         let first = &etna_input_bytes(1)?;
         runtime
-            .publish_active_etna_input_bytes("l1-l2", proof_ref, owner, first)
+            .publish_active_etna_input_bytes(&key, owner, first)
             .await?;
         runtime
-            .publish_active_etna_input_bytes("l1-l2", proof_ref, owner, first)
+            .publish_active_etna_input_bytes(&key, owner, first)
             .await?;
         assert_eq!(
             runtime
@@ -8080,8 +8120,9 @@ mod tests {
                 .lifecycle,
             ProofArtifactLifecycle::Active
         );
+        assert!(!runtime.forget_lost_proof_artifact(&key).await?);
         let error = runtime
-            .publish_active_etna_input_bytes("l1-l2", proof_ref, owner, &etna_input_bytes(2)?)
+            .publish_active_etna_input_bytes(&key, owner, &etna_input_bytes(2)?)
             .await
             .expect_err("different bytes must remain a conflict");
 
@@ -8104,6 +8145,20 @@ mod tests {
                 .bytes,
             *first
         );
+
+        let descriptor = runtime.store.get_descriptor(&key).await?.expect("object");
+        runtime.store.delete_exact(&key, &descriptor).await?;
+        let error = runtime
+            .publish_active_etna_input_bytes(&key, owner, first)
+            .await
+            .expect_err("the old registration blocks a new object");
+        assert!(error.is::<ProofArtifactCleanupPending>(), "{error:#}");
+        assert!(runtime.forget_lost_proof_artifact(&key).await?);
+        assert!(!runtime.forget_lost_proof_artifact(&key).await?);
+        runtime
+            .publish_active_etna_input_bytes(&key, owner, first)
+            .await?;
+        assert!(!runtime.forget_lost_proof_artifact(&key).await?);
         Ok(())
     }
 

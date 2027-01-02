@@ -160,8 +160,8 @@ timeout_ms = 300000
 # Build with etna-host. Supply the deployment addresses from the operator environment.
 # On an Etna-only server, set enabled = false in all five unused legacy
 # prover tables above. Enabled legacy lanes still undergo readiness checks.
-# An explicit prover-routes override excluding sgx/remote disables the Etna
-# route while retaining the Etna fork designation for this RPC pair.
+# An explicit prover-routes override keeps SGX ranges only with sgx/remote and SP1 ranges
+# only with sp1/local or sp1/network. The pair stays reserved for Etna either way.
 #
 # { network = "taiko_dev", l1_network = "taiko_dev_l1", l1_rpc = { env = "ETNA_L1_RPC" }, l2_rpc = { env = "ETNA_L2_RPC" } },
 #
@@ -174,7 +174,12 @@ timeout_ms = 300000
 # unsettled_limit = 3600
 # sgx_verifier = { env = "ETNA_SGX_CHILD" }
 # sgx_url = { env = "ETNA_SGX_URL" }
+# Optional. Accept SP1 ranges, bound to this Taiko SP1 child verifier. They use the
+# [prover.sp1] settings even when that table has enabled = false. With prover = "network",
+# also set sp1_verifier_rpc_url and sp1_verifier_address on the Etna pair.
+# sp1_verifier = { env = "ETNA_SP1_CHILD" }
 # comet_rpc = { env = "ETNA_COMET_RPC" }
+# At most 120 with sp1_verifier.
 # max_blocks = 64
 # Applies to each response, including each Etna witness manifest or code page.
 # max_rpc_response_bytes = 167772160

@@ -2,6 +2,7 @@
 
 use crate::cli::Cli;
 use anyhow::{Context, Result, bail};
+use raiko2_pipeline::PipelineKey;
 use raiko2_primitives::ProofType;
 use serde::Deserialize;
 use std::path::Path;
@@ -160,16 +161,28 @@ impl Config {
             .context("Prover configuration error")?;
         if let Some(etna) = self.prover.enabled_etna() {
             let deployment = etna.network.deployment();
-            anyhow::ensure!(
-                resolved_pairs.iter().any(|pair| {
+            let pair = resolved_pairs
+                .iter()
+                .find(|pair| {
                     etna.serves(pair)
                         && pair.l1_chain_id() == deployment.l1_chain_id
                         && pair.l2_chain_id() == deployment.l2_chain_id
-                }),
-                "prover.etna requires the built-in {}/{} RPC pair",
-                deployment.network,
-                deployment.l1_network
-            );
+                })
+                .with_context(|| {
+                    format!(
+                        "prover.etna requires the built-in {}/{} RPC pair",
+                        deployment.network, deployment.l1_network
+                    )
+                })?;
+            if let Some(route) = self.prover.etna_lane(PipelineKey::EtnaSp1) {
+                rpc::validate_sp1_verifier_pairs(std::slice::from_ref(pair))
+                    .context("SP1 verifier RPC pair configuration error")?;
+                anyhow::ensure!(
+                    route.runner != RunnerKind::Network || pair.sp1_system().is_some(),
+                    "prover.etna.sp1_verifier with prover.sp1.prover=network requires sp1_verifier_rpc_url and sp1_verifier_address for {}",
+                    pair.key
+                );
+            }
         }
         self.runtime
             .validate()

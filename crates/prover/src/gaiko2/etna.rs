@@ -26,6 +26,18 @@ pub struct EncodedEtnaRequest {
     verifier_address: Address,
 }
 
+#[cfg(feature = "test-utils")]
+impl EncodedEtnaRequest {
+    pub(crate) const fn empty() -> Self {
+        Self {
+            body: Bytes::new(),
+            chain_id: 0,
+            landing_digest: B256::ZERO,
+            verifier_address: Address::ZERO,
+        }
+    }
+}
+
 impl Gaiko2Prover {
     /// Checks whether the configured SGX backend exposes the existing Etna proving route.
     ///

@@ -24,6 +24,7 @@ async-trait.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+raiko2-prover = { path = "../prover", default-features = false, features = ["test-utils"] }
 tokio.workspace = true
 alloy-consensus.workspace = true
 alloy-trie.workspace = true

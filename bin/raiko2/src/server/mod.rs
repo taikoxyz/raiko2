@@ -28,3 +28,5 @@ mod e2e;
 
 #[cfg(all(test, feature = "etna-host"))]
 mod etna_independent_tests;
+#[cfg(all(test, feature = "etna-host"))]
+mod etna_sp1_tests;

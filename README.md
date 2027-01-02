@@ -18,7 +18,7 @@ deployment's L1 genesis hash in `[prover.etna]` when reusing the chain ID after 
 Preflight collects Comet blocks
 and certificates, L1 execution history and L2 execution witnesses for the
 caller's exact range. Native acceptance runs before the request goes to the
-configured Etna SGX backend. Poll the
+configured Etna SGX backend or [SP1 prover](docs/API.md#sp1-ranges). Poll the
 existing `GET /v4/tasks/{id}` endpoint for the proof. If the task fails
 with `data.etna.error_code = "resource_limit"`, the lander can select a
 shorter range and submit a new job. The

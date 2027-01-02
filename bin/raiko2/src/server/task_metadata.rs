@@ -2,7 +2,7 @@ use alloy_primitives::{hex, keccak256};
 use anyhow::{Context, Result};
 use raiko2_engine::{
     AggregationTaskRequest, EngineTaskId, EngineTaskKey, EtnaTaskRequest, ProposalStage,
-    ProposalTaskRequest,
+    ProposalTaskRequest, ProverTaskConfig,
 };
 use raiko2_pipeline::{GuestSystem, PipelineKey, PipelineRoute, RunnerKind};
 use raiko2_primitives::{L2BlockRange, ProofType, ShastaCheckpoint, proof_type::lowercase};
@@ -109,9 +109,28 @@ impl RuntimeMetadata {
     // Keep the classification in the existing durable event slot. Older records
     // contain only "failed" and must not be classified from diagnostic text.
     pub(crate) const ETNA_RESOURCE_LIMIT_EVENT: &'static str = "failed:resource_limit";
+    pub(crate) const ETNA_SUBMISSION_ABANDONED_EVENT: &'static str = "failed:submission_abandoned";
 
     pub(crate) fn etna_resource_limit(&self) -> bool {
         self.last_event.as_deref() == Some(Self::ETNA_RESOURCE_LIMIT_EVENT)
+    }
+
+    /// The provider requests that another run of a finished job on the same route can still use.
+    #[cfg(feature = "etna-host")]
+    pub(crate) fn live_provider_requests(mut self) -> Self {
+        // Only the request of the failed stage is abandoned.
+        if self.last_event.as_deref() == Some(Self::ETNA_SUBMISSION_ABANDONED_EVENT) {
+            if self.active_stage.as_deref() == Some("aggregate") {
+                self.aggregate = None;
+            } else {
+                self.proposals.clear();
+            }
+        }
+        Self {
+            proposals: self.proposals,
+            aggregate: self.aggregate,
+            ..Self::default()
+        }
     }
 
     pub(crate) fn current() -> Self {
@@ -215,13 +234,17 @@ impl TaskMetadata {
     fn validate_execution_identity(&self, record: &RuntimeTaskRecord) -> Result<()> {
         if let Some(metadata) = &self.etna {
             let etna = &metadata.request;
+            let wrapper = etna_wrapper_request(record.pipeline_key, &record.request_fingerprint);
+            let wrapper_ref = wrapper
+                .as_ref()
+                .map(|request| aggregate_task_ref(record.pipeline_key, request));
             anyhow::ensure!(
-                record.pipeline_key == PipelineKey::EtnaSgx
+                is_etna(record.pipeline_key)
                     && record.task_kind == "etna_range"
-                    && !self.aggregate_requested
                     && self.proposals.is_empty()
-                    && self.aggregate_request.is_none()
-                    && self.aggregate_task_id.is_none()
+                    && self.aggregate_requested == wrapper.is_some()
+                    && self.aggregate_request == wrapper
+                    && self.aggregate_task_id == wrapper_ref
                     && etna.parent < etna.last
                     && etna.last < (1 << 48)
                     && etna.reference_number < (1 << 48),
@@ -241,7 +264,7 @@ impl TaskMetadata {
             return Ok(());
         }
         anyhow::ensure!(
-            record.pipeline_key != PipelineKey::EtnaSgx,
+            !is_etna(record.pipeline_key),
             "Etna root has no Etna metadata"
         );
         anyhow::ensure!(
@@ -297,11 +320,18 @@ impl TaskMetadata {
     }
 
     pub(crate) fn validate_runtime_progress(&self, route: PipelineRoute) -> Result<()> {
+        let etna_range = self
+            .etna
+            .as_ref()
+            .filter(|_| self.aggregate_requested)
+            .map(|etna| etna_proof_ref(&etna.request));
         for (task_ref, runtime) in &self.runtime.proposals {
             anyhow::ensure!(
                 self.proposals
                     .iter()
-                    .any(|proposal| proposal.task_id == task_ref.as_str()),
+                    .map(|proposal| &proposal.task_id)
+                    .chain(&etna_range)
+                    .any(|task_id| task_id == task_ref),
                 "runtime proposal progress does not belong to a canonical proposal"
             );
             validate_remote_submission_route(runtime.validate_remote_submission()?, route)?;
@@ -366,7 +396,7 @@ impl TaskMetadata {
                 .proposals
                 .iter()
                 .any(|proposal| proposal.engine_task_id(*pipeline) == *task_id),
-            EngineTaskKey::Etna { request } => self
+            EngineTaskKey::Etna { request, .. } => self
                 .etna
                 .as_ref()
                 .is_some_and(|metadata| metadata.request == *request),
@@ -523,6 +553,26 @@ pub(crate) fn etna_fingerprint(
     sink.finish()
 }
 
+const fn is_etna(pipeline_key: PipelineKey) -> bool {
+    matches!(pipeline_key, PipelineKey::EtnaSgx | PipelineKey::EtnaSp1)
+}
+
+/// The wrapper that turns an SP1 range proof into the proof that lands. SGX roots have none.
+pub(crate) fn etna_wrapper_request(
+    pipeline_key: PipelineKey,
+    request_fingerprint: &str,
+) -> Option<AggregationTaskRequest> {
+    (pipeline_key == PipelineKey::EtnaSp1).then(|| AggregationTaskRequest {
+        request_id: aggregate_request_id(request_fingerprint),
+        proposal_ids: Vec::new(),
+        prover_config: ProverTaskConfig::default(),
+    })
+}
+
+pub(crate) fn aggregate_request_id(request_fingerprint: &str) -> String {
+    format!("request:{request_fingerprint}")
+}
+
 pub(crate) fn etna_proof_ref(request: &EtnaTaskRequest) -> String {
     stable_ref(
         "proof",
@@ -534,16 +584,16 @@ pub(crate) fn root_proof_artifact_refs(
     metadata: &TaskMetadata,
     pipeline_key: PipelineKey,
 ) -> Option<ProofArtifactRefs> {
-    if let Some(etna) = &metadata.etna {
-        return Some(ProofArtifactRefs {
-            refs: vec![etna_proof_ref(&etna.request)],
-            kind: ProofArtifactKind::Proposal,
-        });
-    }
     if let Some(request) = metadata.aggregate_request.as_ref() {
         return Some(ProofArtifactRefs {
             refs: vec![aggregate_task_ref(pipeline_key, request)],
             kind: ProofArtifactKind::Aggregate,
+        });
+    }
+    if let Some(etna) = &metadata.etna {
+        return Some(ProofArtifactRefs {
+            refs: vec![etna_proof_ref(&etna.request)],
+            kind: ProofArtifactKind::Proposal,
         });
     }
     match metadata.proposals.as_slice() {
@@ -569,6 +619,10 @@ pub(crate) fn publication_proof_artifact_refs(
         }
     }
     if let Some(etna) = &metadata.etna {
+        let range_ref = etna_proof_ref(&etna.request);
+        if !refs.contains(&range_ref) {
+            refs.push(range_ref);
+        }
         refs.push(etna.request.input_ref());
     }
     refs
@@ -579,7 +633,7 @@ pub(crate) fn stage_task_ref(task_id: &EngineTaskId) -> String {
         EngineTaskKey::Proposal { pipeline, request } => {
             stable_stage_ref(*pipeline, request, ProposalStage::Prove)
         }
-        EngineTaskKey::Etna { request } => etna_proof_ref(request),
+        EngineTaskKey::Etna { request, .. } => etna_proof_ref(request),
         EngineTaskKey::Aggregate { pipeline, request } => aggregate_task_ref(*pipeline, request),
     }
 }
@@ -589,7 +643,7 @@ pub(crate) fn stage_task_ref_for_stage(task_id: &EngineTaskId, stage: ProposalSt
         EngineTaskKey::Proposal { pipeline, request } => {
             stable_stage_ref(*pipeline, request, stage)
         }
-        EngineTaskKey::Etna { request } => stable_ref(
+        EngineTaskKey::Etna { request, .. } => stable_ref(
             "stage",
             &serde_json::json!({ "kind": "etna_range", "request": request, "stage": stage }),
         ),

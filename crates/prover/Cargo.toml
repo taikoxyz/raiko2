@@ -51,6 +51,7 @@ sp1-primitives = { version = "=6.8.1", optional = true }
 [features]
 etna-host = ["dep:raiko2-provider", "raiko2-pipeline/etna-host"]
 default = ["chain-spec-json", "risc0", "sp1"]
+test-utils = []
 chain-spec-json = ["raiko2-primitives/chain-spec-json", "raiko2-pipeline/chain-spec-json"]
 risc0 = ["dep:risc0-zkvm", "dep:risc0-ethereum-contracts"]
 sp1 = ["dep:sp1-sdk"]

@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use raiko2_pipeline::RunnerKind;
+use raiko2_pipeline::{GuestSystem, PipelineKey, PipelineRoute, RunnerKind};
 use raiko2_primitives::ProofType;
 use raiko2_prover::gaiko2::Gaiko2TlsConfig;
 use raiko2_prover::sp1_config::{
@@ -19,7 +19,9 @@ pub struct ProverConfig {
     /// Dedicated Etna devnet profile.
     pub etna: Option<EtnaProverConfig>,
     #[serde(skip)]
-    etna_disabled_by_override: bool,
+    etna_sgx_disabled_by_override: bool,
+    #[serde(skip)]
+    etna_sp1_disabled_by_override: bool,
 }
 
 impl ProverConfig {
@@ -36,10 +38,7 @@ impl ProverConfig {
     pub const fn runner(&self, proof_type: ProofType) -> Option<RunnerKind> {
         match proof_type {
             ProofType::Risc0 if self.risc0.enabled => Some(self.risc0.runner.runner_kind()),
-            ProofType::Sp1 if self.sp1.enabled => match self.sp1.config.prover {
-                Sp1ProverMode::Network => Some(RunnerKind::Network),
-                Sp1ProverMode::Mock | Sp1ProverMode::Local => Some(RunnerKind::Local),
-            },
+            ProofType::Sp1 if self.sp1.enabled => Some(self.sp1.runner_kind()),
             ProofType::Native if self.native.enabled => Some(RunnerKind::Local),
             ProofType::Sgx if self.sgx.enabled => Some(RunnerKind::Remote),
             ProofType::SgxGeth if self.sgxgeth.enabled => Some(RunnerKind::Remote),
@@ -59,12 +58,37 @@ impl ProverConfig {
             .filter_map(|proof_type| self.runner(proof_type).map(|runner| (proof_type, runner)))
     }
 
-    pub(crate) const fn enabled_etna(&self) -> Option<&EtnaProverConfig> {
-        if self.etna_disabled_by_override {
-            None
-        } else {
-            self.etna.as_ref()
-        }
+    /// The Etna profile, when at least one of its lanes is enabled.
+    pub(crate) fn enabled_etna(&self) -> Option<&EtnaProverConfig> {
+        self.etna_lanes().next().and(self.etna.as_ref())
+    }
+
+    /// Pipeline and route of every enabled Etna lane.
+    pub(crate) fn etna_lanes(&self) -> impl Iterator<Item = (PipelineKey, PipelineRoute)> {
+        let sgx = self.etna.is_some() && !self.etna_sgx_disabled_by_override;
+        let sp1 = self.etna_sp1_verifier().is_some();
+        [
+            sgx.then(|| (PipelineKey::EtnaSgx, PipelineKey::EtnaSgx.route())),
+            sp1.then(|| {
+                let route = PipelineRoute::new(GuestSystem::Sp1, self.sp1.runner_kind());
+                (PipelineKey::EtnaSp1, route)
+            }),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    pub(crate) fn etna_lane(&self, key: PipelineKey) -> Option<PipelineRoute> {
+        self.etna_lanes()
+            .find_map(|(lane, route)| (lane == key).then_some(route))
+    }
+
+    /// The contract that SP1 range proofs are bound to, when the Etna SP1 lane is enabled.
+    pub(crate) fn etna_sp1_verifier(&self) -> Option<alloy_primitives::Address> {
+        self.etna
+            .as_ref()
+            .filter(|_| !self.etna_sp1_disabled_by_override)?
+            .sp1_verifier
     }
 
     /// Atomically replace enabled proof types using the operational route override.
@@ -94,7 +118,8 @@ impl ProverConfig {
                 ProofType::SgxGeth => self.sgxgeth.enabled = true,
             }
         }
-        self.etna_disabled_by_override = !self.sgx.enabled;
+        self.etna_sgx_disabled_by_override = !self.sgx.enabled;
+        self.etna_sp1_disabled_by_override = !self.sp1.enabled;
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -122,9 +147,44 @@ impl ProverConfig {
                 bail!("prover.etna requires building raiko2 with etna-host");
             }
             #[cfg(feature = "etna-host")]
-            etna.validate()?;
+            {
+                etna.validate()?;
+                if let Some(verifier) = self.etna_sp1_verifier() {
+                    self.validate_etna_sp1(verifier, etna.max_blocks)?;
+                }
+            }
         }
 
+        Ok(())
+    }
+
+    #[cfg(feature = "etna-host")]
+    fn validate_etna_sp1(
+        &self,
+        verifier: alloy_primitives::Address,
+        max_blocks: usize,
+    ) -> Result<()> {
+        use raiko2_prover::etna::SP1_ETNA_MAX_BLOCKS;
+        let field = "prover.etna.sp1_verifier";
+        anyhow::ensure!(
+            cfg!(feature = "host"),
+            "{field} requires building raiko2 with host"
+        );
+        anyhow::ensure!(!verifier.is_zero(), "{field} must be nonzero");
+        validate_sp1_config(&self.sp1)?;
+        anyhow::ensure!(
+            self.sp1.mode == Sp1ExecutionMode::Prove,
+            "{field} requires prover.sp1.mode=prove"
+        );
+        anyhow::ensure!(self.sp1.verify, "{field} requires prover.sp1.verify=true");
+        anyhow::ensure!(
+            self.sp1.config.prover != Sp1ProverMode::Mock,
+            "{field} requires prover.sp1.prover=local or network, a mock proof cannot land"
+        );
+        anyhow::ensure!(
+            max_blocks <= SP1_ETNA_MAX_BLOCKS,
+            "{field} requires prover.etna.max_blocks to be at most {SP1_ETNA_MAX_BLOCKS}"
+        );
         Ok(())
     }
 }
@@ -185,6 +245,9 @@ pub struct EtnaProverConfig {
     pub staking: alloy_primitives::Address,
     pub unsettled_limit: u64,
     pub sgx_verifier: alloy_primitives::Address,
+    /// Landing contract of SP1 range proofs. It also enables the SP1 lane, which uses `prover.sp1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sp1_verifier: Option<alloy_primitives::Address>,
     pub sgx_url: url::Url,
     #[serde(
         default,
@@ -211,6 +274,7 @@ impl std::fmt::Debug for EtnaProverConfig {
             .debug_struct("EtnaProverConfig")
             .field("inbox", &self.inbox)
             .field("sgx_verifier", &self.sgx_verifier)
+            .field("sp1_verifier", &self.sp1_verifier)
             .finish_non_exhaustive()
     }
 }
@@ -354,6 +418,15 @@ impl<'de> Deserialize<'de> for Sp1ProverConfig {
         let config = serde_json::from_value(serde_json::Value::Object(fields))
             .map_err(serde::de::Error::custom)?;
         Ok(Self { enabled, config })
+    }
+}
+
+impl Sp1ProverConfig {
+    pub(crate) const fn runner_kind(&self) -> RunnerKind {
+        match self.config.prover {
+            Sp1ProverMode::Network => RunnerKind::Network,
+            Sp1ProverMode::Mock | Sp1ProverMode::Local => RunnerKind::Local,
+        }
     }
 }
 

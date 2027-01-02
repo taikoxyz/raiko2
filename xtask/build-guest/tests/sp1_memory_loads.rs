@@ -60,7 +60,7 @@ impl Function {
                 0x03 => {
                     let (address, size) = (a.wrapping_add(immediate), 1 << (funct3 & 3));
                     let word = address & !7;
-                    let held = |s: &Range<u64>| word < s.end && word + 8 > s.start;
+                    let held = |s: &Range<u64>| !s.is_empty() && word < s.end && word + 8 > s.start;
                     assert!(
                         address % size == 0 && sources.iter().any(held),
                         "load of {size} bytes at {address:#x}, sources {sources:x?}"
@@ -235,11 +235,21 @@ fn memcmp_loads_only_words_that_hold_a_source_byte() {
     }
 }
 
+/// Runs a function that loads only the word at `SOURCE + 8`.
+fn load_second_word(source: &Range<u64>) {
+    // ld a0, 8(a0), then ret.
+    let code = Function(vec![0x0085_3503, 0x0000_8067]);
+    code.call([SOURCE, 0, 0], &mut memory(), from_ref(source), &(0..0));
+}
+
 #[test]
 #[should_panic(expected = "load of 8 bytes at 0x10008")]
 fn a_load_of_a_word_without_a_source_byte_fails() {
-    // ld a0, 8(a0), then ret.
-    let code = Function(vec![0x0085_3503, 0x0000_8067]);
-    let source = SOURCE..SOURCE + 8;
-    code.call([SOURCE, 0, 0], &mut memory(), from_ref(&source), &(0..0));
+    load_second_word(&(SOURCE..SOURCE + 8));
+}
+
+#[test]
+#[should_panic(expected = "load of 8 bytes at 0x10008")]
+fn a_load_for_an_empty_source_fails() {
+    load_second_word(&(SOURCE + 9..SOURCE + 9));
 }

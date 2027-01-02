@@ -65,10 +65,11 @@ evm2 initializes the table on demand. The hint never supplies jump destinations.
 Both paths derive them from the authenticated code. Neither the hint nor the
 padding contributes to the code hash.
 
-The SP1 workspace also patches embedded-alloc 0.6.0, the heap that `sp1-zkvm`
-links. The replacement in `guests/sp1/embedded-alloc` keeps one free list for
-each block size and never splits or merges a block. When updating `sp1-zkvm`,
-check that it still depends on this version, or Cargo ignores the patch.
+The [ZisK guests](../guests/zisk/README.md) use the same evm2 patches
+with a ZisK jump table for aligned code. Both workspaces replace
+`embedded-alloc` 0.6.0 with `guests/sp1/embedded-alloc`. The allocator
+keeps one free list per block size and never splits or merges blocks.
+When updating `sp1-zkvm` or `ziskos`, check that each still links this version.
 
 ```bash
 cargo test --locked --manifest-path guests/sp1/Cargo.toml --lib jump_tests

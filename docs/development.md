@@ -162,14 +162,14 @@ an automatic GPU test in the default CI suite.
 
 ## Check guest state collections
 
-SP1 and RISC0 use the [Alloy adapter](../guests/ordered-primitives/alloy/src/map.rs)
-for ordered evm2 state, witness nodes and Reth's hashed post-state. Both guests
+SP1, RISC0 and ZisK use the [Alloy adapter](../guests/ordered-primitives/alloy/src/map.rs)
+for ordered evm2 state, witness nodes and Reth's hashed post-state. All three guests
 use the same evm2 bytecode decoder as the host. The host uses the published
 Alloy collections.
 
 When upgrading Alloy, match the adapter version and Git revision to
 the published crate's `.cargo_vcs_info.json`. Refresh the lockfiles for
-`sp1`, `risc0` and the test-only `risc0-zk-gas-width` guest together.
+`sp1`, `risc0`, `zisk` and the test-only `risc0-zk-gas-width` guest together.
 Check the concrete state types before rebuilding the ELFs.
 
 ```bash

@@ -177,9 +177,9 @@ impl Raiko2EtnaRequest {
     }
 
     /// Only the range guest accepts private frames and uses the aligned code representation.
-    pub(super) fn decode_sp1(packet: Vec<u8>) -> Result<(Self, bool)> {
+    pub(super) fn decode_sp1(packet: Bytes) -> Result<(Self, bool)> {
         let aligned = packet.starts_with(SP1_MAGIC);
-        let bytes = Bytes::from(packet);
+        let bytes = packet;
         let request = Self::decode_packet(&bytes, aligned, |frame| bytes.slice_ref(frame))?;
         Ok((request, aligned))
     }

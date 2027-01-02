@@ -30,7 +30,7 @@ When an independent source supplies the expected digest, also pass
 A saved packet alone cannot establish canonical chain history or sample coverage.
 
 For paired replay use a build of the example with `--zisk-input`, the corresponding
-SP1 artifacts and the ZisK range ELF. Follow the [ZisK build instructions](https://github.com/taikoxyz/raiko2/blob/98f7da0bb77a453b5fda94a3955ff948f5a6861d/guests/zisk/README.md#build).
+SP1 artifacts and the ZisK range ELF. Follow the [ZisK build instructions](../../../guests/zisk/README.md#build).
 Put ZisK 1.5.0-alpha `ziskemu` and `zisk-estimate` on PATH and set `ZISK_ELF` to
 the built `zisk-etna-range`.
 

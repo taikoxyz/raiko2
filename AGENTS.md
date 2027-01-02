@@ -27,7 +27,8 @@ workflows, and treat `docs/API.md` as the source of truth for HTTP/API behavior.
 - `bin/rpc-proxy`: RPC proxy and witness/debug support.
 - `bin/witness-check`: witness inspection and validation helpers.
 - `xtask/`: automation entrypoints, including guest build orchestration.
-- `guests/`: standalone guest program sources for `risc0` and `sp1`; not part of the workspace.
+- `guests/`: standalone guest program sources for `risc0`, `sp1` and the experimental `zisk`; not part of the
+  workspace.
 - `crates/guests/elf`: built guest ELF assets consumed by the host. Never hand-edit generated ELF files.
 
 ## Change Routing

@@ -1,0 +1,18 @@
+[package]
+name = "kzg-rs"
+version = "0.2.8"
+edition = "2021"
+description = "The part of kzg-rs that raiko2 uses, on the ZisK circuits"
+
+[features]
+# raiko2-primitives selects one of the two upstream backends. Both mean the ZisK circuits here.
+sp1 = []
+standard = []
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
+ziskos = "=1.5.0-alpha"
+zisk-zkvm-interface = "=1.5.0-alpha"
+
+[dev-dependencies]
+c-kzg = { version = "2.1.7", default-features = false, features = ["ethereum_kzg_settings", "portable", "std"] }

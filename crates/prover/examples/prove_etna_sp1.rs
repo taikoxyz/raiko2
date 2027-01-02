@@ -63,6 +63,9 @@ struct Cli {
     /// Resume Plonk or Groth16 from a compressed proof. The original request is still required.
     #[arg(long)]
     load_range: Option<PathBuf>,
+    /// Save the same private range input as a fresh input file for the guest in `guests/zisk`.
+    #[arg(long)]
+    zisk_input: Option<PathBuf>,
     /// Fresh JSON file. Defaults to stdout. Only SNARK modes return a landing proof.
     #[arg(long)]
     output: Option<PathBuf>,
@@ -89,26 +92,71 @@ impl Cli {
             ),
             Mode::Plonk | Mode::Groth16 => {}
         }
-        ensure!(
-            self.output.is_none() || self.output != self.save_range,
-            "output paths must differ"
-        );
-        for path in self.output.iter().chain(self.save_range.iter()) {
-            ensure!(
-                !path.try_exists()?,
-                "output already exists at {}",
+        Ok(())
+    }
+
+    fn reserve_outputs(&self) -> Result<Outputs<'_>> {
+        Ok(Outputs {
+            report: Output::reserve(self.output.as_deref())?,
+            proof: Output::reserve(self.save_range.as_deref())?,
+            zisk: Output::reserve(self.zisk_input.as_deref())?,
+        })
+    }
+}
+
+struct Outputs<'a> {
+    report: Option<Output<'a>>,
+    proof: Option<Output<'a>>,
+    zisk: Option<Output<'a>>,
+}
+
+struct Output<'a> {
+    path: &'a Path,
+    file: File,
+    written: bool,
+}
+
+impl<'a> Output<'a> {
+    fn reserve(path: Option<&'a Path>) -> Result<Option<Self>> {
+        let Some(path) = path else { return Ok(None) };
+        let file = File::create_new(path).with_context(|| {
+            format!(
+                "cannot create {} (output paths must differ and be new)",
                 path.display()
-            );
-        }
+            )
+        })?;
+        Ok(Some(Self {
+            path,
+            file,
+            written: false,
+        }))
+    }
+
+    fn write(mut self, bytes: &[u8]) -> Result<()> {
+        self.file.write_all(bytes)?;
+        self.file.sync_all()?;
+        self.written = true;
         Ok(())
     }
 }
 
-fn write_fresh(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = File::create_new(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    Ok(())
+impl Drop for Output<'_> {
+    fn drop(&mut self) {
+        if self.written {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (Ok(file), Ok(path)) = (self.file.metadata(), self.path.symlink_metadata()) else {
+                return;
+            };
+            if (file.dev(), file.ino()) != (path.dev(), path.ino()) {
+                return;
+            }
+        }
+        let _ = std::fs::remove_file(self.path);
+    }
 }
 
 fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
@@ -120,6 +168,16 @@ fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The ziskos input format: the length, the bytes, then zeros up to a multiple of eight.
+fn frame_zisk_input(input: &[u8]) -> Vec<u8> {
+    let padded = input.len().next_multiple_of(8);
+    let mut framed = Vec::with_capacity(8 + padded);
+    framed.extend_from_slice(&(input.len() as u64).to_le_bytes());
+    framed.extend_from_slice(input);
+    framed.resize(8 + padded, 0);
+    framed
+}
+
 // Match the SDK's fixed-width bincode save format, accepting exactly one proof.
 fn decode_range_proof(bytes: &[u8]) -> Result<SP1ProofWithPublicValues> {
     bincode::DefaultOptions::new()
@@ -129,7 +187,7 @@ fn decode_range_proof(bytes: &[u8]) -> Result<SP1ProofWithPublicValues> {
         .context("decode saved SP1 range proof")
 }
 
-fn preflight(cli: &Cli) -> Result<(SP1Stdin, B256, B256)> {
+fn preflight(cli: &Cli) -> Result<(Vec<u8>, B256, B256)> {
     let mut request =
         Raiko2EtnaRequest::decode_owned(read_bounded(&cli.request, RAIKO2_ETNA_MAX_REQUEST_BYTES)?)
             .context("decode Etna backend packet")?;
@@ -151,9 +209,7 @@ fn preflight(cli: &Cli) -> Result<(SP1Stdin, B256, B256)> {
         cli.verifier,
         Address::ZERO,
     );
-    let mut stdin = SP1Stdin::new();
-    stdin.write_vec(request.encode_sp1()?);
-    Ok((stdin, digest, range_pi))
+    Ok((request.encode_sp1()?, digest, range_pi))
 }
 
 fn setup(client: &LightProver, elf: &[u8], artifact: &[u8]) -> Result<SP1ProvingKey> {
@@ -211,12 +267,22 @@ fn verify(
 
 fn run(cli: &Cli) -> Result<()> {
     cli.validate()?;
-    let (stdin, statement_hash, range_pi) = preflight(cli)?;
     let resumed = cli
         .load_range
         .as_ref()
-        .map(|path| decode_range_proof(&read_bounded(path, 64 * 1024 * 1024)?))
+        .map(|path| {
+            let bytes = read_bounded(path, 64 * 1024 * 1024)
+                .with_context(|| format!("cannot read --load-range {}", path.display()))?;
+            decode_range_proof(&bytes)
+        })
         .transpose()?;
+    let outputs = cli.reserve_outputs()?;
+    let (input, statement_hash, range_pi) = preflight(cli)?;
+    if let Some(zisk) = outputs.zisk {
+        zisk.write(&frame_zisk_input(&input))?;
+    }
+    let mut stdin = SP1Stdin::new();
+    stdin.write_vec(input);
     let elves = load_sp1_etna_guest_elves()?;
     let client = LightProver::new();
     let range = setup(&client, &elves.range, &elves.range_vk).context("range setup")?;
@@ -262,8 +328,8 @@ fn run(cli: &Cli) -> Result<()> {
             SP1ProofMode::Compressed,
             range_pi,
         )?;
-        if let Some(path) = &cli.save_range {
-            write_fresh(path, &bincode::serialize(&proof)?)?;
+        if let Some(file) = outputs.proof {
+            file.write(&bincode::serialize(&proof)?)?;
         }
         if let Mode::Plonk | Mode::Groth16 = cli.mode {
             let SP1Proof::Compressed(reduced) = proof.proof else {
@@ -284,8 +350,8 @@ fn run(cli: &Cli) -> Result<()> {
                 .into();
         }
     }
-    if let Some(path) = &cli.output {
-        write_fresh(path, &serde_json::to_vec_pretty(&report)?)?;
+    if let Some(file) = outputs.report {
+        file.write(&serde_json::to_vec_pretty(&report)?)?;
     } else {
         println!("{report}");
     }
@@ -340,11 +406,105 @@ mod tests {
                 .validate()
                 .is_err()
         );
-        assert!(
-            args(&["--mode", "plonk", "--save-range", "out", "--output", "out"])
-                .validate()
-                .is_err()
+    }
+
+    #[test]
+    fn output_files_must_all_differ() {
+        let dir = std::env::temp_dir().join(format!("etna-outputs-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut cli = args(&["--mode", "plonk"]);
+        for (report, proof, input) in [
+            ("a", "a", "c"),
+            ("a", "b", "a"),
+            ("a", "b", "b"),
+            ("a", "b", "./a"),
+        ] {
+            cli.output = Some(dir.join(report));
+            cli.save_range = Some(dir.join(proof));
+            cli.zisk_input = Some(dir.join(input));
+            assert!(cli.reserve_outputs().is_err());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        }
+        cli.output = Some(dir.join("report"));
+        cli.save_range = Some(dir.join("proof"));
+        cli.zisk_input = Some(dir.join("input"));
+        {
+            let outputs = cli.reserve_outputs().unwrap();
+            outputs.zisk.unwrap().write(b"input").unwrap();
+            outputs.proof.unwrap().write(b"proof").unwrap();
+        }
+        assert_eq!(std::fs::read(dir.join("input")).unwrap(), b"input");
+        assert_eq!(std::fs::read(dir.join("proof")).unwrap(), b"proof");
+        assert!(!dir.join("report").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn output_aliases_fail_before_writing_any_file() {
+        let dir = std::env::temp_dir().join(format!("etna-aliases-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        let mut aliases = vec![dir.join("sub/../report")];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
+            aliases.push(dir.join("link/report"));
+        }
+        if dir.join("SUB").exists() {
+            aliases.push(dir.join("REPORT"));
+        }
+        let report = dir.join("report");
+        let proof = dir.join("proof");
+        let mut cli = args(&["--mode", "plonk"]);
+        cli.output = Some(report.clone());
+        cli.save_range = Some(proof.clone());
+        for alias in aliases {
+            cli.zisk_input = Some(alias);
+            assert!(cli.reserve_outputs().is_err(), "{:?}", cli.zisk_input);
+            assert!(!report.exists() && !proof.exists());
+        }
+        let input = dir.join("input");
+        std::fs::write(&input, b"existing").unwrap();
+        cli.zisk_input = Some(input.clone());
+        assert!(cli.reserve_outputs().is_err());
+        assert_eq!(std::fs::read(&input).unwrap(), b"existing");
+        assert!(!report.exists() && !proof.exists());
+        #[cfg(unix)]
+        {
+            let reserved = Output::reserve(Some(&report)).unwrap();
+            std::fs::remove_file(&report).unwrap();
+            std::fs::write(&report, b"replacement").unwrap();
+            drop(reserved);
+            assert_eq!(std::fs::read(&report).unwrap(), b"replacement");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_range_proof_is_never_created_as_zisk_input() {
+        let dir = std::env::temp_dir().join(format!("etna-resume-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut cli = args(&["--mode", "plonk"]);
+        cli.request = dir.join("request");
+        std::fs::write(&cli.request, b"invalid packet").unwrap();
+        cli.load_range = Some(dir.join("range"));
+        cli.zisk_input = Some(dir.join("./range"));
+        cli.output = Some(dir.join("report"));
+
+        let err = run(&cli).unwrap_err().downcast::<std::io::Error>().unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(!dir.join("range").exists() && !dir.join("report").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn zisk_input_holds_the_length_and_whole_words() {
+        assert_eq!(frame_zisk_input(&[]), [0; 8]);
+        assert_eq!(
+            frame_zisk_input(&[7; 3]),
+            [3, 0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 0, 0, 0, 0, 0]
         );
+        assert_eq!(frame_zisk_input(&[7; 8]).len(), 16);
     }
 
     #[test]

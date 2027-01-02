@@ -1,0 +1,4 @@
+# zlib is C code, and cc-rs knows no compiler for the ZisK target. Exported variables take precedence.
+[env]
+CC_riscv64ima_zisk_zkvm_elf = "riscv64-unknown-elf-gcc -specs=picolibc.specs"
+AR_riscv64ima_zisk_zkvm_elf = "riscv64-unknown-elf-ar"

@@ -34,11 +34,11 @@ dependencies = [
 [[package]]
 name = "alethia-reth-block"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4#aa78c015d0936cca2a806a303f5399cdba596ec4"
 dependencies = [
- "alethia-reth-chainspec",
+ "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
  "alethia-reth-evm",
- "alethia-reth-primitives",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
  "alloy-consensus",
  "alloy-eips",
  "alloy-hardforks",
@@ -63,9 +63,15 @@ dependencies = [
 [[package]]
 name = "alethia-reth-chainspec"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2#9b4694e763e168bf9942772ecef4d1490f8067c2"
+replace = "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)"
+
+[[package]]
+name = "alethia-reth-chainspec"
+version = "1.5.1"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4#aa78c015d0936cca2a806a303f5399cdba596ec4"
 dependencies = [
- "alethia-reth-primitives",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
  "alloy-chains",
  "alloy-consensus",
  "alloy-eips",
@@ -84,10 +90,16 @@ dependencies = [
 [[package]]
 name = "alethia-reth-consensus"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2#9b4694e763e168bf9942772ecef4d1490f8067c2"
+replace = "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)"
+
+[[package]]
+name = "alethia-reth-consensus"
+version = "1.5.1"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4#aa78c015d0936cca2a806a303f5399cdba596ec4"
 dependencies = [
- "alethia-reth-chainspec",
- "alethia-reth-primitives",
+ "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
  "alloy-consensus",
  "alloy-eips",
  "alloy-hardforks",
@@ -103,9 +115,9 @@ dependencies = [
 [[package]]
 name = "alethia-reth-evm"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4#aa78c015d0936cca2a806a303f5399cdba596ec4"
 dependencies = [
- "alethia-reth-primitives",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
  "alloy-consensus",
  "alloy-eips",
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -119,7 +131,13 @@ dependencies = [
 [[package]]
 name = "alethia-reth-primitives"
 version = "1.5.1"
-source = "git+https://github.com/taikoxyz/alethia-reth?rev=f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b#f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2#9b4694e763e168bf9942772ecef4d1490f8067c2"
+replace = "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)"
+
+[[package]]
+name = "alethia-reth-primitives"
+version = "1.5.1"
+source = "git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4#aa78c015d0936cca2a806a303f5399cdba596ec4"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -2305,7 +2323,7 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 [[package]]
 name = "etna-core"
 version = "2.4.0"
-source = "git+https://github.com/taikoxyz/taiko-mono?rev=af50798bf4661840697f19ea0acd9d71c33a6197#af50798bf4661840697f19ea0acd9d71c33a6197"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=02cb5869395ff6c5ea7b65e2642b9f3832749383#02cb5869395ff6c5ea7b65e2642b9f3832749383"
 dependencies = [
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "alloy-rlp",
@@ -3961,7 +3979,6 @@ dependencies = [
  "lazy_static",
  "memchr",
  "parking_lot",
- "protobuf",
  "thiserror 1.0.69",
 ]
 
@@ -4004,19 +4021,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "protobuf"
-version = "2.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "106dd99e98437432fed6519dedecfade6a06a73bb7b2a1e019fdd2bee5778d94"
-
-[[package]]
 name = "protocol"
 version = "2.4.0"
-source = "git+https://github.com/taikoxyz/taiko-mono?rev=af50798bf4661840697f19ea0acd9d71c33a6197#af50798bf4661840697f19ea0acd9d71c33a6197"
+source = "git+https://github.com/taikoxyz/taiko-mono?rev=02cb5869395ff6c5ea7b65e2642b9f3832749383#02cb5869395ff6c5ea7b65e2642b9f3832749383"
 dependencies = [
- "alethia-reth-chainspec",
- "alethia-reth-consensus",
- "alethia-reth-primitives",
+ "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2)",
+ "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2)",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2)",
  "alloy",
  "alloy-consensus",
  "alloy-contract",
@@ -4068,9 +4079,9 @@ name = "raiko2-guest-common"
 version = "0.1.0"
 dependencies = [
  "alethia-reth-block",
- "alethia-reth-chainspec",
- "alethia-reth-consensus",
- "alethia-reth-primitives",
+ "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
+ "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
  "alloy-consensus",
  "alloy-eips",
  "alloy-hardforks",
@@ -4117,7 +4128,7 @@ dependencies = [
 name = "raiko2-primitives"
 version = "0.1.0"
 dependencies = [
- "alethia-reth-chainspec",
+ "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
  "alloy-consensus",
  "alloy-eips",
  "alloy-hardforks",
@@ -4189,7 +4200,7 @@ dependencies = [
 name = "raiko2-protocol-shasta"
 version = "0.1.0"
 dependencies = [
- "alethia-reth-consensus",
+ "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
  "alloy-eips",
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "alloy-sol-types",
@@ -4205,9 +4216,9 @@ name = "raiko2-stateless"
 version = "0.1.0"
 dependencies = [
  "alethia-reth-block",
- "alethia-reth-chainspec",
- "alethia-reth-consensus",
- "alethia-reth-primitives",
+ "alethia-reth-chainspec 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
+ "alethia-reth-consensus 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
+ "alethia-reth-primitives 1.5.1 (git+https://github.com/taikoxyz/alethia-reth?rev=aa78c015d0936cca2a806a303f5399cdba596ec4)",
  "alloy-consensus",
  "alloy-eips",
  "alloy-primitives 1.6.1 (registry+https://github.com/rust-lang/crates.io-index)",

@@ -17,7 +17,7 @@ use crate::{Backend, provenance::collect_files, util};
 pub(super) const STATE_PATCH: &str = "guests/patches/evm2-state.patch";
 pub(super) const SP1_STAGE: &str = "guests/.sp1-guest";
 const RISC0_STAGE: &str = "guests/.risc0-guest";
-const ALETHIA: &str = "f15ab2f7fbfa5d539a178d568c75ee4eee7cfd2b";
+const ALETHIA: &str = "aa78c015d0936cca2a806a303f5399cdba596ec4";
 
 /// Whole files of `guests/sp1/patches` and their places in the stage.
 const SP1_FILES: [(&str, &str); 3] = [

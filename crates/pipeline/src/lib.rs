@@ -41,16 +41,18 @@ pub enum PipelineKey {
     ShastaSgx,
     ShastaSgxGeth,
     EtnaSgx,
+    EtnaSp1,
 }
 
 impl PipelineKey {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ShastaRisc0,
         Self::ShastaSp1,
         Self::ShastaNative,
         Self::ShastaSgx,
         Self::ShastaSgxGeth,
         Self::EtnaSgx,
+        Self::EtnaSp1,
     ];
 
     #[must_use]
@@ -62,6 +64,7 @@ impl PipelineKey {
             PipelineKey::ShastaSgx => "shasta-sgx-remote",
             PipelineKey::ShastaSgxGeth => "shasta-sgxgeth-remote",
             PipelineKey::EtnaSgx => "etna-sgx-remote",
+            PipelineKey::EtnaSp1 => "etna-sp1-local",
         }
     }
 
@@ -69,7 +72,9 @@ impl PipelineKey {
     pub const fn route(self) -> PipelineRoute {
         match self {
             Self::ShastaRisc0 => PipelineRoute::new(GuestSystem::Risc0, RunnerKind::Local),
-            Self::ShastaSp1 => PipelineRoute::new(GuestSystem::Sp1, RunnerKind::Local),
+            Self::ShastaSp1 | Self::EtnaSp1 => {
+                PipelineRoute::new(GuestSystem::Sp1, RunnerKind::Local)
+            }
             Self::ShastaNative => PipelineRoute::new(GuestSystem::Native, RunnerKind::Local),
             Self::ShastaSgx | Self::EtnaSgx => {
                 PipelineRoute::new(GuestSystem::Sgx, RunnerKind::Remote)
@@ -82,7 +87,7 @@ impl PipelineKey {
     pub const fn proof_type(self) -> ProofType {
         match self {
             Self::ShastaRisc0 => ProofType::Risc0,
-            Self::ShastaSp1 => ProofType::Sp1,
+            Self::ShastaSp1 | Self::EtnaSp1 => ProofType::Sp1,
             Self::ShastaNative => ProofType::Native,
             Self::ShastaSgx | Self::EtnaSgx => ProofType::Sgx,
             Self::ShastaSgxGeth => ProofType::SgxGeth,
@@ -100,7 +105,7 @@ impl PipelineKey {
                     runner: RunnerKind::Local,
                 }
             ) | (
-                Self::ShastaSp1,
+                Self::ShastaSp1 | Self::EtnaSp1,
                 PipelineRoute {
                     guest_system: GuestSystem::Sp1,
                     runner: RunnerKind::Local | RunnerKind::Network,
@@ -163,6 +168,7 @@ impl FromStr for PipelineKey {
             "shasta-sgx-remote" => Ok(Self::ShastaSgx),
             "shasta-sgxgeth-remote" => Ok(Self::ShastaSgxGeth),
             "etna-sgx-remote" => Ok(Self::EtnaSgx),
+            "etna-sp1-local" => Ok(Self::EtnaSp1),
             _ => Err(format!("Unknown pipeline key: {s}")),
         }
     }
@@ -352,6 +358,18 @@ mod route_tests {
     }
 
     #[test]
+    fn etna_sp1_pipeline_serves_both_sp1_runners() {
+        let key = PipelineKey::EtnaSp1;
+        assert_eq!("etna-sp1-local".parse::<PipelineKey>(), Ok(key));
+        assert_eq!(key.to_string(), "etna-sp1-local");
+        assert_eq!(key.proof_type(), ProofType::Sp1);
+        assert_eq!(key.route().to_string(), "sp1/local");
+        assert!(key.supports_route(key.route()));
+        assert!(key.supports_route("sp1/network".parse().expect("SP1 network route")));
+        assert!(!key.supports_route(PipelineKey::EtnaSgx.route()));
+    }
+
+    #[test]
     fn sgx_remote_route_uses_only_sgx_pipeline() {
         let route = PipelineRoute::new(GuestSystem::Sgx, RunnerKind::Remote);
         assert!(PipelineKey::ShastaSgx.supports_route(route));
@@ -517,6 +535,15 @@ pub trait PipelineSpec: Send + Sync {
 
     #[cfg(feature = "etna-host")]
     fn etna_policy_hash(&self) -> Option<alloy_primitives::B256> {
+        None
+    }
+
+    /// Public input of a range proof, for a backend that can collect a proof without new witnesses.
+    #[cfg(feature = "etna-host")]
+    fn etna_range_input(
+        &self,
+        _statement_hash: alloy_primitives::B256,
+    ) -> Option<alloy_primitives::B256> {
         None
     }
 

@@ -5,21 +5,22 @@ use super::{
     ServerAclFeature, State, StatusCode, TaskData, authorize_optional_acl_feature_with_rate_limit,
     ensure_engine_available, load_task_data, wire,
 };
-use crate::config::EtnaProverConfig;
+use crate::config::{EtnaProverConfig, RunnerKind};
 use crate::server::task_metadata::{
-    EtnaTaskMetadata, RuntimeMetadata, TaskMetadata, etna_fingerprint,
-    publication_proof_artifact_refs,
+    EtnaTaskMetadata, ProverType, RuntimeMetadata, TaskMetadata, aggregate_task_ref,
+    etna_fingerprint, etna_proof_ref, etna_wrapper_request, publication_proof_artifact_refs,
 };
-use alloy_primitives::{U256, keccak256};
+use alloy_primitives::{B256, U256, keccak256};
 use axum::extract::DefaultBodyLimit;
-use raiko2_engine::{EngineExecutionPlan, EtnaTaskRequest};
-use raiko2_pipeline::PipelineKey;
-use raiko2_primitives::ProofType;
-use raiko2_prover::{
-    etna::EtnaSpec,
-    remote_prover::{EtnaHostRequest, RAIKO2_ETNA_MAX_COMPACT_BYTES},
+use raiko2_engine::{
+    AggregateProofInput, EngineAggregationPlan, EngineExecutionPlan, EtnaTaskRequest,
 };
-use raiko2_runtime::{RunnerStatus, TaskRegistration, TaskRegistrationOutcome};
+use raiko2_pipeline::{PipelineKey, PipelineRoute};
+use raiko2_primitives::ProofType;
+use raiko2_prover::remote_prover::{EtnaHostRequest, RAIKO2_ETNA_MAX_COMPACT_BYTES};
+use raiko2_runtime::{
+    ProofArtifactKey, RunnerStatus, RuntimeTaskRecord, TaskRegistration, TaskRegistrationOutcome,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -63,18 +64,36 @@ pub(crate) async fn request_etna_proof(
                 Error::from_json_rejection(&err)
             }
         })?;
-    if submission.proof_type != wire::ProofType::Sgx {
-        return Err(Error::unsupported_proof_type("Etna supports only SGX"));
-    }
-    let request = checked_job(&submission.job, config)?;
+    let (key, name) = match submission.proof_type {
+        wire::ProofType::Sgx => (PipelineKey::EtnaSgx, "SGX"),
+        wire::ProofType::Sp1 => (PipelineKey::EtnaSp1, "SP1"),
+        _ => {
+            return Err(Error::unsupported_proof_type(
+                "Etna supports only SGX and SP1",
+            ));
+        }
+    };
+    let route = state
+        .config
+        .prover
+        .etna_lane(key)
+        .ok_or_else(|| Error::unsupported_proof_type(format!("Etna {name} is not enabled")))?;
     let deployment = config.network.deployment();
     let pair = state
         .config
         .rpc
         .resolve_pair(deployment.network, deployment.l1_network)
         .map_err(|err| Error::from_api_error(ApiError::bad_request(err.to_string())))?;
-    let engine = ensure_engine_available(&state, &pair.key, PipelineKey::EtnaSgx, "sgx")?;
-    let task_id = admit(&state, &pair, &engine, request)
+    let engine = ensure_engine_available(&state, &pair.key, key, submission.proof_type.as_str())?;
+    let policy_hash = engine.etna_policy_hash().ok_or_else(|| {
+        Error::from_api_error(ApiError::internal(format!(
+            "{key} engine has no Etna policy"
+        )))
+    })?;
+    let job = checked_job(&submission.job, config, policy_hash)?;
+    let registration = registration_for_job(&state.runtime, &pair, key, route, &job.request)
+        .map_err(Error::from_api_error)?;
+    let task_id = admit(&state, &engine, registration, job)
         .await
         .map_err(Error::from_api_error)?;
     let data = load_task_data(&state, &task_id)
@@ -88,7 +107,11 @@ struct CheckedJob {
     bytes: Vec<u8>,
 }
 
-fn checked_job(job: &EtnaHostRequest, config: &EtnaProverConfig) -> Result<CheckedJob, Error> {
+fn checked_job(
+    job: &EtnaHostRequest,
+    config: &EtnaProverConfig,
+    policy_hash: B256,
+) -> Result<CheckedJob, Error> {
     let invalid = |message: String| Error::invalid_request(message);
     job.validate(config.max_blocks)
         .map_err(|error| invalid(error.to_string()))?;
@@ -121,20 +144,18 @@ fn checked_job(job: &EtnaHostRequest, config: &EtnaProverConfig) -> Result<Check
         reference_hash: statement.l1_reference_block_hash,
         statement_hash: job.expected_statement_hash,
         input_hash: keccak256(&bytes),
-        policy_hash: EtnaSpec::policy_hash(&policy, config.sgx_verifier, config.l1_genesis_hash()),
+        policy_hash,
     };
     Ok(CheckedJob { request, bytes })
 }
 
 async fn admit(
     state: &AppState,
-    pair: &crate::config::ResolvedNetworkPair,
     engine: &std::sync::Arc<dyn super::EngineHandle>,
+    registration: TaskRegistration,
     job: CheckedJob,
 ) -> Result<String, ApiError> {
     let runtime = &state.runtime;
-    let input_ref = job.request.input_ref();
-    let registration = registration_for_job(runtime, pair, &job.request)?;
     let task_id = registration.task_id.clone();
     let outcome = runtime
         .register_task_if_absent(registration.clone())
@@ -162,15 +183,34 @@ async fn admit(
     {
         return Ok(task_id);
     }
+    // The proof that completes the root is the first reference, on the route that stored it.
+    let refs = &registration.artifact_refs;
+    forget_lost_artifacts(runtime, &registration, root.route, &refs[..1]).await?;
     if root.runner_status == RunnerStatus::Completed
         && !super::super::completed_root_artifact_missing(runtime, &root, &persisted).await?
     {
         return Ok(task_id);
     }
-    if matches!(
-        root.runner_status,
-        RunnerStatus::Failed | RunnerStatus::Completed
-    ) {
+    forget_lost_artifacts(runtime, &registration, registration.route, refs).await?;
+    let input = artifact_key(&registration, registration.route, job.request.input_ref());
+    let same_route = root.route == registration.route;
+    if !same_route
+        || matches!(
+            root.runner_status,
+            RunnerStatus::Failed | RunnerStatus::Completed
+        )
+    {
+        let mut registration = registration;
+        // The provider can still deliver a paid request, so the next run must wait for it. That
+        // includes the request of a proof that was stored and then lost.
+        if same_route {
+            let metadata = TaskMetadata {
+                runtime: persisted.runtime.clone().live_provider_requests(),
+                ..persisted.clone()
+            };
+            registration.metadata = serde_json::to_value(metadata)
+                .map_err(|error| ApiError::internal(error.to_string()))?;
+        }
         let Some(replacement) = state
             .lifecycle
             .replace_detached(&root, registration)
@@ -188,17 +228,13 @@ async fn admit(
     // Exact-byte publication is idempotent and fenced by the runtime's root incarnation.
     // A failed input publish leaves an unattached root available for exact duplicate repair.
     runtime
-        .ensure_active_etna_input_bytes(&pair.key, &input_ref, root.incarnation_id, &job.bytes)
+        .ensure_active_etna_input_bytes(&input, root.incarnation_id, &job.bytes)
         .await
         .map_err(|error| {
             ApiError::internal(format!("failed to publish Etna task input: {error}"))
         })?;
 
-    let plan = EngineExecutionPlan {
-        etna: Some(job.request),
-        proposals: Vec::new(),
-        aggregate: None,
-    };
+    let plan = execution_plan(&root, persisted);
     if attach {
         state
             .lifecycle
@@ -211,13 +247,71 @@ async fn admit(
     Ok(task_id)
 }
 
+fn artifact_key(
+    registration: &TaskRegistration,
+    route: PipelineRoute,
+    proof_ref: String,
+) -> ProofArtifactKey {
+    ProofArtifactKey {
+        network_pair: registration.network_pair.clone(),
+        pipeline_key: registration.pipeline_key,
+        route,
+        proof_ref,
+    }
+}
+
+/// A lost object blocks its next write in every lane. SGX keeps its old behavior here.
+async fn forget_lost_artifacts(
+    runtime: &raiko2_runtime::RuntimeManager,
+    registration: &TaskRegistration,
+    route: PipelineRoute,
+    proof_refs: &[String],
+) -> Result<(), ApiError> {
+    if registration.pipeline_key != PipelineKey::EtnaSp1 {
+        return Ok(());
+    }
+    for proof_ref in proof_refs {
+        runtime
+            .forget_lost_proof_artifact(&artifact_key(registration, route, proof_ref.clone()))
+            .await
+            .map_err(|error| {
+                ApiError::internal(format!("failed to check Etna artifacts: {error}"))
+            })?;
+    }
+    Ok(())
+}
+
+fn execution_plan(root: &RuntimeTaskRecord, metadata: TaskMetadata) -> EngineExecutionPlan {
+    let etna = metadata.etna.map(|etna| etna.request);
+    let aggregate = etna
+        .as_ref()
+        .zip(metadata.aggregate_request)
+        .map(|(range, request)| EngineAggregationPlan {
+            request,
+            inputs: vec![AggregateProofInput {
+                artifact: super::super::proof_artifact_ref(
+                    &root.network_pair,
+                    root.pipeline_key,
+                    root.route,
+                    &etna_proof_ref(range),
+                ),
+                dependency: Box::new(range.task_id(root.pipeline_key)),
+            }],
+        });
+    EngineExecutionPlan {
+        etna,
+        proposals: Vec::new(),
+        aggregate,
+    }
+}
+
 fn registration_for_job(
     runtime: &raiko2_runtime::RuntimeManager,
     pair: &crate::config::ResolvedNetworkPair,
+    key: PipelineKey,
+    route: PipelineRoute,
     request: &EtnaTaskRequest,
 ) -> Result<TaskRegistration, ApiError> {
-    let key = PipelineKey::EtnaSgx;
-    let route = key.route();
     let fingerprint = etna_fingerprint(
         runtime.environment(),
         runtime.namespace(),
@@ -225,22 +319,30 @@ fn registration_for_job(
         request,
     );
     let task_id = fingerprint.public_task_id();
+    let wrapper = etna_wrapper_request(key, fingerprint.as_str());
+    let prover_type = match (key.proof_type(), route.runner) {
+        (ProofType::Sp1, RunnerKind::Network) => Some(ProverType::Network),
+        (ProofType::Sp1, _) => Some(ProverType::Local),
+        _ => None,
+    };
     let metadata = TaskMetadata {
         network_pair: pair.key.clone(),
         network: pair.network.clone(),
         l1_network: pair.l1_network.clone(),
-        proof_type: ProofType::Sgx,
-        requested_proof_type: Some("sgx".to_owned()),
-        prover_type: None,
-        aggregate_requested: false,
+        proof_type: key.proof_type(),
+        requested_proof_type: Some(key.proof_type().to_string()),
+        prover_type,
+        aggregate_requested: wrapper.is_some(),
         proposals: Vec::new(),
         etna: Some(EtnaTaskMetadata {
             environment: runtime.environment().to_owned(),
             namespace: runtime.namespace().to_owned(),
             request: request.clone(),
         }),
-        aggregate_task_id: None,
-        aggregate_request: None,
+        aggregate_task_id: wrapper
+            .as_ref()
+            .map(|request| aggregate_task_ref(key, request)),
+        aggregate_request: wrapper,
         runtime: RuntimeMetadata::default(),
     };
     Ok(TaskRegistration {
@@ -261,7 +363,15 @@ mod tests {
     use super::*;
     use crate::config::{Config, EtnaNetwork};
     use crate::server::state::{PairPipelineSelection, pair_pipeline_selection};
+    use raiko2_prover::etna::EtnaSpec;
     use serde_json::json;
+
+    const SGX_ONLY: [(PipelineKey, PipelineRoute); 1] =
+        [(PipelineKey::EtnaSgx, PipelineKey::EtnaSgx.route())];
+
+    fn sgx_policy_hash(etna: &EtnaProverConfig) -> B256 {
+        EtnaSpec::policy_hash(&etna.policy(), etna.sgx_verifier, etna.l1_genesis_hash())
+    }
 
     fn test_config() -> Config {
         let mut config = Config::default();
@@ -297,7 +407,7 @@ mod tests {
         assert!(
             matches!(
                 pair_pipeline_selection(&config, &pair),
-                PairPipelineSelection::Etna(PipelineKey::EtnaSgx)
+                PairPipelineSelection::Etna(lanes) if lanes == SGX_ONLY
             ),
             "the file-only Etna route must be served"
         );
@@ -402,7 +512,7 @@ mod tests {
             assert_eq!(
                 matches!(
                     pair_pipeline_selection(&config, &pair),
-                    PairPipelineSelection::Etna(PipelineKey::EtnaSgx)
+                    PairPipelineSelection::Etna(lanes) if lanes == SGX_ONLY
                 ),
                 served,
                 "{l2}/{l1}"
@@ -454,16 +564,20 @@ mod tests {
         .unwrap();
         job.expected_statement_hash = job.statement.as_statement().try_digest().unwrap();
         assert!(
-            checked_job(&job, etna).is_err(),
+            checked_job(&job, etna, sgx_policy_hash(etna)).is_err(),
             "stale but self-consistent config admitted"
         );
 
         job.statement.config_hash = etna.policy().chain.config_hash();
         job.expected_statement_hash = job.statement.as_statement().try_digest().unwrap();
-        let baseline = checked_job(&job, etna).unwrap().request;
+        let baseline = checked_job(&job, etna, sgx_policy_hash(etna))
+            .unwrap()
+            .request;
         let mut reset = etna.clone();
         reset.l1_genesis_hash = Some(alloy_primitives::B256::repeat_byte(0xab));
-        let changed = checked_job(&job, &reset).unwrap().request;
+        let changed = checked_job(&job, &reset, sgx_policy_hash(&reset))
+            .unwrap()
+            .request;
         assert_eq!(baseline.input_hash, changed.input_hash);
         assert_ne!(baseline.policy_hash, changed.policy_hash);
         let task_id = |request: &EtnaTaskRequest| {
@@ -486,5 +600,86 @@ mod tests {
         let mut override_job = serde_json::to_value(job).unwrap();
         override_job["l1_genesis_hash"] = json!(reset.l1_genesis_hash);
         assert!(serde_json::from_value::<EtnaHostRequest>(override_job).is_err());
+    }
+
+    /// These values name stored artifacts and live tasks. A change orphans both.
+    #[test]
+    fn sgx_identities_are_pinned() {
+        use crate::server::task_metadata::{
+            etna_proof_ref, stage_task_ref, stage_task_ref_for_stage,
+        };
+        use raiko2_engine::ProposalStage;
+
+        let config = test_config();
+        let etna = config.prover.etna.as_ref().unwrap();
+        let hash = alloy_primitives::B256::repeat_byte;
+        let request = EtnaTaskRequest {
+            parent: 2,
+            last: 3,
+            reference_number: 16,
+            reference_hash: hash(0x11),
+            statement_hash: hash(0x12),
+            input_hash: hash(0x13),
+            policy_hash: sgx_policy_hash(etna),
+        };
+        let input_ref =
+            "etna-input-05d2552b081783c0b4e89a6c4aeac47268426da41c2fe821df90241224b5b95d";
+        let proof_ref = "proof_0x5824d3165d07905494a59aa6df9bd3586aba52e0c7e521888b7d047412a51832";
+        assert_eq!(
+            request.policy_hash.to_string(),
+            "0x59640aa38949ce3ab9f72d6cd5faeca0f538c840664aca7cac2c94cd3d8e55ed"
+        );
+        assert_eq!(request.input_ref(), input_ref);
+        assert_eq!(etna_proof_ref(&request), proof_ref);
+
+        let task = request.task_id(PipelineKey::EtnaSgx);
+        assert_eq!(task.0.pipeline_key(), PipelineKey::EtnaSgx);
+        assert_eq!(stage_task_ref(&task), proof_ref);
+        for (stage, expected) in [
+            (
+                ProposalStage::Preflight,
+                "stage_0x86a934268349c3485a7f24f48b4088328b6435a8e75b4bbfdb25d6c514ee75b1",
+            ),
+            (
+                ProposalStage::Validation,
+                "stage_0xdd2ace851c2e3b5cb1516d2a8dbf13aa37e397203f177a9961562c1bdab1e462",
+            ),
+            (
+                ProposalStage::Encode,
+                "stage_0x3593ed0b96cf28e13158f6d6879fff35f25287278cd7205cd61f240fc7f3a5b8",
+            ),
+            (
+                ProposalStage::Prove,
+                "stage_0x998416be785b4a623d75d16b75d91567488a5001004aae2e6ccb38edf3776899",
+            ),
+        ] {
+            assert_eq!(stage_task_ref_for_stage(&task, stage), expected);
+        }
+
+        let pair = config
+            .rpc
+            .resolve_pair("taiko_dev", "taiko_dev_l1")
+            .unwrap();
+        let runtime =
+            raiko2_runtime::RuntimeManager::new_memory("golden".into(), "etna".into()).unwrap();
+        let key = PipelineKey::EtnaSgx;
+        let registration =
+            registration_for_job(&runtime, &pair, key, key.route(), &request).unwrap();
+        assert_eq!(
+            registration.task_id,
+            "task_18d6139cdb20ab6365ad545c9b0bd0fc7f250a31ab64c2b9aaf10e5c2ab3c21b"
+        );
+        assert_eq!(
+            registration.request_fingerprint,
+            "0x18d6139cdb20ab6365ad545c9b0bd0fc7f250a31ab64c2b9aaf10e5c2ab3c21b"
+        );
+        assert_eq!(registration.task_kind, "etna_range");
+        assert_eq!(registration.pipeline_key.as_str(), "etna-sgx-remote");
+        assert_eq!(registration.route.to_string(), "sgx/remote");
+        assert_eq!(registration.artifact_refs, [proof_ref, input_ref]);
+        assert_eq!(
+            registration.metadata.to_string(),
+            r#"{"aggregate_requested":false,"etna":{"environment":"golden","namespace":"etna","request":{"input_hash":"0x1313131313131313131313131313131313131313131313131313131313131313","last":3,"parent":2,"policy_hash":"0x59640aa38949ce3ab9f72d6cd5faeca0f538c840664aca7cac2c94cd3d8e55ed","reference_hash":"0x1111111111111111111111111111111111111111111111111111111111111111","reference_number":16,"statement_hash":"0x1212121212121212121212121212121212121212121212121212121212121212"}},"l1_network":"taiko_dev_l1","network":"taiko_dev","network_pair":"taiko_dev/taiko_dev_l1","proof_type":"sgx","proposals":[],"requested_proof_type":"sgx","runtime":{}}"#
+        );
     }
 }

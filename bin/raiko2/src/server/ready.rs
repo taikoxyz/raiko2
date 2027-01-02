@@ -5,9 +5,7 @@ use alloy_signer_local::PrivateKeySigner;
 use anyhow::{Context, Result, anyhow, bail};
 use raiko2_pipeline::PipelineKey;
 use raiko2_primitives::ProofType;
-use raiko2_prover::sp1_config::{
-    ExecutionMode as Sp1ExecutionMode, Sp1Config, Sp1RemoteVerifyConfig, Sp1SystemConfig,
-};
+use raiko2_prover::sp1_config::{ExecutionMode as Sp1ExecutionMode, Sp1Config};
 use raiko2_provider::rpc::build_rpc_client;
 use serde::Serialize;
 use url::Url;
@@ -207,7 +205,9 @@ fn check_prover(config: &Config) -> Result<()> {
         .validate()
         .context("configured proving capabilities are invalid")?;
 
-    if config.prover.is_enabled(ProofType::Sp1) {
+    if config.prover.is_enabled(ProofType::Sp1)
+        || config.prover.etna_lane(PipelineKey::EtnaSp1).is_some()
+    {
         check_sp1_capability(config).context("sp1 capability is invalid")?;
     }
 
@@ -235,7 +235,7 @@ async fn check_accelerator_health(config: &Config, clients: &RemoteClients) -> R
             .await
             .with_context(|| format!("{proof_type} accelerator backend is not responsive"))?;
     }
-    if config.prover.enabled_etna().is_some() {
+    if config.prover.etna_lane(PipelineKey::EtnaSgx).is_some() {
         clients
             .get(&PipelineKey::EtnaSgx)
             .context("missing Etna SGX client")?
@@ -270,10 +270,7 @@ fn gpu_requirements(config: &Config) -> GpuRequirements {
         config.prover.runner(ProofType::Risc0),
         Some(RunnerKind::Local)
     ) && !config.prover.risc0.mock;
-    let sp1_gpu = matches!(
-        config.prover.runner(ProofType::Sp1),
-        Some(RunnerKind::Local)
-    );
+    let sp1_gpu = sp1_runs_on(config, RunnerKind::Local);
     GpuRequirements {
         risc0,
         sp1_device: sp1_gpu.then(|| config.prover.sp1.cuda_device_id.unwrap_or(0)),
@@ -458,11 +455,15 @@ fn describe_cuda_failures(failures: &[(u32, String)]) -> Option<String> {
     Some(format!("sp1-gpu-server unavailable ({devices})"))
 }
 
-const fn sp1_network_credentials_required(config: &Config) -> bool {
-    matches!(
-        config.prover.runner(ProofType::Sp1),
-        Some(RunnerKind::Network)
-    )
+fn sp1_network_credentials_required(config: &Config) -> bool {
+    sp1_runs_on(config, RunnerKind::Network)
+}
+
+/// Whether proposal requests or the Etna SP1 lane prove with this runner.
+fn sp1_runs_on(config: &Config, runner: RunnerKind) -> bool {
+    let etna = config.prover.etna_lane(PipelineKey::EtnaSp1);
+    config.prover.runner(ProofType::Sp1) == Some(runner)
+        || etna.is_some_and(|route| route.runner == runner)
 }
 
 fn check_sp1_capability(config: &Config) -> Result<()> {
@@ -473,16 +474,26 @@ fn check_sp1_prover(config: &Config) -> Result<()> {
     let sp1 = &config.prover.sp1;
 
     if sp1_network_credentials_required(config) {
-        // Proposal requests, the only SP1 requests, always use the first pair.
-        if matches!(sp1.mode, Sp1ExecutionMode::Prove)
-            && sp1.verify
-            && let Some(pair) = config.rpc.resolved_pairs()?.first()
-            && sp1_effective_pair_config(sp1, pair).remote_verify.is_none()
-        {
-            bail!(
-                "sp1 network verification is not enabled for network pair {}",
-                pair.key
-            );
+        let pairs = config.rpc.resolved_pairs()?;
+        // Proposal requests always use the first pair.
+        let proposals = pairs
+            .first()
+            .filter(|_| config.prover.is_enabled(ProofType::Sp1));
+        let etna = config
+            .prover
+            .enabled_etna()
+            .filter(|_| config.prover.etna_lane(PipelineKey::EtnaSp1).is_some())
+            .and_then(|etna| pairs.iter().find(|pair| etna.serves(pair)));
+        for pair in proposals.into_iter().chain(etna) {
+            if matches!(sp1.mode, Sp1ExecutionMode::Prove)
+                && sp1.verify
+                && sp1_effective_pair_config(sp1, pair).remote_verify.is_none()
+            {
+                bail!(
+                    "sp1 network verification is not enabled for network pair {}",
+                    pair.key
+                );
+            }
         }
         let private_key = std::env::var("NETWORK_PRIVATE_KEY")
             .context("NETWORK_PRIVATE_KEY must be set for sp1.prover=network")?;
@@ -502,32 +513,21 @@ fn sp1_effective_pair_config(
     global: &Sp1Config,
     pair: &crate::config::ResolvedNetworkPair,
 ) -> Sp1Config {
-    match (
-        pair.sp1_verifier_rpc_url.as_ref(),
-        pair.sp1_verifier_address.as_ref(),
-    ) {
-        (Some(rpc_url), Some(verifier_address)) => Sp1SystemConfig {
-            remote_verify: Some(Sp1RemoteVerifyConfig {
-                rpc_url: rpc_url.clone(),
-                verifier_address: verifier_address.clone(),
-            }),
-        }
-        .applied_to(global),
-        _ => global.clone(),
-    }
+    pair.sp1_system()
+        .map_or_else(|| global.clone(), |system| system.applied_to(global))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        GpuRequirements, NvidiaGpu, ReadyCheck, Sp1RemoteVerifyConfig, check_gpu_requirements,
-        check_prover, cuda_visible_devices, describe_cuda_failures, format_error_chain,
-        gpu_requirements, parse_nvidia_gpus, readiness_response, sp1_effective_pair_config,
+        GpuRequirements, NvidiaGpu, ReadyCheck, check_gpu_requirements, check_prover,
+        cuda_visible_devices, describe_cuda_failures, format_error_chain, gpu_requirements,
+        parse_nvidia_gpus, readiness_response, sp1_effective_pair_config,
         sp1_network_credentials_required,
     };
     use crate::config::Config;
     use raiko2_prover::sp1_config::{
-        ExecutionMode as Sp1ExecutionMode, ProverMode as Sp1ProverMode,
+        ExecutionMode as Sp1ExecutionMode, ProverMode as Sp1ProverMode, Sp1RemoteVerifyConfig,
     };
 
     fn set_routes(config: &mut Config, routes: &str) {
@@ -642,27 +642,31 @@ mod tests {
         Ok(())
     }
 
+    fn etna_config(sgx_url: &str) -> Config {
+        let mut config = Config::default();
+        config.prover.etna = Some(
+            serde_json::from_value(serde_json::json!({
+                "inbox": "0x2222222222222222222222222222222222222222",
+                "staking": "0x3333333333333333333333333333333333333333",
+                "unsettled_limit": 64,
+                "sgx_verifier": "0x4444444444444444444444444444444444444444",
+                "sgx_url": sgx_url,
+                "comet_rpc": "http://127.0.0.1:1",
+            }))
+            .unwrap(),
+        );
+        config
+    }
+
     #[tokio::test]
     async fn etna_followup_readiness_rejects_a_healthy_shasta_only_backend() {
         use axum::{Router, routing::get};
-        use serde_json::json;
 
         let router = Router::new().route("/health", get(|| async { "ok" }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let mut config = Config::default();
-        config.prover.etna = Some(
-            serde_json::from_value(json!({
-                "inbox": "0x2222222222222222222222222222222222222222",
-                "staking": "0x3333333333333333333333333333333333333333",
-                "unsettled_limit": 64,
-                "sgx_verifier": "0x4444444444444444444444444444444444444444",
-                "sgx_url": base_url,
-                "comet_rpc": "http://127.0.0.1:1",
-            }))
-            .unwrap(),
-        );
+        let config = etna_config(&base_url);
         let clients = crate::server::state::build_remote_clients(&config, &[]).unwrap();
         let result = super::check_accelerator_health(&config, &clients).await;
         server.abort();
@@ -670,6 +674,41 @@ mod tests {
             result.is_err(),
             "generic health cannot establish Etna capability"
         );
+    }
+
+    /// An Etna config that serves only SP1 ranges. Proposals do not use SP1.
+    fn etna_sp1_config(route: &str) -> Config {
+        let mut config = etna_config("http://127.0.0.1:1");
+        config.prover.etna.as_mut().unwrap().sp1_verifier =
+            Some(alloy_primitives::Address::repeat_byte(0x55));
+        set_routes(&mut config, route);
+        config.prover.sp1.enabled = false;
+        config
+    }
+
+    #[tokio::test]
+    async fn etna_sp1_lane_does_not_need_the_sgx_service() {
+        let config = etna_sp1_config("sp1/network");
+        let clients = crate::server::state::build_remote_clients(&config, &[]).unwrap();
+        assert!(clients.is_empty());
+        super::check_accelerator_health(&config, &clients)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn etna_sp1_lane_needs_what_its_runner_needs() {
+        let network = etna_sp1_config("sp1/network");
+        assert!(sp1_network_credentials_required(&network));
+        assert_eq!(gpu_requirements(&network), GpuRequirements::default());
+
+        let local = etna_sp1_config("sp1/local");
+        assert!(!sp1_network_credentials_required(&local));
+        assert_eq!(gpu_requirements(&local).sp1_device, Some(0));
+
+        let mut off = etna_sp1_config("sp1/network");
+        off.prover.etna.as_mut().unwrap().sp1_verifier = None;
+        assert!(!sp1_network_credentials_required(&off));
     }
 
     fn failed_check(message: &str) -> ReadyCheck {
@@ -1019,5 +1058,27 @@ mod tests {
         config.rpc.pairs.reverse();
         let error = verifier_error(&config).expect("the first pair has no verifier");
         assert!(error.contains("taiko_dev/taiko_dev_l1"), "{error}");
+    }
+
+    #[cfg(all(feature = "etna-host", feature = "host"))]
+    #[test]
+    fn the_etna_sp1_lane_needs_a_verifier_on_its_own_pair() {
+        let mut config = etna_sp1_config("sp1/network");
+        let mut etna = config.rpc.pairs[0].clone();
+        etna.network = "taiko_dev".to_string();
+        etna.l1_network = "taiko_dev_l1".to_string();
+        config.rpc.pairs.push(etna);
+        let error = verifier_error(&config).expect("the Etna pair has no verifier");
+        assert!(error.contains("taiko_dev/taiko_dev_l1"), "{error}");
+
+        let etna = &mut config.rpc.pairs[1];
+        etna.sp1_verifier_rpc_url = Some("https://verifier.example.com".to_string());
+        etna.sp1_verifier_address = Some("0x0000000000000000000000000000000000000001".to_string());
+        assert_eq!(verifier_error(&config), None);
+
+        // Proposals use the first pair, so both pairs count once both are enabled.
+        config.prover.sp1.enabled = true;
+        let error = verifier_error(&config).expect("the first pair has no verifier");
+        assert!(!error.contains("taiko_dev/taiko_dev_l1"), "{error}");
     }
 }

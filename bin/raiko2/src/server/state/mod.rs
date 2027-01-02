@@ -46,6 +46,8 @@ use raiko2_pipeline::forks::shasta::load_sp1_shasta_backend;
 use raiko2_pipeline::forks::shasta::{ShastaBackends, load_shasta_backends};
 #[cfg(feature = "local-provers")]
 use raiko2_prover::risc0::Risc0Prover;
+#[cfg(all(feature = "host", feature = "etna-host"))]
+use raiko2_prover::sp1::Sp1EtnaProver;
 #[cfg(feature = "host")]
 use raiko2_prover::sp1::Sp1Prover;
 
@@ -270,7 +272,9 @@ pub(super) fn build_remote_clients(
             Gaiko2Prover::new_for_proof_type(&settings, lane.proof_type)?,
         );
     }
-    if let Some(etna) = config.prover.enabled_etna() {
+    if let Some(etna) = config.prover.enabled_etna()
+        && config.prover.etna_lane(PipelineKey::EtnaSgx).is_some()
+    {
         let settings = setup::remote_sgx_prover_config(
             etna.sgx_url.to_string(),
             etna.sgx_timeout_ms,
@@ -292,6 +296,8 @@ struct PipelineResources {
     sp1_backend: Option<Sp1ShastaBackend>,
     #[cfg(feature = "host")]
     sp1_prover: Option<Sp1Prover>,
+    #[cfg(all(feature = "host", feature = "etna-host"))]
+    sp1_etna_prover: Option<Sp1EtnaProver>,
 }
 
 impl PipelineResources {
@@ -361,6 +367,16 @@ impl PipelineResources {
             sp1_backend,
             #[cfg(feature = "host")]
             sp1_prover,
+            #[cfg(all(feature = "host", feature = "etna-host"))]
+            sp1_etna_prover: config
+                .prover
+                .etna_lane(PipelineKey::EtnaSp1)
+                .map(|_| {
+                    let backend = raiko2_pipeline::forks::etna::load_sp1_etna_backend()?;
+                    Sp1EtnaProver::new(setup::sp1_prover_config(config), &backend)
+                })
+                .transpose()
+                .map_err(anyhow::Error::msg)?,
         })
     }
 }
@@ -370,7 +386,7 @@ pub(crate) enum PairPipelineSelection {
     // A designated Etna pair stays reserved even when an override disables its prover.
     ReservedEtna,
     #[cfg(feature = "etna-host")]
-    Etna(PipelineKey),
+    Etna(Vec<(PipelineKey, PipelineRoute)>),
 }
 
 pub(crate) fn pair_pipeline_selection(
@@ -385,7 +401,7 @@ pub(crate) fn pair_pipeline_selection(
     {
         #[cfg(feature = "etna-host")]
         if config.prover.enabled_etna().is_some() {
-            return PairPipelineSelection::Etna(PipelineKey::EtnaSgx);
+            return PairPipelineSelection::Etna(config.prover.etna_lanes().collect());
         }
         PairPipelineSelection::ReservedEtna
     } else {
@@ -417,19 +433,23 @@ fn build_pipeline_factory(
             sp1_backend: resources.sp1_backend.as_ref(),
             #[cfg(feature = "host")]
             sp1_prover: resources.sp1_prover.clone(),
+            #[cfg(all(feature = "host", feature = "etna-host"))]
+            sp1_etna_prover: resources.sp1_etna_prover.as_ref(),
             scheduler_config: scheduler_config.clone(),
         };
         match pair_pipeline_selection(config, pair) {
             PairPipelineSelection::Legacy => register_pair_pipelines(&mut factory, &registration)?,
             PairPipelineSelection::ReservedEtna => {}
             #[cfg(feature = "etna-host")]
-            PairPipelineSelection::Etna(key) => {
+            PairPipelineSelection::Etna(lanes) => {
                 let profile = config
                     .prover
                     .enabled_etna()
                     .expect("Etna pipeline selection requires its enabled profile");
-                let engine = etna::build_engine(&registration, profile)?;
-                factory.insert(pair.key.clone(), key, Arc::new(engine));
+                for (key, route) in lanes {
+                    let engine = etna::build_engine(&registration, profile, key, route)?;
+                    factory.insert(pair.key.clone(), key, Arc::new(engine));
+                }
             }
         }
     }
@@ -583,6 +603,8 @@ struct PairPipelineRegistration<'a> {
     sp1_backend: Option<&'a Sp1ShastaBackend>,
     #[cfg(feature = "host")]
     sp1_prover: Option<Sp1Prover>,
+    #[cfg(all(feature = "host", feature = "etna-host"))]
+    sp1_etna_prover: Option<&'a Sp1EtnaProver>,
     scheduler_config: SchedulerConfig,
 }
 

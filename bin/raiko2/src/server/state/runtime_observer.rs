@@ -25,8 +25,8 @@ use crate::server::proof_artifact::ProofArtifactPayload;
 #[cfg(test)]
 use crate::server::task_metadata::publication_proof_artifact_refs;
 use crate::server::task_metadata::{
-    RemoteSubmissionConflict, TaskMetadata, TaskRuntimeMetadata, format_proposal_ids,
-    proposal_task_ref, stage_task_ref_for_stage,
+    RemoteSubmissionConflict, RuntimeMetadata, TaskMetadata, TaskRuntimeMetadata,
+    format_proposal_ids, proposal_task_ref, stage_task_ref_for_stage,
 };
 use crate::server::telemetry::{self, MetricContext};
 #[cfg(test)]
@@ -166,7 +166,7 @@ impl RuntimeObserver {
 
     fn root_task_ref(id: &EngineTaskId) -> String {
         match &id.0 {
-            EngineTaskKey::Etna { request } => {
+            EngineTaskKey::Etna { request, .. } => {
                 crate::server::task_metadata::etna_proof_ref(request)
             }
             EngineTaskKey::Proposal {
@@ -1296,7 +1296,8 @@ impl RuntimeObserver {
         pipeline_key: raiko2_pipeline::PipelineKey,
     ) -> bool {
         match &id.0 {
-            EngineTaskKey::Aggregate { .. } | EngineTaskKey::Etna { .. } => true,
+            EngineTaskKey::Aggregate { .. } => true,
+            EngineTaskKey::Etna { .. } => !metadata.aggregate_requested,
             EngineTaskKey::Proposal { .. }
                 if !metadata.aggregate_requested && metadata.aggregate_task_id.is_none() =>
             {
@@ -1325,7 +1326,7 @@ impl EngineObserver for RuntimeObserver {
         id: &EngineTaskId,
         execution_permit: &TaskExecutionPermit,
     ) -> std::result::Result<alloy_primitives::Bytes, EngineObserverError> {
-        let EngineTaskKey::Etna { request } = &id.0 else {
+        let EngineTaskKey::Etna { request, .. } = &id.0 else {
             return Err(EngineObserverError::ProofInvalidated(
                 "Etna input requested for a different pipeline".to_owned(),
             ));
@@ -1688,10 +1689,11 @@ impl EngineObserver for RuntimeObserver {
                         let applied_new_submission = match progress {
                             ProverProgress::Sp1NetworkSubmission(submission) => {
                                 match task.publication_source() {
-                                    EngineTask::ProveProposal { .. } => metadata
-                                        .upsert_proposal_sp1_network_runtime(
+                                    EngineTask::ProveProposal { .. } | EngineTask::Etna { .. } => {
+                                        metadata.upsert_proposal_sp1_network_runtime(
                                             &task_id, submission, updated_at,
-                                        ),
+                                        )
+                                    }
                                     EngineTask::Aggregate { .. } => metadata
                                         .upsert_aggregate_sp1_network_runtime(
                                             submission, updated_at,
@@ -1699,7 +1701,6 @@ impl EngineObserver for RuntimeObserver {
                                     EngineTask::Preflight { .. }
                                     | EngineTask::Validate { .. }
                                     | EngineTask::Encode { .. }
-                                    | EngineTask::Etna { .. }
                                     | EngineTask::Proposal { .. }
                                     | EngineTask::PublishProof { .. } => unreachable!(),
                                 }
@@ -1850,8 +1851,9 @@ impl EngineObserver for RuntimeObserver {
     ) -> std::result::Result<TerminalFailureProjection, EngineObserverError> {
         let error = failure.message();
         let event = match failure {
-            TaskFailure::EtnaResourceLimit(_) => {
-                crate::server::task_metadata::RuntimeMetadata::ETNA_RESOURCE_LIMIT_EVENT
+            TaskFailure::EtnaResourceLimit(_) => RuntimeMetadata::ETNA_RESOURCE_LIMIT_EVENT,
+            TaskFailure::EtnaSubmissionAbandoned(_) => {
+                RuntimeMetadata::ETNA_SUBMISSION_ABANDONED_EVENT
             }
             TaskFailure::Other(_) => "failed",
         };
@@ -1913,12 +1915,13 @@ impl EngineObserver for RuntimeObserver {
         let permanent = |message: String| ProgressPersistenceError::Permanent(message);
         let source = task.publication_source();
         match source {
-            EngineTask::ProveProposal { .. } | EngineTask::Aggregate { .. } => {}
+            EngineTask::ProveProposal { .. }
+            | EngineTask::Etna { .. }
+            | EngineTask::Aggregate { .. } => {}
             EngineTask::Preflight { .. }
             | EngineTask::Validate { .. }
             | EngineTask::Encode { .. }
-            | EngineTask::Proposal { .. }
-            | EngineTask::Etna { .. } => return Ok(None),
+            | EngineTask::Proposal { .. } => return Ok(None),
             EngineTask::PublishProof { .. } => {
                 unreachable!()
             }
@@ -1942,13 +1945,14 @@ impl EngineObserver for RuntimeObserver {
                 permanent(format!("runtime checkpoint metadata is invalid: {error}"))
             })?;
             let runtime = match source {
-                EngineTask::ProveProposal { .. } => metadata.proposal_runtime(&task_id),
+                EngineTask::ProveProposal { .. } | EngineTask::Etna { .. } => {
+                    metadata.proposal_runtime(&task_id)
+                }
                 EngineTask::Aggregate { .. } => metadata.aggregate_runtime(),
                 EngineTask::Preflight { .. }
                 | EngineTask::Validate { .. }
                 | EngineTask::Encode { .. }
                 | EngineTask::Proposal { .. }
-                | EngineTask::Etna { .. }
                 | EngineTask::PublishProof { .. } => unreachable!(),
             };
             let Some(runtime) = runtime.filter(|runtime| runtime.has_remote_submission_progress())

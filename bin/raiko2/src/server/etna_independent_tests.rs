@@ -37,7 +37,7 @@ fn empty_service(require_auth: bool) -> (Router, Arc<RuntimeManager>) {
     (app::build_router(state), runtime)
 }
 
-fn compact_job() -> Value {
+pub(super) fn compact_job() -> Value {
     let hash = format!("0x{}", "11".repeat(32));
     let value = json!({
         "schema": "raiko2-etna-host-request-v1",
@@ -74,7 +74,12 @@ fn proposal() -> Value {
     }]})
 }
 
-async fn post(app: Router, path: &str, body: String, key: Option<&str>) -> (StatusCode, Value) {
+pub(super) async fn post(
+    app: Router,
+    path: &str,
+    body: String,
+    key: Option<&str>,
+) -> (StatusCode, Value) {
     let mut request = Request::post(path).header("content-type", "application/json");
     if let Some(key) = key {
         request = request.header("x-api-key", key);
@@ -200,10 +205,15 @@ async fn independent_legacy_proposal_limit_remains_one_mib() {
 #[derive(Default)]
 struct CapturingEngine {
     plans: std::sync::Mutex<Vec<raiko2_engine::EngineExecutionPlan>>,
+    policy_hash: std::sync::OnceLock<alloy_primitives::B256>,
 }
 
 impl super::state::EngineHandle for CapturingEngine {
     idle_engine_methods!(get_task_state, detach_execution);
+
+    fn etna_policy_hash(&self) -> Option<alloy_primitives::B256> {
+        self.policy_hash.get().copied()
+    }
 
     fn get_status(
         &self,
@@ -243,7 +253,7 @@ impl super::state::EngineHandle for CapturingEngine {
     }
 }
 
-fn operator_profile(child: u8) -> crate::config::EtnaProverConfig {
+pub(super) fn operator_profile(child: u8) -> crate::config::EtnaProverConfig {
     serde_json::from_value(json!({
         "inbox":format!("0x{}", "22".repeat(20)),
         "staking":format!("0x{}", "33".repeat(20)), "unsettled_limit":64,
@@ -253,11 +263,7 @@ fn operator_profile(child: u8) -> crate::config::EtnaProverConfig {
     .expect("operator Etna config")
 }
 
-fn configured_service(
-    runtime: Arc<RuntimeManager>,
-    engine: Arc<CapturingEngine>,
-    child: u8,
-) -> Router {
+pub(super) fn operator_config(child: u8) -> Config {
     let mut config = Config::default();
     config.rpc.pairs = vec![
         serde_json::from_value(json!({
@@ -267,6 +273,22 @@ fn configured_service(
         .expect("configured pair"),
     ];
     config.prover.etna = Some(operator_profile(child));
+    config
+}
+
+fn configured_service(
+    runtime: Arc<RuntimeManager>,
+    engine: Arc<CapturingEngine>,
+    child: u8,
+) -> Router {
+    let config = operator_config(child);
+    let profile = config.prover.etna.as_ref().expect("Etna profile");
+    let policy_hash = raiko2_prover::etna::EtnaSpec::policy_hash(
+        &profile.policy(),
+        profile.sgx_verifier,
+        profile.l1_genesis_hash(),
+    );
+    engine.policy_hash.get_or_init(|| policy_hash);
     let mut factory = StaticPipelineFactory::default();
     factory.insert(
         "taiko_dev/taiko_dev_l1",
@@ -280,7 +302,7 @@ fn configured_service(
     ))
 }
 
-fn memory_runtime() -> Arc<RuntimeManager> {
+pub(super) fn memory_runtime() -> Arc<RuntimeManager> {
     Arc::new(
         RuntimeManager::new_memory("independent-tests".into(), uuid::Uuid::new_v4().to_string())
             .expect("runtime"),
@@ -294,13 +316,13 @@ fn etna_service() -> (Arc<RuntimeManager>, Arc<CapturingEngine>, Router) {
     (runtime, engine, app)
 }
 
-async fn get(app: Router, task: &str) -> (StatusCode, Value) {
+pub(super) async fn get(app: Router, task: &str) -> (StatusCode, Value) {
+    get_path(app, &format!("/v4/tasks/{task}")).await
+}
+
+pub(super) async fn get_path(app: Router, path: &str) -> (StatusCode, Value) {
     let response = app
-        .oneshot(
-            Request::get(format!("/v4/tasks/{task}"))
-                .body(Body::empty())
-                .expect("GET"),
-        )
+        .oneshot(Request::get(path).body(Body::empty()).expect("GET"))
         .await
         .expect("dispatch");
     let status = response.status();
@@ -500,9 +522,7 @@ async fn independent_etna_configured_profile_rejects_rehashed_wrong_chain_or_inb
 #[tokio::test]
 async fn etna_capacity_survives_an_interrupted_poll_and_exact_repost() -> anyhow::Result<()> {
     use super::state::RuntimeObserver;
-    use raiko2_engine::{
-        EngineObserver, EngineTaskId, EngineTaskKey, ProposalStage, TaskFailure, tasks::EngineTask,
-    };
+    use raiko2_engine::{EngineObserver, ProposalStage, TaskFailure, tasks::EngineTask};
 
     for (failure, limited) in [
         (
@@ -524,9 +544,7 @@ async fn etna_capacity_survives_an_interrupted_poll_and_exact_repost() -> anyhow
         let task_id = admitted["data"]["task_id"].as_str().unwrap();
         let request = engine.plans.lock().unwrap()[0].etna.clone().unwrap();
         let digest = request.statement_hash;
-        let id = EngineTaskId::new(EngineTaskKey::Etna {
-            request: request.clone(),
-        });
+        let id = request.task_id(raiko2_pipeline::PipelineKey::EtnaSgx);
         let task = EngineTask::Etna {
             request,
             stage: Some(ProposalStage::Prove),
@@ -692,6 +710,12 @@ async fn independent_typed_etna_input_does_not_weaken_canonical_proof_or_owner_g
         .expect("identity");
     let key = raiko2_pipeline::PipelineKey::EtnaSgx;
     let proof_ref = super::task_metadata::etna_proof_ref(&identity);
+    let artifact = |proof_ref: &str| raiko2_runtime::ProofArtifactKey {
+        network_pair: "taiko_dev/taiko_dev_l1".to_owned(),
+        pipeline_key: key,
+        route: key.route(),
+        proof_ref: proof_ref.to_owned(),
+    };
     let error = runtime
         .commit_proof_artifact_publication(
             "taiko_dev/taiko_dev_l1",
@@ -712,12 +736,7 @@ async fn independent_typed_etna_input_does_not_weaken_canonical_proof_or_owner_g
     );
     assert!(
         runtime
-            .publish_active_etna_input_bytes(
-                "taiko_dev/taiko_dev_l1",
-                &proof_ref,
-                record.incarnation_id,
-                &bytes
-            )
+            .publish_active_etna_input_bytes(&artifact(&proof_ref), record.incarnation_id, &bytes)
             .await
             .is_err(),
         "typed input must never target a proof output reference"
@@ -735,8 +754,7 @@ async fn independent_typed_etna_input_does_not_weaken_canonical_proof_or_owner_g
     assert!(
         runtime
             .publish_active_etna_input_bytes(
-                "taiko_dev/taiko_dev_l1",
-                &identity.input_ref(),
+                &artifact(&identity.input_ref()),
                 record.incarnation_id,
                 &bytes
             )

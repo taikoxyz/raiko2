@@ -234,6 +234,18 @@ impl MemoryProofArtifactStore {
         })
     }
 
+    /// Drops an object's content and keeps its manifest. A published payload is never empty.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the object is not stored.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn lose_content(&self, key: &ProofArtifactKey) {
+        let mut inner = self.inner.lock().expect("memory store");
+        let manifest = inner.manifests.get_mut(key).expect("stored object");
+        manifest.bytes.clear();
+    }
+
     const fn next_generation(inner: &mut MemoryStoreInner) -> i64 {
         inner.next_generation = inner.next_generation.saturating_add(1);
         inner.next_generation
@@ -424,10 +436,13 @@ impl ProofObjectStore for MemoryProofArtifactStore {
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!("memory store poisoned"))?;
-        Ok(inner
-            .manifests
-            .get(key)
-            .map(|manifest| self.object(key, manifest)))
+        let Some(manifest) = inner.manifests.get(key) else {
+            return Ok(None);
+        };
+        if manifest.bytes.is_empty() {
+            return Err(ProofArtifactContentMissing.into());
+        }
+        Ok(Some(self.object(key, manifest)))
     }
 
     async fn get_descriptor(

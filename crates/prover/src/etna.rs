@@ -1,9 +1,9 @@
 //! Etna stages for the ordinary Raiko2 proof engine.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use alloy_primitives::{Address, B256, Bytes, keccak256};
-pub use raiko2_guest_common::etna::EtnaAcceptancePolicy;
+pub use raiko2_guest_common::etna::{EtnaAcceptancePolicy, SP1_ETNA_MAX_BLOCKS};
 use raiko2_pipeline::{
     NativeBackend, PipelineKey, PipelineSpec, Preflight, Validation, forks::etna::EtnaHostRequest,
 };
@@ -15,15 +15,17 @@ use raiko2_provider::{
     etna::{EtnaCometSource, EtnaL1Source},
 };
 
+#[cfg(feature = "sp1")]
+use crate::sp1::{EncodedSp1Range, Sp1EtnaProver};
 use crate::{
-    Prover,
+    EtnaProveError, Prover, ProverProgressObserver,
     gaiko2::{EncodedEtnaRequest, Gaiko2Prover},
     remote_prover::{
         EtnaHostSources, Raiko2EtnaRequest, prepare_etna_request, verify_native_etna_request,
     },
 };
 
-/// Operator-owned fork profile and sources used by an Etna SGX engine.
+/// Operator-owned fork profile and sources used by an Etna engine.
 pub struct EtnaSpec {
     pub l2: NetworkProvider,
     pub comet: Box<dyn EtnaCometSource>,
@@ -36,11 +38,40 @@ pub struct EtnaSpec {
 }
 
 impl EtnaSpec {
-    /// Identifies the reviewed profile and proof domain independently of transport endpoints.
+    /// Identifies the reviewed SGX profile and proof domain independently of transport endpoints.
     #[must_use]
     pub fn policy_hash(policy: &EtnaAcceptancePolicy, verifier: Address, l1_genesis: B256) -> B256 {
         // v6 tasks may contain an SGX signature issued without checking embedded commits.
-        let mut bytes = b"raiko2-etna-devnet-v7".to_vec();
+        keccak256(Self::profile(
+            b"raiko2-etna-devnet-v7",
+            policy,
+            verifier,
+            l1_genesis,
+        ))
+    }
+
+    /// Identifies the SP1 profile. The program hashes keep a proof from surviving a guest upgrade.
+    #[must_use]
+    pub fn sp1_policy_hash(
+        policy: &EtnaAcceptancePolicy,
+        verifier: Address,
+        l1_genesis: B256,
+        program_hashes: [B256; 2],
+    ) -> B256 {
+        let mut bytes = Self::profile(b"raiko2-etna-sp1-devnet-v1", policy, verifier, l1_genesis);
+        for hash in program_hashes {
+            bytes.extend_from_slice(hash.as_slice());
+        }
+        keccak256(bytes)
+    }
+
+    fn profile(
+        domain: &[u8],
+        policy: &EtnaAcceptancePolicy,
+        verifier: Address,
+        l1_genesis: B256,
+    ) -> Vec<u8> {
+        let mut bytes = domain.to_vec();
         bytes.extend_from_slice(l1_genesis.as_slice());
         bytes.extend_from_slice(&policy.chain.l1_chain_id.to_be_bytes::<32>());
         bytes.extend_from_slice(&policy.chain.l2_chain_id.to_be_bytes());
@@ -48,12 +79,16 @@ impl EtnaSpec {
         bytes.extend_from_slice(policy.chain.staking.as_slice());
         bytes.extend_from_slice(&policy.chain.unsettled_limit.to_be_bytes());
         bytes.extend_from_slice(verifier.as_slice());
-        keccak256(bytes)
+        bytes
     }
 }
 
 fn wrong_fork() -> RaikoError {
     RaikoError::InvalidRequestConfig("Etna pipeline requires a compact Etna range".to_owned())
+}
+
+fn aggregation_unsupported() -> RaikoError {
+    RaikoError::InvalidRequestConfig("Etna aggregation is unsupported".to_owned())
 }
 
 #[async_trait::async_trait]
@@ -86,7 +121,11 @@ impl PipelineSpec for EtnaSpec {
     type Provider = NetworkProvider;
 
     fn pipeline_key(&self) -> PipelineKey {
-        PipelineKey::EtnaSgx
+        match self.prover {
+            EtnaProver::Sgx { .. } => PipelineKey::EtnaSgx,
+            #[cfg(feature = "sp1")]
+            EtnaProver::Sp1(_) => PipelineKey::EtnaSp1,
+        }
     }
     fn prover(&self) -> &Self::Prover {
         &self.prover
@@ -105,11 +144,21 @@ impl PipelineSpec for EtnaSpec {
     }
 
     fn etna_policy_hash(&self) -> Option<B256> {
-        Some(Self::policy_hash(
-            &self.policy,
-            self.verifier,
-            self.l1_genesis_hash,
-        ))
+        let (policy, verifier, l1_genesis) = (&self.policy, self.verifier, self.l1_genesis_hash);
+        Some(match &self.prover {
+            EtnaProver::Sgx { .. } => Self::policy_hash(policy, verifier, l1_genesis),
+            #[cfg(feature = "sp1")]
+            EtnaProver::Sp1(prover) => {
+                Self::sp1_policy_hash(policy, verifier, l1_genesis, prover.program_hashes())
+            }
+        })
+    }
+
+    #[cfg(feature = "sp1")]
+    fn etna_range_input(&self, statement_hash: B256) -> Option<B256> {
+        let chain_id = self.policy.chain.l2_chain_id;
+        matches!(self.prover, EtnaProver::Sp1(_))
+            .then(|| crate::sp1::etna_range_input(statement_hash, chain_id, self.verifier))
     }
 
     async fn preflight_etna(&self, job: &EtnaHostRequest) -> RaikoResult<Self::GuestInput> {
@@ -135,12 +184,33 @@ impl PipelineSpec for EtnaSpec {
     }
 }
 
-/// Adapts the existing Gaiko2 Etna sender to the ordinary proving stage.
-pub struct EtnaProver {
-    pub client: Gaiko2Prover,
-    pub max_blocks: usize,
+/// Backend that proves the Etna ranges of one engine.
+pub enum EtnaProver {
+    Sgx {
+        client: Gaiko2Prover,
+        max_blocks: usize,
+    },
+    #[cfg(feature = "sp1")]
+    Sp1(Sp1EtnaProver),
 }
 
+/// Range input encoded for the backend that proves it.
+pub enum EncodedEtnaRange {
+    Sgx(EncodedEtnaRequest),
+    #[cfg(feature = "sp1")]
+    Sp1(EncodedSp1Range),
+}
+
+#[cfg(feature = "test-utils")]
+impl EncodedEtnaRange {
+    /// A range without any bytes, for provers that only return an error.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::Sgx(EncodedEtnaRequest::empty())
+    }
+}
+
+#[cfg_attr(not(feature = "sp1"), allow(unused_variables))]
 #[async_trait::async_trait]
 impl Prover<NativeBackend> for EtnaProver {
     type GuestInput = Raiko2EtnaRequest;
@@ -158,12 +228,59 @@ impl Prover<NativeBackend> for EtnaProver {
         Err(wrong_fork())
     }
 
-    fn encode_etna(&self, input: &Self::GuestInput) -> RaikoResult<EncodedEtnaRequest> {
-        self.client.encode_etna_request(input, self.max_blocks)
+    fn encode_etna(&self, input: Self::GuestInput) -> RaikoResult<EncodedEtnaRange> {
+        match self {
+            Self::Sgx { client, max_blocks } => client
+                .encode_etna_request(&input, *max_blocks)
+                .map(EncodedEtnaRange::Sgx),
+            #[cfg(feature = "sp1")]
+            Self::Sp1(_) => EncodedSp1Range::new(input).map(EncodedEtnaRange::Sp1),
+        }
     }
 
-    async fn prove_etna_encoded(&self, input: EncodedEtnaRequest) -> RaikoResult<Proof> {
-        self.client.prove_encoded_etna_request(input).await
+    #[cfg(feature = "sp1")]
+    async fn finished_etna_range(
+        &self,
+        range_input: B256,
+        config: &ProverConfig,
+        observer: Option<Arc<dyn ProverProgressObserver>>,
+    ) -> Result<Option<Proof>, EtnaProveError> {
+        match self {
+            Self::Sgx { .. } => Ok(None),
+            Self::Sp1(prover) => prover.finished_range(range_input, config, observer).await,
+        }
+    }
+
+    async fn prove_etna_encoded(
+        &self,
+        input: EncodedEtnaRange,
+        config: &ProverConfig,
+        observer: Option<Arc<dyn ProverProgressObserver>>,
+    ) -> Result<Proof, EtnaProveError> {
+        match (self, input) {
+            (Self::Sgx { client, .. }, EncodedEtnaRange::Sgx(input)) => {
+                Ok(client.prove_encoded_etna_request(input).await?)
+            }
+            #[cfg(feature = "sp1")]
+            (Self::Sp1(prover), EncodedEtnaRange::Sp1(input)) => {
+                prover.prove_range(input, config, observer).await
+            }
+            #[cfg(feature = "sp1")]
+            _ => Err(wrong_fork().into()),
+        }
+    }
+
+    async fn wrap_etna_range(
+        &self,
+        input: AggregationGuestInput,
+        config: &ProverConfig,
+        observer: Option<Arc<dyn ProverProgressObserver>>,
+    ) -> Result<Proof, EtnaProveError> {
+        match self {
+            Self::Sgx { .. } => Err(aggregation_unsupported().into()),
+            #[cfg(feature = "sp1")]
+            Self::Sp1(prover) => prover.wrap_range(input, config, observer).await,
+        }
     }
 
     async fn aggregate(
@@ -172,8 +289,43 @@ impl Prover<NativeBackend> for EtnaProver {
         _config: &ProverConfig,
         _backend: &NativeBackend,
     ) -> RaikoResult<Proof> {
-        Err(RaikoError::InvalidRequestConfig(
-            "Etna aggregation is unsupported".to_owned(),
-        ))
+        Err(aggregation_unsupported())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy_primitives::U256;
+
+    #[test]
+    fn sp1_policy_hash_binds_the_verifier_and_both_programs() {
+        let policy = EtnaAcceptancePolicy::devnet(
+            U256::from(1),
+            2,
+            Address::repeat_byte(3),
+            Address::repeat_byte(4),
+            5,
+            6,
+        );
+        let genesis = B256::repeat_byte(7);
+        let verifier = Address::repeat_byte(8);
+        let [range, wrapper] = [B256::repeat_byte(9), B256::repeat_byte(10)];
+        let other = B256::repeat_byte(11);
+        let sp1 =
+            |verifier, programs| EtnaSpec::sp1_policy_hash(&policy, verifier, genesis, programs);
+        let hashes = [
+            EtnaSpec::policy_hash(&policy, verifier, genesis),
+            sp1(verifier, [range, wrapper]),
+            sp1(Address::repeat_byte(12), [range, wrapper]),
+            sp1(verifier, [other, wrapper]),
+            sp1(verifier, [range, other]),
+            sp1(verifier, [wrapper, range]),
+            EtnaSpec::sp1_policy_hash(&policy, verifier, other, [range, wrapper]),
+        ];
+        for (index, hash) in hashes.iter().enumerate() {
+            assert!(!hashes[..index].contains(hash), "hash {index} collides");
+        }
+        assert_eq!(hashes[1], sp1(verifier, [range, wrapper]));
     }
 }

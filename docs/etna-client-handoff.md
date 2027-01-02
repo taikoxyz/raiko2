@@ -26,8 +26,13 @@ list during execution, including block-start system accesses at index zero.
 Even empty blocks have a new hash. Keep sending the original blobs without
 adding a list to the job. Regenerate fixtures from the matching chain.
 
-The HTTP route and lander adapter support SGX. For local SP1 execution and
-proving, use the [Etna SP1 guide](etna-sp1.md) with the same v9 packet.
+The lander adapter described here uses SGX. The HTTP route also accepts
+`proof_type: "sp1"` with the same compact job when the operator
+[enables SP1 ranges](API.md#sp1-ranges). Poll it the same way. On success
+`data.proof` holds the SP1 subproof bytes, so skip the SGX framing and signer
+checks below and compose them with `verifierId = SP1_RETH` (`6`).
+For offline SP1 execution and proving, use the [Etna SP1 guide](etna-sp1.md)
+with the same v9 packet.
 Keep the SGX and SP1 child verifier addresses separate.
 
 ## Checks after a fresh devnet reset
@@ -255,6 +260,8 @@ the requested job, `data.status = "failed"` with
 proving capacity. An exact repost keeps this failure visible after a missed
 poll. An automatic lander can refresh the checkpoint, halve the
 range and rebuild the job, including its cut leaves, blobs and digest.
+After any other failure of an SP1 job, repost the same job. The host then
+continues a paid network request instead of starting another.
 Stop with a diagnostic if a single block still exceeds capacity or the
 operator requires an exact target. Do not shorten on a timeout, a generic
 HTTP 413 or text in an error message. Upgrade both the host and lander to

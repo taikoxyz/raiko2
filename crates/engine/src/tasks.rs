@@ -61,8 +61,9 @@ pub struct EtnaTaskRequest {
 
 impl EtnaTaskRequest {
     #[must_use]
-    pub fn task_id(&self) -> EngineTaskId {
+    pub fn task_id(&self, pipeline: PipelineKey) -> EngineTaskId {
         EngineTaskId::new(EngineTaskKey::Etna {
+            pipeline,
             request: self.clone(),
         })
     }
@@ -134,6 +135,7 @@ pub enum EngineTaskKey {
         request: AggregationTaskRequest,
     },
     Etna {
+        pipeline: PipelineKey,
         request: EtnaTaskRequest,
     },
 }
@@ -143,8 +145,8 @@ impl EngineTaskKey {
     pub const fn pipeline_key(&self) -> PipelineKey {
         match self {
             EngineTaskKey::Proposal { pipeline, .. }
-            | EngineTaskKey::Aggregate { pipeline, .. } => *pipeline,
-            EngineTaskKey::Etna { .. } => PipelineKey::EtnaSgx,
+            | EngineTaskKey::Aggregate { pipeline, .. }
+            | EngineTaskKey::Etna { pipeline, .. } => *pipeline,
         }
     }
 }
@@ -171,7 +173,7 @@ impl ReadyQueueSort for EngineTaskKey {
             EngineTaskKey::Aggregate { request, .. } => {
                 aggregate_ready_sort_prefix(&request.proposal_ids)
             }
-            EngineTaskKey::Etna { request } => proposal_ready_sort_prefix(request.last),
+            EngineTaskKey::Etna { request, .. } => proposal_ready_sort_prefix(request.last),
         }
     }
 }

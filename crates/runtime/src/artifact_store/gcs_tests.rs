@@ -706,14 +706,7 @@ async fn etna_review_exact_repost_repairs_content_behind_current_manifest() -> R
         })
         .await?;
 
-    let submit = || {
-        runtime.ensure_active_etna_input_bytes(
-            &key.network_pair,
-            &key.proof_ref,
-            root.incarnation_id,
-            &bytes,
-        )
-    };
+    let submit = || runtime.ensure_active_etna_input_bytes(&key, root.incarnation_id, &bytes);
     submit().await?;
     let first = store.get(&key).await?.expect("first immutable input");
     let content = store.content_name(&key, &first.content_hash);
@@ -724,6 +717,12 @@ async fn etna_review_exact_repost_repairs_content_behind_current_manifest() -> R
     assert_eq!(repaired.bytes, bytes);
     assert_eq!(repaired.descriptor(), first.descriptor());
 
+    assert!(!runtime.forget_lost_proof_artifact(&key).await?);
+    transport.remove(&content)?;
+    assert!(runtime.forget_lost_proof_artifact(&key).await?);
+    assert_eq!(store.get_descriptor(&key).await?, None);
+    submit().await?;
+
     transport.remove(&content)?;
     assert!(matches!(
         transport.create(&content, b"corrupted").await?,
@@ -733,6 +732,7 @@ async fn etna_review_exact_repost_repairs_content_behind_current_manifest() -> R
         .await
         .expect_err("corrupted immutable bytes must not be replaced");
     assert!(error.to_string().contains("hash mismatch"), "{error}");
+    assert!(runtime.forget_lost_proof_artifact(&key).await.is_err());
     assert_eq!(
         transport
             .read(&content)
@@ -755,6 +755,62 @@ async fn etna_review_exact_repost_repairs_content_behind_current_manifest() -> R
     );
     assert!(!transport.contains(&content)?);
 
+    Ok(())
+}
+
+/// A crash can leave a pending input registration, and its object can be gone at the next repost.
+#[tokio::test]
+async fn repost_replaces_a_lost_object_behind_a_pending_registration() -> Result<()> {
+    use crate::{RuntimeManager, TaskRegistration, publication::CanonicalArtifactPayload};
+    use raiko2_pipeline::forks::etna::ETNA_INPUT_REF_PREFIX;
+    use serde_json::json;
+
+    let transport = Arc::new(FakeGcsTransport::default());
+    let store = Arc::new(store(Arc::clone(&transport))?);
+    let runtime = RuntimeManager::with_store(store.clone());
+    runtime.initialize().await?;
+    let key = ProofArtifactKey {
+        proof_ref: format!("{ETNA_INPUT_REF_PREFIX}{}", "11".repeat(32)),
+        ..key()
+    };
+    let bytes = crate::tests::etna_input_bytes(0x22)?;
+    let root = runtime
+        .register_task(TaskRegistration {
+            task_id: "etna-root".to_owned(),
+            pipeline_key: key.pipeline_key,
+            route: key.route,
+            task_kind: "etna_range".to_owned(),
+            network_pair: key.network_pair.clone(),
+            artifact_refs: vec![key.proof_ref.clone()],
+            metadata: json!({ "network_pair": key.network_pair }),
+            request_fingerprint: "etna-fingerprint".to_owned(),
+        })
+        .await?;
+    let owner = root.incarnation_id;
+    runtime
+        .checkpoint_pending_proof_publication(
+            &key.network_pair,
+            key.pipeline_key,
+            key.route,
+            &key.proof_ref,
+            &[owner],
+            &bytes,
+        )
+        .await?;
+    runtime
+        .commit_canonical_artifact(&key, &bytes, CanonicalArtifactPayload::EtnaInput)
+        .await?;
+    drop(runtime);
+
+    let runtime = RuntimeManager::with_store(store.clone());
+    runtime.initialize().await?;
+    assert!(!runtime.forget_lost_proof_artifact(&key).await?);
+    transport.remove(&store.manifest_name(&key))?;
+    assert!(runtime.forget_lost_proof_artifact(&key).await?);
+    runtime
+        .ensure_active_etna_input_bytes(&key, owner, &bytes)
+        .await?;
+    assert_eq!(store.get(&key).await?.expect("new object").bytes, bytes);
     Ok(())
 }
 

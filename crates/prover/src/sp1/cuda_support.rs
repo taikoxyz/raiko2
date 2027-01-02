@@ -19,6 +19,23 @@ pub(super) const MAX_DISTINCT_FAILING_INPUTS: usize = 3;
 /// How many timed-out inputs are remembered so their retries skip the GPU.
 const TIMED_OUT_INPUTS_CAPACITY: usize = 256;
 
+/// The SDK's text for an execution above its cycle limit. It does not keep the error type.
+const CYCLE_LIMIT_ERROR: &str = "exceeded cycle limit";
+
+/// Why a local proof failed.
+#[derive(Debug)]
+pub(super) enum LocalProveError {
+    /// The input needs more than a configured limit allows, so every retry of it fails too.
+    TooLarge(String),
+    Other(String),
+}
+
+impl From<String> for LocalProveError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
 /// Executes `elf` on the CPU and fails if it needs more than `cycle_limit` cycles.
 ///
 /// This is how GPU proofs enforce the SP1 cycle limit: `sp1-gpu-server` never receives it.
@@ -30,13 +47,23 @@ pub(super) fn execute_within_cycle_limit<P: Prover>(
     elf: Elf,
     stdin: SP1Stdin,
     cycle_limit: u64,
-) -> Result<(), String> {
+) -> Result<(), LocalProveError> {
     prover
         .execute(elf, stdin)
         .cycle_limit(cycle_limit)
         .run()
         .map(|_| ())
-        .map_err(|err| format!("SP1 execution failed (cycle limit {cycle_limit}): {err}"))
+        .map_err(|err| {
+            let too_large = err.to_string().contains(CYCLE_LIMIT_ERROR);
+            let error = format!(
+                "SP1 execution failed (cycle limit {cycle_limit}): {err}; not proving on the GPU"
+            );
+            if too_large {
+                LocalProveError::TooLarge(error)
+            } else {
+                LocalProveError::Other(error)
+            }
+        })
 }
 
 /// A stable key for one proving input: the program's verifying-key digest plus the stdin.
@@ -226,10 +253,10 @@ mod tests {
     use sp1_sdk::{SP1Stdin, blocking::LightProver};
 
     use super::{
-        FailingInputs, InFlight, InFlightRequests, MAX_DISTINCT_FAILING_INPUTS, TimedOutInputs,
-        deadline_after, environ_selects_device, execute_within_cycle_limit, has_exited, input_key,
-        is_binary_cmdline, is_server_connection_failure, panic_message, parse_stat,
-        single_new_server,
+        FailingInputs, InFlight, InFlightRequests, LocalProveError, MAX_DISTINCT_FAILING_INPUTS,
+        TimedOutInputs, deadline_after, environ_selects_device, execute_within_cycle_limit,
+        has_exited, input_key, is_binary_cmdline, is_server_connection_failure, panic_message,
+        parse_stat, single_new_server,
     };
 
     fn opcode_lab_elf() -> Vec<u8> {
@@ -245,7 +272,11 @@ mod tests {
             .expect_err("a one-cycle limit must stop execution");
 
         // The SDK's own limit error, not an unrelated failure such as missing stdin.
-        assert!(err.contains("exceeded cycle limit"), "{err}");
+        assert!(matches!(err, LocalProveError::TooLarge(_)), "{err:?}");
+
+        let limit = 1_000_000_000;
+        execute_within_cycle_limit(&prover, opcode_lab_elf().into(), SP1Stdin::new(), limit)
+            .expect("the program fits this limit");
     }
 
     #[test]

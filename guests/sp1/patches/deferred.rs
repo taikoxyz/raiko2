@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const BLOCK: usize = 32;
+const WORD_BITS: usize = usize::BITS as usize;
 
 // Match analyze_legacy. Only PUSH1..PUSH32 change the jump-map stride.
 const fn step(op: u8) -> usize {
@@ -87,14 +88,17 @@ fn scan_pairs<const ALIGNED: bool>(raw: &[u8]) -> Vec<u8> {
 #[derive(Debug)]
 pub(super) struct Deferred {
     starts: OnceLock<Vec<u8>>,
-    verified_targets: [AtomicUsize; 4],
+    // Keep the first word inline. Allocate the rest only after a valid jump beyond it.
+    first: AtomicUsize,
+    rest: OnceLock<Vec<AtomicUsize>>,
 }
 
 impl Deferred {
     pub(super) const fn new() -> Self {
         Self {
             starts: OnceLock::new(),
-            verified_targets: [const { AtomicUsize::new(usize::MAX) }; 4],
+            first: AtomicUsize::new(0),
+            rest: OnceLock::new(),
         }
     }
 }
@@ -116,11 +120,17 @@ impl BytecodeInner {
         if raw[pc] != op::JUMPDEST {
             return false;
         }
-        let block = pc / BLOCK;
-        let slot = &self.deferred.verified_targets[(pc ^ block) & 3];
-        if slot.load(Relaxed) == pc {
+        let word = pc / WORD_BITS;
+        let mask = 1usize << (pc % WORD_BITS);
+        let slot = if word == 0 {
+            Some(&self.deferred.first)
+        } else {
+            self.deferred.rest.get().map(|words| &words[word - 1])
+        };
+        if slot.is_some_and(|bits| bits.load(Relaxed) & mask != 0) {
             return true;
         }
+        let block = pc / BLOCK;
         let mut at = if block == 0 { 0 } else { block * BLOCK + self.starts()[block - 1] as usize };
         while at < pc {
             at += step(raw[at]);
@@ -128,14 +138,23 @@ impl BytecodeInner {
         if at != pc {
             return false;
         }
-        slot.store(pc, Relaxed);
+        let bits = slot.unwrap_or_else(|| {
+            let words = self.deferred.rest.get_or_init(|| {
+                let count = self.original_len.div_ceil(WORD_BITS) - 1;
+                (0..count).map(|_| AtomicUsize::new(0)).collect()
+            });
+            &words[word - 1]
+        });
+        // Only proven instruction starts enter this bitmap for immutable bytecode.
+        // Racing stores can lose a bit and force a rescan, never introduce a false hit.
+        bits.store(bits.load(Relaxed) | mask, Relaxed);
         true
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::op;
+    use super::{Relaxed, WORD_BITS, op};
     use crate::{
         bytecode::{Bytecode, BytecodeDecodeError, analyze_legacy},
         interpreter::BytecodeRef,
@@ -168,6 +187,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn repeated_jumps_keep_exact_bits_across_words_and_push_data() {
+        let mut raw = [op::JUMPDEST; 2 * WORD_BITS + 3];
+        raw[WORD_BITS - 2] = op::PUSH3;
+        raw[2 * WORD_BITS - 1] = op::PUSH1;
+        let expected = analyze_legacy(&raw);
+        let code = Bytecode::new_legacy(Bytes::from(raw));
+        let view = BytecodeRef::new(&code);
+        let cache = &code.inner().deferred;
+        for _ in 0..3 {
+            for pc in (0..raw.len()).rev() {
+                assert_eq!(view.is_valid_jumpdest(pc), expected.is_valid(pc), "pc={pc}");
+            }
+            let words = cache.rest.get().unwrap();
+            assert_eq!(words.len(), 2);
+            assert_eq!(cache.first.load(Relaxed), usize::MAX >> 2);
+            assert_eq!(words[0].load(Relaxed), (usize::MAX >> 1) & !3);
+            assert_eq!(words[1].load(Relaxed), 0b110);
+            assert!(code.inner().jump_table.get().is_none());
+        }
+    }
+
+    #[test]
+    fn cold_and_invalid_targets_do_not_allocate_verified_words() {
+        let mut raw = [op::STOP; WORD_BITS + 3];
+        raw[0] = op::JUMPDEST;
+        raw[WORD_BITS - 1] = op::PUSH32;
+        raw[WORD_BITS] = op::JUMPDEST;
+        let code = Bytecode::new_legacy(Bytes::from(raw));
+        let view = BytecodeRef::new(&code);
+        let cache = &code.inner().deferred;
+        assert!(!view.is_valid_jumpdest(usize::MAX));
+        assert!(!view.is_valid_jumpdest(raw.len()));
+        assert!(!view.is_valid_jumpdest(WORD_BITS + 1));
+        assert!(cache.starts.get().is_none());
+        assert_eq!(cache.first.load(Relaxed), 0);
+        assert!(view.is_valid_jumpdest(0));
+        assert!(!view.is_valid_jumpdest(WORD_BITS));
+        assert_eq!(cache.first.load(Relaxed), 1);
+        assert!(cache.rest.get().is_none());
     }
 
     #[test]

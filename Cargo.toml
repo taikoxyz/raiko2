@@ -79,8 +79,8 @@ raiko2-guests = { path = "./crates/guests" }
 raiko2-sgx-runtime = { path = "./crates/sgx-runtime" }
 
 # Taiko client protocol
-etna-core = { git = "https://github.com/taikoxyz/taiko-mono", rev = "02cb5869395ff6c5ea7b65e2642b9f3832749383", default-features = false }
-taiko-client-protocol = { git = "https://github.com/taikoxyz/taiko-mono", package = "protocol", rev = "02cb5869395ff6c5ea7b65e2642b9f3832749383", default-features = false }
+etna-core = { git = "https://github.com/taikoxyz/taiko-mono", rev = "3343e69d778e5f68d723a4ea11a78c23411059d7", default-features = false }
+taiko-client-protocol = { git = "https://github.com/taikoxyz/taiko-mono", package = "protocol", rev = "3343e69d778e5f68d723a4ea11a78c23411059d7", default-features = false }
 
 # zkVM
 risc0-binfmt = { version = "=3.0.6" }
@@ -190,9 +190,3 @@ c-kzg = { version = "2.1.7", default-features = false, features = [
     "std",
 ] }
 kzg-rs = { git = "https://github.com/taikoxyz/kzg-rs", rev = "1958b98f83a2be3eff4ab3e174d4e9a526f60958", default-features = false }
-
-[replace]
-# taiko-client-rs still pins an older alethia-reth. Remove these when it moves to the workspace revision.
-"git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2#alethia-reth-chainspec:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "aa78c015d0936cca2a806a303f5399cdba596ec4" }
-"git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2#alethia-reth-consensus:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "aa78c015d0936cca2a806a303f5399cdba596ec4" }
-"git+https://github.com/taikoxyz/alethia-reth?rev=9b4694e763e168bf9942772ecef4d1490f8067c2#alethia-reth-primitives:1.5.1" = { git = "https://github.com/taikoxyz/alethia-reth", rev = "aa78c015d0936cca2a806a303f5399cdba596ec4" }

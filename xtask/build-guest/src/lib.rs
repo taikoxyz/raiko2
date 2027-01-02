@@ -1498,21 +1498,19 @@ mod tests {
         Ok(())
     }
 
-    // A replacement leaves the original package in Cargo.lock. Only its target is compiled.
     fn check_alethia_lock(contents: &str, rev: &str) -> Result<()> {
         let lock: GuestLock = toml::from_str(contents)?;
-        let target = format!("git+{ALETHIA_RETH_REPO}?rev={rev}");
-        let source = format!("{target}#{rev}");
+        let source = format!("git+{ALETHIA_RETH_REPO}?rev={rev}#{rev}");
         for pkg in lock
             .package
             .iter()
             .filter(|p| p.name.starts_with("alethia-reth-"))
         {
-            let compiled = match &pkg.replace {
-                Some(replace) => replace == &format!("{} {} ({target})", pkg.name, pkg.version),
-                None => pkg.source.as_deref() == Some(&source),
-            };
-            ensure!(compiled, "{} must resolve to {rev}", pkg.name);
+            ensure!(
+                pkg.source.as_deref() == Some(&source) && pkg.replace.is_none(),
+                "{} must resolve directly to {rev}",
+                pkg.name
+            );
         }
         Ok(())
     }
@@ -1888,32 +1886,21 @@ source = "git+{RETH_REPO}?tag={RETH_TAG}#{RETH_SHA}"
     }
 
     #[test]
-    fn pin_guard_accepts_another_alethia_revision_only_if_replaced_by_the_workspace_one() {
+    fn pin_guard_rejects_a_second_alethia_revision_even_if_replaced() {
         let fixture = pin_fixture();
         let path = fixture.0.join("guests/sp1/Cargo.lock");
         let original = fs::read_to_string(&path).unwrap();
-        let replace = |name: &str, rev: &str| {
-            format!("replace = \"{name} 1.0.0 (git+{ALETHIA_RETH_REPO}?rev={rev})\"")
-        };
-        for (replace, accepted) in [
-            (replace("alethia-reth-evm", TEST_ALETHIA_REV), true),
-            (replace("alethia-reth-evm", "newer"), false),
-            (replace("alethia-reth-block", TEST_ALETHIA_REV), false),
-            (String::new(), false),
-        ] {
-            let lock = format!(
-                r#"{original}
+        let stale = format!(
+            r#"{original}
 [[package]]
 name = "alethia-reth-evm"
 version = "1.0.0"
 source = "git+{ALETHIA_RETH_REPO}?rev=older#0000"
-{replace}
+replace = "alethia-reth-evm 1.0.0 (git+{ALETHIA_RETH_REPO}?rev={TEST_ALETHIA_REV})"
 "#
-            );
-            fs::write(&path, lock).unwrap();
-            let checked = check_repository_git_pins(&fixture.0);
-            assert_eq!(checked.is_ok(), accepted, "{replace}: {checked:?}");
-        }
+        );
+        fs::write(path, stale).unwrap();
+        assert!(check_repository_git_pins(&fixture.0).is_err());
     }
 
     #[test]
